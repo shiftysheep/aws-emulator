@@ -24,7 +24,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::ingest::{
-    self, DocumentWrite, WriteRefusal, INDEX_DOCUMENT_QUOTA, MAX_DOCUMENT_BYTES,
+    self, DocumentWrite, WriteRefusal, INDEX_DOCUMENT_QUOTA,
 };
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::INDEX_QUOTA;
 
@@ -153,36 +153,16 @@ async fn a_second_write_to_one_id_replaces_the_document_and_numbers_the_version(
 /// RULE: every growth a producer can drive is bounded, and a write past a bound is REFUSED
 /// rather than stored.
 ///
-/// The rows are the three bounds the write can reach: the bytes of one document, the
-/// documents of one index, and the indexes a write may create on one domain.
+/// The rows are the bounds the write can reach: the documents of one index and the indexes a
+/// write may create on one domain. (The BYTES one document may carry are the documented payload
+/// maximum of a domain's endpoint, asserted at that boundary in
+/// `crate::domain_rest_write_limits`; building a document that large here would cost every run
+/// of this suite the whole ceiling in heap.)
 #[tokio::test]
 async fn every_bound_the_write_can_reach_refuses_rather_than_growing_the_store() {
     let emulator = Emulator::new();
     created_domain(&emulator, "bounded").await;
     let arn = domain_arn(&emulator, "bounded");
-
-    // One document past the byte bound, with a document just inside it taken.
-    let filler = |bytes: usize| format!(r#"{{"t":"{}"}}"#, "x".repeat(bytes)).into_bytes();
-    let inside = filler(MAX_DOCUMENT_BYTES / 2);
-    assert!(
-        write(&emulator, &arn, "sizes", Some("inside"), &inside).is_ok(),
-        "case \"a document inside the byte bound\": expected it to be taken"
-    );
-    let past = filler(MAX_DOCUMENT_BYTES + 1);
-    let refused = write(&emulator, &arn, "sizes", Some("past"), &past);
-    assert!(
-        matches!(
-            &refused,
-            Err(WriteRefusal::Rejected { error_type, .. })
-                if *error_type == ingest::ILLEGAL_ARGUMENT_EXCEPTION
-        ),
-        "case \"a document past the byte bound\": expected a refusal, got {refused:?}"
-    );
-    assert_eq!(
-        stored(&emulator, "bounded", "sizes").len(),
-        1,
-        "case \"a document past the byte bound\": expected it not to be stored"
-    );
 
     // One document past the per-index document bound.
     for ordinal in 0..INDEX_DOCUMENT_QUOTA {

@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // object store, so it happens here, with no guard of this store held
         // (`crate::state::build_run::settle_due_builds`).
         crate::state::settle_due_builds(
-            ctx.callback(),
+            ctx,
             &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),

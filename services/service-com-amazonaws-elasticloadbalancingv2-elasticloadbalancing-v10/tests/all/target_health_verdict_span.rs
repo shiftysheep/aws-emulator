@@ -13,8 +13,11 @@
 //! answer the values the create stored.**
 //!
 //! `TargetHealthStateEnum` is `initial|healthy|unhealthy|unhealthy.draining|unused|draining|
-//! unavailable` and `TargetHealth$Reason` gives a check nothing answered its own wording —
-//! "`Target.Timeout` - The health check requests timed out" — while
+//! unavailable` and `TargetHealth$Reason` gives a check nothing answered the wording the family
+//! making it publishes for such a check — for the Network Load Balancer every row of this suite
+//! runs behind, "`Target.FailedHealthChecks` - The load balancer received an error while
+//! establishing a connection to the target or the target response was malformed"
+//! ([`crate::unanswered_check_reason_by_family`] tables that wording per family) — while
 //! "if the target state is healthy, a reason code is not provided"
 //! (`smithy_query(query="shape",shape="TargetHealthStateEnum,TargetHealthReasonEnum")`,
 //! `smithy_query(query="doc",shape="TargetHealth",member="Reason")`).
@@ -77,11 +80,12 @@ const INITIAL: &str = "initial";
 const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
-/// The `TargetHealthReasonEnum` value a check NOTHING answered within its own timeout is
-/// reported under: "`Target.Timeout` - The health check requests timed out"
-/// (`TargetHealth$Reason`), which is the condition a check that never arrives reaches whatever
-/// family of load balancer performed it.
-const TIMED_OUT: &str = "Target.Timeout";
+/// The `TargetHealthReasonEnum` value a check NOTHING answered is reported under for the family
+/// that makes the checks here: a Network Load Balancer words such a check as the connection it
+/// could get no answer over, "`Target.FailedHealthChecks` - The load balancer received an error
+/// while establishing a connection to the target or the target response was malformed"
+/// (`TargetHealth$Reason`).
+const UNANSWERED: &str = "Target.FailedHealthChecks";
 
 /// The path the health check of an HTTP-checked row requests, and the document the guest of
 /// that row's instance holds for it.
@@ -535,9 +539,9 @@ async fn every_configured_schedule_reaches_the_verdict_its_own_checks_decide() {
         let verdict = verdict.expect("the verdict asserted by the wait");
         assert_eq!(
             (verdict.reason.as_deref(), verdict.state.as_str()),
-            (Some(TIMED_OUT), UNHEALTHY),
+            (Some(UNANSWERED), UNHEALTHY),
             "case {:?}: a check that nothing answered is reported \
-             {UNHEALTHY}/{TIMED_OUT}, got {verdict:?}",
+             {UNHEALTHY}/{UNANSWERED}, got {verdict:?}",
             row.case
         );
         assert!(

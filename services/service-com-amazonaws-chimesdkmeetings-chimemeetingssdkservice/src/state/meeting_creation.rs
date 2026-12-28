@@ -22,7 +22,10 @@
 //!
 //! What a create reads about its own REQUEST — before anything is resolved, minted or
 //! stored — is stated here as one sequence too ([`meeting_create_refusal`]): which facts a
-//! create reads about the members it was sent, and in which ORDER. Each individual rule is
+//! create reads about the members it was sent, and in which ORDER — the `Tags` it carries
+//! included, since those pairs are a tag WRITE into the family's shared directory and are held
+//! to the same reserved-key rule as the pairs the tagging routes carry
+//! ([`system_tag_mutation_refusal`]). Each individual rule is
 //! already stated in exactly one place; composing them per handler is what let one create
 //! gain a rule, lose one or swap two of them while the other's comment went on promising
 //! that both read the same three — the same drift the per-item attendee rule
@@ -35,7 +38,7 @@ use super::*;
 /// `None` when a create may proceed as far as its REQUEST can say, or the modelled
 /// `BadRequestException` for the first documented rule its members break.
 ///
-/// The three facts a create reads about its request, in this order:
+/// The four facts a create reads about its request, in this order:
 ///
 /// 1. the documented rules on `ExternalMeetingId` — its character pattern and the reserved
 ///    prefix ([`external_identifier_refusal`]);
@@ -43,26 +46,32 @@ use super::*;
 ///    ([`media_region_refusal`]);
 /// 3. the co-requirement documented on the TOP value of each maximum-resolution axis of
 ///    `MeetingFeatures` — asking for one is legal only beside the request's own
-///    `Attendee.MaxCount` ([`attendee_max_count_refusal`]).
+///    `Attendee.MaxCount` ([`attendee_max_count_refusal`]);
+/// 4. the tag-key namespace the platform reserves for its OWN tags, closed to the `Tags` a
+///    create carries exactly as it is closed to the pairs `TagResource` carries
+///    ([`create_time_tag_refusal`]) — the create-time pairs are written into the very
+///    directory those routes read, so a key refused at one of them cannot be admitted here.
 ///
 /// The order follows the order the two creates declare the members in their input: the
-/// external identifier, then the Region, then the features. A request breaking more than one
-/// is answered about the first of them, so one request gets one answer whichever create it
-/// was sent through.
+/// external identifier, then the Region, then the features, then the tags. A request breaking
+/// more than one is answered about the first of them, so one request gets one answer whichever
+/// create it was sent through.
 ///
-/// Reads nothing of this store and writes nothing: every one of the three is a fact about
+/// Reads nothing of this store and writes nothing: every one of the four is a fact about
 /// the REQUEST alone, so a create applies this before anything is resolved, minted or
-/// stored — a refused create leaves both stores exactly as they were. All three carry the
+/// stored — a refused create leaves both stores exactly as they were. All four carry the
 /// same modelled exception, so the one payload is all a handler needs: it lifts it into its
 /// own operation's `BadRequestException` variant.
 pub fn meeting_create_refusal(
     external_meeting_id: &str,
     media_region: &str,
     meeting_features: Option<&MeetingFeaturesConfiguration>,
+    tags: Option<&[Tag]>,
 ) -> Option<BadRequestException> {
     external_identifier_refusal(EXTERNAL_MEETING_ID_MEMBER, external_meeting_id)
         .or_else(|| media_region_refusal(MEDIA_REGION_MEMBER, media_region))
         .or_else(|| attendee_max_count_refusal(meeting_features))
+        .or_else(|| create_time_tag_refusal(tags))
 }
 
 /// `None` when this store may admit another meeting, or the refusal when it already holds
@@ -189,15 +198,18 @@ pub fn create_meeting(
     // The meeting's ARN is PUBLISHED as one this service now holds, which is what a SIBLING
     // reads: the family's five members bind the same three tagging routes, a request naming
     // no family endpoint host is served by whichever one owns that shared space, and that
-    // member cannot read this store — so without the publication it takes every ARN of the
-    // meeting resource type at its word and reports a meeting nothing ever created as a live,
-    // untagged resource, while this service refuses the very same ARN. Publishing the type is
-    // what makes one ARN earn one verdict whichever member serves the call.
+    // member cannot read this store — so without the publication it would take this live
+    // meeting's ARN for one of the resource type this service publishes as it is MOUNTED
+    // ([`publish_owned_resource_kinds`]) and holds nothing under, and refuse a tagging call
+    // for a meeting that exists. The two publications together are what make one ARN earn one
+    // verdict whichever member serves the call.
     tags.publish_live_resource(&arn, absent_meeting_refusal);
 
     // The pairs go to the family's shared directory, which is the one place any tagging
     // call reads them from. `Tag$Value` may be empty but a tag always has both members, so
-    // the pairs are stored exactly as supplied.
+    // the pairs are stored exactly as supplied — the keys having already been held to the
+    // reserved-namespace rule every write of a caller's pairs is held to
+    // ([`meeting_create_refusal`]), which the caller applied before anything was minted.
     let pairs: Vec<(String, String)> = request
         .tags
         .unwrap_or_default()

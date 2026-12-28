@@ -5,15 +5,17 @@
 //! of them a read of the NEXT scenario reports.
 //!
 //! One file per concern of this service's store: the record the set is held on lives with the
-//! rest of the build workflow family ([`super::automated_reasoning_policies`]), and what that
-//! set IS — how a build derives it and how the interactive refinement loop walks it — lives
-//! here, exactly as the annotation set's own rendering does ([`super::annotations`]).
+//! rest of the build workflow family ([`super::automated_reasoning_policies`]), the LOGIC a
+//! rule states and the worlds it admits are read in [`super::policy_logic`], and what a build
+//! makes of those worlds — the scenario set, and how the interactive refinement loop walks it —
+//! lives here, exactly as the annotation set's own rendering does ([`super::annotations`]).
 
 use std::collections::HashMap;
 
+use super::{LogicDomain, LogicValue, LogicVariable};
 use crate::ops::types::{
     AutomatedReasoningPolicyAnnotation, AutomatedReasoningPolicyDefinition,
-    AutomatedReasoningPolicyDefinitionRule, AutomatedReasoningPolicyScenario,
+    AutomatedReasoningPolicyScenario,
 };
 
 /// The `buildWorkflowType` whose build GENERATES a policy's test scenarios, named as
@@ -35,7 +37,7 @@ pub const BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS: &str = "GENERATE_POLICY
 /// policy's pair of identifiers: the absent policy and the absent build workflow are both
 /// reported by the wording of the RESOURCE rather than of the request
 /// ([`super::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
-/// [`super::build_workflow_not_found_message`]), so the sentence is the whole of it. It states
+/// [`super::REQUEST_BUILD_WORKFLOW_NOT_FOUND`]), so the sentence is the whole of it. It states
 /// which resource is missing — the scenario ASSETS a build publishes the set as
 /// ([`super::BUILD_RESULT_ASSET_POLICY_SCENARIOS`]) — and then how to obtain them: only a build
 /// of the one scenario-generating type produces them
@@ -53,9 +55,9 @@ pub const AUTOMATED_REASONING_POLICY_NO_SCENARIOS: &str = concat!(
 /// `@length(max: 1024)` on both
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyScenario")`).
 ///
-/// A rule's own expression is bounded at twice that
-/// (`AutomatedReasoningPolicyDefinitionRule$expression`, `@length(max: 2048)`), so a rule
-/// whose logic does not fit a scenario expression is one no scenario of this set can state.
+/// A world over many concepts states one equality per concept, so a world whose statement does
+/// not fit the member is one no scenario of this set can state: a truncation of it would state a
+/// different world.
 const MAX_SCENARIO_EXPRESSION_CHARS: usize = 1024;
 
 /// The most rule identifiers one scenario may name: `ruleIds` is
@@ -63,92 +65,191 @@ const MAX_SCENARIO_EXPRESSION_CHARS: usize = 1024;
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyScenario")`).
 const MAX_SCENARIO_RULE_IDS: usize = 100;
 
+/// The most worlds ONE BUILD examines across every rule of the definition it ran on
+/// ([`super::satisfying_assignments`]).
+///
+/// A rule over n concepts admits up to 2^n worlds and a definition may state 1500 rules
+/// (`AutomatedReasoningPolicyDefinition$rules`, `@length(min: 0, max: 1500)`), so a bound on
+/// their PRODUCT is what keeps one build's work finite whatever the definition states: this
+/// service's own, stated here because the model bounds the rules and the variables while nothing
+/// bounds the worlds they span. It is spent in the order the definition states its rules.
+const MAX_WORLDS_PER_BUILD: usize = 8192;
+
+/// The most scenarios one build publishes, for the same reason ([`MAX_WORLDS_PER_BUILD`]): the
+/// set a build holds is bounded, so a definition stating many rules over many concepts does not
+/// make it unbounded.
+const MAX_GENERATED_SCENARIOS: usize = 1500;
+
 /// The `expectedResult` of a scenario generated out of the policy's own rules, named as
 /// `AutomatedReasoningCheckResult` spells it
 /// (`smithy_query(query="shape",shape="AutomatedReasoningCheckResult")`).
 ///
-/// A generated scenario states the constraint one of the policy's RULES states, so the policy
-/// the rule belongs to is satisfied by it: checking it against that policy is expected to
-/// answer `VALID` — "the expected outcome when this scenario is evaluated against the policy"
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyScenario")`).
-const GENERATED_SCENARIO_EXPECTED_RESULT: &str = "VALID";
+/// RECORDED behaviour, and what the generation itself implies: a generated scenario states ONE
+/// world the policy's rules admit — an assignment of the policy's own concepts that is
+/// consistent with those rules without being forced by them — so checking it against the policy
+/// answers that it could hold rather than that it must, which the model names `SATISFIABLE`
+/// ("indicates that the claims could be either true or false depending on additional
+/// assumptions not provided in the input",
+/// `smithy_query(query="doc",shape="AutomatedReasoningCheckSatisfiableFinding")`). `VALID` is
+/// the answer for claims the policy ENTAILS, which one admitted world is not.
+const GENERATED_SCENARIO_EXPECTED_RESULT: &str = "SATISFIABLE";
 
 /// The scenario set a scenario-generating build produces out of `definition`: one scenario per
-/// distinct rule expression the definition states, in the order the definition states them.
+/// distinct world the definition's rules admit, rule by rule in the order the definition states
+/// them.
 ///
 /// The scenarios a build generates are "test scenarios used to validate an Automated Reasoning
 /// policy, including the test conditions and expected outcomes"
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyScenario")`), so what there is
 /// to validate is the definition the build ran on: its `rules` are "the formal logic rules …
-/// that determine whether model responses are valid, invalid, or satisfiable"
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinition")`). Each scenario
-/// therefore states the condition of one rule — `expression` the rule's own formal logic,
-/// `alternateExpression` the rule's human-readable form where it carries one ("an alternative
-/// way to express the same test scenario" against "the human-readable form of the rule
-/// expression"), `ruleIds` the rules that condition is read from, and `expectedResult` the
-/// outcome of checking the policy's own constraint against that policy
-/// ([`GENERATED_SCENARIO_EXPECTED_RESULT`]).
+/// that determine whether model responses are valid, invalid, or satisfiable" over `variables`
+/// that "represent concepts in the policy"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinition")`). A rule therefore
+/// states a CONDITION over those concepts, and what a test scenario puts to the policy is one
+/// concrete case that condition admits: an assignment of the concepts the rule names
+/// ([`super::satisfying_assignments`]), under which the rule holds. Each such world becomes one
+/// scenario — `expression` the assignment as formal logic ([`scenario_expression`]),
+/// `alternateExpression` the same assignment in words ([`scenario_alternate_expression`]), so
+/// the two members are "the logical expression or condition that defines this test scenario"
+/// and "an alternative way to express the same test scenario, used for validation and
+/// comparison purposes" rather than one value written twice — `ruleIds` the rules the world was
+/// enumerated from, and `expectedResult` what checking one admitted world against the policy
+/// answers ([`GENERATED_SCENARIO_EXPECTED_RESULT`]).
 ///
-/// Two rules stating ONE expression are one scenario naming both rule ids rather than two
-/// scenarios of the same condition: a scenario is identified by its expression throughout this
+/// Two rules admitting ONE world are one scenario naming both rule ids rather than two
+/// scenarios of the same case: a scenario is identified by its expression throughout this
 /// API — that is what an annotation's `scenarioExpression` addresses
-/// ([`scenario_has_feedback`]) — so one condition is one scenario of the set.
+/// ([`scenario_has_feedback`]) — so one case is one scenario of the set.
 ///
-/// A definition with no rules at all, and a policy with no definition, generate NO scenarios:
-/// there is no condition to put to the policy. The set is bounded by the definition itself:
-/// `AutomatedReasoningPolicyDefinition$rules` is `@length(min: 0, max: 1500)`, so one build's
-/// scenarios are at most that many, each of them an expression the shape bounds
-/// ([`MAX_SCENARIO_EXPRESSION_CHARS`]).
+/// A definition with no rules at all, a policy with no definition, and a rule whose logic this
+/// service does not read — arithmetic over an `int` or `real` concept, a quantifier — generate
+/// NO scenarios: there is no case to put to the policy that anything here decided. The set is
+/// bounded by [`MAX_WORLDS_PER_BUILD`] and [`MAX_GENERATED_SCENARIOS`], and each scenario by the
+/// length its own members admit ([`MAX_SCENARIO_EXPRESSION_CHARS`]).
 #[must_use]
 pub fn generated_policy_scenarios(
     definition: Option<&AutomatedReasoningPolicyDefinition>,
 ) -> Vec<AutomatedReasoningPolicyScenario> {
+    let Some(definition) = definition else {
+        return Vec::new();
+    };
+    let variables = policy_concepts(definition);
     let mut scenarios: Vec<AutomatedReasoningPolicyScenario> = Vec::new();
-    // Which scenario of the set states each expression, so a definition stating many rules costs
-    // one lookup per rule rather than a scan of the scenarios built so far.
+    // What is left of this build's walk, spent by every rule in turn.
+    let mut budget = MAX_WORLDS_PER_BUILD;
+    // Which scenario of the set states each case, so a definition stating many rules costs one
+    // lookup per world rather than a scan of the scenarios built so far.
     let mut stated: HashMap<String, usize> = HashMap::new();
-    for rule in definition
-        .iter()
-        .flat_map(|definition| &definition.rules)
-        .flatten()
-    {
-        // A rule whose logic is longer than a scenario expression may be is one this set
-        // cannot state, and a truncation of it would state a different condition.
-        if rule.expression.chars().count() > MAX_SCENARIO_EXPRESSION_CHARS {
+    for rule in definition.rules.iter().flatten() {
+        let Some(worlds) =
+            super::satisfying_assignments(&rule.expression, &variables, &mut budget)
+        else {
             continue;
-        }
-        match stated.get(&rule.expression).and_then(|at| scenarios.get_mut(*at)) {
-            Some(scenario) => {
-                if scenario.rule_ids.len() < MAX_SCENARIO_RULE_IDS {
-                    scenario.rule_ids.push(rule.id.clone());
-                }
+        };
+        for world in worlds {
+            let expression = scenario_expression(&world);
+            let alternate_expression = scenario_alternate_expression(&world);
+            // A case whose statement is longer than a scenario expression may be is one this
+            // set cannot state, and a truncation of it would state a different case.
+            if expression.chars().count() > MAX_SCENARIO_EXPRESSION_CHARS
+                || alternate_expression.chars().count() > MAX_SCENARIO_EXPRESSION_CHARS
+            {
+                continue;
             }
-            None => {
-                stated.insert(rule.expression.clone(), scenarios.len());
-                scenarios.push(scenario_of_rule(rule));
+            match stated.get(&expression).and_then(|at| scenarios.get_mut(*at)) {
+                Some(scenario) => {
+                    if !scenario.rule_ids.contains(&rule.id)
+                        && scenario.rule_ids.len() < MAX_SCENARIO_RULE_IDS
+                    {
+                        scenario.rule_ids.push(rule.id.clone());
+                    }
+                }
+                None => {
+                    if scenarios.len() >= MAX_GENERATED_SCENARIOS {
+                        return scenarios;
+                    }
+                    stated.insert(expression.clone(), scenarios.len());
+                    scenarios.push(AutomatedReasoningPolicyScenario {
+                        expression,
+                        alternate_expression,
+                        expected_result: GENERATED_SCENARIO_EXPECTED_RESULT.to_string(),
+                        rule_ids: vec![rule.id.clone()],
+                    });
+                }
             }
         }
     }
     scenarios
 }
 
-/// The scenario that puts `rule`'s own condition to the policy, as
-/// [`generated_policy_scenarios`] states the derivation.
-fn scenario_of_rule(rule: &AutomatedReasoningPolicyDefinitionRule) -> AutomatedReasoningPolicyScenario {
-    AutomatedReasoningPolicyScenario {
-        expression: rule.expression.clone(),
-        // The rule's human-readable form where it has one the member's own bound admits, and
-        // the expression itself otherwise: `alternateExpression` is REQUIRED on a scenario
-        // while it is optional on a rule, so a rule carrying none still states its condition
-        // one way.
-        alternate_expression: rule
-            .alternate_expression
-            .clone()
-            .filter(|alternate| alternate.chars().count() <= MAX_SCENARIO_EXPRESSION_CHARS)
-            .unwrap_or_else(|| rule.expression.clone()),
-        expected_result: GENERATED_SCENARIO_EXPECTED_RESULT.to_string(),
-        rule_ids: vec![rule.id.clone()],
+/// The concepts `definition` declares, each with what it ranges over
+/// ([`super::LogicDomain`]).
+///
+/// A variable's `type` is read as the definition's own declarations read it
+/// ([`super::AUTOMATED_REASONING_POLICY_BUILT_IN_VARIABLE_TYPES`]): the built-in boolean names a
+/// truth value, a name the definition declares as a custom type ranges over the values that type
+/// states ("types are enum-based",
+/// `smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionType")`), and everything
+/// else — the numeric built-ins, and the bare `enum` built-in whose values nothing states —
+/// ranges over values no enumeration walks.
+fn policy_concepts(definition: &AutomatedReasoningPolicyDefinition) -> Vec<LogicVariable> {
+    definition
+        .variables
+        .iter()
+        .flatten()
+        .map(|variable| LogicVariable {
+            name: variable.name.clone(),
+            domain: match definition
+                .types
+                .iter()
+                .flatten()
+                .find(|declared| declared.name == variable.r#type)
+            {
+                Some(declared) => LogicDomain::Values(
+                    declared
+                        .values
+                        .iter()
+                        .map(|value| value.value.clone())
+                        .collect(),
+                ),
+                None if BOOLEAN_VARIABLE_TYPES.contains(&variable.r#type.to_lowercase().as_str()) => {
+                    LogicDomain::Boolean
+                }
+                None => LogicDomain::Unbounded,
+            },
+        })
+        .collect()
+}
+
+/// The built-in variable type names that denote a TRUTH VALUE, out of the built-in names a
+/// definition's variables are typed over
+/// ([`super::AUTOMATED_REASONING_POLICY_BUILT_IN_VARIABLE_TYPES`]), read without regard to case
+/// as every type name of a definition is.
+const BOOLEAN_VARIABLE_TYPES: &[&str] = &["bool", "boolean"];
+
+/// One world as the formal logic of a scenario's `expression`: the value each concept takes,
+/// stated as an equality, and the conjunction of those equalities where the world fixes more
+/// than one concept.
+fn scenario_expression(world: &[(String, LogicValue)]) -> String {
+    let conditions: Vec<String> = world
+        .iter()
+        .map(|(name, value)| format!("(= {name} {})", value.rendered()))
+        .collect();
+    match conditions.as_slice() {
+        [condition] => condition.clone(),
+        _ => format!("(and {})", conditions.join(" ")),
     }
+}
+
+/// The same world as a scenario's `alternateExpression`: "an alternative way to express the
+/// same test scenario" — each concept and the value it takes, in words, in the order the rule
+/// names them.
+fn scenario_alternate_expression(world: &[(String, LogicValue)]) -> String {
+    world
+        .iter()
+        .map(|(name, value)| format!("{name} is {}", value.rendered()))
+        .collect::<Vec<String>>()
+        .join(" and ")
 }
 
 /// The NEXT scenario of `scenarios` a caller holding `annotations` has yet to answer: the

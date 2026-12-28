@@ -227,14 +227,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 // address AWS assigned itself reports `amazon`
                 // (`NetworkInterfaceAssociation$IpOwnerId`).
                 ip_owner_id: Some(ip_owner_id),
-                // The public hostname of an Elastic IP is read through the one reading of
-                // which kind of address names which hostname
-                // ([`Self::public_dns_name_of_held_address`]): the account holds the address
-                // whichever resource it is associated with, so such an address is named here
-                // rather than the name being the VPC's to hand out.
-                public_dns_name: public_ip.as_deref().map(|public_ip| {
-                    self.public_dns_name_of_held_address(interface_vpc_id.as_deref(), public_ip)
-                }),
+                // The public hostname of the address is read through the one reading of it
+                // ([`Self::public_dns_name_of_held_address`]): the VPC holding the resource
+                // hands out the names of every public address in it, an Elastic IP the account
+                // allocated included, so an interface in one that hands none out reports the
+                // EMPTY name beside the address it now holds.
+                public_dns_name: public_ip
+                    .as_ref()
+                    .map(|_| self.public_dns_name_of_held_address(interface_vpc_id.as_deref())),
                 public_ip: public_ip.clone(),
                 // Both belong to address pools this emulator allocates no address out of:
                 // a customer-owned pool and a carrier's.
@@ -252,16 +252,11 @@ impl ComAmazonawsEc2Amazonec2State {
                         .flatten()
                         .find(|held| held.private_ip_address.as_deref() == Some(bound_to))
                     {
-                        held.association = Some(NetworkInterfaceAssociation {
-                            // An Elastic IP is reported against the private address it is
-                            // bound to WITHOUT a public hostname: the hostname of such an
-                            // address is reported where the address itself is associated —
-                            // the interface's own association above, and the instance's own
-                            // `dnsName` — and not a second time against each private address
-                            // under it.
-                            public_dns_name: None,
-                            ..association.clone()
-                        });
+                        // The private address the public one is bound to carries the SAME
+                        // association, hostname included: one address has one name, and the
+                        // reports that walk to it through the interface and through its
+                        // addresses answer from that one record.
+                        held.association = Some(association.clone());
                     }
                 }
                 // "A public hostname" (`NetworkInterface$PublicDnsName`) is the name of the

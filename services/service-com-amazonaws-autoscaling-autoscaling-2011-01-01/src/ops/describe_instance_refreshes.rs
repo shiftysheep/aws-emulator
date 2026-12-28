@@ -275,11 +275,25 @@ fn refresh_view(refresh: &crate::state::StoredInstanceRefresh) -> InstanceRefres
         percentage_complete: Some(refresh.percentage_complete),
         instances_to_update: Some(refresh.instances_to_update),
         // "Additional progress details for an Auto Scaling group that has a warm pool"
-        // (smithy_query(query="doc",shape="InstanceRefresh",member="ProgressDetails")).
-        // A refresh of this service replaces the group's OWN instances
-        // ([`crate::state::AutoScalingState::advance_instance_refreshes`]), so it has no
-        // warm-pool progress to report beside the group's.
-        progress_details: None,
+        // (smithy_query(query="doc",shape="InstanceRefresh",member="ProgressDetails")),
+        // which "includes separate details for instances in the warm pool and instances in
+        // the Auto Scaling group (the live pool)": a refresh of such a group replaces both,
+        // the group's own members first and the pool's after
+        // ([`crate::state::warm_pool_refresh`]), so each half is reported from the progress
+        // the refresh made over that pool. A refresh of a group with no warm pool has one
+        // pool and reports no such details.
+        progress_details: refresh.warm_pool.as_ref().map(|warm_pool| {
+            InstanceRefreshProgressDetails {
+                live_pool_progress: Some(InstanceRefreshLivePoolProgress {
+                    percentage_complete: Some(refresh.percentage_complete),
+                    instances_to_update: Some(refresh.instances_to_update),
+                }),
+                warm_pool_progress: Some(InstanceRefreshWarmPoolProgress {
+                    percentage_complete: Some(warm_pool.percentage_complete),
+                    instances_to_update: Some(warm_pool.instances_to_update),
+                }),
+            }
+        }),
         preferences: refresh.preferences.clone(),
         desired_configuration: refresh.desired_configuration.clone(),
         // What the rollback of this refresh has done, for a refresh somebody rolled

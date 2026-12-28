@@ -20,7 +20,7 @@ use crate::ops::types::{
     AccessControlConfig, ChangeSetReference, ImportDataDictionaryTaskSummary,
     ImportOntologyTaskSummary, ImportVerifiedQueriesTaskSummary, InputDocument,
     OntologyReferenceSummary, TaskDocument, TaskInputConfiguration,
-    TaskInputConfigurationSummary, TaskOutput, TaskStatistics,
+    TaskInputConfigurationSummary, TaskOutput, TaskStatistics, TaskSummary,
 };
 
 /// The prefix of a `TaskId`, as the model's own examples write one
@@ -93,6 +93,16 @@ pub const MAX_TASKS_PER_AGENT_CONTEXT: usize = 1_000;
 
 /// The `quotaCode` a task-count refusal names, so a caller can look the quota up.
 pub const TASKS_QUOTA_CODE: &str = "TasksPerAgentContext";
+
+/// The page size a task listing uses when the request names no `maxResults`.
+///
+/// `ListTasks`' own `maxResults` doc: "The maximum number of tasks to return in one
+/// page, from 1–100. The service can return fewer. Defaults to 20."
+pub const DEFAULT_TASKS_MAX_RESULTS: i32 = 20;
+
+/// The sequence a task page cursor names, so a cursor minted for one collection
+/// cannot be replayed against another.
+const TASK_PAGE_TOKEN_PREFIX: &str = "tasks:";
 
 /// The one `accessControlConfig` entry AWS Context supports on a task, from the
 /// member's own doc: "AWS Context supports only one entry: ALLOW with principalId *".
@@ -562,6 +572,87 @@ impl ComAmazonawsContextContextState {
             .values()
             .filter(|task| task.agent_context_id == agent_context_id)
             .count()
+    }
+
+    /// One stored task as a LISTING reports it.
+    ///
+    /// `TaskSummary`'s own doc says it carries what a read of the whole resource
+    /// carries "minus the task's input configuration and outputs, which GetTask
+    /// returns", so the summary is projected from the same [`Self::reported_task`]
+    /// every read of one task answers with — a listing and a `GetTask` cannot
+    /// disagree about a task's status, timestamps or statistics.
+    pub fn task_summary(&self, task: &StoredTask) -> TaskSummary {
+        let reported = self.reported_task(task);
+        TaskSummary {
+            id: reported.id,
+            arn: reported.arn,
+            agent_context_id: reported.agent_context_id,
+            r#type: reported.r#type,
+            status: reported.status,
+            description: reported.description,
+            created_at: timestamp(reported.created_at),
+            updated_at: timestamp(reported.updated_at),
+            status_reason_code: reported.status_reason_code,
+            status_message: reported.status_message,
+            statistics: Some(reported.statistics),
+        }
+    }
+
+    /// One page of an agent context's task listing: the summaries of at most
+    /// `page_size` of its tasks that the `status` and `task_type` filters admit and
+    /// that resume after `next_token`, plus the `nextToken` that resumes where the
+    /// page ended — `None` when nothing is left over. The whole answer is `None` when
+    /// `next_token` is a value this store did not mint, which the caller refuses.
+    ///
+    /// A task is held under the agent context it imports into, so a listing reports
+    /// that agent context's tasks and no other's. `ListTasks` orders them "newest
+    /// first", which is by when each was created — not by when it last changed, so
+    /// a status transition never reorders the collection a cursor is walking — and
+    /// the insertion sequence breaks a tie between two tasks created in the same
+    /// instant, which is what makes the order total and so a cursor over it sound.
+    ///
+    /// Every transition the clock owes is materialised first, so one walk both
+    /// reports and settles the store, exactly as a read of a single task does.
+    pub fn task_page(
+        &mut self,
+        agent_context_id: &str,
+        status: Option<&str>,
+        task_type: Option<&str>,
+        now: SystemTime,
+        next_token: Option<&str>,
+        page_size: usize,
+    ) -> Option<(Vec<TaskSummary>, Option<String>)> {
+        let resume_after = match next_token {
+            None => None,
+            Some(token) => Some(decode_page_cursor(
+                &self.page_token_key,
+                TASK_PAGE_TOKEN_PREFIX,
+                token,
+            )?),
+        };
+        let key = self.page_token_key;
+        self.settle_tasks(now);
+        let (page, resume_at) = page_of(
+            self.tasks
+                .values()
+                .filter(|task| task.agent_context_id == agent_context_id)
+                // "Specify a status to list only the tasks with that status", and
+                // "specify a type to list only the tasks of that type" — a filter the
+                // request omits admits every task.
+                .filter(|task| status.is_none_or(|wanted| task.status == wanted))
+                .filter(|task| task_type.is_none_or(|wanted| task.task_type() == wanted))
+                .map(|task| (record_cursor(task.created_at, task.seq), task)),
+            resume_after,
+            page_size,
+        );
+        let items: Vec<TaskSummary> = page
+            .into_iter()
+            .map(|task| self.task_summary(task))
+            .collect();
+        Some((
+            items,
+            resume_at.map(|cursor| encode_page_cursor(&key, TASK_PAGE_TOKEN_PREFIX, cursor)),
+        ))
     }
 }
 

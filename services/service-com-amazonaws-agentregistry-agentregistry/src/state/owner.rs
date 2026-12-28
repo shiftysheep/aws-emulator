@@ -67,6 +67,31 @@ pub fn registry<Eng: Send + Sync + 'static>(
     Ok(state.registries.get(registry_id).map(discoverable))
 }
 
+/// The ARN the owning plane PUBLISHED for the registry the `RegistryIdentifier`
+/// `identifier` names, or `None` for a registry its store does not hold.
+///
+/// This is the ARN that registry is reported under wherever either plane names it — the
+/// `registryArn` of every summary a discovery read answers with
+/// ([`super::RegistryRecord::registry_arn`]) and the one `CreateRegistry` returned — because
+/// it is read off the stored registry rather than minted again. A registry is a regional
+/// resource and the Region it lives in is the one it was created in, so that Region is the
+/// resource's own property and is read from the resource here.
+///
+/// Nothing is written: the ARN a registry carries is fixed when it is created, so this
+/// resolution needs none of the clock-owed transitions [`registry`] materialises.
+pub fn published_registry_arn<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+) -> Option<String> {
+    let state = control::service_state(engine)?;
+    let registry_id = super::registry_id_from_identifier(identifier);
+    let state = state.lock();
+    state
+        .registries
+        .get(registry_id)
+        .map(|held| held.registry_arn.clone())
+}
+
 /// How ONE discovery read carries the two ways resolving a registry can fail.
 ///
 /// [`resolve`] is where each failure of [`registry`] becomes a modelled exception, so

@@ -346,14 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Ok(crate::connection_output!(CreateConnectionOutput, stored));
                 }
                 return Err(CreateConnectionErrorModeled::ValidationException(
-                    crate::state::field_validation(
-                        "clientToken",
-                        format!(
-                            "The clientToken {} was already used for a different \
-                             CreateConnection request.",
-                            input.client_token.unwrap_or_default()
-                        ),
-                    ),
+                    crate::state::token_reused_with_other_request("create a different connection"),
                 )
                 .into());
             }

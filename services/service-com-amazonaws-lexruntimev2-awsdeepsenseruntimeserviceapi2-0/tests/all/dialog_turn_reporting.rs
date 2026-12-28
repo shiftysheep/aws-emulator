@@ -416,9 +416,9 @@ async fn the_closing_turn_reports_who_completed_the_intent() {
 /// Rule 2: the slot map names every slot the intent declares, with `null` for
 /// each one that has no value — over the turns of a conversation, a turn that
 /// fills a slot outright, and an intent that declares no slots at all. A slot
-/// holding one value carries that `value` under the shape `Scalar`, which is the
-/// member that says the value is in `value` rather than in a `values` list. What
-/// a turn reported is session state, so `GetSession` reports the same map.
+/// holding one value carries that `value` alone, nothing marking a reader past it
+/// towards a `values` list. What a turn reported is session state, so
+/// `GetSession` reports the same map.
 #[tokio::test]
 async fn the_intent_names_every_slot_it_declares() {
     let emulator = Emulator::new();
@@ -447,7 +447,6 @@ async fn the_intent_names_every_slot_it_declares() {
             vec!["chocolate"],
             json!({
                 FLAVOR: {
-                    "shape": "Scalar",
                     "value": {
                         "originalValue": "chocolate",
                         "interpretedValue": "chocolate",
@@ -463,7 +462,6 @@ async fn the_intent_names_every_slot_it_declares() {
             vec!["i would like a strawberry shake"],
             json!({
                 FLAVOR: {
-                    "shape": "Scalar",
                     "value": {
                         "originalValue": "strawberry",
                         "interpretedValue": "strawberry",

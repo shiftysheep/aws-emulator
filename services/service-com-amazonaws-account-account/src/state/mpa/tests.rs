@@ -207,6 +207,7 @@ fn a_configuration_request_takes_effect_only_once_its_decision_is_due() {
                     first.clone(),
                     None,
                     None,
+                    None,
                     now,
                 )),
             },
@@ -220,6 +221,7 @@ fn a_configuration_request_takes_effect_only_once_its_decision_is_due() {
                     second,
                     Some(&first),
                     None,
+                    None,
                     now,
                 )),
             },
@@ -229,7 +231,7 @@ fn a_configuration_request_takes_effect_only_once_its_decision_is_due() {
             "removing multi-party approval",
             MpaConfiguration {
                 team: Some(first.clone()),
-                request: Some(MpaConfigurationRequest::delete(&first, None, now)),
+                request: Some(MpaConfigurationRequest::delete(&first, None, None, now)),
             },
             None,
         ),
@@ -332,7 +334,7 @@ fn a_request_starts_one_session_per_team_that_has_to_decide() {
     let first = team("the associated team", APPROVAL_TEAMS[0].0);
     let second = team("the requested team", APPROVAL_TEAMS[1].0);
 
-    let enabling = MpaConfigurationRequest::put(second.clone(), None, None, now);
+    let enabling = MpaConfigurationRequest::put(second.clone(), None, None, None, now);
     assert_session_arn(
         "enabling",
         enabling
@@ -348,7 +350,7 @@ fn a_request_starts_one_session_per_team_that_has_to_decide() {
         enabling.current_team_session_arn
     );
 
-    let changing = MpaConfigurationRequest::put(second, Some(&first), None, now);
+    let changing = MpaConfigurationRequest::put(second, Some(&first), None, None, now);
     assert_session_arn(
         "changing, the requested team",
         changing
@@ -368,7 +370,7 @@ fn a_request_starts_one_session_per_team_that_has_to_decide() {
         APPROVAL_TEAMS[0].2,
     );
 
-    let removing = MpaConfigurationRequest::delete(&first, None, now);
+    let removing = MpaConfigurationRequest::delete(&first, None, None, now);
     assert_session_arn(
         "removing",
         removing
@@ -386,37 +388,73 @@ fn a_request_starts_one_session_per_team_that_has_to_decide() {
 }
 
 /// A retried `ClientToken` is recognised as the request it made; the same token
-/// asking for anything else is not.
+/// carrying ANY different parameter — the operation, the team, or the comment
+/// the approvers are shown — is not.
 #[test]
 fn a_client_token_recognises_only_the_request_it_made() {
     let now = start();
     let requested = team("the requested team", APPROVAL_TEAMS[0].0);
     let other = team("another team", APPROVAL_TEAMS[1].0);
     let token = "11111111-2222-3333-4444-555555555555";
+    let comment = "enabling multi-party approval";
     let request = MpaConfigurationRequest::put(
         requested.clone(),
         None,
         Some(token.to_string()),
+        Some(comment.to_string()),
         now,
     );
 
-    // (case, the operation retried, the team it asks for, whether it replays)
-    let cases: Vec<(&str, &str, Option<&MpaTeam>, bool)> = vec![
+    // (case, the operation retried, the team it asks for, the comment it
+    // carries, whether it replays)
+    type RetryCase<'a> = (&'a str, &'a str, Option<&'a MpaTeam>, Option<&'a str>, bool);
+    let cases: Vec<RetryCase<'_>> = vec![
         (
             "the same put",
             PUT_MPA_CONFIGURATION_OPERATION,
             Some(&requested),
+            Some(comment),
             true,
         ),
         (
             "a put asking for another team",
             PUT_MPA_CONFIGURATION_OPERATION,
             Some(&other),
+            Some(comment),
             false,
         ),
         (
             "a put asking for no team at all",
             PUT_MPA_CONFIGURATION_OPERATION,
+            None,
+            Some(comment),
+            false,
+        ),
+        (
+            "a put explained by another comment",
+            PUT_MPA_CONFIGURATION_OPERATION,
+            Some(&requested),
+            Some("a completely different reason"),
+            false,
+        ),
+        (
+            "a put whose comment differs only in case",
+            PUT_MPA_CONFIGURATION_OPERATION,
+            Some(&requested),
+            Some("Enabling multi-party approval"),
+            false,
+        ),
+        (
+            "a put carrying an empty comment",
+            PUT_MPA_CONFIGURATION_OPERATION,
+            Some(&requested),
+            Some(""),
+            false,
+        ),
+        (
+            "a put carrying no comment at all",
+            PUT_MPA_CONFIGURATION_OPERATION,
+            Some(&requested),
             None,
             false,
         ),
@@ -424,13 +462,14 @@ fn a_client_token_recognises_only_the_request_it_made() {
             "a removal carrying the token",
             DELETE_MPA_CONFIGURATION_OPERATION,
             None,
+            Some(comment),
             false,
         ),
     ];
 
-    for (case, operation, asked_for, replays) in cases {
+    for (case, operation, asked_for, explained_by, replays) in cases {
         assert_eq!(
-            request.replays(operation, token, asked_for),
+            request.replays(operation, token, asked_for, explained_by),
             replays,
             "case {case:?}: expected replays={replays}"
         );
@@ -443,6 +482,43 @@ fn a_client_token_recognises_only_the_request_it_made() {
         !request.carries_token("another-token"),
         "a token the request was not made with recognises nothing"
     );
+
+    // The comment counts in BOTH directions: a record that carried none is not
+    // retried by a call that adds one, and a removal — whose comment is its only
+    // parameter beside the token — follows exactly the same rule.
+    let uncommented = MpaConfigurationRequest::put(
+        requested.clone(),
+        None,
+        Some(token.to_string()),
+        None,
+        now,
+    );
+    let removal = MpaConfigurationRequest::delete(&requested, Some(token.to_string()), None, now);
+    // (case, the record, the comment the retry carries, whether it replays)
+    let additions: Vec<(&str, &MpaConfigurationRequest, Option<&str>, bool)> = vec![
+        ("a put retried with no comment", &uncommented, None, true),
+        (
+            "a put retried with a comment added",
+            &uncommented,
+            Some(comment),
+            false,
+        ),
+        ("a removal retried as it was", &removal, None, true),
+        (
+            "a removal retried with a comment added",
+            &removal,
+            Some(comment),
+            false,
+        ),
+    ];
+    for (case, record, explained_by, replays) in additions {
+        let asked_for = record.requested_team.as_ref();
+        assert_eq!(
+            record.replays(&record.operation, token, asked_for, explained_by),
+            replays,
+            "case {case:?}: expected replays={replays}"
+        );
+    }
 }
 
 /// The standalone primary-email call resolves to the calling account only while a
@@ -479,7 +555,7 @@ fn the_standalone_primary_email_call_resolves_only_under_multi_party_approval() 
         .expect("the caller's own account is always held")
         .mpa = MpaConfiguration {
         team: None,
-        request: Some(MpaConfigurationRequest::put(requested, None, None, now)),
+        request: Some(MpaConfigurationRequest::put(requested, None, None, None, now)),
     };
     assert!(
         store

@@ -209,12 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, is_form_type_name, now_ms, FormType, FormTypeRevision,
-            DOMAIN_STATUS_AVAILABLE, FORM_TYPE_NAME_PATTERN, FORM_TYPE_STATUS_ENABLED,
-            PROJECT_STATUS_ACTIVE,
+            is_form_type_name, now_ms, FormType, FormTypeRevision, DOMAIN_STATUS_AVAILABLE,
+            FORM_TYPE_NAME_PATTERN, FORM_TYPE_STATUS_ENABLED, PROJECT_STATUS_ACTIVE,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -222,11 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = crate::state::acting_identity_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
-
-        let created_by = caller_user_id();
 
         // Authorization comes FIRST, ahead of every check this handler makes of the request's
         // own body: a DataZone permission is held on a domain, so a caller holds none on an
@@ -378,6 +378,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(0)
             + 1;
 
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the form type, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let stored = FormTypeRevision {
             revision,
             model_smithy,

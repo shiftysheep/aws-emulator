@@ -12,9 +12,9 @@
 //! retrieve.", `ListAlarmMuteRulesOutput$NextToken`), so the last page carrying items ends the
 //! walk — even one the listing filled exactly. A cursor whose key sorts past every item the
 //! selection still holds is the END of a walk: the page served holds no item and owes no token.
-//! A value the listing can read NO cursor of its own out of names no position at all, so the
-//! member is read as absent and the first page is served — the other half of the rule, held by
-//! `tests/all/unresumable_page_token.rs`.
+//! A value the listing can read NO cursor of its own out of names no position inside it, so it
+//! asks for the END of the enumeration and is answered that same empty page — the other half of
+//! the rule, held by `tests/all/unresumable_page_token.rs`.
 //!
 //! The rows differ along what the rule generalises over: how many items the listing holds (none
 //! through more than one page's worth), the page size the request asks for (each published bound

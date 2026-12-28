@@ -1955,8 +1955,12 @@ pub struct StoredEnvironment {
     pub vcf_version: String,
     /// The caller's confirmation that it holds the required VCF licenses.
     pub terms_accepted: bool,
-    /// The KMS key the VCF credential secrets are encrypted with, when given.
-    pub kms_key_id: Option<String>,
+    /// The KMS key the VCF credential secrets are encrypted with: the key the create
+    /// named, or — when it named none — the Amazon Web Services Secrets Manager managed
+    /// key, which is the key "Amazon EVS use" in that case
+    /// ([`crate::state::secret_resources::resolved_kms_key_id`]). Never empty: the secrets
+    /// are encrypted under some key, so every `Environment` projection names one.
+    pub kms_key_id: String,
     /// The Broadcom Site ID, when given.
     pub site_id: Option<String>,
     /// The VCF license keys, when given.
@@ -2956,7 +2960,7 @@ impl StoredEnvironment {
             checks: (!self.checks.is_empty()).then(|| self.checks.clone()),
             connectivity_info: self.connectivity_info.clone(),
             vcf_hostnames: self.vcf_hostnames.clone(),
-            kms_key_id: self.kms_key_id.clone(),
+            kms_key_id: Some(self.kms_key_id.clone()),
             service_access_security_groups: self.service_access_security_groups.clone(),
             credentials: None,
         }
@@ -3915,7 +3919,10 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
     /// A setting whose stored value the request does not change keeps the instant it was
     /// last given that value ([`StoredAccountSetting::changed_at_ms`]): a put that writes
     /// the value already held changes no fact, and a check that reads the setting has
-    /// been reading this value since the earlier put.
+    /// been reading this value since the earlier put. "The request does not change it" is
+    /// decided against the value the slot held BEFORE the call and the one the whole
+    /// request leaves behind — never against an intermediate value a name carried twice
+    /// passes through, which no caller ever reads.
     pub fn put_account_settings(
         &mut self,
         region: &str,
@@ -3927,30 +3934,47 @@ impl ComAmazonawsEvsAmazonelasticvmwareserviceState {
             return Vec::new();
         }
         let at_ms = now_ms();
-        let held = self.account_settings.entry(region.to_string()).or_default();
+        // The request's NET effect on the store, one entry per NAME in the order the
+        // request first named it, carrying the LAST value the request gives that name:
+        // the overwrite a request performs on one setting is a single write, so a name
+        // the request carries twice leaves exactly the last of its values behind. Writing
+        // the entries one at a time instead would decide "changed" against values no
+        // caller ever observes, and re-date a setting the request leaves as it found it.
+        let mut net: Vec<(&str, &str)> = Vec::with_capacity(requested.len());
         for setting in requested {
-            let stored = held
-                .entry(setting.name.clone())
-                .or_insert_with(|| StoredAccountSetting {
-                    value: setting.value.clone(),
-                    changed_at_ms: at_ms,
-                });
-            if stored.value != setting.value {
-                stored.value = setting.value.clone();
-                note_modified_at(&mut stored.changed_at_ms, at_ms);
+            match net
+                .iter_mut()
+                .find(|(name, _)| *name == setting.name.as_str())
+            {
+                Some(entry) => entry.1 = setting.value.as_str(),
+                None => net.push((setting.name.as_str(), setting.value.as_str())),
             }
         }
-        let mut reported: Vec<AccountSetting> = Vec::with_capacity(requested.len());
-        for setting in requested {
-            if reported.iter().any(|already| already.name == setting.name) {
-                continue;
+        let held = self.account_settings.entry(region.to_string()).or_default();
+        let mut reported: Vec<AccountSetting> = Vec::with_capacity(net.len());
+        for (name, value) in net {
+            match held.get_mut(name) {
+                // A setting the request leaves at the value it already held changes no
+                // fact, so it keeps the instant it was last GIVEN that value.
+                Some(stored) if stored.value == value => {}
+                Some(stored) => {
+                    stored.value = value.to_string();
+                    note_modified_at(&mut stored.changed_at_ms, at_ms);
+                }
+                None => {
+                    held.insert(
+                        name.to_string(),
+                        StoredAccountSetting {
+                            value: value.to_string(),
+                            changed_at_ms: at_ms,
+                        },
+                    );
+                }
             }
-            if let Some(stored) = held.get(&setting.name) {
-                reported.push(AccountSetting {
-                    name: setting.name.clone(),
-                    value: stored.value.clone(),
-                });
-            }
+            reported.push(AccountSetting {
+                name: name.to_string(),
+                value: value.to_string(),
+            });
         }
         reported
     }

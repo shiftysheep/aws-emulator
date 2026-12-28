@@ -690,15 +690,29 @@ impl Answer {
     /// quotes an AWS validation message puts around a value, and a caller's SDK
     /// hands it back unescaped.
     pub(crate) fn error_message(&self) -> String {
-        self.value("Error/Message")
-            .unwrap_or_default()
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            // Last, so a decoded entity is not decoded a second time.
-            .replace("&amp;", "&")
+        xml_decoded(self.value("Error/Message").unwrap_or_default())
     }
+}
+
+/// The text of one XML element as a CALLER READS IT: the five predefined entities
+/// decoded — plus the numeric reference `&#39;` a renderer may write the apostrophe
+/// as — which is what an SDK hands its caller back.
+///
+/// The envelope escapes every character XML reserves — the quotes a validation
+/// message puts around a value, and whatever a caller's own name carries — so a
+/// suite comparing a response against a value it sent decodes the element rather
+/// than quoting the escaped form. `pub(crate)` beside the harness it belongs to, so
+/// the error message above, the tag readers (`crate::resource_tags::xml_unescaped`,
+/// which re-exports this) and a suite reading any other element are decoded by ONE
+/// reader.
+pub(crate) fn xml_decoded(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        // Last, so a decoded entity is not decoded a second time.
+        .replace("&amp;", "&")
 }
 
 /// The content of every `<tag>…</tag>` in `xml`, in document order.

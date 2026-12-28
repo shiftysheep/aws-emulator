@@ -7,9 +7,10 @@
 //! stored record. This is the ONLY file to touch for this operation.
 //!
 //! The `HypervisorArn` is resolved to a stored record FIRST: an ARN this service holds no
-//! hypervisor under is refused as the missing hypervisor every operation of this service
-//! that resolves one refuses ([`crate::state::MissingResource::Hypervisor`]), whatever a
-//! gateway record happens to still name.
+//! hypervisor under is refused as the missing hypervisor every operation of this service the
+//! hypervisor record is the SUBJECT of refuses
+//! ([`crate::state::MissingResource::Hypervisor`]), whatever a gateway record happens to
+//! still name.
 //!
 //! For a hypervisor the store DOES hold, the mappings are applied to its entities by the
 //! backup GATEWAYS that serve it, so a put for one no gateway is associated with
@@ -109,8 +110,13 @@
 //!   this store holds no hypervisor under takes this refusal — never imported, imported and
 //!   deleted, or deleted while a gateway was associated with it. Answered at HTTP 400 — not
 //!   the 404 the shape declares — with `ErrorCode` `HypervisorNotFound`
-//!   (`crate::state::MissingResource`), the status and code
-//!   this service answers a missing hypervisor with on every operation that resolves one.
+//!   (`crate::state::MissingResource`), the status and code this service answers a missing
+//!   hypervisor with on every operation that resolves one AS THE SUBJECT of the call — the
+//!   scope [`crate::state::HYPERVISOR_NOT_FOUND`] itself states, which is not every member
+//!   that carries a hypervisor ARN: an operation resolving one for something ELSE settles
+//!   that something else ahead of any existence lookup and answers this nowhere, as
+//!   `StartVirtualMachinesMetadataSync` (whose mappings precondition is decided first) and
+//!   `ListVirtualMachines` (whose ARN only narrows the page) do.
 //! * `ValidationException` (HTTP 400) — the refusal for a hypervisor this store HOLDS that
 //!   no gateway is associated with, `ErrorCode` [`crate::state::GATEWAY_OUT_OF_DATE`]. One of the errors
 //!   this SERVICE models for every operation, which
@@ -185,8 +191,9 @@ impl From<PutHypervisorPropertyMappingsErrorModeled> for PutHypervisorPropertyMa
 }
 
 /// The refusal for a `HypervisorArn` this store holds no hypervisor under: the status, the
-/// `ErrorCode` and the sentence this service answers that ONE condition with wherever it
-/// resolves a hypervisor ([`crate::state::MissingResource::refusal`]).
+/// `ErrorCode` and the sentence this service answers that ONE condition with wherever the
+/// hypervisor record is the subject of the call
+/// ([`crate::state::MissingResource::refusal`]).
 ///
 /// Named once and returned from every place this operation can reach the condition, so the
 /// answer cannot depend on which lookup noticed it.

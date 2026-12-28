@@ -14,12 +14,16 @@
 //! single create does.
 //!
 //! What differs between the two operations is only how a refusal is REPORTED: a single
-//! create answers the modelled error, while a batch reports the entry it could not create
-//! in `Failed` ("Information about the associations that failed") beside the ones it did
-//! create. [`AssociationCreateRejection`] is that shared refusal, with the description each
-//! operation renders. The one refusal a batch does NOT report per entry is an unsupported
-//! platform: a document and a node that can never be associated is a fault of the REQUEST, so
-//! the batch answers it as the operation's own error before it creates anything
+//! create answers the modelled error, while a batch admits every entry before it creates the
+//! first one and answers an entry the REQUEST is at fault for as the operation's own modelled
+//! error, leaving `Failed` ("Information about the associations that failed") for an entry
+//! that could not be created because of what the store already HOLDS — an association that is
+//! already there, or a limit the entries before it reached.
+//! [`AssociationCreateRejection`] is that shared refusal, with the description each
+//! operation renders, and [`AssociationCreateRejection::refuses_the_whole_request`] is where
+//! that line is drawn. The one refusal a batch does NOT reach through the create at all is an
+//! unsupported platform: a document and a node that can never be associated is a fault of the
+//! REQUEST, so the batch answers it before anything is admitted
 //! ([`ComAmazonawsSsmAmazonssmState::unsupported_association_platform`]).
 
 use std::collections::BTreeMap;
@@ -251,6 +255,26 @@ impl AssociationCreateRejection {
             _ => FAULT_CLIENT,
         }
     }
+
+    /// Whether this refusal is a property of the REQUEST rather than of what the store holds
+    /// at this instant.
+    ///
+    /// A batch of creates admits every entry before it creates the first one, so a refusal has
+    /// to be placed: an entry naming a document version, a parameter set, a schedule, a target
+    /// map or an output location the service does not take could never be created, whatever
+    /// the store held, so the whole request is refused with the modelled error for it and
+    /// nothing is written. What is left — an association that is already there, and the
+    /// limits — is a property of the store at this instant and of that entry alone, which is
+    /// what `Failed` ("information about the associations that failed") reports beside the
+    /// entries the same call did create.
+    pub fn refuses_the_whole_request(&self) -> bool {
+        !matches!(
+            self,
+            Self::AssociationAlreadyExists
+                | Self::AssociationLimitExceeded
+                | Self::StoreFull
+        )
+    }
 }
 
 /// What ONE create of an association supplies — the same things whether it arrived on
@@ -414,6 +438,11 @@ impl ComAmazonawsSsmAmazonssmState {
     ///
     /// Nothing is persisted when the request is refused, so a batch entry that fails leaves
     /// the store as it was for the entries beside it.
+    ///
+    /// The two halves of the create are stated apart ([`Self::admit_association_create`] and
+    /// [`Self::persist_admitted_association`]) because a BATCH has to know that every entry it
+    /// carries can be created before it creates the first one: it admits them all, then
+    /// persists them all.
     pub fn create_one_association(
         &mut self,
         create: AssociationCreate<'_>,
@@ -421,6 +450,24 @@ impl ComAmazonawsSsmAmazonssmState {
         region: &str,
         now: SystemTime,
     ) -> Result<AssociationDescription, AssociationCreateRejection> {
+        let admitted = self.admit_association_create(create, capacity, region, now)?;
+        Ok(self.persist_admitted_association(admitted, region, now))
+    }
+
+    /// Resolve ONE create against the store and report why the association it names cannot be
+    /// created, or hand back everything persisting it needs.
+    ///
+    /// Every refusal of a create is decided HERE and nothing is written, so a caller may admit
+    /// several creates before persisting any of them. The capacity the create was gated against
+    /// records the association this admission reserved, so the next create of the same request
+    /// is gated against what this one will take.
+    pub fn admit_association_create(
+        &mut self,
+        create: AssociationCreate<'_>,
+        capacity: &mut AssociationCapacity,
+        region: &str,
+        now: SystemTime,
+    ) -> Result<AdmittedAssociationCreate, AssociationCreateRejection> {
         let AssociationCreate {
             instance_id,
             tags,
@@ -571,6 +618,32 @@ impl ComAmazonawsSsmAmazonssmState {
         if let Some(rejection) = capacity.rejection() {
             return Err(rejection);
         }
+        capacity.created_one();
+        Ok(AdmittedAssociationCreate {
+            instance_id: instance_id.map(str::to_string),
+            tags,
+            version,
+            declared_parameters,
+        })
+    }
+
+    /// Write an association this store already ADMITTED ([`Self::admit_association_create`]),
+    /// and report it the way the create that asked for it reports it.
+    ///
+    /// Nothing here can fail: every refusal was decided while the create was admitted.
+    pub fn persist_admitted_association(
+        &mut self,
+        admitted: AdmittedAssociationCreate,
+        region: &str,
+        now: SystemTime,
+    ) -> AssociationDescription {
+        let AdmittedAssociationCreate {
+            instance_id,
+            tags,
+            mut version,
+            declared_parameters,
+        } = admitted;
+        let instance_id = instance_id.as_deref();
 
         // An association whose resources are named through a target map or a target location
         // rather than through criteria is registered against the no-op automation target, and
@@ -606,7 +679,21 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         let description = record.to_association_description(&first, now);
         self.insert_association(record);
-        capacity.created_one();
-        Ok(description)
+        description
     }
+}
+
+/// One create this store ADMITTED: everything persisting the association needs, with every
+/// refusal already decided ([`ComAmazonawsSsmAmazonssmState::admit_association_create`]).
+#[derive(Debug, Clone)]
+pub struct AdmittedAssociationCreate {
+    /// The managed node the create was written FOR, if it named one.
+    instance_id: Option<String>,
+    /// The tag set the create persists on the association.
+    tags: BTreeMap<String, String>,
+    /// The association's first version, with its document name and parameters RESOLVED.
+    version: AssociationVersionRecord,
+    /// The parameters the document version being applied declares, which is what the
+    /// association's own id is bound into.
+    declared_parameters: Vec<crate::ops::types::DocumentParameter>,
 }

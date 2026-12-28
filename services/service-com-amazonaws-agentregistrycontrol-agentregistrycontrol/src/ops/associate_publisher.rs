@@ -360,12 +360,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let publisher_arn = publisher.publisher_arn.clone();
-        // The public identifier is minted under the publisher's domain as the store holds
-        // it, with the request's subdomain and categories folded in.
-        let public_identifier = crate::state::public_identifier(
-            &publisher.domain,
-            input.subdomain.as_deref(),
-            input.categories.as_deref().unwrap_or_default(),
+        // The placement the identifier is minted under: the publisher's domain as the store
+        // holds it with the request's subdomain folded in, and the request's categories. The
+        // identifier's remaining segments are read off the record, so what is kept for the
+        // association is the placement and the identifier it gives the record as it stands.
+        let authority =
+            crate::state::identifier_authority(&publisher.domain, input.subdomain.as_deref());
+        let categories = input.categories.clone().unwrap_or_default();
+        let public_identifier = crate::state::public_identifier_under(
+            &authority,
+            &categories,
             &record_name,
             &record_type,
         );
@@ -385,11 +389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The public identifier is the record's public-facing name, so two records cannot
         // hold one.
-        if let Some(holder) = state
-            .associations
-            .values()
-            .find(|association| association.public_identifier == public_identifier)
-        {
+        if let Some(holder) = state.public_identifier_holder(&public_identifier, &record_arn) {
             return Err(AssociatePublisherErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(crate::state::public_identifier_taken_message(
@@ -423,12 +423,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The new association starts in PENDING_APPROVAL until a curator approves or
         // rejects it" — a decision of the curator's, so nothing but
         // `UpdatePublisherAssociationApprovalStatus` moves it on.
-        let association = PublisherAssociation {
+        let association = crate::state::StoredAssociation {
             record_arn: record_arn.clone(),
             public_identifier,
             publisher: publisher_arn,
             status: crate::state::ASSOCIATION_PENDING_APPROVAL.to_string(),
             status_reason: None,
+            authority,
+            categories,
         };
         let answer = AssociatePublisherOutput {
             record_arn: association.record_arn.clone(),

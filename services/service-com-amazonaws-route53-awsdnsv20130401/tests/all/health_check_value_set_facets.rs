@@ -34,11 +34,20 @@
 //! (`a_reset_puts_an_element_back_to_the_value_a_create_would_have_left`) resets every
 //! published element — so a published value this check wrongly refused would fail there.
 //!
+//! The refusal arriving from the PARSE is also what the account's own state shows: the
+//! request never reached the operation, so nothing was recorded for it — the population
+//! does not grow, a health check the refused request addressed keeps the configuration it
+//! had, and the `CallerReference` a refused create carried is still unused, so a create
+//! that repeats it with a published value is served rather than reported as one that
+//! already exists.
+//!
 //! The harness (`router`, `call`, `Reply`) comes from `hosted_zone_records` and the
 //! health-check requests from `health_checks`, so every request goes through the same
 //! router a socket-served request goes through.
 
-use crate::health_checks::{create_health_check, get_health_check, health_check_id};
+use crate::health_checks::{
+    create_health_check, get_health_check, health_check_count, health_check_id,
+};
 use crate::hosted_zone_records::{call, router, Reply};
 
 /// The one input error this service's model declares for an input it cannot use
@@ -91,6 +100,10 @@ const RESET_PATTERN: &str = "[Ff][Uu][Ll][Ll][Yy][Qq][Uu][Aa][Ll][Ii][Ff][Ii][Ee
 /// Every value the status set publishes, which the positive control drives.
 const PUBLISHED_STATUSES: &[&str] = &["Healthy", "Unhealthy", "LastKnownStatus"];
 
+/// The status the health check the update rows ADDRESS is created with, which every row
+/// must leave it holding.
+const SUBJECT_STATUS: &str = "LastKnownStatus";
+
 /// Which operation a row's document is sent to.
 #[derive(Debug, Clone, Copy)]
 enum Operation {
@@ -117,6 +130,16 @@ fn create_body(caller_reference: &str, config: &str) -> String {
          <CallerReference>{caller_reference}</CallerReference>\
          <HealthCheckConfig>{config}</HealthCheckConfig></CreateHealthCheckRequest>"
     )
+}
+
+/// The `CallerReference` a request document carries, read off the very body that was
+/// sent — `None` for a document that carries none, which an update's does not.
+///
+/// A create refused by the parse must leave that reference unused.
+fn caller_reference_of(body: &str) -> Option<&str> {
+    let opens = body.find("<CallerReference>")? + "<CallerReference>".len();
+    let closes = body[opens..].find("</CallerReference>")? + opens;
+    Some(&body[opens..closes])
 }
 
 /// The whole `UpdateHealthCheck` document carrying `members`.
@@ -273,6 +296,80 @@ async fn a_body_value_outside_its_types_published_set_is_refused_by_the_parse() 
             message, expected,
             "case {:?}: expected the parse failure {expected:?}, got {message:?}",
             row.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_the_parse_refused_records_nothing_for_itself() {
+    // The state side of the same rule: a body the schema refuses never reaches the
+    // operation, so every refused row above leaves the account exactly as it was. What is
+    // read here is the service's own state through its own readers — the population
+    // `GetHealthCheckCount` reports, the configuration `GetHealthCheck` holds for the check
+    // the update rows address, and whether the reference a refused create carried is still
+    // free to create one.
+    let router = router();
+    let created = create_health_check(
+        &router,
+        "set-facets-untouched-subject",
+        &alarm_reader_config(SUBJECT_STATUS),
+    )
+    .await;
+    let subject = health_check_id(&created, "the health check the updates address");
+    let before = health_check_count(&router, "before any refused request").await;
+
+    for row in refused_rows() {
+        let uri = match row.operation {
+            Operation::Create => "/2013-04-01/healthcheck".to_string(),
+            Operation::Update => format!("/2013-04-01/healthcheck/{subject}"),
+        };
+        let reply: Reply = call(&router, "POST", &uri, &row.body).await;
+        assert_eq!(
+            reply.status, 400,
+            "case {:?}: expected the request to be refused, got {} with body {}",
+            row.case, reply.status, reply.body
+        );
+        let after = health_check_count(&router, row.case).await;
+        assert_eq!(
+            after, before,
+            "case {:?}: a request refused while its body was parsed must record no health \
+             check, expected the population to stay {before}, got {after}",
+            row.case
+        );
+        let read = get_health_check(&router, &subject).await;
+        let held = read
+            .first(&format!("HealthCheckConfig/{STATUS_ELEMENT}"))
+            .unwrap_or_default();
+        assert_eq!(
+            held, SUBJECT_STATUS,
+            "case {:?}: a refused request must leave the health check it addressed holding \
+             the status it was created with, got {held:?}; body {}",
+            row.case, read.body
+        );
+    }
+
+    // Nothing was recorded for a refused create, so the reference it carried is still
+    // unused: repeating it with a value the set publishes creates the health check rather
+    // than naming one that already exists.
+    for row in refused_rows() {
+        let Some(reference) = caller_reference_of(&row.body) else {
+            continue;
+        };
+        let accepted =
+            create_health_check(&router, reference, &alarm_reader_config("Healthy")).await;
+        assert_eq!(
+            accepted.status, 201,
+            "case {:?}: the reference a refused create carried ({reference:?}) must still be \
+             free, got {} with body {}",
+            row.case, accepted.status, accepted.body
+        );
+        let id = health_check_id(&accepted, row.case);
+        let read = get_health_check(&router, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {:?}: the health check that reference created must read back, got {} with \
+             body {}",
+            row.case, read.status, read.body
         );
     }
 }

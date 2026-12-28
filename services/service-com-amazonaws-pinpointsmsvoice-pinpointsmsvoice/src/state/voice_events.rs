@@ -144,12 +144,22 @@ impl VoiceEvent {
     /// written as null: a reader selects on a member's value (`FilterLogEvents` with
     /// `{ $.messageId = "…" }`, an Amazon SNS subscription filter policy), so a member that is
     /// not there is one the record does not claim.
+    ///
+    /// WHEN the event happened is written in epoch MILLISECONDS, and that reading of an instant
+    /// is the one this workspace states once
+    /// ([`::service_common::cloudwatch_logs::epoch_millis`]) rather than a second one here — the
+    /// same reading the log event this very record is ingested as carries
+    /// ([`::service_common::cloudwatch_logs::delivered_into_held_group`]), so the two halves of
+    /// one publication cannot stamp it differently.
     #[must_use]
     pub fn record(&self) -> String {
         let mut document = ::serde_json::Map::new();
         document.insert("eventType".to_string(), self.event_type.into());
         document.insert("eventVersion".to_string(), EVENT_VERSION.into());
-        document.insert("eventTimestamp".to_string(), epoch_millis(self.at).into());
+        document.insert(
+            "eventTimestamp".to_string(),
+            ::service_common::cloudwatch_logs::epoch_millis(self.at).into(),
+        );
         document.insert("isFinal".to_string(), self.is_final.into());
         document.insert("messageId".to_string(), self.message_id.clone().into());
         document.insert(
@@ -177,14 +187,6 @@ impl VoiceEvent {
         );
         ::serde_json::Value::Object(document).to_string()
     }
-}
-
-/// An instant in epoch MILLISECONDS, which is the unit an event record stamps its instants in.
-fn epoch_millis(at: SystemTime) -> i64 {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
 }
 
 /// The ISO 3166-1 alpha-2 code of the country `phone_number` belongs to, or `None` when its

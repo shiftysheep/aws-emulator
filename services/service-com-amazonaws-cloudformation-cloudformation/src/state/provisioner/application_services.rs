@@ -1026,64 +1026,35 @@ where
     sdk_refusal_of(S3_SIGNING_NAME, error)
 }
 
-/// The endpoint URL an in-process call to another emulated service is addressed at.
+/// An Amazon S3 client over the in-process callback into this same emulator, addressed to
+/// `region`.
 ///
-/// The host is built from `service` and the FIXED [`super::DEFAULT_REGION`] literal, never
-/// from template-derived text: the framework's callback routes such a call in process on
-/// the service label, and the client carries the emulator's own credentials, so no value a
-/// caller sends may reach the host position. The stack's own Region is what the call is
-/// ABOUT, and is the client's signing scope; it is not part of the destination.
-pub(super) fn in_process_endpoint(service: &str) -> String {
-    format!(
-        "https://{service}.{}.amazonaws.com",
-        super::DEFAULT_REGION
-    )
-}
-
-/// An Amazon S3 client over the in-process callback into this same emulator.
+/// The workspace's ONE construction of that hop ([`::service_common::s3_client`], whose module
+/// docs ask every hand-rolled copy to be migrated onto it): the AWS SDK driven over the
+/// framework's callback, which routes in process and signs with the emulator's own credentials,
+/// with the path-style addressing the emulated object store routes on.
 ///
-/// The callback is the framework's documented seam for calling another emulated service:
-/// it routes in process and signs with the emulator's own credentials, so no network
-/// client is configured here. Path-style addressing is what the emulated S3 service routes
-/// on (its operations are bound under a `{Bucket}` path label).
+/// It is addressed at `region`'s OWN endpoint, which is the Region it signs for as well. A
+/// regional endpoint host names the Region whose endpoint a call reached, and Amazon S3 holds
+/// that against the Region the call's SigV4 credential scope names — a scope naming another
+/// Region than the endpoint it arrived at could not have been signed for that endpoint — so a
+/// hop addressed at one fixed Region's endpoint while signing for the stack's is refused for
+/// its authorization header rather than served.
 pub(crate) fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(in_process_endpoint("s3"))
-        .force_path_style(true)
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: nothing to retry, time out or watch for a stalled
-        // stream, and each would need a sleep implementation this client is not given.
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_s3::Client::from_conf(config)
+    ::service_common::s3_client::s3_client(ctx.callback(), region)
 }
 
-/// An IAM client over the same in-process callback, configured the same way.
+/// An IAM client over the same in-process callback, built by the workspace's one construction
+/// of that hop ([`::service_common::iam_client`], which names this copy as one to migrate) and
+/// addressed to the same Region it signs for, for the reason [`s3_client`] states.
 pub(super) fn iam_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_iam::Client {
-    let config = ::aws_sdk_iam::Config::builder()
-        .behavior_version(::aws_sdk_iam::config::BehaviorVersion::latest())
-        .region(::aws_sdk_iam::config::Region::new(region.to_string()))
-        .endpoint_url(in_process_endpoint("iam"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        .retry_config(::aws_sdk_iam::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_iam::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_iam::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_iam::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_iam::Client::from_conf(config)
+    ::service_common::iam_client::iam_client(ctx, region)
 }
 
 // ---------------------------------------------------------------------------
@@ -4318,3 +4289,4 @@ pub(super) const GUARDDUTY_DETECTOR_URI: &str = "/detector";
 /// reading the detector back rather than reading "already deleted" off the code.
 pub(super) const GUARDDUTY_INVALID_INPUT: &str = "InvalidInputException";
 pub(super) const GUARDDUTY_BAD_REQUEST: &str = "BadRequestException";
+

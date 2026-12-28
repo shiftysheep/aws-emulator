@@ -2,12 +2,16 @@
 
 //! @op ListAssetTypes
 //!
-//! Reports the asset types this account holds
-//! ([`crate::state::ComAmazonawsGlueAwsglueState::asset_types`]) — "the asset types defined
-//! in Glue Data Catalog", the same records `GetAssetType` reads back — projected to the two
-//! summary members `AssetTypeItem` declares and served one `MaxResults`-sized page at a time
-//! in asset-type-name order with a `NextToken` that resumes the walk. Reporting only —
-//! nothing is written.
+//! Reports every asset type this catalog DEFINES
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::defined_asset_types`]) — "the asset types
+//! defined in Glue Data Catalog", the service's own built-in types
+//! ([`crate::state::BUILT_IN_ASSET_TYPES`]) and whatever else this store holds beside them,
+//! the same records `GetAssetType` reads back — projected to the two summary members
+//! `AssetTypeItem` declares and served one `MaxResults`-sized page at a time in
+//! asset-type-name order. A segment that FILLED the page carries a `NextToken` that resumes
+//! the walk, which is an opaque handle this store issued ([`crate::state::pagination`]), so a
+//! value it did not issue is refused rather than resolved. Reporting only — nothing is
+//! written.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +175,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Reporting only: the stored asset types are projected out and nothing is written.
         let store = state.lock();
-        // The records are keyed by the name the catalog defines them under — the member that
-        // identifies an asset type to a caller, which IS the record's identity — so the
-        // store already holds them in the order one page follows another in, exactly as the
+        // Every asset type this catalog DEFINES: the ones the service defines for every
+        // account and the ones this store holds beside them
+        // (`crate::state::ComAmazonawsGlueAwsglueState::defined_asset_types`), ordered by the
+        // name that identifies an asset type to a caller — which IS the record's identity —
+        // so the set is already in the order one page follows another in, exactly as the
         // sibling business-catalog listings order theirs by name.
-        let asset_types: Vec<&crate::state::AssetTypeEntry> = store.asset_types.values().collect();
+        let asset_types: Vec<&crate::state::AssetTypeEntry> = store.defined_asset_types();
 
-        // The token is the last name of the previous page, so the page resumes at the first
-        // stored name strictly after it — which stays correct across asset types registered
-        // or deleted between two calls.
+        // The token names the position the previous segment ended at, as an OPAQUE handle this
+        // store issued for it (`crate::state::pagination`): a value this store did not issue
+        // for this listing — a forged handle, one issued by another process, or one issued for
+        // another listing — names no position at all, so it is refused with this operation's
+        // modelled client-input error rather than silently restarting or skipping the
+        // enumeration. The position it names is the last NAME of that segment, so the page
+        // resumes at the first name strictly after it, which stays correct across asset types
+        // defined or dropped between two calls.
+        let token_scope = crate::state::listing_scope(Self::NAME, &[]);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => {
-                asset_types.partition_point(|asset_type| asset_type.name.as_str() <= cursor)
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
+                else {
+                    return Err(ListAssetTypesErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::MALFORMED_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                asset_types.partition_point(|asset_type| asset_type.name <= cursor)
             }
             None => 0,
         };
@@ -196,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `AssetTypeItem` is a SUMMARY of two members (`smithy_query
                 // shape=AssetTypeItem`): the forms an asset type is made of are reported by
                 // `GetAssetType` and not here. The id is the record's identity in the
-                // catalog-qualified form a READ of it reports
+                // qualified form a READ of it reports
                 // (`crate::state::AssetTypeEntry::qualified_id`), so an entry of this
                 // listing carries the identifier `GetAssetType` answers with and addresses
                 // the same record.
@@ -204,15 +229,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: Some(asset_type.name.clone()),
             })
             .collect();
-        let end = start.saturating_add(page.len());
-        // "A continuation token, present if the current segment is not the last": it names
-        // the last entry of the page, taken from the page itself so there is no index
-        // arithmetic to underflow on an empty page.
-        let next_token = if end < asset_types.len() {
-            page.last().and_then(|item| item.name.clone())
-        } else {
-            None
-        };
+        // "A continuation token, present if the current segment is not the last": a segment
+        // that FILLED the page is one a further segment can follow, so it carries a token —
+        // which is what a client walking this listing one entry at a time is answered with on
+        // the segment that happens to hold the last entry, and the segment after it is the
+        // empty one that ends the walk. A segment short of the page size is the last, and
+        // carries none. The token names the last entry of the page, taken from the page itself
+        // so there is no index arithmetic to underflow on an empty page.
+        let next_token = (page.len() == page_size)
+            .then(|| {
+                page.last().and_then(|item| item.name.as_deref()).map(|cursor| {
+                    crate::state::encode_page_token(&store.page_tokens, &token_scope, cursor)
+                })
+            })
+            .flatten();
 
         Ok(ListAssetTypesOutput {
             items: Some(page),

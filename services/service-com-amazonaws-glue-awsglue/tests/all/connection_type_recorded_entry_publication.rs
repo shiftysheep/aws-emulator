@@ -120,13 +120,13 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "ADOBEANALYTICS",
         key: "Scope",
         description: None,
-        display_name: Some("Scope"),
+        display_name: Some("OAuth Scopes"),
         default_value: Some(
             "openid,read_organizations,additional_info.projectedProductContext,\
              additional_info.job_function",
         ),
         required: false,
-        property_type: "READ_ONLY",
+        property_type: "USER_INPUT",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -233,10 +233,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "Scope",
         description: None,
-        display_name: Some("Scope"),
+        display_name: Some("OAuth Scopes"),
         default_value: Some("all-apis"),
         required: false,
-        property_type: "READ_ONLY",
+        property_type: "USER_INPUT",
         grants: &[CLIENT_CREDENTIALS],
         validated: false,
     },
@@ -245,10 +245,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DOCUSIGNMONITOR",
         key: "Scope",
         description: None,
-        display_name: Some("Scope"),
+        display_name: Some("OAuth Scopes"),
         default_value: Some("extended"),
         required: false,
-        property_type: "READ_ONLY",
+        property_type: "USER_INPUT",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -257,10 +257,10 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "ASANA",
         key: "Scope",
         description: None,
-        display_name: Some("Scope"),
+        display_name: Some("OAuth Scopes"),
         default_value: Some("default"),
         required: false,
-        property_type: "READ_ONLY",
+        property_type: "USER_INPUT",
         grants: &[AUTHORIZATION_CODE],
         validated: false,
     },
@@ -475,7 +475,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         case: "a table catalog called with a bearer token",
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "BEARER_TOKEN",
-        display_name: "Bearer Token",
+        display_name: "Bearer token",
         authentication_type: ("CUSTOM", "Custom Authentication"),
     },
 ];
@@ -815,25 +815,38 @@ async fn a_document_stores_spark_driver_publishes_the_partitioners_it_ships() {
 }
 
 /// Where a value of a REST-reached connector travels in the request its connector writes is
-/// published where that connector's entry records it: the scopes a table catalog's token
-/// exchange posts travel in the body of that request.
+/// published where that connector's entry records it, and where the member ITSELF travels in
+/// every such request the place is published for every connector: the scopes an OAuth2
+/// authorization asks for travel in the body of the exchange that asks for them.
 #[tokio::test]
 async fn a_value_published_with_a_place_in_the_request_answers_that_place() {
     let router = emulator();
 
-    let read = describe(&router, "DATABRICKSICEBERGRESTCATALOG").await;
-    let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
+    for connection_type in ["DATABRICKSICEBERGRESTCATALOG", "ADOBEANALYTICS"] {
+        let read = describe(&router, connection_type).await;
+        let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
+        assert_eq!(
+            scope.get("PropertyLocation").and_then(Value::as_str),
+            Some("BODY"),
+            "case {connection_type}: the scopes travel in the body of the exchange that asks for \
+             them, got {scope}"
+        );
+    }
+    // The credential a catalog's own token exchange is called with travels where that
+    // connector's own entry records it.
+    let read = describe(&router, "WORKDAYICEBERGRESTCATALOG").await;
+    let credential = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Authorization"];
     assert_eq!(
-        scope.get("PropertyLocation").and_then(Value::as_str),
-        Some("BODY"),
-        "case a table catalog's token exchange: the scopes travel in the body of the request it \
-         posts, got {scope}"
+        credential.get("PropertyLocation").and_then(Value::as_str),
+        Some("HEADER"),
+        "case a catalog whose exchange is called with a credential: it travels where that entry \
+         records it, got {credential}"
     );
-    // And a connector whose entry records no place for the same member publishes none.
+    // And a member the catalog records no place for publishes none.
     let read = describe(&router, "ADOBEANALYTICS").await;
-    let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
+    let token_url = &read["AuthenticationConfiguration"]["OAuth2Properties"]["TokenUrl"];
     assert!(
-        scope.get("PropertyLocation").is_none(),
-        "case a connector whose entry records no place: it publishes none, got {scope}"
+        token_url.get("PropertyLocation").is_none(),
+        "case a member the catalog records no place for: it publishes none, got {token_url}"
     );
 }

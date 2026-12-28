@@ -111,6 +111,14 @@ fn is_uuid_shaped(value: &str) -> bool {
         && value.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
 }
 
+/// Whether `value` is the form a domain recordset entry's id is published in:
+/// the decimal number this service keys the recordset by
+/// (`crate::state::domain_entry_id`), and in particular NOT a value written in
+/// the form this store keys its own records by ([`is_uuid_shaped`]).
+fn is_domain_entry_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|character| character.is_ascii_digit())
+}
+
 /// A domain name of exactly `total` characters, built from `label` repeated as
 /// often as it fits plus one short trailing label.
 ///
@@ -323,8 +331,8 @@ async fn a_domain_reads_back_as_it_was_created() {
                 "case {case}: a name server record is no alias, got {entry:?}"
             );
             assert!(
-                is_uuid_shaped(entry["id"].as_str().unwrap_or_default()),
-                "case {case}: expected a store-minted entry id, got {entry:?}"
+                is_domain_entry_id(entry["id"].as_str().unwrap_or_default()),
+                "case {case}: expected the service's own handle on the recordset, got {entry:?}"
             );
             assert!(
                 entry["target"]
@@ -383,8 +391,8 @@ async fn a_domain_reads_back_as_it_was_created() {
         );
         assert_eq!(
             domain["supportCode"].as_str(),
-            Some(state::support_code(&name).as_str()),
-            "case {case}: expected the support code to name this DNS zone, got {:?}",
+            Some(state::support_code(&state::backing_dns_zone_id(id)).as_str()),
+            "case {case}: expected the support code to name the zone the service holds, got {:?}",
             domain["supportCode"]
         );
         assert!(

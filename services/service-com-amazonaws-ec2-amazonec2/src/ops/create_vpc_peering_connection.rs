@@ -250,6 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MULTIPATH_RESILIENCE_MODE_VALUES,
                 "RequesterPeeringConnectionOptions",
             )?;
+        // "Multipath resilience is supported only for inter-Region VPC peering connections
+        // between supported Regions" (`$AllowMultipathResilience`): the connection this request
+        // asks for is between the Region it was signed for and `PeerRegion`, so a request that
+        // asks a connection those two Regions make nothing to replicate traffic across to allow
+        // multipath resilience is refused — through the one reading of what a connection
+        // supports ([`crate::state::vpc_peering_connection_supports_multipath_resilience`]),
+        // and before anything is written, so no connection the service refused is left behind.
+        if requester_allow_multipath_resilience
+            && !state::vpc_peering_connection_supports_multipath_resilience(&region, &peer_region)
+        {
+            return Err(state::multipath_resilience_not_supported());
+        }
 
         // "The tags to assign to the peering connection" (`TagSpecifications`) — the shared
         // reader refuses a specification naming any other resource type and holds the

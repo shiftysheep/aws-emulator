@@ -11,8 +11,10 @@
 //! behind, and persists it, so every later read of that stream reports exactly that set. A
 //! value the model's `MetricsName` enum does not accept is refused with a 400
 //! `ValidationException` by the framework's constraint walk, before this handler runs, so it
-//! leaves the stored set exactly as it was; the call is served only while the stream is
-//! `ACTIVE`.
+//! leaves the stored set exactly as it was; a list that names the catch-all BESIDE a metric
+//! of its own names two sets at once and is refused as a parameter that cannot be used
+//! ([`crate::state::METRIC_LIST_ALL_WITH_OTHERS_MESSAGE`]); the call is served only while the
+//! stream is `ACTIVE`.
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request. `ctx`
 //! ([`smithy_server_runtime::OperationContext`]) carries request metadata only.
@@ -204,6 +206,14 @@ fn enable_enhanced_monitoring(
     now: ::std::time::SystemTime,
     input: &EnableEnhancedMonitoringInput,
 ) -> Result<EnableEnhancedMonitoringOutput, EnableEnhancedMonitoringError> {
+    // A list naming the catch-all beside a metric of its own states two sets at once, so it
+    // names neither: refused before any stream is read, and so before anything is written.
+    if crate::state::metric_list_mixes_all_with_named_metrics(&input.shard_level_metrics) {
+        return Err(invalid_argument(
+            crate::state::METRIC_LIST_ALL_WITH_OTHERS_MESSAGE.to_string(),
+        ));
+    }
+
     let identifier = stream_identifier(input).to_string();
     let stream = store
         .resolve_stream_mut(

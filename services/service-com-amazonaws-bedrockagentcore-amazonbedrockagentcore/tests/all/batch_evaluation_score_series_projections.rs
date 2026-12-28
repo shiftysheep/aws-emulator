@@ -31,6 +31,12 @@
 //!
 //! Every clock-owed move is POLLED for until it holds, never slept for, with a generous deadline:
 //! a row asserts that the run HAPPENS, not how fast this host runs.
+//!
+//! The emulator, the two wires and the span, source-group and settling helpers below are
+//! `pub(crate)`, so a sibling suite of this test target reaches them as
+//! `use super::batch_evaluation_score_series_projections::{…};` rather than restating them:
+//! `tests/all/main.rs` makes every file of `tests/all` a module of one crate, which is what lets
+//! one suite hold the harness the batch-evaluation suites share.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -70,7 +76,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// The emulator with the three services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -127,7 +133,7 @@ async fn logs_ok(router: &MultiServiceRouter, case: &str, operation: &str, reque
 }
 
 /// Call one AgentCore data-plane operation over its REST surface.
-async fn agentcore(
+pub(crate) async fn agentcore(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -149,7 +155,11 @@ async fn agentcore(
 }
 
 /// Call one Amazon CloudWatch operation over its JSON wire.
-async fn cloudwatch(router: &MultiServiceRouter, operation: &str, request: &Value) -> (u16, Value) {
+pub(crate) async fn cloudwatch(
+    router: &MultiServiceRouter,
+    operation: &str,
+    request: &Value,
+) -> (u16, Value) {
     let http_request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -169,12 +179,12 @@ async fn cloudwatch(router: &MultiServiceRouter, operation: &str, request: &Valu
 }
 
 /// One member of a JSON object as a string, or `""`.
-fn text<'a>(body: &'a Value, name: &str) -> &'a str {
+pub(crate) fn text<'a>(body: &'a Value, name: &str) -> &'a str {
     body.get(name).and_then(Value::as_str).unwrap_or("")
 }
 
 /// Now, in seconds since the epoch, which is how a CloudWatch read states its window.
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("an instant after the epoch")
@@ -185,7 +195,12 @@ fn now_secs() -> f64 {
 /// resource, the session on the span's own attributes, and the tool it called where it called one
 /// (`gen_ai.tool.name` of the OpenTelemetry GenAI conventions, which is what an expected
 /// trajectory is measured against).
-fn span(service_name: &str, session_id: &str, name: &str, tool: Option<&str>) -> String {
+pub(crate) fn span(
+    service_name: &str,
+    session_id: &str,
+    name: &str,
+    tool: Option<&str>,
+) -> String {
     let mut attributes = json!({"session.id": session_id});
     if let Some(tool) = tool {
         attributes["gen_ai.tool.name"] = json!(tool);
@@ -199,7 +214,7 @@ fn span(service_name: &str, session_id: &str, name: &str, tool: Option<&str>) ->
 }
 
 /// Hold one log group with `spans` in it, as an agent's traces would be.
-async fn given_source_group(
+pub(crate) async fn given_source_group(
     router: &MultiServiceRouter,
     case: &str,
     log_group: &str,
@@ -248,7 +263,12 @@ async fn given_source_group(
 
 /// Read `GetBatchEvaluation` until the job has finished AND its counters report `evaluated`
 /// sessions, or the deadline passes; answer whatever it reported then.
-async fn once_settled(router: &MultiServiceRouter, case: &str, id: &str, evaluated: i64) -> Value {
+pub(crate) async fn once_settled(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    evaluated: i64,
+) -> Value {
     let giving_up_at = Instant::now() + DEADLINE;
     loop {
         let (status, read) = agentcore(

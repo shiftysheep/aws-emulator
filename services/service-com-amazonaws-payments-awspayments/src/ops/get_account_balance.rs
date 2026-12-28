@@ -102,7 +102,7 @@
 use super::types::*;
 use crate::state::{
     account_balance_amounts, page, projections, query_scope, refusals, BalanceType,
-    InvalidPaginationToken,
+    InvalidPaginationToken, PageSize,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (balances, next_token) = page(
             &amounts,
             input.next_token.as_deref(),
-            page_size(input.max_results),
+            PageSize::of(input.max_results, MAX_PAGE_SIZE),
             &held.page_token_key,
             &scope,
         )
@@ -208,14 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The largest page this operation can answer with: the model constrains
 /// `maxResults` to the range 1..100, as `smithy_query(query="operation",
-/// operation="GetAccountBalance")` reports.
+/// operation="GetAccountBalance")` reports. [`PageSize`] holds the page inside it.
 const MAX_PAGE_SIZE: i32 = 100;
-
-/// How many amounts one page carries, from the request's `maxResults`; see
-/// `list_payment_instruments` for why the clamp is here.
-fn page_size(max_results: i32) -> usize {
-    usize::try_from(max_results.clamp(1, MAX_PAGE_SIZE)).unwrap_or(1)
-}
 
 /// A 500 `InternalServerException`: the engine this operation was built from does
 /// not hold this service's store, so there are no records to add up.

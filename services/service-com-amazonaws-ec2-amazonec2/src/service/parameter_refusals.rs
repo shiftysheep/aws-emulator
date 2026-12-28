@@ -320,6 +320,21 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 ),
             })
         }
+        ViolationKind::MissingRequiredMember
+            if crate::state::flex_cost_allocation_absent_document_member_message(&violation.path)
+                .is_some() =>
+        {
+            // A member a flex cost allocation policy document REQUIRES, left out altogether.
+            // Each of those members states its own absence as part of the rule the handler holds
+            // the document to, so EC2 refuses it as that document rather than as a parameter of
+            // its own ([`crate::state::flex_cost_allocation_absent_document_member_message`]).
+            crate::state::flex_cost_allocation_absent_document_member_message(&violation.path).map(
+                |message| Refused {
+                    code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                    message,
+                },
+            )
+        }
         ViolationKind::MissingRequiredMember => Some(Refused {
             code: crate::state::MISSING_PARAMETER.to_string(),
             // The sentence EC2's own validator for this operation's surface words, read off the
@@ -841,6 +856,72 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             })
         }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+            if crate::state::is_network_insights_port_member(
+                input_being_read().as_deref(),
+                &violation.path,
+            ) =>
+        {
+            // A PORT member of that same path, outside the `@range` the modelled `Port`
+            // publishes: the surface states every member whose value it cannot use in ONE
+            // sentence ([`crate::state::network_insights_invalid_member_message`]), so a port
+            // outside its range is refused in the same words as an address that is no address,
+            // naming the member as the request paths it — a filter's port range by the filter it
+            // sits in — and the value the request sent.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::network_insights_invalid_member_message(
+                    &crate::state::declared_member_name(&violation.path),
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) | ViolationKind::Pattern(_)
+            if crate::state::is_flex_cost_allocation_policy_id_member(&violation.path) =>
+        {
+            // BOTH halves of the rule a flex cost allocation POLICY ID is held to. The modelled
+            // `FlexCostAllocationPolicyId` publishes an `@length` of 22..22 and a `@pattern`,
+            // which are two readings of one rule — the value is an id EC2 could have issued — so
+            // a value outside either is refused exactly as the handler refuses one it could never
+            // have issued ([`crate::state::invalid_flex_cost_allocation_policy_id`]): EC2's own
+            // id-malformed code for this resource over the sentence AWS words for it, which is
+            // what lets a caller tell "not a policy id" from "no such policy". Keyed on the
+            // MEMBER the walk paths, so the single id and an element of a list of them are
+            // refused identically.
+            Some(Refused {
+                code: crate::state::INVALID_FLEX_COST_ALLOCATION_POLICY_ID_MALFORMED.to_string(),
+                message: crate::state::flex_cost_allocation_policy_id_malformed_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::MinLength(_)
+        | ViolationKind::MaxLength(_)
+        | ViolationKind::Pattern(_)
+        | ViolationKind::EnumValue(_)
+            if crate::state::flex_cost_allocation_document_rule_message(
+                &violation.path,
+                violation.value.as_deref().unwrap_or_default(),
+            )
+            .is_some() =>
+        {
+            // A member INSIDE a flex cost allocation policy document whose own modelled rule the
+            // request broke. EC2 refuses such a document as a WHOLE — naming the request member
+            // it arrived under and the rule one of its members broke — which is how the handler
+            // that reads a document refuses every other rule it holds one to
+            // ([`crate::state::flex_cost_allocation_document_rule_message`], which answers the
+            // handler's own reason for each member), so a caller reads one wording whichever side
+            // of dispatch found the fault. The value a reason names is already elided to the
+            // framework's `MAX_ECHOED_VALUE` and is bounded again where the reason is built.
+            crate::state::flex_cost_allocation_document_rule_message(
+                &violation.path,
+                violation.value.as_deref().unwrap_or_default(),
+            )
+            .map(|message| Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message,
+            })
+        }
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
             if crate::state::range_refused_as_invalid_request(input_being_read().as_deref()) =>
         {
             // The surfaces recorded answering EC2's own `InvalidRequest` for a value outside a
@@ -856,6 +937,30 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
                 code: crate::state::INVALID_REQUEST.to_string(),
                 message: aws_smithy_schema_server::envelope(::std::slice::from_ref(violation))
                     .unwrap_or_default(),
+            })
+        }
+        ViolationKind::MaxLength(maximum)
+            if crate::state::list_count_refused_as_limit_exceeded(
+                input_being_read().as_deref(),
+                &violation.path,
+            ) =>
+        {
+            // A LIST given more entries than its own `@length` admits. The entries are not a
+            // value EC2 quotes back: it answers its own `InvalidParameterValue` over the sentence
+            // that states the LIMIT and the parameter
+            // ([`crate::state::list_exceeds_limit_message`]), with the limit read off this
+            // violation — so the bound comes from the model rather than from a number written
+            // here — and the member named as the model declares it. Keyed on the member whose
+            // wording is recorded, because the surfaces of one feature were recorded stating this
+            // class differently from each other.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::list_count_refusal_message(
+                    input_being_read().as_deref(),
+                    &violation.path,
+                    *maximum,
+                    violation.value.as_deref(),
+                ),
             })
         }
         _ => None,

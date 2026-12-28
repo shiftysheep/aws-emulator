@@ -42,7 +42,9 @@ impl ComAmazonawsBillingconductorAwsbillingconductorState {
             let charge = charge_sign(&item.charge_type)
                 * settled.get(item.arn.as_str()).copied().unwrap_or(0.0);
             let product = charges
-                .entry(custom_line_item_product_name(item).to_string())
+                .entry(
+                    custom_line_item_product_name(item.presentation_service.as_deref()).to_string(),
+                )
                 .or_insert(0.0);
             *product = representable_amount(*product + charge);
         }

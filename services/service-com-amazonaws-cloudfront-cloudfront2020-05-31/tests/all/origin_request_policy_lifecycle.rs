@@ -594,7 +594,15 @@ async fn every_behavior_value_round_trips() {
         let query_string_behavior =
             QUERY_STRING_BEHAVIORS[round % QUERY_STRING_BEHAVIORS.len()];
         // A name list beside every behaviour, so a value that ignores its list and one
-        // that reads it are both stored with the list the request carried.
+        // that reads it are both stored with the list the request carried. Under
+        // `allViewerAndWhitelistCloudFront` that list names the headers CLOUDFRONT adds, so
+        // its entries are inside CloudFront's own namespace — every other behaviour reads the
+        // viewer's own header names.
+        let headers = if header_behavior == "allViewerAndWhitelistCloudFront" {
+            strings(&["CloudFront-Viewer-Country", "CloudFront-Viewer-City"])
+        } else {
+            strings(&["x-one", "x-two"])
+        };
         let policy = Policy {
             case: "one behaviour value of each enum",
             name: format!("behaviors-{header_behavior}-{cookie_behavior}-{query_string_behavior}"),
@@ -602,7 +610,7 @@ async fn every_behavior_value_round_trips() {
                 "{header_behavior} / {cookie_behavior} / {query_string_behavior}"
             )),
             header_behavior: header_behavior.to_string(),
-            headers: Some(strings(&["x-one", "x-two"])),
+            headers: Some(headers),
             cookie_behavior: cookie_behavior.to_string(),
             cookies: Some(strings(&["one"])),
             query_string_behavior: query_string_behavior.to_string(),

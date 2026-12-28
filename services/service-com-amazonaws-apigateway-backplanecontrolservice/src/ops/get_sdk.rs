@@ -208,6 +208,28 @@ const RUBY_GENERATED_SOURCE: &str = "generated_src";
 /// it from: the one place the version a `ruby` request configured is stated.
 const RUBY_VERSION_FILE: &str = "VERSION";
 
+/// The module a generated Ruby gem declares its error classes under, inside the gem's own
+/// module: the namespace a client rescues this api's failures by.
+const RUBY_ERRORS_MODULE: &str = "Errors";
+
+/// The module a generated Ruby gem declares one request and one response class per operation
+/// under, inside the gem's own module.
+const RUBY_TYPES_MODULE: &str = "Types";
+
+/// The author a generated gem names: the generator that wrote it.
+const RUBY_GEM_AUTHOR: &str = "Amazon API Gateway";
+
+/// The suffix the gem of a generated client carries when the request configured no gem name:
+/// what the gem IS, beside the service it is a client of ([`default_ruby_gem_name`]).
+const RUBY_GEM_NAME_SUFFIX: &str = "-sdk";
+
+/// The directory a generated gem's sources are required from, which is where the gemspec's
+/// `require_paths` points.
+const RUBY_REQUIRE_PATH: &str = "lib";
+
+/// The README every generated project states what it is in.
+const README_FILE: &str = "README.md";
+
 /// The build systems the `java` generator sets a project up for, from
 /// [`JAVA_BUILD_SYSTEM`]'s own published description ("Currently supported: maven,
 /// gradle"). A request naming one of them gets that project; one naming anything else gets
@@ -906,6 +928,25 @@ fn ruby_text(text: &str) -> String {
         .replace('#', "\\#")
 }
 
+/// `text` as the contents of a Ruby SINGLE-quoted string literal: the only two characters
+/// such a literal cannot carry as they stand — the escape character and the quote itself —
+/// escaped, and every other character standing for itself.
+///
+/// This is the literal a generated Ruby file states a value in: a single-quoted literal
+/// interpolates nothing and reads no escape but these two, so the text of the gem's own name,
+/// version, paths and metadata is exactly what was written. Only a literal that really does
+/// interpolate — a request path carrying a parameter, the endpoint and path of a call — is
+/// written double-quoted ([`ruby_text`]).
+fn ruby_quoted_text(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// `text` as a whole Ruby single-quoted string literal, quotes included
+/// ([`ruby_quoted_text`]).
+fn ruby_literal(text: &str) -> String {
+    format!("'{}'", ruby_quoted_text(text))
+}
+
 /// `text` as the body of a comment, each line prefixed with `prefix`.
 fn commented(text: &str, prefix: &str) -> String {
     text.lines()
@@ -1340,7 +1381,11 @@ fn java_method(operation: &ClientOperation) -> String {
 struct RubyNames {
     /// The gem's name (`ruby.gem-name`); defaults to the service name.
     gem: String,
-    /// The module the client class sits in, derived from the gem name.
+    /// The module the client class, the error classes and the per-operation types sit in,
+    /// derived from the SERVICE the gem is a client of — the one property whose published
+    /// description states the client is named from it ("Name of the service which is used to
+    /// derive the name for your client") — and from the gem's own name for a service name that
+    /// spells nothing.
     module_name: String,
     /// The gem's version; defaults to [`DEFAULT_RUBY_GEM_VERSION`].
     version: String,
@@ -1350,13 +1395,15 @@ struct RubyNames {
     /// The file of the gem the client class is defined in, which the entry file loads:
     /// `lib/<gem-name>/client.rb`, the path the gem's own namespace directory gives it.
     client_library: String,
+    /// The file of the gem the error classes are defined in, which the entry file loads:
+    /// `lib/<gem-name>/errors.rb`.
+    errors_library: String,
+    /// The file of the gem the per-operation request and response classes are defined in,
+    /// which the entry file loads: `lib/<gem-name>/types.rb`.
+    types_library: String,
     /// The directory of the archive the gem's files sit in: `generated_src/<gem-name>/`,
     /// named from the gem the request configured.
     directory: String,
-    /// What the gem is a client OF: the service the request's `service.name` names, the one
-    /// property whose published description states the client is named from it ("Name of the
-    /// service which is used to derive the name for your client").
-    service: String,
 }
 
 impl RubyNames {
@@ -1365,19 +1412,76 @@ impl RubyNames {
         let service = configuration.property_or(SERVICE_NAME, "").to_string();
         let gem = configuration
             .property(RUBY_GEM_NAME)
-            .map_or_else(|| named(&words(&service), "api", snake_case), ruby_gem_name);
+            .map_or_else(|| default_ruby_gem_name(&service), ruby_gem_name);
         Self {
-            module_name: named(&words(&gem), "Api", pascal_case),
+            module_name: ruby_module_name(&service, &gem),
             library: format!("lib/{gem}.rb"),
             client_library: format!("lib/{gem}/client.rb"),
+            errors_library: format!("lib/{gem}/errors.rb"),
+            types_library: format!("lib/{gem}/types.rb"),
             directory: format!("{RUBY_GENERATED_SOURCE}/{gem}"),
             gem,
-            service,
             version: configuration
                 .property_or(RUBY_GEM_VERSION, DEFAULT_RUBY_GEM_VERSION)
                 .to_string(),
         }
     }
+}
+
+/// The gem a `ruby` request that configured no `ruby.gem-name` is generated under: the
+/// SERVICE the client is of, named as a gem is, carrying the suffix a generated client gem is
+/// published under ([`RUBY_GEM_NAME_SUFFIX`]).
+///
+/// The service name is the one value such a request did name the client from ("Name of the
+/// service which is used to derive the name for your client"), and a gem name is a single
+/// lowercase path segment: the name is lowercased and the characters a gem name may not carry
+/// are dropped, which is what turns a service named in words into one segment. A request that
+/// named no service at all falls back to the generic name, as every other generator's
+/// defaulted artifact does.
+fn default_ruby_gem_name(service: &str) -> String {
+    let spelled: String = service
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '_' || *character == '-'
+        })
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    let spelled = spelled.trim_start_matches('-');
+    if spelled.is_empty() {
+        return format!("api{RUBY_GEM_NAME_SUFFIX}");
+    }
+    format!("{spelled}{RUBY_GEM_NAME_SUFFIX}")
+}
+
+/// The MODULE every file of a generated Ruby gem is declared under: the service the gem is a
+/// client of, as the request's `service.name` named it — the one property whose published
+/// description states the client is named from it ("Name of the service which is used to
+/// derive the name for your client").
+///
+/// The configured name stands AS IT IS where it already names a Ruby module, which is what a
+/// client reading the generated sources opens; where it does not — a name carrying a space, a
+/// separator or a leading digit, none of which a Ruby constant may — the name its words spell
+/// is used instead, the way the gem name is derived into a single path segment
+/// ([`ruby_gem_name`]). A request that configured no service name at all falls back to the
+/// gem's own name, which is the one other name the project has.
+///
+/// A Ruby module name is a CONSTANT: it begins with an uppercase letter and carries letters,
+/// digits and underscores after it, so a name of that form is the module it already is and
+/// the case it was written in is kept.
+fn ruby_module_name(service: &str, gem: &str) -> String {
+    let names_a_module = service
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_uppercase())
+        && service
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    if names_a_module {
+        return service.to_string();
+    }
+    let spelled = words(service);
+    let spelled = if spelled.is_empty() { words(gem) } else { spelled };
+    named(&spelled, "Api", pascal_case)
 }
 
 /// The gem a generated Ruby project is named for: the configured name where it is a gem
@@ -1404,9 +1508,11 @@ fn ruby_gem_name(configured: &str) -> String {
 }
 
 /// The Ruby project a `ruby` SDK is: the gemspec, the `VERSION` the gemspec reads the gem's
-/// version from, the README that states what the gem is, the gem's entry file, and the
-/// client class that entry file loads from the gem's own namespace directory — every one of
-/// them a file of the gem's own directory inside the archive ([`RubyNames::directory`]).
+/// version from, the README that states what the gem is, the gem's entry file, and the three
+/// files that entry file loads from the gem's own namespace directory — the client class, the
+/// error classes a call of it raises ([`ruby_errors`]) and the request and response class of
+/// each operation ([`ruby_types`]) — every one of them a file of the gem's own directory
+/// inside the archive ([`RubyNames::directory`]).
 fn ruby_project(
     target: ClientTarget<'_>,
     configuration: &Configuration,
@@ -1441,22 +1547,38 @@ fn ruby_project(
             format!("{}/{}", names.directory, names.client_library),
             ruby_client(target, &names, operations),
         ),
+        (
+            format!("{}/{}", names.directory, names.errors_library),
+            ruby_errors(target, &names, operations),
+        ),
+        (
+            format!("{}/{}", names.directory, names.types_library),
+            ruby_types(target, &names, operations),
+        ),
     ]
 }
 
-/// The entry file of a generated gem: the file `require "<gem-name>"` loads, which opens the
-/// gem's module and loads the client class from the gem's own namespace directory.
+/// The entry file of a generated gem: the file `require '<gem-name>'` loads, which opens the
+/// gem's module and loads the error classes, the per-operation types and the client class
+/// from the gem's own namespace directory.
+///
+/// Every literal of it is single-quoted, the form a generated Ruby file states a value in
+/// ([`ruby_literal`]): the paths it loads interpolate nothing.
 fn ruby_entry(target: ClientTarget<'_>, names: &RubyNames) -> String {
     format!(
         "# frozen_string_literal: true\n\
          \n\
-         require_relative \"{gem}/client\"\n\
+         require_relative {errors}\n\
+         require_relative {types}\n\
+         require_relative {client}\n\
          \n\
          # Ruby client for the {api} API, stage {stage}.\n\
          {generated}\n\
          module {module_name}\n\
          end\n",
-        gem = ruby_text(&names.gem),
+        errors = ruby_literal(&format!("{}/errors", names.gem)),
+        types = ruby_literal(&format!("{}/types", names.gem)),
+        client = ruby_literal(&format!("{}/client", names.gem)),
         api = ruby_text(&target.api.name),
         stage = ruby_text(&target.stage.stage_name),
         generated = commented(&target.generated_from(), "# "),
@@ -1464,43 +1586,199 @@ fn ruby_entry(target: ClientTarget<'_>, names: &RubyNames) -> String {
     )
 }
 
-/// The gemspec of a generated gem: what the gem is called, what it is a client of, and the
+/// The gemspec of a generated gem: what the gem is called, the API it is a client of, and the
 /// files it is built from.
+///
+/// The SUMMARY is the api's own `name` — what the gem is a client of is that api, and its name
+/// is the one sentence-long thing the records hold about it — while the gem's own name is what
+/// the request's `ruby.gem-name` configured.
 ///
 /// The version is READ from the gem's own [`RUBY_VERSION_FILE`] rather than written into the
 /// spec, so the one place a generated gem states its version is that file, and re-stamping a
 /// gem is editing one line. The path is written as Ruby writes a path BESIDE the file doing
 /// the reading — `../<file>` expanded against `__FILE__`, whose last segment the `..` cancels
 /// — which is the idiom a gemspec reads a sibling file with.
+///
+/// Every value is stated as a SINGLE-quoted literal ([`ruby_literal`]), the form a generated
+/// Ruby file states one in: nothing a gemspec carries interpolates, so each value stands for
+/// the text it was written as.
 fn ruby_gemspec(target: ClientTarget<'_>, names: &RubyNames) -> String {
     format!(
         "# frozen_string_literal: true\n\
          \n\
          Gem::Specification.new do |spec|\n\
-         \x20 spec.name = \"{gem}\"\n\
-         \x20 spec.summary = \"{summary}\"\n\
+         \x20 spec.name = {gem}\n\
+         \x20 spec.summary = {summary}\n\
          \x20 spec.version = \
-         File.read(File.expand_path(\"../{RUBY_VERSION_FILE}\", __FILE__)).strip\n\
-         \x20 spec.authors = [\"Amazon API Gateway\"]\n\
-         \x20 spec.require_paths = [\"lib\"]\n\
-         \x20 spec.files = [\"{RUBY_VERSION_FILE}\", \"README.md\", \"{library}\", \
-         \"{client}\"]\n\
+         File.read(File.expand_path({version_file}, __FILE__)).strip\n\
+         \x20 spec.authors = [{authors}]\n\
+         \x20 spec.require_paths = [{require_path}]\n\
+         \x20 spec.files = [{version}, {readme}, {library}, {client}, {errors}, {types}]\n\
          \x20 spec.metadata = {{\n\
-         \x20   \"generated_from\" => \"{description}\",\n\
-         \x20   \"rest_api_id\" => \"{api_id}\",\n\
-         \x20   \"stage\" => \"{stage}\",\n\
-         \x20   \"deployment_id\" => \"{deployment_id}\"\n\
+         \x20   {generated_from_key} => {description},\n\
+         \x20   {rest_api_id_key} => {api_id},\n\
+         \x20   {stage_key} => {stage},\n\
+         \x20   {deployment_id_key} => {deployment_id}\n\
          \x20 }}\n\
          end\n",
-        gem = ruby_text(&names.gem),
-        summary = ruby_text(&names.service),
-        stage = ruby_text(&target.stage.stage_name),
-        description = ruby_text(&target.generated_from()),
-        library = ruby_text(&names.library),
-        client = ruby_text(&names.client_library),
-        api_id = ruby_text(&target.api.id),
-        deployment_id = ruby_text(&target.deployment.id),
+        gem = ruby_literal(&names.gem),
+        summary = ruby_literal(&target.api.name),
+        version_file = ruby_literal(&format!("../{RUBY_VERSION_FILE}")),
+        authors = ruby_literal(RUBY_GEM_AUTHOR),
+        require_path = ruby_literal(RUBY_REQUIRE_PATH),
+        version = ruby_literal(RUBY_VERSION_FILE),
+        readme = ruby_literal(README_FILE),
+        library = ruby_literal(&names.library),
+        client = ruby_literal(&names.client_library),
+        errors = ruby_literal(&names.errors_library),
+        types = ruby_literal(&names.types_library),
+        generated_from_key = ruby_literal("generated_from"),
+        rest_api_id_key = ruby_literal("rest_api_id"),
+        stage_key = ruby_literal("stage"),
+        deployment_id_key = ruby_literal("deployment_id"),
+        stage = ruby_literal(&target.stage.stage_name),
+        description = ruby_literal(&target.generated_from()),
+        api_id = ruby_literal(&target.api.id),
+        deployment_id = ruby_literal(&target.deployment.id),
     )
+}
+
+/// The error classes of a generated gem: the one class every failure of a call is raised as,
+/// and one subclass per STATUS CODE the deployed methods declare a non-success response for.
+///
+/// The file OPENS the gem's own module, which is what a client requiring it opens: every
+/// class it declares is a class of that module, so the module is the file's first declaration
+/// and what it is generated from is stated inside it.
+///
+/// What a generated client can fail with is what the api's own records say it answers: a
+/// method's `methodResponses` are "the method's responses"
+/// ([`ClientOperation::response_status_codes`], read off the deployment the stage serves), so
+/// the classes are the non-success ones among them — a success is the client's answer and not
+/// a failure of it. The set is taken over every operation of the deployment, so the gem
+/// carries one class per code however many methods declare it.
+fn ruby_errors(
+    target: ClientTarget<'_>,
+    names: &RubyNames,
+    operations: &[ClientOperation],
+) -> String {
+    let mut source = format!(
+        "module {module_name}\n\
+         \x20 # Errors a call of the {api} API, stage {stage}, is raised with.\n\
+         {generated}\n\
+         \x20 module {RUBY_ERRORS_MODULE}\n\
+         \x20   # Every failure of a call of this api, carrying the response it failed on.\n\
+         \x20   class ApiError < StandardError\n\
+         \x20     attr_reader :status, :headers, :body\n\
+         \n\
+         \x20     def initialize(status, headers, body)\n\
+         \x20       @status = status\n\
+         \x20       @headers = headers\n\
+         \x20       @body = body\n\
+         \x20       super(\"the api answered #{{status}}\")\n\
+         \x20     end\n\
+         \x20   end\n",
+        api = ruby_text(&target.api.name),
+        stage = ruby_text(&target.stage.stage_name),
+        generated = commented(&target.generated_from(), "  # "),
+        module_name = names.module_name,
+    );
+    for status in error_status_codes(operations) {
+        source.push_str(&format!(
+            "\n\
+             \x20   # The response the methods of this api declare for {status}.\n\
+             \x20   class {name} < ApiError\n\
+             \x20     STATUS = {literal}\n\
+             \x20   end\n",
+            name = ruby_status_error_name(&status),
+            literal = ruby_literal(&status),
+        ));
+    }
+    source.push_str("  end\nend\n");
+    source
+}
+
+/// The non-success status codes the deployed methods declare a response for, each once, in
+/// status-code order.
+///
+/// A code is non-success when it is not a `2xx`: a success is what the client ANSWERS and a
+/// failure is what it raises, so only the latter becomes an error class. A code the records
+/// hold that is no status code at all names no class and is left out.
+fn error_status_codes(operations: &[ClientOperation]) -> Vec<String> {
+    let mut codes: BTreeSet<String> = BTreeSet::new();
+    for operation in operations {
+        for status in &operation.response_status_codes {
+            if status.parse::<u16>().is_ok_and(|code| !(200..300).contains(&code)) {
+                codes.insert(status.clone());
+            }
+        }
+    }
+    codes.into_iter().collect()
+}
+
+/// The class name the error of the status code `status` is declared under: the code's own
+/// digits, spelled as a Ruby constant (`Error404`).
+fn ruby_status_error_name(status: &str) -> String {
+    format!("Error{}", pascal_case(&words(status)))
+}
+
+/// The per-operation types of a generated gem: one request class and one response class per
+/// operation of the deployment, named for the method the client's own method is named for.
+///
+/// The file OPENS the gem's own module, as the errors file beside it does.
+///
+/// The name is the method's `operationName` where it has one and otherwise its verb and
+/// resource path ([`method_words`]) — the very words the client method is named from, so the
+/// request class of a method and the method that sends it carry one name. A request class
+/// states the arguments the method takes (its path parameters, its query string and headers,
+/// and the body where the verb carries one) and a response class the parts of the answer.
+/// Two methods whose words spell one name are one pair of classes, declared once.
+fn ruby_types(
+    target: ClientTarget<'_>,
+    names: &RubyNames,
+    operations: &[ClientOperation],
+) -> String {
+    let mut source = format!(
+        "module {module_name}\n\
+         \x20 # The request and response of each operation of the {api} API, stage {stage}.\n\
+         {generated}\n\
+         \x20 module {RUBY_TYPES_MODULE}\n",
+        api = ruby_text(&target.api.name),
+        stage = ruby_text(&target.stage.stage_name),
+        generated = commented(&target.generated_from(), "  # "),
+        module_name = names.module_name,
+    );
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    for operation in operations {
+        let name = pascal_case(&operation.words);
+        if name.is_empty() || !declared.insert(name.clone()) {
+            continue;
+        }
+        let mut members: Vec<String> = operation
+            .path_parameters
+            .iter()
+            .map(|parameter| format!(":{}", snake_case(&words(parameter))))
+            .collect();
+        members.push(":query".to_string());
+        members.push(":headers".to_string());
+        if operation.carries_body() {
+            members.push(":body".to_string());
+        }
+        source.push_str(&format!(
+            "\n\
+             \x20   # {verb} {path}\n\
+             \x20   class {name}Request < Struct.new({members})\n\
+             \x20   end\n\
+             \n\
+             \x20   # The answer of {verb} {path}.\n\
+             \x20   class {name}Response < Struct.new(:status, :headers, :body)\n\
+             \x20   end\n",
+            verb = operation.verb,
+            path = operation.path,
+            members = members.join(", "),
+        ));
+    }
+    source.push_str("  end\nend\n");
+    source
 }
 
 /// The client class of a generated gem: one method per operation of the deployment.
@@ -1512,18 +1790,18 @@ fn ruby_client(
     let mut source = format!(
         "# frozen_string_literal: true\n\
          \n\
-         require \"cgi\"\n\
-         require \"net/http\"\n\
-         require \"uri\"\n\
+         require 'cgi'\n\
+         require 'net/http'\n\
+         require 'uri'\n\
          \n\
          # Client for the {api} API, stage {stage}.\n\
          {generated}\n\
          module {module_name}\n\
          \x20 # The invoke endpoint of the stage this client was generated for.\n\
-         \x20 ENDPOINT = \"{endpoint}\"\n\
+         \x20 ENDPOINT = {endpoint}\n\
          \n\
          \x20 # The gem this client is generated under.\n\
-         \x20 GEM_NAME = \"{gem}\"\n\
+         \x20 GEM_NAME = {gem}\n\
          \n\
          \x20 # One call of the api, on behalf of the api key the client carries.\n\
          \x20 class Client\n\
@@ -1535,8 +1813,8 @@ fn ruby_client(
         stage = ruby_text(&target.stage.stage_name),
         generated = commented(&target.generated_from(), "# "),
         module_name = names.module_name,
-        endpoint = ruby_text(target.endpoint),
-        gem = ruby_text(&names.gem),
+        endpoint = ruby_literal(target.endpoint),
+        gem = ruby_literal(&names.gem),
     );
     for operation in operations {
         source.push('\n');
@@ -1556,15 +1834,16 @@ fn ruby_client(
          \x20     headers&.each { |name, value| request[name] = value }\n",
     );
     source.push_str(&format!(
-        "      request[\"{API_KEY_HEADER}\"] = @api_key if api_key_required && \
-         !@api_key.nil?\n"
+        "      request[{api_key_header}] = @api_key if api_key_required && \
+         !@api_key.nil?\n",
+        api_key_header = ruby_literal(API_KEY_HEADER),
     ));
     source.push_str(
         "      unless body.nil?\n\
-         \x20       request[\"Content-Type\"] = media_type\n\
+         \x20       request['Content-Type'] = media_type\n\
          \x20       request.body = body\n\
          \x20     end\n\
-         \x20     Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == \"https\") \
+         \x20     Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == 'https') \
          do |http|\n\
          \x20       http.request(request)\n\
          \x20     end\n\
@@ -1576,17 +1855,12 @@ fn ruby_client(
 }
 
 /// One method of a generated Ruby client.
+///
+/// Each literal it states is single-quoted ([`ruby_literal`]) — the verb it sends, the media
+/// type it sends a body as, and the path itself where the path carries no parameter. A path
+/// that DOES carry one is the one literal of the method that interpolates, and is written
+/// double-quoted ([`ruby_request_path`]).
 fn ruby_method(operation: &ClientOperation) -> String {
-    let path = operation
-        .path_parts()
-        .iter()
-        .map(|part| match part {
-            PathPart::Literal(text) => ruby_text(text),
-            PathPart::Parameter(name) => {
-                format!("#{{CGI.escape({}.to_s)}}", snake_case(&words(name)))
-            }
-        })
-        .collect::<String>();
     let mut arguments: Vec<String> = Vec::new();
     if operation.chooses_verb() {
         arguments.push("http_method".to_string());
@@ -1602,21 +1876,55 @@ fn ruby_method(operation: &ClientOperation) -> String {
     let verb = if operation.chooses_verb() {
         "http_method".to_string()
     } else {
-        format!("\"{}\"", ruby_text(&operation.verb))
+        ruby_literal(&operation.verb)
     };
     let body = if operation.carries_body() { "body" } else { "nil" };
     format!(
         "{documentation}\
          \x20   def {name}({arguments})\n\
-         \x20     call({verb}, \"{path}\", query, headers, {body}, \"{media_type}\", \
+         \x20     call({verb}, {path}, query, headers, {body}, {media_type}, \
          {api_key_required})\n\
          \x20   end\n",
         documentation = ruby_documentation(operation),
         name = snake_case(&operation.words),
         arguments = arguments.join(", "),
-        media_type = ruby_text(&operation.request_media_type),
+        path = ruby_request_path(operation),
+        media_type = ruby_literal(&operation.request_media_type),
         api_key_required = operation.api_key_required,
     )
+}
+
+/// The request path one generated method sends, as the Ruby literal it is written as.
+///
+/// A path of literal segments alone stands for itself, so it is single-quoted like every
+/// other value of the project ([`ruby_literal`]); a path carrying a `{parameter}` segment is
+/// built from the argument bound to it, which is an INTERPOLATION and so the one literal of
+/// the generated project written double-quoted ([`ruby_text`]).
+fn ruby_request_path(operation: &ClientOperation) -> String {
+    let parts = operation.path_parts();
+    let interpolates = parts
+        .iter()
+        .any(|part| matches!(part, PathPart::Parameter(_)));
+    if !interpolates {
+        let literal: String = parts
+            .iter()
+            .map(|part| match part {
+                PathPart::Literal(text) => text.clone(),
+                PathPart::Parameter(name) => name.clone(),
+            })
+            .collect();
+        return ruby_literal(&literal);
+    }
+    let interpolated: String = parts
+        .iter()
+        .map(|part| match part {
+            PathPart::Literal(text) => ruby_text(text),
+            PathPart::Parameter(name) => {
+                format!("#{{CGI.escape({}.to_s)}}", snake_case(&words(name)))
+            }
+        })
+        .collect();
+    format!("\"{interpolated}\"")
 }
 
 /// The comment one generated Ruby method carries, at the indentation a method of a class

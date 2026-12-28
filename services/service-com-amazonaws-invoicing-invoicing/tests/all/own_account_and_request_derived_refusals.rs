@@ -6,9 +6,9 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — the account the request is SIGNED FOR, which is inside its own
-//!    organization whatever this service holds, plus the accounts this service's
-//!    state LINKS into that organization
+//!    answered for — the accounts this service's state LINKS into its organization,
+//!    the account the request is SIGNED FOR included once a configuration links that one
+//!    too
 //!    — and reserves the modelled 403 `AccessDeniedException` for any other well-formed
 //!    account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
@@ -231,8 +231,8 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so every id it names but the one the
-    // request is signed for is refused.
+    // operation — the organization then links no account, so every id it names is refused,
+    // the one the request is signed for included.
     let router = emulator();
     // Ids the organization does not contain, spanning the `AccountIdString` form: a store
     // holding no configuration whatsoever links none of them.
@@ -240,6 +240,7 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
         ("a stranger", account(41)),
         ("a repeated-digit id", "111111111111".to_string()),
         ("the largest id", "999999999999".to_string()),
+        ("the account the request is signed for", own.clone()),
     ] {
         let (status, body) = batch_get(&router, std::slice::from_ref(&refused)).await;
         assert_eq!(
@@ -266,21 +267,6 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
              profiles, got {body}"
         );
     }
-
-    // ...while the account the request is signed for is answered by that same bare store: it is
-    // inside the organization this read is scoped to whatever the store holds.
-    let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-    assert_eq!(
-        status, 200,
-        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
-         {status} {body}"
-    );
-    assert_eq!(
-        reported_accounts(&body),
-        vec![own.clone()],
-        "case empty organization, the caller's own account ({own}): expected one profile for \
-         that account, got {body}"
-    );
 }
 
 /// RULE 1, the negative half: a well-formed account id the organization does not name as a

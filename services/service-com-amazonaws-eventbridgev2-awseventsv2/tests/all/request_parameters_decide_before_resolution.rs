@@ -19,11 +19,12 @@
 //! `smithy_query(query="shape", shape="ClientToken")`) is held to the member's OWN
 //! constraints while it is stated: a request stating a value outside them is refused `400`
 //! `InvalidInputException` in AWS's constraint envelope, while one stating the member not at
-//! all is refused in the same error for the member itself. Because both are read
-//! from the REQUEST alone they are decided before the bus the request names is resolved — which
-//! is RULE 1 again, now over the parameter every create takes
-//! (`crate::an_idempotency_token_is_required` and
-//! `crate::idempotency_token_value_boundary` span the rule over every call taking the
+//! all states no value for those constraints to hold and is served, the member being one the
+//! model requires on no call (`crate::an_idempotency_token_is_required` and
+//! `crate::a_bus_create_states_no_idempotency_token` span what its absence does cost). Because
+//! the stated value is read from the REQUEST alone it is decided before the bus the request
+//! names is resolved — which is RULE 1 again, now over the parameter every create takes
+//! (`crate::idempotency_token_value_boundary` spans the value over every call taking the
 //! member). A create refused under this rule mints nothing, whichever create it is.
 //!
 //! The rows span what each rule generalises over: every operation of this service that both
@@ -466,9 +467,10 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
             String::new(),
         ),
         (
-            // The member stated NOT AT ALL is the other half of the rule: nothing requires it,
-            // so the create is served and is idempotent on no token. The whole rule is
-            // `crate::a_call_omitting_the_idempotency_token_is_served`.
+            // The member stated NOT AT ALL states no value for the member's constraints to hold,
+            // and the model requires the member on no call: the create is served and mints its
+            // bus, idempotent on nothing. What that absence does cost is
+            // `crate::a_bus_create_states_no_idempotency_token`.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),
@@ -506,8 +508,8 @@ async fn a_token_the_member_cannot_carry_is_refused_before_the_bus_is_resolved()
             "case {case:?}: the refused create of {refused:?} must mint no bus, got {buses:?}"
         );
     }
-    // The creates stating a usable token and stating none at all are the ones that were served,
-    // so their buses are the ones in the store.
+    // The creates stating a usable token and no token at all are the ones that were served, so
+    // their buses are the ones in the store.
     for served in ["usable-token-bus", "tokenless-bus"] {
         assert!(
             buses.contains(&served.to_string()),

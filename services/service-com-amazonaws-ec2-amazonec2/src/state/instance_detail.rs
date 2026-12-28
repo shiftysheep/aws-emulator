@@ -1533,11 +1533,11 @@ impl ComAmazonawsEc2Amazonec2State {
         view.secondary_interfaces = Some(Vec::new());
         // "The public DNS name assigned to the instance … only available if you've enabled
         // DNS hostnames for your VPC" (`Instance$PublicDnsName`): the hostname of the public
-        // address the instance holds, read through the one reading of which kind of address
-        // names which hostname ([`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`])
-        // — so an address AWS assigned the instance has the EMPTY name in a VPC that hands out
-        // no public hostnames, while an Elastic IP of the account's own keeps the name of the
-        // address wherever it is associated. The EMPTY name is also what an instance holding
+        // address the instance holds, read through the one reading of that condition
+        // ([`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`])
+        // — so an instance in a VPC that hands out no public hostnames has the EMPTY name
+        // whichever kind of public address it holds, an Elastic IP of the account's own
+        // included. The EMPTY name is also what an instance holding
         // no public address reports, and what one whose launch has not yet given it a name
         // reports ([`Self::instance_holds_public_hostname`]). The member is reported either
         // way.
@@ -1547,11 +1547,8 @@ impl ComAmazonawsEc2Amazonec2State {
                 .public_ip
                 .as_deref()
                 .filter(|_| holds_hostname)
-                .map(|public_ip| {
-                    self.public_dns_name_of_held_address(
-                        self.instance_vpc_id(instance).as_deref(),
-                        public_ip,
-                    )
+                .map(|_| {
+                    self.public_dns_name_of_held_address(self.instance_vpc_id(instance).as_deref())
                 })
                 .unwrap_or_default(),
         );

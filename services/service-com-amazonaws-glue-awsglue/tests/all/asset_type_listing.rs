@@ -19,16 +19,37 @@
 //!
 //! The defined types are seeded into the store, because the model binds no operation that
 //! writes one (see `crate::asset_types`): what a request can reach is the LISTING, which is
-//! what these suites drive.
+//! what these suites drive. Every listing also reports the asset types the SERVICE defines for
+//! every account ([`BUILT_IN_ASSET_TYPES`]), which is why each expectation below is the seeded
+//! names merged with those ([`expected_listing`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::{AssetTypeEntry, ComAmazonawsGlueAwsglueState};
+use service_com_amazonaws_glue_awsglue::state::{
+    AssetTypeEntry, ComAmazonawsGlueAwsglueState, BUILT_IN_ASSET_TYPES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator_on, ok, qualified_asset_type_id};
+
+/// The names of the asset types the service defines for every account, in the order a listing
+/// reports them: [`BUILT_IN_ASSET_TYPES`] is keyed and ordered by name, exactly as the listing
+/// is.
+fn built_in_names() -> Vec<String> {
+    BUILT_IN_ASSET_TYPES.keys().cloned().collect()
+}
+
+/// `defined` and the built-in names in the order a listing reports them: every asset type this
+/// catalog defines, by name.
+fn expected_listing(defined: &[String]) -> Vec<String> {
+    let mut expected: Vec<String> = defined.to_vec();
+    expected.extend(built_in_names());
+    expected.sort();
+    expected.dedup();
+    expected
+}
 
 /// The longest `AssetTypeName` the model accepts: "len 1..128"
 /// (`smithy_query shape=AssetTypeName`), whose pattern `^(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$`
@@ -157,14 +178,15 @@ async fn every_defined_asset_type_is_listed_and_paged() {
         let router = emulator_on(Arc::clone(&engine));
 
         // Defined out of name order, so the listing's own order is what is asserted.
-        let expected: Vec<String> = (0..*defined)
+        let seeded: Vec<String> = (0..*defined)
             .map(|index| format!("AssetType{index:02}"))
             .collect();
-        for name in expected.iter().rev() {
+        for name in seeded.iter().rev() {
             given_asset_type(&engine, name, &[("Details", "OrderForm")]);
         }
+        let expected = expected_listing(&seeded);
 
-        let listed = walk(&router, case, *page_size, *defined).await;
+        let listed = walk(&router, case, *page_size, expected.len()).await;
         let names: Vec<String> = listed
             .iter()
             .map(|item| item["Name"].as_str().unwrap_or_default().to_string())
@@ -236,12 +258,12 @@ async fn a_listed_asset_type_carries_the_summary_members_the_catalog_defines() {
         given_asset_type(&engine, &row.name, &row.forms);
     }
 
-    let listed = walk(&router, "summary members", None, rows.len()).await;
+    let listed = walk(&router, "summary members", None, rows.len() + built_in_names().len()).await;
     assert_eq!(
         listed.len(),
-        rows.len(),
+        rows.len() + built_in_names().len(),
         "case summary members: expected {} asset types, got {listed:?}",
-        rows.len()
+        rows.len() + built_in_names().len()
     );
 
     for SummaryRow {
@@ -294,12 +316,13 @@ async fn the_listing_reflects_what_the_store_holds_now() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(Arc::clone(&engine));
 
-    // Nothing defined yet: the listing is empty rather than a refusal.
+    // Nothing seeded yet: the listing reports the asset types the service itself defines,
+    // which every account's catalog holds.
     let empty = ok(&router, "ListAssetTypes", &json!({})).await;
     assert_eq!(
         listed_names(&empty),
-        Vec::<String>::new(),
-        "case nothing defined: expected an empty listing, got {empty}"
+        built_in_names(),
+        "case nothing defined: expected the service's own asset types, got {empty}"
     );
 
     for name in ["KeptOne", "KeptTwo", "Removed"] {
@@ -309,11 +332,11 @@ async fn the_listing_reflects_what_the_store_holds_now() {
     let before = listed_names(&ok(&router, "ListAssetTypes", &json!({})).await);
     assert_eq!(
         before,
-        vec![
+        expected_listing(&[
             "KeptOne".to_string(),
             "KeptTwo".to_string(),
             "Removed".to_string()
-        ],
+        ]),
         "case after the definitions: expected every defined asset type, got {before:?}"
     );
 
@@ -344,7 +367,7 @@ async fn the_listing_reflects_what_the_store_holds_now() {
     let after = listed_names(&ok(&router, "ListAssetTypes", &json!({})).await);
     assert_eq!(
         after,
-        vec!["KeptOne".to_string(), "KeptTwo".to_string()],
+        expected_listing(&["KeptOne".to_string(), "KeptTwo".to_string()]),
         "case after the record is dropped: an asset type the store no longer holds must not \
          be listed, got {after:?}"
     );
@@ -354,11 +377,11 @@ async fn the_listing_reflects_what_the_store_holds_now() {
     let grown = listed_names(&ok(&router, "ListAssetTypes", &json!({})).await);
     assert_eq!(
         grown,
-        vec![
+        expected_listing(&[
             "AddedLater".to_string(),
             "KeptOne".to_string(),
             "KeptTwo".to_string()
-        ],
+        ]),
         "case after a later definition: expected the new record in name order, got {grown:?}"
     );
 }
@@ -373,17 +396,23 @@ async fn a_page_resumes_at_the_entry_after_the_token() {
     }
 
     // (case, the page size, the names of the first page, whether a token must follow it)
+    //
+    // Every listing reports the built-in asset types beside the four seeded here, and their
+    // names sort after them, so a page of four is no longer the whole set and is followed by a
+    // token.
     let rows: &[(&str, i32, &[&str], bool)] = &[
         ("one at a time", 1, &["Alpha"], true),
         ("two at a time", 2, &["Alpha", "Bravo"], true),
         ("three at a time", 3, &["Alpha", "Bravo", "Charlie"], true),
         (
-            "every asset type in one page",
+            "every seeded asset type in one page",
             4,
             &["Alpha", "Bravo", "Charlie", "Delta"],
-            false,
+            true,
         ),
     ];
+
+    let every = expected_listing(&names.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
 
     for (case, page_size, first, continues) in rows {
         let page = ok(
@@ -413,10 +442,10 @@ async fn a_page_resumes_at_the_entry_after_the_token() {
         // Continuing from the token reports the REST of the asset types, each exactly once.
         if let Some(cursor) = &token {
             let next = ok(&router, "ListAssetTypes", &json!({ "NextToken": cursor })).await;
-            let rest: Vec<String> = names
+            let rest: Vec<String> = every
                 .iter()
-                .filter(|name| !first.contains(name))
-                .map(|name| (*name).to_string())
+                .filter(|name| !first.contains(&name.as_str()))
+                .cloned()
                 .collect();
             assert_eq!(
                 listed_names(&next),
@@ -451,8 +480,23 @@ async fn a_page_size_outside_the_published_range_is_refused() {
         );
     }
 
-    // Each published bound itself is served.
-    for (case, max_results) in [("the minimum", MIN_PAGE_SIZE), ("the maximum", MAX_PAGE_SIZE)] {
+    // Each published bound itself is served: the smallest page is its first entry alone, and
+    // the largest holds every asset type this catalog defines.
+    for (case, max_results, expected) in [
+        (
+            "the minimum",
+            MIN_PAGE_SIZE,
+            expected_listing(&["BoundedAsset".to_string()])
+                .into_iter()
+                .take(1)
+                .collect::<Vec<_>>(),
+        ),
+        (
+            "the maximum",
+            MAX_PAGE_SIZE,
+            expected_listing(&["BoundedAsset".to_string()]),
+        ),
+    ] {
         let page = ok(
             &router,
             "ListAssetTypes",
@@ -461,7 +505,7 @@ async fn a_page_size_outside_the_published_range_is_refused() {
         .await;
         assert_eq!(
             listed_names(&page),
-            vec!["BoundedAsset".to_string()],
+            expected,
             "case {case:?}: MaxResults={max_results} must be served, got {page}"
         );
     }

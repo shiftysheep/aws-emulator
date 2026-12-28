@@ -161,6 +161,27 @@ pub struct AssetTypeRule {
     /// speaks about that file names the type's own item
     /// ([`asset_file_exists_message`]).
     pub bundle_entry_point: Option<&'static str>,
+    /// Whether a file of an asset of this type is typed by the NAME it is stored
+    /// under, rather than by the form its content is held in
+    /// ([`maintained_media_type`]).
+    ///
+    /// A type whose item IS a single file the caller supplied holds that caller's
+    /// own file, so what the file is, is what its name says it is; a type whose item
+    /// the agent plane AUTHORS as a set of files holds each of them in the form it
+    /// was authored in, and the name a file is filed under says nothing about that.
+    /// A SEPARATE reading from [`AssetTypeRule::holds_one_file`], which bounds how
+    /// many files an asset of the type may hold: a type whose item were a set of the
+    /// caller's OWN files would hold many and still be typed by their names, and one
+    /// whose item were a single authored document would hold one and still be typed
+    /// by the form it was authored in — so a type added here states both.
+    /// Recorded behaviour: in corpus `simparity-wire-aws-v1`, the served `mimeType`
+    /// of an artifact's one file is the type its suffix publishes (fixtures
+    /// `devops-agent-delete-asset-file-path-validation`,
+    /// `devops-agent-get-asset-content-version-bounds`,
+    /// `devops-agent-get-asset-file-input-bounds`), while a skill's file stored
+    /// under the very same suffix is served as the markdown it was authored as
+    /// (fixture `devops-agent-agent-space-asset-lifecycle`).
+    pub files_typed_by_name: bool,
 }
 
 /// The asset types whose requirements this service enforces, each with the
@@ -186,6 +207,9 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         described_metadata: &["name", "agent_types"],
         holds_one_file: false,
         bundle_entry_point: Some(SKILL_BUNDLE_ENTRY_POINT),
+        // The instructions an agent follows are authored, so a skill's files are
+        // held in the form they were authored in whatever they are filed under.
+        files_typed_by_name: false,
     },
     AssetTypeRule {
         asset_type: "artifact",
@@ -198,6 +222,8 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         described_metadata: &["title"],
         holds_one_file: true,
         bundle_entry_point: None,
+        // The document IS the file the caller supplied, so it is what its name says.
+        files_typed_by_name: true,
     },
     AssetTypeRule {
         asset_type: "attachment",
@@ -210,6 +236,9 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         described_metadata: &["filename"],
         holds_one_file: true,
         bundle_entry_point: None,
+        // An attachment IS the file attached, named by that file: its name is the
+        // one statement about it there is.
+        files_typed_by_name: true,
     },
 ];
 
@@ -297,6 +326,17 @@ pub fn asset_type_holds_one_file(asset_type: &str) -> bool {
 /// about, so no path of its assets is treated as one.
 pub fn asset_type_entry_point(asset_type: &str) -> Option<&'static str> {
     asset_type_rule(asset_type).and_then(|rule| rule.bundle_entry_point)
+}
+
+/// Whether a file of an asset of `asset_type` is typed by the NAME it is stored
+/// under ([`AssetTypeRule::files_typed_by_name`]).
+///
+/// A type this table knows nothing about says nothing about what its assets' files
+/// ARE, so a file of one is typed by the only thing the service is told about it:
+/// the form its content arrived in.
+#[must_use]
+pub fn asset_type_files_typed_by_name(asset_type: &str) -> bool {
+    asset_type_rule(asset_type).is_some_and(|rule| rule.files_typed_by_name)
 }
 
 /// The refusal message for an asset whose metadata omits a field its type requires.
@@ -1708,12 +1748,14 @@ pub struct AssetFileRecord {
 }
 
 impl AssetFileRecord {
-    /// The modelled `AssetFile` for this record.
-    pub fn to_api(&self) -> AssetFile {
+    /// The modelled `AssetFile` for this record, as a file of an asset of
+    /// `asset_type` — which is what decides the media type the service maintains for
+    /// it ([`maintained_media_type`]).
+    pub fn to_api(&self, asset_type: &str) -> AssetFile {
         AssetFile {
             path: self.path.clone(),
             content: self.body.clone(),
-            metadata: self.metadata_to_api(),
+            metadata: self.metadata_to_api(asset_type),
             version: self.version,
             created_at: to_epoch_seconds(self.created_at),
             updated_at: to_epoch_seconds(self.updated_at),
@@ -1724,10 +1766,10 @@ impl AssetFileRecord {
     /// [`AssetFileRecord::to_api`] except the content itself, which a listing does
     /// not carry. Rendered here so a listing and a read of one file cannot
     /// disagree about the file's path, metadata, revision or timestamps.
-    pub fn to_summary(&self) -> AssetFileSummary {
+    pub fn to_summary(&self, asset_type: &str) -> AssetFileSummary {
         AssetFileSummary {
             path: self.path.clone(),
-            metadata: self.metadata_to_api(),
+            metadata: self.metadata_to_api(asset_type),
             version: self.version,
             created_at: to_epoch_seconds(self.created_at),
             updated_at: to_epoch_seconds(self.updated_at),
@@ -1737,8 +1779,8 @@ impl AssetFileRecord {
     /// The metadata document served for this file: the members the caller
     /// described it with, completed with the media type of THIS file
     /// ([`maintained_media_type`]) through [`metadata_with_maintained`].
-    fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
-        let media_type = maintained_media_type(&self.body);
+    fn metadata_to_api(&self, asset_type: &str) -> Option<::aws_smithy_types::Document> {
+        let media_type = maintained_media_type(asset_type, &self.path, &self.body);
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
             &[(METADATA_MIME_TYPE_FIELD, media_type)],
@@ -1959,22 +2001,48 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type this service maintains for ONE stored file: the generic media type of the
-/// FORM its content is held in.
+/// The media type this service maintains for ONE stored file of an asset of
+/// `asset_type`.
 ///
-/// The model carries a file's content in one of two transport forms, and that form is the
-/// only statement about what the content IS that reaches this service: a TEXT body is the
-/// markdown this service's assets are authored in, an opaque BYTES body is a stream of bytes
-/// whose meaning the service is told nothing about. Neither the NAME the file is stored under
-/// nor the syntax its bytes happen to parse as types it — a path suffix is a caller's naming
-/// convention, not a statement about the content the service holds.
+/// What a file of an asset IS belongs to the asset's TYPE
+/// ([`AssetTypeRule::files_typed_by_name`]):
+///
+/// * an item that IS a single file the caller supplied is that caller's own file, so it is
+///   typed by the NAME it is stored under — the media type published for that name's suffix
+///   ([`::service_common::web_media_type::media_type_of_path`], this tree's one reading of
+///   a file name);
+/// * an item the agent plane AUTHORS as a set of files is held in the form it was authored
+///   in, so the generic media type of the stored FORM answers for its files
+///   ([`stored_form_media_type`]), and so it does for an asset type this service knows no
+///   item schema for.
+///
+/// A name that publishes no media type says nothing about the file either way, so the
+/// stored form answers for it too — which the shared reading reports as its generic type,
+/// the one it publishes for no suffix at all.
 ///
 /// This is only what the service maintains for a file nobody declared a type for: a media
 /// type the caller wrote into the file's own metadata document, on the create or on a later
 /// update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
 #[must_use]
-pub fn maintained_media_type(body: &AssetFileBody) -> &'static str {
+pub fn maintained_media_type(asset_type: &str, path: &str, body: &AssetFileBody) -> &'static str {
+    if asset_type_files_typed_by_name(asset_type) {
+        let published = ::service_common::web_media_type::media_type_of_path(path);
+        if published != ::service_common::web_media_type::GENERIC_MEDIA_TYPE {
+            return published;
+        }
+    }
+    stored_form_media_type(body)
+}
+
+/// The generic media type of the FORM one file's content is held in: a TEXT body is the
+/// markdown this service's assets are authored in, an opaque BYTES body is a stream of
+/// bytes whose meaning the service is told nothing about.
+///
+/// The syntax a file's bytes happen to parse as never types it — only the form they are
+/// held in, which is the one thing a body states about itself.
+#[must_use]
+pub fn stored_form_media_type(body: &AssetFileBody) -> &'static str {
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,

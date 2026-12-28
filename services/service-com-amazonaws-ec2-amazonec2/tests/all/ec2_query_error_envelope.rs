@@ -163,7 +163,7 @@ fn refusal_rows() -> Vec<Row> {
         Row {
             case: "a describe narrowed by a filter name no operation defines",
             action: "DescribeVpcs",
-            params: filters(&[("cidr-block", &["10.0.0.0/16"])]),
+            params: filters(&[("cidr-blocks", &["10.0.0.0/16"])]),
             status: 400,
             code: ec2::state::INVALID_PARAMETER_VALUE,
         },

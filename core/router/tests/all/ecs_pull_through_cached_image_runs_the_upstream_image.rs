@@ -95,7 +95,7 @@ const OWN_TAG: &str = "release";
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The execution role Amazon ECS pulls as, and the managed policy AWS publishes for one

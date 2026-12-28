@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds metadata tags to the DataBrew resource its `ResourceArn` addresses: each key the
+//! request carries is written into that resource's OWN tag map — the map its create stored
+//! and every read of it answers from ([`crate::state::ComAmazonawsDatabrewAwsgluedatabrewState::tags_of_mut`])
+//! — so a tag written here is reported by the resource's tag listing and by its own
+//! describe. A key the resource already carries takes the value this request gives it, and
+//! the keys it carries beside them are left alone: tagging ASSIGNS the tags it names, it
+//! does not replace the set.
+//!
+//! The resource is addressed by ARN and by nothing else, so a value that addresses no
+//! DataBrew resource at all is refused on the member (400) and an ARN addressing a resource
+//! this account does not hold is refused 404 in the tag plane's own fixed sentence — the
+//! same classification and the same wording the tag READ applies
+//! ([`crate::state::not_found_message_stated_by`]). A write that would take the resource
+//! past the bound a tag map carries ([`crate::state::MAX_TAGS_PER_RESOURCE`]) is refused on
+//! the member too, and stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -133,25 +140,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // `TagResourceResponse` declares no member, so a served tag write leaves its caller
+    // nothing to parse and is answered `204 No Content` rather than the 200 that promises a
+    // document — the status this API answers a tag write with, where the model leaves the
+    // operation at the protocol's 200 fallback.
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            TagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // `ResourceArn` is the Amazon Resource Name of a DataBrew resource (model:
+        // `TagResourceRequest$ResourceArn`), so a value that addresses no DataBrew resource
+        // at all is a bad input rather than a missing resource — the classification the tag
+        // READ applies to the same member. The modelled length bounds are already enforced;
+        // which resource a value within them addresses is not.
+        let Some(addressed) = crate::state::addressed_resource(&input.resource_arn) else {
+            return Err(TagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::resource_arn_not_a_resource_message(
+                        "ResourceArn",
+                    )),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // The resource's OWN tag map: the one its create stored and its reads answer from,
+        // so there is no second copy for a read to disagree with.
+        let Some(tags) = store.tags_of_mut(&addressed) else {
+            // The tag plane refuses about the ARN rather than about a named resource, so
+            // the sentence is the fixed one this site is worded in and carries nothing the
+            // request supplied.
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        addressed.kind.in_prose(),
+                        addressed.name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "One or more tags to be assigned to the resource" (model:
+        // `TagResourceRequest$Tags`): each key the request carries takes the value it
+        // carries, and a key the resource holds that this request does not name keeps the
+        // value it had.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // The RESULTANT set is held to the same bound the model puts on one request's map
+        // (`crate::state::MAX_TAGS_PER_RESOURCE`), since repeated writes of new keys would
+        // otherwise grow a resource's map without end. Counted before anything is written,
+        // so a refused write leaves the stored set exactly as it was.
+        if crate::state::tag_count_after(tags, &input.tags) > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(TagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::too_many_tags_message("Tags")),
+                },
+            )
+            .into());
+        }
+        for (key, value) in &input.tags {
+            tags.insert(key.clone(), value.clone());
+        }
+
+        Ok(TagResourceOutput {})
     }
 }

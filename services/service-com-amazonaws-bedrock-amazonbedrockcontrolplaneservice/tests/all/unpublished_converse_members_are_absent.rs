@@ -66,13 +66,24 @@ const ATTACHMENT_MEMBERS: &[&str] = &[
 /// The schema an entry that documents NO provider-specific request field states.
 const NO_REQUEST_FIELD: &str = "{}";
 
-/// The field set the Anthropic Claude line publishes for every model it serves, bounded by the
-/// 64,000-token ceiling that line publishes: a model of the line reports it whether or not its
-/// own entry departs from the line.
+/// What an entry that states no schema DOCUMENT at all reports: the empty string, which is a
+/// published value of its own rather than a schema.
+const UNSPECIFIED_REQUEST_FIELDS: &str = "";
+
+/// The field set the Anthropic Claude line publishes for every model it serves whose own entry
+/// states none, bounded by the 64,000-token ceiling that line publishes.
 const CLAUDE_LINE_FIELDS: &str = concat!(
     r#"{"top_k":{"type":"number","default":250,"minimum":0,"maximum":500},"#,
     r#""reasoningConfig":{"enabled":{"type":"boolean","default":false},"#,
     r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
+);
+
+/// The field set the Claude generation published with an EFFORT control states for itself,
+/// instead of its line's: the effort an answer is produced under, beside the line's sampling
+/// parameter marked as one a client is not to present.
+const CLAUDE_EFFORT_FIELDS: &str = concat!(
+    r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+    r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
 );
 
 /// One row of the table: a published model, and what its entry states about a request.
@@ -114,8 +125,9 @@ const ENTRY_CASES: &[EntryCase] = &[
     },
     EntryCase {
         model_id: "qwen.qwen3-32b-v1:0",
-        note: "another such entry, on a line whose provider publishes no generation ceiling",
-        schema: Some(NO_REQUEST_FIELD),
+        note: "an entry on a line whose provider publishes no generation ceiling, and which \
+               states no schema DOCUMENT at all, reported as the empty string",
+        schema: Some(UNSPECIFIED_REQUEST_FIELDS),
         states_a_halt_set: true,
     },
     EntryCase {
@@ -127,15 +139,22 @@ const ENTRY_CASES: &[EntryCase] = &[
     },
     EntryCase {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "a model whose entry states a halt set and reads its LINE's field set, the other \
-               way round",
-        schema: Some(CLAUDE_LINE_FIELDS),
+        note: "a model whose entry states a halt set and an EFFORT control of its own, the \
+               other way round",
+        schema: Some(CLAUDE_EFFORT_FIELDS),
         states_a_halt_set: true,
     },
     EntryCase {
         model_id: "anthropic.claude-haiku-5-5",
-        note: "a freshly offered model of that same line whose entry states no halt set, and \
-               which reads the same field set off the line, published with document input",
+        note: "a freshly offered model of that same generation whose entry states no halt set, \
+               and which states the same effort control, published with document input",
+        schema: Some(CLAUDE_EFFORT_FIELDS),
+        states_a_halt_set: false,
+    },
+    EntryCase {
+        model_id: "anthropic.claude-haiku-4-5-20251001-v1:0",
+        note: "a model of that same line whose entry states no effort control, so it reads the \
+               field set its LINE publishes",
         schema: Some(CLAUDE_LINE_FIELDS),
         states_a_halt_set: false,
     },
@@ -228,7 +247,9 @@ async fn an_entry_member_is_reported_only_where_the_entry_states_it() {
              {converse:?}",
             row.schema
         );
-        if let Some(schema) = row.schema {
+        // A schema DOCUMENT is an object of the fields the entry documents; the empty string an
+        // entry that states no document carries is not one to parse.
+        if let Some(schema) = row.schema.filter(|schema| !schema.is_empty()) {
             let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
                 panic!(
                     "case {case:?} ({note}): the schema must be JSON, and {schema:?} does not \

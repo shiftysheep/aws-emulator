@@ -275,10 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(UpdateWorkspaceErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateWorkspaceErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the grafana workspace store is unavailable".to_string(),
-                    retry_after_seconds: None,
-                },
+                crate::state::ServerFault::StoreUnavailable.payload(),
             )
             .into());
         };

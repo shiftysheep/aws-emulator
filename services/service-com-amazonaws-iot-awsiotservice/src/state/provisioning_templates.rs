@@ -26,7 +26,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     DescribeProvisioningTemplateOutput, DescribeProvisioningTemplateVersionOutput,
-    ProvisioningHook, ProvisioningTemplateVersionSummary,
+    ProvisioningHook, ProvisioningTemplateSummary, ProvisioningTemplateVersionSummary,
 };
 
 /// How many provisioning templates this emulator keeps for the account.
@@ -527,6 +527,28 @@ impl RegisteredProvisioningTemplate {
             enabled: Some(self.enabled),
             provisioning_role_arn: Some(self.provisioning_role_arn.clone()),
             pre_provisioning_hook: self.pre_provisioning_hook.clone(),
+            r#type: Some(self.template_type.clone()),
+        }
+    }
+
+    /// The record as `ListProvisioningTemplates` summarises it.
+    ///
+    /// `ProvisioningTemplateSummary` is "A summary of information about a provisioning
+    /// template" (`smithy_query(query="shape",shape="ProvisioningTemplateSummary")`): the
+    /// identity, description and dates of the template, whether it is enabled and which kind
+    /// it is — every one of them read off the SAME record
+    /// [`Self::to_description`] reports, so a listed row and the template
+    /// `DescribeProvisioningTemplate` reports can never disagree. The summary carries no
+    /// body and no `defaultVersionId`: those are the reader's, and the model does not
+    /// declare them here.
+    pub fn summary(&self) -> ProvisioningTemplateSummary {
+        ProvisioningTemplateSummary {
+            template_arn: Some(self.template_arn.clone()),
+            template_name: Some(self.template_name.clone()),
+            description: self.description.clone(),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+            last_modified_date: Some(super::to_date_time(self.last_modified_date)),
+            enabled: Some(self.enabled),
             r#type: Some(self.template_type.clone()),
         }
     }

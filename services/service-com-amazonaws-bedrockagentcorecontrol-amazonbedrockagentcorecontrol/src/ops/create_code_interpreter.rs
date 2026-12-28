@@ -213,6 +213,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateCodeInterpreterErrorModeled::ValidationException(refusal).into());
         }
 
+        // And a file system is mounted through a mount target, so one that has none
+        // cannot be mounted at all: the file system each `s3FilesConfiguration` names is
+        // resolved against the service that OWNS it, on this same engine, and a sandbox
+        // against a file system that service holds no mount target for is refused before
+        // anything is stored (`crate::state::refusal_for_unmountable_s3_files`). Made
+        // before the store guard is taken: this service's own lock is never held while
+        // another service's store is read.
+        if let Some(refusal) = crate::state::refusal_for_unmountable_s3_files(
+            &*self.engine,
+            input.filesystem_configurations.as_deref(),
+        ) {
+            return Err(CreateCodeInterpreterErrorModeled::ValidationException(refusal).into());
+        }
+
         // The interpreter reaches the network only through the elastic network
         // interfaces the service places in the subnets, under the security
         // groups, this configuration names — EC2's resources, not this

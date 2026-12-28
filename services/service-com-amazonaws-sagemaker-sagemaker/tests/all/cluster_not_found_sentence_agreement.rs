@@ -1,28 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end wire tests for the AGREEMENT between every operation that resolves a HyperPod
-//! cluster identifier: one fact, one wording.
+//! End-to-end wire tests for WHICH sentence each operation that resolves a HyperPod
+//! cluster identifier states for one unresolvable identifier.
 //!
-//! RULE: the sentence a cluster-not-found refusal carries belongs to the LOOKUP that resolved
-//! the identifier, not to the operation that called it, so one identifier this account holds no
-//! cluster for reads exactly alike from every operation that resolves it — the cluster readers
-//! and the delete, whose subject is the cluster itself, and the node inventory, the node batches
-//! and the node-volume attachment, which resolve it only to reach something inside the cluster.
-//! The ARN form reaches the lookup for a cluster addressed by its minted id, which states its
-//! own class in front of the fixed condition; the NAME form reaches the control plane's
-//! directory, which names the identifier the request carried. Under the one modelled not-found
-//! code these operations declare (`ResourceNotFound`, HTTP 400: smithy_query query="operation"
-//! operation="DescribeCluster,AttachClusterNodeVolume") the sentence that stays DIFFERENT is the
-//! node lookup's.
+//! RULE: the sentence a cluster-not-found refusal carries belongs to the OPERATION that
+//! answered, and SageMaker words the fact two ways: for the ARN form, the cluster's own report
+//! and the node-volume attachment name the class that answers for it in front of the condition,
+//! while the delete, the node inventory and the node batches state the condition alone — so one
+//! identifier this account holds no cluster for reads as exactly one of those two sentences
+//! from every operation, never as a third. The NAME form, by contrast, reaches the control
+//! plane's directory from every one of them alike, which names the identifier the request
+//! carried. Under the one modelled not-found code these operations declare (`ResourceNotFound`,
+//! HTTP 400: smithy_query query="operation"
+//! operation="DescribeCluster,AttachClusterNodeVolume") the sentence that stays DIFFERENT from
+//! both is the node lookup's.
 //!
 //! Why it matters on the wire: SageMaker answers every missing subject of this plane with the
 //! one code `ResourceNotFound`, so a client tells "no such cluster" from "no such node" by the
 //! MESSAGE — an equality test, a substring test for the class, or a split on `": "`. A wording
-//! that differs between two operations resolving the SAME identifier makes that test depend on
-//! which call happened to notice the cluster was gone, so a caller that retries a flow through a
+//! an operation invents for itself makes that test depend on which call happened to notice the
+//! cluster was gone, so a caller that retries a flow through a
 //! second operation reads the identical condition as an unclassified not-found.
 //!
-//! These rows assert the INVARIANT — the operations agree, and the node arm differs — where the
+//! These rows assert the INVARIANT — each operation states the sentence it owes and the node arm
+//! differs — where the
 //! sibling `cluster_lookup_refusal_sentence` suite owns the wording tables, the request bodies
 //! and the shared assertion. Rows differ along the identifier's form (ARN and name), along the
 //! parts of the ARN its pattern leaves free (partition, Region, account, cluster id) and along
@@ -38,7 +39,8 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use crate::cluster_lookup_refusal_sentence::{
-    cluster_operations, ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+    arn_cluster_sentence, cluster_operations, ARN_CLUSTER_NOT_FOUND,
+    CLASS_PREFIXED_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
 };
 use crate::hyperpod_cluster_node_replacement::in_service_cluster;
 use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emulator, ACCOUNT};
@@ -76,7 +78,8 @@ async fn sentences_for(emulator: &Emulator, case: &str, identifier: &str) -> Vec
 }
 
 /// THE RULE for the ARN form: every operation handed an ARN this account holds no cluster for
-/// states the ARN lookup's one sentence, and none of them states the node lookup's.
+/// states the sentence it owes — one of the service's two wordings of that fact, and never the
+/// node lookup's.
 #[tokio::test]
 async fn every_operation_agrees_on_the_arn_lookups_sentence() {
     let emulator = Emulator::new();
@@ -111,15 +114,25 @@ async fn every_operation_agrees_on_the_arn_lookups_sentence() {
 
     for (case, identifier) in rows {
         let reported = sentences_for(&emulator, case, &identifier).await;
+        for (operation, sentence) in &reported {
+            let expected = arn_cluster_sentence(operation);
+            assert_eq!(
+                sentence, expected,
+                "case {case:?}: {operation} states {expected:?} for one unresolvable ARN, got \
+                 {reported:?}"
+            );
+        }
         let distinct: BTreeSet<&str> = reported
             .iter()
             .map(|(_, sentence)| sentence.as_str())
             .collect();
-        assert_eq!(
-            distinct,
-            BTreeSet::from([ARN_CLUSTER_NOT_FOUND]),
-            "case {case:?}: every operation states {ARN_CLUSTER_NOT_FOUND:?} for one \
-             unresolvable ARN, got {reported:?}"
+        assert!(
+            distinct.is_subset(&BTreeSet::from([
+                ARN_CLUSTER_NOT_FOUND,
+                CLASS_PREFIXED_CLUSTER_NOT_FOUND,
+            ])),
+            "case {case:?}: the fact is worded in those two sentences and no other, got \
+             {reported:?}"
         );
         assert!(
             !distinct.contains(CLUSTER_NODE_NOT_FOUND),
@@ -144,7 +157,7 @@ async fn every_operation_agrees_on_the_arn_lookups_sentence() {
          {status} with {refused}"
     );
     assert_ne!(
-        reported, ARN_CLUSTER_NOT_FOUND,
+        reported, CLASS_PREFIXED_CLUSTER_NOT_FOUND,
         "case the node half: the two conditions of one request must read apart, got {reported:?}"
     );
 

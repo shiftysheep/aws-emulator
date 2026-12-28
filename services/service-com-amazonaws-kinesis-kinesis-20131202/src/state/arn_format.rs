@@ -396,10 +396,10 @@ pub const QUEUE_ARN_PARAMETER: &str = "QueueARN";
 /// `request_region` adds the one requirement that is about the REQUEST rather than about the value
 /// alone: a queue "is scoped to the Amazon Web Services account and Region used by the request"
 /// (`CreateQueueInput$QueueName`), so an ARN naming another region addresses no queue this request
-/// could reach, and is refused for that region rather than resolved. It is held to LAST, once
-/// every part of the grammar has read: a value that is no well-formed queue ARN is answered for
-/// the part of the identifier that is wrong, whatever region it names, and only an identifier this
-/// service could resolve anywhere is then held to naming the region the request reached. `None` is
+/// could reach, and is refused for that region rather than resolved. It is held to once the value
+/// reads as a queue ARN — every structural segment present — and BEFORE the queue NAME that ARN
+/// carries is read, because such a value addresses no queue of this request whatever name it
+/// carries: a cross-region identifier is answered for its region and not for its name. `None` is
 /// the reading of a layer that does not HOLD the region the request was signed for
 /// ([`queue_arn_value_refusal`]): every other part of the grammar is about the value alone and is
 /// read the same way there.
@@ -449,6 +449,15 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnD
     if name.is_empty() {
         return Some(QueueArnDefect::structural(MISSING_QUEUE_NAME_REASON));
     }
+    // The one requirement about the REQUEST, held to once the value reads as a queue ARN —
+    // partition, service, account and the `queue/` resource all present — and BEFORE the queue
+    // name that resource carries is read: an ARN naming another region addresses no queue this
+    // request could reach whatever name it carries, so the region is what such a value is refused
+    // for (RECORDED).
+    if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
+    {
+        return Some(QueueArnDefect::structural(region_reason(request_region)));
+    }
     // The charset and the length a name is modelled with are ONE requirement on the name, so
     // both are stated in the same clause — but a name past the length is a value too long to
     // carry a name at all, so its sentence withholds it ([`QueueArnDefect`]).
@@ -461,12 +470,6 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnD
         return Some(QueueArnDefect::in_the_queue_name(
             QUEUE_NAME_CHARACTERS_REASON,
         ));
-    }
-    // The one requirement about the REQUEST, held to once the value is an identifier this service
-    // reads as a queue ARN at all.
-    if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
-    {
-        return Some(QueueArnDefect::structural(region_reason(request_region)));
     }
     None
 }
@@ -941,9 +944,9 @@ mod tests {
     /// A `QueueARN` naming a region other than the one the request was signed for addresses no
     /// queue that request could reach, so it is refused for the region it had to name — over
     /// every region a request may be signed for, and whatever else a WELL-FORMED queue ARN
-    /// carries. A value that is no well-formed queue ARN is answered for the part of the
-    /// identifier that is wrong instead, whatever region it names: the region the request reached
-    /// is a requirement on the request, held to once the value reads as a queue ARN at all.
+    /// carries. A value whose ARN structure is wrong is answered for the part of the identifier
+    /// that is wrong instead, whatever region it names: the region the request reached is a
+    /// requirement on the request, held to once the value reads as a queue ARN at all.
     #[test]
     fn a_queue_arn_of_another_region_is_refused_for_the_region_the_request_reached() {
         for request_region in ["us-east-1", "eu-west-3", "ap-southeast-2"] {
@@ -993,18 +996,24 @@ mod tests {
         }
     }
 
-    /// RULE, the order the two kinds of requirement are held to in: a value that is no well-formed
-    /// queue ARN is answered for the part of the IDENTIFIER that is wrong even when it also names
-    /// another region, because the region the request reached is a requirement on the REQUEST and
-    /// is held to only once the value reads as a queue ARN at all.
+    /// RULE, the order the two kinds of requirement are held to in: a value whose ARN STRUCTURE is
+    /// wrong is answered for the part of the identifier that is wrong even when it also names
+    /// another region, because such a value reads as no queue ARN at all; but once the structure
+    /// reads, an ARN naming another region is answered for the REGION, ahead of the queue name that
+    /// ARN carries, since a cross-region identifier addresses no queue of this request whatever
+    /// name it carries.
     ///
-    /// The rows differ along which part of the identifier is wrong — the service, the account, the
+    /// The rows differ along which part of the value is wrong — the service, the account, the
     /// resource type, the name's charset and the name's length — each carried by an ARN of a
     /// region no request below was signed for.
     #[test]
     fn a_malformed_queue_arn_of_another_region_is_answered_for_the_identifier() {
         let account = ::engine::emulator_account_id();
         let elsewhere = |resource: &str| format!("arn:aws:kinesis:eu-west-3:{account}:{resource}");
+        // (case, the value, the clause it earns): the first three fault the ARN's structure and
+        // are answered for it; the last two fault only the NAME an otherwise well-formed queue ARN
+        // carries, and an ARN of another region is answered for that region instead (RECORDED).
+        let region_clause = "region must be '{request_region}'.";
         let cases: [(&str, String, &str); 5] = [
             (
                 "another service",
@@ -1024,27 +1033,28 @@ mod tests {
             (
                 "a name carrying a separator",
                 elsewhere("queue/a-queue/extra"),
-                "queue name contains invalid characters.",
+                region_clause,
             ),
             (
                 "a name past the length a name may be",
                 elsewhere(&format!("queue/{}", "q".repeat(MAX_RESOURCE_NAME_LENGTH + 1))),
-                "queue name contains invalid characters.",
+                region_clause,
             ),
         ];
         for (case, arn, reason) in cases {
             for request_region in ["us-east-1", "us-west-2"] {
                 let refusal = queue_arn_form_refusal(request_region, &arn);
-                // The queue-name clause reproduces the submitted ARN, and withholds it where
-                // the name it carries is past the length a name of this service may be: there
-                // is no name in such a value to quote back.
-                let quotes_value = reason == "queue name contains invalid characters."
-                    && case != "a name past the length a name may be";
-                let expected = Some(if quotes_value {
-                    format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
+                let reason = if reason == region_clause {
+                    format!("region must be '{request_region}'.")
                 } else {
-                    format!("Value for parameter QueueARN is invalid. Reason: {reason}")
-                });
+                    reason.to_string()
+                };
+                // Every clause reached here withholds the submitted value: the structural ones
+                // because no segment of such a value is the thing to quote, the region one because
+                // the fault is the request's reach and not the value's text.
+                let expected = Some(format!(
+                    "Value for parameter QueueARN is invalid. Reason: {reason}"
+                ));
                 assert_eq!(
                     refusal, expected,
                     "case {case:?} signed for {request_region}: expected {expected:?}, got \

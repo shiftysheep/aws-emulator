@@ -4,10 +4,13 @@
 //! Implemented: pages through the routing controls actually stored under the named
 //! control panel, in creation order, honouring `MaxResults` and round-tripping
 //! `NextToken`; an ARN no control panel is stored under is `ResourceNotFoundException`
-//! (404) and a `NextToken` that names no stored item is `ValidationException` (400).
+//! (404) and a `NextToken` this service did not issue for this control panel's listing is
+//! `ValidationException` (400).
 //!
-//! A pure read: the cursor is the ARN of the next page's first item, so paging needs no
-//! server-side bookkeeping and this call writes nothing.
+//! A pure read: the position the cursor names travels inside the token
+//! ([`crate::state::page_cursor`]), so paging needs no server-side bookkeeping, this call
+//! writes nothing, and a routing control deleted between two pages leaves the rest of the
+//! walk reachable.
 //!
 //! ## Shape of an operation
 //!
@@ -198,9 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let ordered = guard.ordered_routing_controls(&input.control_panel_arn);
-        let Some(page) = crate::state::paginate(
+        // The control panel addressed is what scopes the sequence a cursor names a position
+        // in: another panel's controls are another listing.
+        let scope = crate::state::page_scope(Self::NAME, Some(&input.control_panel_arn));
+        let page_token_key = guard.page_token_key();
+        let Some(page) = crate::state::paginate_records(
+            &page_token_key,
+            &scope,
             &ordered,
-            |rc: &crate::state::RoutingControlRecord| rc.arn.as_str(),
             input.next_token.as_deref(),
             input.max_results,
         ) else {

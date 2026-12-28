@@ -3,7 +3,10 @@
 //! @op GetIPSet
 //! IMPLEMENTED: reports the IPSet the request's detector holds under `IpSetId`,
 //! read out of [`crate::state`] exactly as `CreateIPSet` stored it, plus the
-//! activation status the clock owes it.
+//! activation status the clock owes it. A deleted list is reported while its record
+//! is held and then, once the clock owes its removal, refused as an id the detector
+//! holds no list for — the same absence an id no create ever minted earns — so a
+//! confirm-delete poll ENDS.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -164,16 +167,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::detector_id_rejection(&input.detector_id),
             ));
         };
-        let Some(ip_set) = detector.ip_sets.get_mut(&input.ip_set_id) else {
+        // What the CLOCK already owed each of this detector's IPSets, materialised
+        // before the id is resolved: the status change a transition was due, and the
+        // removal of a record whose deletion has by now ended
+        // ([`crate::state::Detector::settle_ip_sets`]). Each was owed at its own
+        // instant whether or not anybody called, so this shows no caller a store a
+        // later reader would not have seen.
+        detector.settle_ip_sets(now);
+        let Some(ip_set) = detector.ip_sets.get(&input.ip_set_id) else {
             // An `IpSetId` this detector does not hold is the absence every
             // uploaded-list operation reports the same way
             // ([`crate::state::SET_ID_NOT_FOUND_MESSAGE`]): one fixed sentence,
-            // whatever the form of the id and whoever minted it.
+            // whatever the form of the id and whoever minted it. A record the clock
+            // has taken away is that same absence, which is how an accepted delete
+            // ENDS for a caller polling this read.
             return Err(crate::scaffolded::Scaffolded::invalid_input(
                 crate::state::SET_ID_NOT_FOUND_MESSAGE,
             ));
         };
-        ip_set.settle(now);
 
         Ok(GetIPSetOutput {
             name: ip_set.name.clone(),

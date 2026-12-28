@@ -10,9 +10,11 @@
 //!    alarm WATCHES. The query named by `ThresholdMetricId` is the one the watched result is
 //!    compared AGAINST ("make this value match the ID of the ANOMALY_DETECTION_BAND function"
 //!    — `PutMetricAlarmInput$ThresholdMetricId`), and a band is a pair of bounds, so that query
-//!    may be a multi-series expression while any other data-returning one may not. Rows differ
-//!    in the band's form, in whether the multi-series query is the designated one, and in which
-//!    multi-series function it calls.
+//!    may be a multi-series expression while any other data-returning one may not — but it has
+//!    to RETURN that pair, so a designated band the request switched off is a threshold nothing
+//!    computes. Rows differ
+//!    in the band's form, in whether the multi-series query is the designated one, in whether it
+//!    returns data, and in which multi-series function it calls.
 //! 2. A metric alarm's notification `Trigger` reports the form the alarm carries: a query-array
 //!    alarm reports its `Metrics` (and its `ThresholdMetricId` when it has one) where a
 //!    single-metric alarm reports the metric members, and a member the alarm does not carry is
@@ -139,9 +141,17 @@ struct SeriesRow {
     return_data: Option<bool>,
     /// Whether the alarm designates that query as the one its threshold comes from.
     designated: bool,
-    /// Whether `PutMetricAlarm` must accept the row.
-    accepted: bool,
+    /// The sentence the refusal must carry, or `None` for a row `PutMetricAlarm` accepts.
+    refusal: Option<&'static str>,
 }
+
+/// What a refusal of an expression the alarm WATCHES that returns more than one series says.
+const MULTI_SERIES: &str = "Metrics expression that return multi time series are only allowed \
+                            for MetricsInsights expression with an ORDER BY clause";
+
+/// What a refusal of a `ThresholdMetricId` no RETURNING query of the array computes says.
+const UNDESIGNATED_BAND: &str =
+    "Metrics list must contain exactly one metric matching the ThresholdMetricId parameter";
 
 #[tokio::test]
 async fn the_single_series_rule_spares_the_query_the_threshold_comes_from() {
@@ -154,56 +164,59 @@ async fn the_single_series_rule_spares_the_query_the_threshold_comes_from() {
             expression: "ANOMALY_DETECTION_BAND(m1, 2)",
             return_data: Some(true),
             designated: true,
-            accepted: true,
+            refusal: None,
         },
         SeriesRow {
             case: "a band with a fractional width, designated",
             expression: "ANOMALY_DETECTION_BAND(m1, 0.5)",
             return_data: Some(true),
             designated: true,
-            accepted: true,
+            refusal: None,
         },
         SeriesRow {
             case: "a band taking the default width, designated",
             expression: "ANOMALY_DETECTION_BAND(m1)",
             return_data: Some(true),
             designated: true,
-            accepted: true,
+            refusal: None,
         },
+        // The designated query is what COMPUTES the threshold, so it has to be a query whose
+        // result the request asks for: a band the request switched off is a threshold nothing
+        // computes, which is the same refusal as a band the array does not hold at all.
         SeriesRow {
             case: "a designated band that does not return data",
             expression: "ANOMALY_DETECTION_BAND(m1, 3)",
             return_data: Some(false),
             designated: true,
-            accepted: true,
+            refusal: Some(UNDESIGNATED_BAND),
         },
         SeriesRow {
             case: "a band left to the default ReturnData, designated",
             expression: "ANOMALY_DETECTION_BAND(m1, 2)",
             return_data: None,
             designated: true,
-            accepted: true,
+            refusal: None,
         },
         SeriesRow {
             case: "a band no ThresholdMetricId designates",
             expression: "ANOMALY_DETECTION_BAND(m1, 2)",
             return_data: Some(true),
             designated: false,
-            accepted: false,
+            refusal: Some(MULTI_SERIES),
         },
         SeriesRow {
             case: "an undesignated multi-series expression over every metric of the array",
             expression: "METRICS()",
             return_data: Some(true),
             designated: false,
-            accepted: false,
+            refusal: Some(MULTI_SERIES),
         },
         SeriesRow {
             case: "an undesignated expression folding the band to one series",
             expression: "MAX(ANOMALY_DETECTION_BAND(m1, 2))",
             return_data: Some(true),
             designated: false,
-            accepted: true,
+            refusal: None,
         },
     ];
 
@@ -227,23 +240,23 @@ async fn the_single_series_rule_spares_the_query_the_threshold_comes_from() {
         );
         let (status, body) = put_alarm(&emulator, &request).await;
         let case = row.case;
-        if row.accepted {
+        let Some(expected) = row.refusal else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected PutMetricAlarm to accept the alarm, got HTTP {status} \
                  with body {body}"
             );
             continue;
-        }
+        };
         assert_eq!(
             status, 400,
             "case {case:?}: expected PutMetricAlarm to refuse the alarm with HTTP 400, got \
              HTTP {status} with body {body}"
         );
         let message = fault_message(&body);
-        assert!(
-            message.contains("must return a single time series"),
-            "case {case:?}: expected the single-time-series refusal, got {message:?}"
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal {expected:?}, got {message:?}"
         );
     }
 }

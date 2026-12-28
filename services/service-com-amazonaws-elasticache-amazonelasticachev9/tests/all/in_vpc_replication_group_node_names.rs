@@ -4,14 +4,16 @@
 //! were placed in answers for their names.
 //!
 //! RULE: `Endpoint$Address` is "the DNS hostname of the cache node" — the information a client
-//! program needs in order to connect — so every endpoint of a replication group PLACED in a VPC of
-//! the account is published as the DNS NAME that VPC's own resolver answers for it: each MEMBER at
-//! its node's own name (`NodeGroupMember$ReadEndpoint`), one per node, so N nodes are N backends,
-//! and each ROLE of a cluster mode disabled group at the role's own name, which belongs to the
-//! group rather than to a member and is answered by whichever member holds the role when a
-//! connection is opened. A group in NO VPC of the account is answered by no resolver a client of it
-//! has, so every endpoint of one is published as an ADDRESS this emulator answers at instead.
+//! program needs in order to connect — so every endpoint of a replication group is published as an
+//! ADDRESS this emulator answers at, whether or not the group was placed in a VPC of the account: a
+//! client dials exactly what it was handed, and no resolver such a client has answers a name this
+//! service composed. Each MEMBER is published at its node's own address
+//! (`NodeGroupMember$ReadEndpoint`), one per node, so N nodes are N backends, and each ROLE of a
+//! cluster mode disabled group at the role's own, which belongs to the group rather than to a
+//! member and is answered by whichever member holds the role when a connection is opened.
 //!
+//! Beside those addresses stand the NAMES the DNS of the VPC a group was PLACED in answers for its
+//! nodes and roles, for a client inside that VPC.
 //! What those names resolve to is the resolver of that VPC: a node's own name answers with the
 //! private address that node's interface holds there — one `A` record per node, inside the CIDR of
 //! the subnet of the Availability Zone the node sits in
@@ -353,14 +355,24 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
 
         for member in &members {
             let what = format!("{}'s read endpoint", member.cache_cluster_id);
-            // What is PUBLISHED for that node: the NAME that VPC's own resolver answers for it,
-            // which is the "DNS hostname of the cache node" the member names — resolved there to
+            // What is PUBLISHED for that node: an ADDRESS of this emulator's own, which a client
+            // dials exactly as it was handed. The NAME that VPC's own resolver answers for the
+            // node — the "DNS hostname of the cache node" — stands beside it, resolved there to
             // the one address the node's interface holds, and served by this emulator at both.
             let node_name = node_host_in(&zone, &member.cache_cluster_id, &member.cache_node_id);
-            assert_eq!(
-                member.read_endpoint, node_name,
-                "case {:?}: {what} must be the name that VPC resolves for the node, got {:?}",
-                row.case, member.read_endpoint
+            let published: ::std::net::IpAddr =
+                member.read_endpoint.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {:?}: {what} must be an address a client dials, got the name {:?}",
+                        row.case, member.read_endpoint
+                    )
+                });
+            assert!(
+                published.is_loopback(),
+                "case {:?}: {what} must be an address of the interface this emulator's listeners \
+                 are bound on, got {:?}",
+                row.case,
+                member.read_endpoint
             );
             assert!(
                 names.insert(member.read_endpoint.clone()),
@@ -444,9 +456,10 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
 
         // The ROLE endpoints are endpoints of the group's own — one per role, so the writer and
         // the reader are told apart and neither is a member's — and each leads a client to the
-        // member holding its role. A group in the account's VPC publishes the role's own NAME
-        // there, which answers the members a read of that role is served from: the writer the
-        // primary, and the reader every replica — or the primary itself for a shard that has none.
+        // member holding its role. They are published as ADDRESSES of this emulator's own; the
+        // role's own NAME inside the account's VPC stands beside each, answering the members a
+        // read of that role is served from: the writer the primary, and the reader every replica
+        // — or the primary itself for a shard that has none.
         let primary = members
             .iter()
             .find(|member| member.role == "primary")
@@ -460,22 +473,28 @@ async fn every_node_of_a_group_in_a_vpc_is_published_at_an_address_and_named_by_
         let reader = described
             .text("NodeGroup/ReaderEndpoint/Address")
             .unwrap_or_else(|| panic!("case {:?}: the shard must publish a reader", row.case));
-        for (role, label, address) in [
+        for (role, _label, address) in [
             ("writer", WRITER_LABEL, writer),
             ("reader", READER_LABEL, reader),
         ] {
-            assert_eq!(
-                address,
-                role_host_in(&zone, label),
-                "case {:?}: the {role} endpoint must be the name that role answers at inside the \
-                 group's VPC, got {address:?}",
+            let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: the {role} endpoint must be an address a client dials, got the \
+                     name {address:?}",
+                    row.case
+                )
+            });
+            assert!(
+                parsed.is_loopback(),
+                "case {:?}: the {role} endpoint must be an address of the interface this \
+                 emulator's listeners are bound on, got {address:?}",
                 row.case
             );
         }
         assert_ne!(
             writer, reader,
             "case {:?}: the writer and the reader endpoint are two endpoints of the group, so \
-             they carry two names",
+             they carry two addresses",
             row.case
         );
         for (role, address) in [("writer", writer), ("reader", reader)] {

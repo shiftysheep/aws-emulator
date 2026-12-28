@@ -197,9 +197,9 @@ async fn a_not_modified_read_reports_the_metadata_of_the_version_it_resolved() {
         // write's `x-amz-tagging` carried.
         ("x-amz-tagging-count", "2"),
         ("x-amz-meta-color", "blue"),
-        // The pair's text as the write stated it: an encoded word is reported in the one
-        // canonical spelling, the `B` word over the text's UTF-8 bytes.
-        ("x-amz-meta-note", "=?UTF-8?B?Y2Fmw6k=?="),
+        // The pair's value as the write stated it: `x-amz-meta-*` is an opaque byte channel, so
+        // the encoded word the write sent comes back as that word.
+        ("x-amz-meta-note", "=?UTF-8?Q?caf=C3=A9?="),
     ] {
         assert_eq!(
             refreshed.header(header).as_deref(),

@@ -17,8 +17,10 @@
 //! * a replayed binding is refused with `ConflictException` and `SESSION_STATE_CONFLICT`, and
 //!   the session keeps the token it already holds;
 //! * a session that waited past its own deadline can no longer be bound, and reports `FAILED`;
-//! * an unknown provider or session is refused with `ResourceNotFoundException`, echoing the
-//!   identifier from the request.
+//! * an unknown provider, and a session a TOKEN request names that the caller's own provider
+//!   holds none of, are refused with `ResourceNotFoundException`, echoing the identifier from
+//!   the request (a handle presented to be BOUND is refused differently — see
+//!   `session_handle_refusals`).
 //!
 //! This file also holds the fixture the sibling suites drive: one emulator holding the two
 //! planes and the Secrets Manager an API key provider's key lives in, the providers those
@@ -445,6 +447,13 @@ impl Broker {
 
     /// `POST <path>` with `body` as the request body.
     pub(crate) async fn post(&self, path: &str, body: &Value) -> Answer {
+        self.posted(path, body).await.0
+    }
+
+    /// `POST <path>` with `body`, reporting the response HEADERS beside the answer: a
+    /// restJson1 client resolves the error shape of a refusal from `x-amzn-errortype`, which
+    /// the body alone does not show.
+    pub(crate) async fn posted(&self, path: &str, body: &Value) -> (Answer, Vec<(String, String)>) {
         let payload = serde_json::to_vec(body).expect("serialize the request body");
         let request = http::Request::builder()
             .method(http::Method::POST)
@@ -456,8 +465,18 @@ impl Broker {
             .expect("the test built a well-formed request");
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    value.to_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
         let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-        Answer { status, body }
+        (Answer { status, body }, headers)
     }
 
     /// One `restJson1` call to the CONTROL plane of the same API, which shares this signing
@@ -1142,7 +1161,9 @@ async fn a_session_that_waited_too_long_can_no_longer_be_bound() {
 
 /// RULE: an identifier this emulator holds no resource for is refused with
 /// `ResourceNotFoundException`, echoing the identifier from the request — on every operation
-/// that takes one, and whether the identifier names a provider or a session.
+/// that READS one, and whether the identifier names a provider or the consent session a token
+/// request asks for a token against. The handle presented to BE BOUND is a bearer value rather
+/// than an identifier a caller reads, so it is refused differently (`session_handle_refusals`).
 #[tokio::test]
 async fn an_unknown_provider_or_session_is_refused_with_resource_not_found() {
     let broker = Broker::new().await;
@@ -1189,12 +1210,6 @@ async fn an_unknown_provider_or_session_is_refused_with_resource_not_found() {
             path: "/GetApiKey",
             request: json!({"credentialProviderArn": unseeded}),
             resource_id: unseeded.clone(),
-        },
-        Case {
-            name: "CompleteOAuthSessionBinding for a session nobody started",
-            path: "/CompleteOAuthSessionBinding",
-            request: json!({"sessionUri": unknown_session}),
-            resource_id: unknown_session.clone(),
         },
         Case {
             name: "GetOAuthToken for a session nobody started",

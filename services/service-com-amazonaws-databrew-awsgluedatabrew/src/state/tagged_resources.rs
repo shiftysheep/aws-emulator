@@ -133,6 +133,41 @@ pub fn resource_arn_not_a_resource_message(member: &str) -> String {
     format!("{member} must be the Amazon Resource Name of a DataBrew resource.")
 }
 
+/// The most tags one DataBrew resource carries, which is the model's own bound on a tag
+/// map: `TagMap` is `len 1..200` (`smithy_query(query="shape", shape="TagMap")`).
+///
+/// The model bounds the map ONE request carries; the map a resource ends up holding is the
+/// union of every write, so without this the set a caller can grow by writing new keys over
+/// and over would have no bound at all. The resultant set is held to the same 200 the one
+/// request is: a write that would take a resource past it is refused and stores nothing.
+pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
+/// The message a tag write that would take a resource past [`MAX_TAGS_PER_RESOURCE`] is
+/// refused with: the member that was refused and the bound a value of it has to keep,
+/// worded as every other refusal of a tagging member is
+/// ([`resource_arn_not_a_resource_message`]).
+#[must_use]
+pub fn too_many_tags_message(member: &str) -> String {
+    format!("{member} must not take the resource past {MAX_TAGS_PER_RESOURCE} tags.")
+}
+
+/// How many tags a resource holding `stored` would hold once `assigned` is written onto it:
+/// the union of the two, since a key both carry is one tag with the written value.
+///
+/// Counted BEFORE anything is written, so a write past the bound can be refused without
+/// having changed the stored set.
+#[must_use]
+pub fn tag_count_after(
+    stored: &BTreeMap<String, String>,
+    assigned: &::std::collections::HashMap<String, String>,
+) -> usize {
+    stored
+        .keys()
+        .filter(|key| !assigned.contains_key(*key))
+        .count()
+        + assigned.len()
+}
+
 impl ComAmazonawsDatabrewAwsgluedatabrewState {
     /// The tag map of the resource `addressed` names, or `None` when this account holds no
     /// resource of that kind under that name.
@@ -148,6 +183,41 @@ impl ComAmazonawsDatabrewAwsgluedatabrewState {
             ResourceKind::Recipe => self.recipes.get(addressed.name).map(|held| &held.tags),
             ResourceKind::Ruleset => self.rulesets.get(addressed.name).map(|held| &held.tags),
             ResourceKind::Schedule => self.schedules.get(addressed.name).map(|held| &held.tags),
+        }
+    }
+
+    /// That same map, to WRITE: the tag plane's write path reaches the resource's own map
+    /// through here, so a tag written onto a resource is in the very map every read of that
+    /// resource answers from — its tag listing and its own describe alike.
+    ///
+    /// `None` on the same condition [`Self::tags_of`] answers `None` on, so a write and a
+    /// read of one ARN agree about whether this account holds the resource at all.
+    pub fn tags_of_mut(
+        &mut self,
+        addressed: &AddressedResource<'_>,
+    ) -> Option<&mut BTreeMap<String, String>> {
+        match addressed.kind {
+            ResourceKind::Dataset => self
+                .datasets
+                .get_mut(addressed.name)
+                .map(|held| &mut held.tags),
+            ResourceKind::Job => self.jobs.get_mut(addressed.name).map(|held| &mut held.tags),
+            ResourceKind::Project => self
+                .projects
+                .get_mut(addressed.name)
+                .map(|held| &mut held.tags),
+            ResourceKind::Recipe => self
+                .recipes
+                .get_mut(addressed.name)
+                .map(|held| &mut held.tags),
+            ResourceKind::Ruleset => self
+                .rulesets
+                .get_mut(addressed.name)
+                .map(|held| &mut held.tags),
+            ResourceKind::Schedule => self
+                .schedules
+                .get_mut(addressed.name)
+                .map(|held| &mut held.tags),
         }
     }
 }

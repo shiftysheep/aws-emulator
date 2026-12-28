@@ -390,9 +390,10 @@ async fn start_build_denial(
 
 /// A CodeBuild client over the in-process callback into this same emulator.
 ///
-/// Built exactly like the clients the driver performs the other actions' work with: a fixed
-/// endpoint literal (`state::in_process_endpoint`), the emulator's own credentials, and no
-/// retry, timeout or stalled-stream machinery, because the transport is in process.
+/// Built exactly like the clients the driver performs the other actions' work with: the
+/// endpoint of the Region the call is signed for (`state::in_process_endpoint`), the
+/// emulator's own credentials, and no retry, timeout or stalled-stream machinery, because
+/// the transport is in process.
 fn codebuild_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -400,7 +401,7 @@ fn codebuild_client(
     let config = ::aws_sdk_codebuild::Config::builder()
         .behavior_version(::aws_sdk_codebuild::config::BehaviorVersion::latest())
         .region(::aws_sdk_codebuild::config::Region::new(region.to_string()))
-        .endpoint_url(crate::state::in_process_endpoint("codebuild"))
+        .endpoint_url(crate::state::in_process_endpoint("codebuild", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_codebuild::config::retry::RetryConfig::disabled())

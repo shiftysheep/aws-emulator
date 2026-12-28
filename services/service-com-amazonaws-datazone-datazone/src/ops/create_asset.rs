@@ -224,13 +224,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            asset_type_revision, caller_user_id, now_ms, stored_forms, Asset, AssetRevision,
+            acting_identity_arn, asset_type_revision, now_ms, stored_forms, Asset, AssetRevision,
             IdempotencyKey, StoredBusinessNameGeneration, StoredPredictionConfiguration,
             DOMAIN_STATUS_AVAILABLE, FIRST_REVISION_NUMBER,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetErrorModeled::InternalServerException(InternalServerException {
@@ -360,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let created_by = caller_user_id();
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let id = store.mint_id(now);
         // A created asset IS its own first revision, made by the caller at this instant.
         let first_revision = AssetRevision {

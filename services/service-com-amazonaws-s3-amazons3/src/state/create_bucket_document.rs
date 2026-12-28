@@ -73,6 +73,10 @@ const CREATE_BUCKET_DOCUMENT: DocumentSchema = DocumentSchema {
     required: CREATE_BUCKET_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: CREATE_BUCKET_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    // Recorded behaviour SERVES a create whose configuration names one of its members twice
+    // over with ONE value: the codec binds that member once and the document says exactly what
+    // one occurrence says. Occurrences stating two different values still do not validate.
+    repeats_that_agree: true,
 };
 
 /// Whether S3 would refuse the create's configuration `document` for its SHAPE: an element the
@@ -91,6 +95,60 @@ pub fn create_bucket_document_is_malformed(document: &[u8]) -> bool {
         || create_bucket_configuration_states_two_locations(document)
 }
 
+/// Whether the create's configuration `document` NAMES a TAG — a `Tag` element of the `Tags`
+/// container the published schema declares ([`CREATE_BUCKET_DOCUMENT_SCHEMA`] declares it
+/// nowhere else, and a document naming one anywhere else does not validate at all
+/// ([`create_bucket_document_is_malformed`], which is judged first)).
+///
+/// Read from the BYTES rather than from the parsed configuration because a configuration whose
+/// `LocationConstraint` named no published Region is WITHHELD from the codec WHOLE
+/// (`crate::service::wire::rejected_location_constraint` replaces the container with an empty
+/// one), so the tags such a create asked for exist only in the document it sent — and whether
+/// the create asks for tags is what decides WHICH location refusal it earns
+/// (`crate::ops::create_bucket`).
+///
+/// The walk is BOUNDED at [`MAX_CREATE_BUCKET_DOCUMENT_ELEMENTS`] elements, as every other walk
+/// of a caller's document in this service is: a document that buries its first tag behind more
+/// elements than that states nothing this reading reports, which is the same answer as naming no
+/// tag at all.
+#[must_use]
+pub fn create_bucket_document_names_a_tag(document: &[u8]) -> bool {
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut read = 0usize;
+    loop {
+        let name = match reader.read_event() {
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return false,
+            Ok(::quick_xml::events::Event::Start(start)) => {
+                String::from_utf8_lossy(start.local_name().as_ref()).into_owned()
+            }
+            Ok(::quick_xml::events::Event::Empty(empty)) => {
+                String::from_utf8_lossy(empty.local_name().as_ref()).into_owned()
+            }
+            Ok(_) => continue,
+        };
+        if name == TAG_ELEMENT {
+            return true;
+        }
+        read += 1;
+        if read > MAX_CREATE_BUCKET_DOCUMENT_ELEMENTS {
+            return false;
+        }
+    }
+}
+
+/// The element one TAG of a create's configuration arrives in — the tag list's entries under its
+/// member's `xmlName`, as [`CREATE_BUCKET_DOCUMENT_SCHEMA`] declares them.
+const TAG_ELEMENT: &str = "Tag";
+
+/// How many elements [`create_bucket_document_names_a_tag`] reads before it answers.
+///
+/// This emulator's own ceiling on the work ONE call may do, not an AWS quota — the counterpart
+/// of the ceilings every other walk of a caller's document keeps, and set well above the
+/// documents the published schema admits: a configuration carries at most the bucket's own tag
+/// set ([`CREATED_BUCKET_TAG_SET_LIMITS`] bounds it) beside its three placement containers, and
+/// its first `Tag` is the fourth element of the largest such document.
+const MAX_CREATE_BUCKET_DOCUMENT_ELEMENTS: usize = 256;
+
 /// Whether `document` states a `LocationConstraint` BESIDE a `Location`.
 ///
 /// Both elements say WHERE the bucket is created, and they say it of different things: the
@@ -108,8 +166,23 @@ pub fn create_bucket_document_is_malformed(document: &[u8]) -> bool {
 /// either name nested deeper is an element the schema does not declare there, which
 /// [`document_fault`] already reports.
 fn create_bucket_configuration_states_two_locations(document: &[u8]) -> bool {
-    let mut constrained = false;
-    let mut placed_in_a_zone = false;
+    create_bucket_configuration_states(document, b"LocationConstraint")
+        && create_bucket_configuration_states(document, b"Location")
+}
+
+/// Whether the create's configuration `document` states `element` among the ROOT's children.
+///
+/// Read over the root's children alone: every member of the container the payload IS arrives
+/// there, and the same name nested deeper is an element the schema does not declare in that
+/// position, which [`document_fault`] already reports.
+///
+/// `pub`: a create whose `LocationConstraint` names a Region the model publishes no value for has
+/// that value WITHHELD from the codec, and the stand-in document the codec is handed carries none
+/// of the container's members (`crate::service::wire`), so the parsed input cannot say which
+/// members the caller spelled — the bytes are the only place they still exist.
+#[must_use]
+pub fn create_bucket_configuration_states(document: &[u8], element: &[u8]) -> bool {
+    let mut stated = false;
     let mut reader = ::quick_xml::Reader::from_reader(document);
     let mut depth = 0usize;
     loop {
@@ -120,15 +193,11 @@ fn create_bucket_configuration_states_two_locations(document: &[u8]) -> bool {
                 depth = depth.saturating_sub(1);
                 continue;
             }
-            Ok(::quick_xml::events::Event::Eof) | Err(_) => return constrained && placed_in_a_zone,
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return stated,
             Ok(_) => continue,
         };
-        if depth == 1 {
-            match name.as_slice() {
-                b"LocationConstraint" => constrained = true,
-                b"Location" => placed_in_a_zone = true,
-                _ => {}
-            }
+        if depth == 1 && name.as_slice() == element {
+            stated = true;
         }
         if descends {
             depth += 1;

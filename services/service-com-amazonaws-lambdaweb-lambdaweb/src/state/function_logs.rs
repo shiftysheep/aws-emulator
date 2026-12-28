@@ -16,17 +16,24 @@
 //!
 //! * the APPLICATION records — the lines the revision's own code wrote to its standard
 //!   output and error ([`super::web_runtime::RunReport::output`]), one record each, at the
-//!   level an unclassified line carries ([`LEVEL_INFO`]);
+//!   level an unclassified line carries ([`LEVEL_INFO`]), each stating the Region the
+//!   environment that wrote it runs in ([`RunLog::region`]), so a consumer that filters,
+//!   groups or routes records by where they were produced reads it off the record itself —
+//!   and, for a line the code wrote WHILE SERVING the request rather than while it was being
+//!   loaded ([`RunLog::serving_from`]), the request it was answering and the endpoint that
+//!   request addressed;
 //! * for a run whose INITIALIZATION failed — the code raised while it was being loaded,
 //!   before it could serve anything ([`super::web_runtime::HandlerOutcome::InitFailed`]) —
 //!   one further application record at [`LEVEL_ERROR`], naming the platform class of that
 //!   failure and carrying the message the code's own error worded
 //!   ([`init_code_error_message`]);
-//! * the PLATFORM record of the initialization itself ([`init_report`]), which states the
-//!   revision that was initialized and what the phase came to: a run that went on to serve
-//!   succeeded, and one whose code raised while loading failed under that same class. It is
-//!   what a client's alarm on a deployment that cannot start reads, so it is written for
-//!   every run whose initialization SETTLED rather than only for the failing one.
+//! * the PLATFORM record of the initialization itself ([`init_report`]), which states — in
+//!   the `record` member a platform event carries its own fields in — what the phase came to,
+//!   the revision that was initialized and the request whose environment it was: a run that
+//!   went on to serve succeeded, and one whose code raised while loading failed under that
+//!   same class. It is what a client's alarm on a deployment that cannot start reads, so it
+//!   is written for every run whose initialization SETTLED rather than only for the failing
+//!   one.
 //!
 //! Nothing here is synthesised: a record exists because the run produced it, and the only
 //! variable part of the failure records is the message the revision's code threw. A request
@@ -104,6 +111,10 @@ const STATUS_FAILURE: &str = "failure";
 /// What one run of a revision's code is reported as leaving in the function's log groups.
 #[derive(Debug, Clone)]
 pub struct RunLog<'run> {
+    /// The Region the execution environment that produced these records runs in — the Region
+    /// the function the run served belongs to ([`super::FunctionKey::region`]) — which every
+    /// application record states.
+    pub region: &'run str,
     /// The revision whose code ran, which the record of the initialization names.
     pub revision_id: &'run str,
     /// The id the response this run answered under was reported by
@@ -111,8 +122,17 @@ pub struct RunLog<'run> {
     /// emulator builds one engine per request, so one run is one environment and the stream
     /// its records are written to is that environment's.
     pub request_id: &'run str,
+    /// The endpoint the request this run served was addressed to, which the records of the
+    /// lines written while serving it name beside that request
+    /// ([`RunLog::serving_from`]).
+    pub endpoint_name: &'run str,
     /// The lines the code itself wrote while it ran, in the order it wrote them.
     pub output: &'run [String],
+    /// Where in [`Self::output`] the lines the code wrote WHILE SERVING the request begin
+    /// ([`super::web_runtime::RunReport::serving_from`]): the lines before it belong to the
+    /// run's initialization and name no request, and the ones from it on were written with
+    /// the request in hand.
+    pub serving_from: usize,
     /// What the run's INITIALIZATION came to, which the platform record of the phase states.
     pub initialization: Initialization<'run>,
 }
@@ -199,59 +219,117 @@ fn run_stream(at: SystemTime, run: &RunLog<'_>) -> String {
 /// record of the initialization itself — which only a run whose phase settled leaves
 /// ([`Initialization`]).
 fn records(at: SystemTime, run: &RunLog<'_>) -> Vec<String> {
+    let served = Served {
+        request_id: run.request_id,
+        endpoint_name: run.endpoint_name,
+    };
     let mut records: Vec<String> = run
         .output
         .iter()
-        .map(|line| application_record(at, LEVEL_INFO, line))
+        .enumerate()
+        .map(|(written, line)| {
+            application_record(
+                at,
+                run.region,
+                LEVEL_INFO,
+                line,
+                // The lines from the boundary on were written with the request in hand; the
+                // ones before it are the initialization's and name no request.
+                (written >= run.serving_from).then_some(served),
+            )
+        })
         .collect();
     if let Initialization::Failed(raised) = run.initialization {
+        // Code that raised while it was being LOADED never served anything, so the record of
+        // that failure names no request.
         records.push(application_record(
             at,
+            run.region,
             LEVEL_ERROR,
             &init_code_error_message(raised),
+            None,
         ));
     }
     match run.initialization {
-        Initialization::Completed => records.push(init_report(at, run.revision_id, false)),
-        Initialization::Failed(_) => records.push(init_report(at, run.revision_id, true)),
+        Initialization::Completed => records.push(init_report(at, run, false)),
+        Initialization::Failed(_) => records.push(init_report(at, run, true)),
         Initialization::Unsettled => {}
     }
     records
 }
 
-/// ONE application record: the instant it was written, the level of the line and the line
-/// itself, as the structured log format states them.
-fn application_record(at: SystemTime, level: &str, message: &str) -> String {
-    ::serde_json::json!({
+/// ONE application record: the instant it was written, the level of the line, the line
+/// itself and the Region of the environment that wrote it, as the structured log format
+/// states them.
+///
+/// A line the run wrote WHILE SERVING a request names that request and the endpoint it was
+/// addressed to as well (`served`), so a consumer reads which request a line belongs to off
+/// the record; a line the run's initialization wrote belongs to no request and names none.
+fn application_record(
+    at: SystemTime,
+    region: &str,
+    level: &str,
+    message: &str,
+    served: Option<Served<'_>>,
+) -> String {
+    let mut record = ::serde_json::json!({
         "timestamp": instant(at),
         "level": level,
         "message": message,
-    })
-    .to_string()
+        "region": region,
+    });
+    if let (Some(served), Some(members)) = (served, record.as_object_mut()) {
+        members.insert(
+            "requestId".to_string(),
+            ::serde_json::json!(served.request_id),
+        );
+        members.insert(
+            "endpointName".to_string(),
+            ::serde_json::json!(served.endpoint_name),
+        );
+    }
+    record.to_string()
 }
 
-/// The PLATFORM record of one initialization: the event names the revision that was
-/// initialized, and its record states what the phase came to — the status, with the class of
-/// the failure named beside it for a phase that failed, which is the field a client reads to
-/// tell WHY a deployment could not start. A phase that succeeded names none, because there is
-/// none.
-fn init_report(at: SystemTime, revision_id: &str, failed: bool) -> String {
-    let mut outcome = ::serde_json::json!({
+/// The request a line was written while SERVING: the response it is answered under and the
+/// endpoint it was addressed to.
+#[derive(Debug, Clone, Copy)]
+struct Served<'run> {
+    request_id: &'run str,
+    endpoint_name: &'run str,
+}
+
+/// The PLATFORM record of one initialization: the instant and the kind of event it is, and
+/// the `record` member every platform event carries ITS OWN fields in — what the phase came
+/// to, the class of the failure for a phase that failed (the field a client reads to tell WHY
+/// a deployment could not start; a phase that succeeded names none, because there is none),
+/// the revision that was initialized, and the request whose environment it was initialized
+/// for.
+///
+/// A platform event states nothing of its own outside that member, exactly as the structured
+/// platform records of this workspace's other Lambda runtime do: a consumer reads the event's
+/// kind off `type` and everything that kind reports off `record`.
+fn init_report(at: SystemTime, run: &RunLog<'_>, failed: bool) -> String {
+    let mut reported = ::serde_json::json!({
         "status": if failed { STATUS_FAILURE } else { STATUS_SUCCESS },
     });
-    if failed {
-        if let Some(members) = outcome.as_object_mut() {
+    if let Some(members) = reported.as_object_mut() {
+        if failed {
             members.insert(
                 "errorType".to_string(),
                 ::serde_json::json!(INIT_CODE_ERROR),
             );
         }
+        members.insert(
+            "revisionId".to_string(),
+            ::serde_json::json!(run.revision_id),
+        );
+        members.insert("requestId".to_string(), ::serde_json::json!(run.request_id));
     }
     ::serde_json::json!({
         "time": instant(at),
         "type": INIT_REPORT_TYPE,
-        "revisionId": revision_id,
-        "record": outcome,
+        "record": reported,
     })
     .to_string()
 }
@@ -289,8 +367,9 @@ mod tests {
         SystemTime::try_from(parsed).expect("an instant after the epoch")
     }
 
-    /// The `level` and `message` of each application record of `records`, and the revision
-    /// and outcome each platform record states, as a reader of the group projects them.
+    /// The `level` and `message` of each application record of `records`, and what each
+    /// platform record states — its own `record` member — as a reader of the group projects
+    /// them.
     fn projected(records: &[String]) -> (Vec<(String, String)>, Vec<::serde_json::Value>) {
         let mut application = Vec::new();
         let mut platform = Vec::new();
@@ -300,10 +379,13 @@ mod tests {
             match parsed.get("type").and_then(::serde_json::Value::as_str) {
                 Some(kind) => {
                     assert_eq!(kind, INIT_REPORT_TYPE, "the only platform record of a run");
-                    platform.push(::serde_json::json!({
-                        "revisionId": parsed["revisionId"].clone(),
-                        "outcome": parsed["record"].clone(),
-                    }));
+                    assert_eq!(
+                        parsed.as_object().map(::serde_json::Map::len),
+                        Some(3),
+                        "a platform event states the instant, its kind and its own record, got \
+                         {parsed:?}"
+                    );
+                    platform.push(parsed["record"].clone());
                 }
                 None => application.push((
                     parsed["level"].as_str().unwrap_or_default().to_string(),
@@ -319,7 +401,9 @@ mod tests {
     /// threw, and a platform record of the phase reporting that class; a run that got past
     /// loading leaves its output and a record of the phase that succeeded; and a run whose
     /// initialization never settled leaves its output and NO record of the phase, because
-    /// nothing watched it finish.
+    /// nothing watched it finish. The platform record states what it reports INSIDE its own
+    /// `record` member — the status, the class of a failure, the revision that was
+    /// initialized and the request whose environment it was — and nothing beside it.
     #[test]
     fn what_a_run_leaves_states_what_its_initialization_came_to() {
         // (case, the lines the code wrote, what its initialization came to)
@@ -352,9 +436,12 @@ mod tests {
             let records = records(
                 at(),
                 &RunLog {
+                    region: "us-east-1",
                     revision_id: "1",
                     request_id: "01JQZ",
+                    endpoint_name: "site",
                     output: &output,
+                    serving_from: output.len(),
                     initialization,
                 },
             );
@@ -375,15 +462,15 @@ mod tests {
             );
             let reported = match initialization {
                 Initialization::Failed(_) => vec![::serde_json::json!({
+                    "status": "failure",
+                    "errorType": "Application.InitCodeError",
                     "revisionId": "1",
-                    "outcome": {
-                        "status": "failure",
-                        "errorType": "Application.InitCodeError",
-                    },
+                    "requestId": "01JQZ",
                 })],
                 Initialization::Completed => vec![::serde_json::json!({
+                    "status": "success",
                     "revisionId": "1",
-                    "outcome": { "status": "success" },
+                    "requestId": "01JQZ",
                 })],
                 Initialization::Unsettled => Vec::new(),
             };
@@ -401,9 +488,12 @@ mod tests {
         let stream = run_stream(
             at(),
             &RunLog {
+                region: "us-east-1",
                 revision_id: "3",
                 request_id: "ABCDEF",
+                endpoint_name: "site",
                 output: &[],
+                serving_from: 0,
                 initialization: Initialization::Completed,
             },
         );
@@ -413,6 +503,146 @@ mod tests {
         );
     }
 
+    /// RULE: every application record a run leaves states the Region the environment that
+    /// wrote it runs in, beside the instant, the level and the line itself — whatever the run
+    /// wrote, whatever its initialization came to and whichever Region it ran in — and a line
+    /// the run wrote WHILE SERVING the request names that request and the endpoint it
+    /// addressed as well, while a line its initialization wrote names neither.
+    #[test]
+    fn every_application_record_states_the_region_and_a_served_line_its_request() {
+        // (case, the Region the run happened in, the lines the code wrote, where the ones it
+        // wrote while serving begin, what its initialization came to). The Regions are ones
+        // this emulator serves a function in: a key's Region is the Region its request was
+        // signed for (`crate::state::request_region`), so any Region name is one a run can
+        // carry.
+        let rows: [(&str, &str, &[&str], usize, Initialization<'_>); 6] = [
+            (
+                "one line, written while loading",
+                "us-west-2",
+                &["boot"],
+                1,
+                Initialization::Completed,
+            ),
+            (
+                "a line written while loading and one written while serving",
+                "eu-central-1",
+                &["boot", "request /hello"],
+                1,
+                Initialization::Completed,
+            ),
+            (
+                "every line written while serving",
+                "ap-southeast-2",
+                &["request /a", "request /a done"],
+                0,
+                Initialization::Completed,
+            ),
+            (
+                "a run whose code raised while loading",
+                "ap-southeast-2",
+                &["booting"],
+                1,
+                Initialization::Failed("refused to start"),
+            ),
+            (
+                "a run a bound ended while loading",
+                "sa-east-1",
+                &["booting"],
+                1,
+                Initialization::Unsettled,
+            ),
+            (
+                "a run that wrote nothing at all",
+                "us-east-1",
+                &[],
+                0,
+                Initialization::Completed,
+            ),
+        ];
+        for (case, region, lines, serving_from, initialization) in rows {
+            let output: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+            let written = records(
+                at(),
+                &RunLog {
+                    region,
+                    revision_id: "2",
+                    request_id: "01JQZ",
+                    endpoint_name: "site",
+                    output: &output,
+                    serving_from,
+                    initialization,
+                },
+            );
+            // Every record of the run that is one of the code's own lines or the record of a
+            // failure it raised — the application records, the ones a client's consumer
+            // filters by Region.
+            let application: Vec<::serde_json::Value> = written
+                .iter()
+                .map(|record| {
+                    ::serde_json::from_str(record).expect("every record is one JSON object")
+                })
+                .filter(|parsed: &::serde_json::Value| parsed.get("type").is_none())
+                .collect();
+            let expected_count = lines.len()
+                + usize::from(matches!(initialization, Initialization::Failed(_)));
+            assert_eq!(
+                application.len(),
+                expected_count,
+                "case {case:?}: expected the run's application records, got {application:?}"
+            );
+            for (written, parsed) in application.iter().enumerate() {
+                let stated = parsed
+                    .get("region")
+                    .and_then(::serde_json::Value::as_str)
+                    .unwrap_or_default();
+                assert_eq!(
+                    stated, region,
+                    "case {case:?}: expected the Region the run happened in, got {stated:?} in \
+                     {parsed:?}"
+                );
+                let mut members: Vec<&str> = parsed
+                    .as_object()
+                    .map(|members| members.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                members.sort_unstable();
+                // The record of a line the run wrote while serving names the request and the
+                // endpoint beside the four members every application record carries; the
+                // record of the init failure, which served nothing, names neither.
+                let served = written >= serving_from && written < lines.len();
+                let expected = if served {
+                    vec![
+                        "endpointName",
+                        "level",
+                        "message",
+                        "region",
+                        "requestId",
+                        "timestamp",
+                    ]
+                } else {
+                    vec!["level", "message", "region", "timestamp"]
+                };
+                assert_eq!(
+                    members, expected,
+                    "case {case:?}: expected the members of record {written} of that run, got \
+                     {members:?}"
+                );
+                if served {
+                    assert_eq!(
+                        (
+                            parsed.get("requestId").and_then(::serde_json::Value::as_str),
+                            parsed
+                                .get("endpointName")
+                                .and_then(::serde_json::Value::as_str)
+                        ),
+                        (Some("01JQZ"), Some("site")),
+                        "case {case:?}: expected the request and endpoint of record {written}, \
+                         got {parsed:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// RULE: every record states the instant it was written, in the structured form a reader
     /// of the group parses.
     #[test]
@@ -420,9 +650,12 @@ mod tests {
         let records = records(
             at(),
             &RunLog {
+                region: "eu-west-3",
                 revision_id: "7",
                 request_id: "01JQZ",
+                endpoint_name: "site",
                 output: &["line".to_string()],
+                serving_from: 1,
                 initialization: Initialization::Failed("raised"),
             },
         );

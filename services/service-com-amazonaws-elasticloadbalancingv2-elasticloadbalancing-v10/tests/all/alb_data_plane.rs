@@ -85,22 +85,23 @@ const DEFAULT_BODY: &str = "no-match";
 ///
 /// Stated once here and read by every suite of this crate that asserts such an answer, so the
 /// page the plane renders and the page the suites expect cannot drift.
-pub(crate) const OWN_401_PAGE: &str = "<html>\n<head><title>401 Unauthorized</title></head>\n\
-     <body>\n<center><h1>401 Unauthorized</h1></center>\n</body>\n</html>\n";
+pub(crate) const OWN_401_PAGE: &str = "<html>\r\n<head><title>401 Unauthorized</title></head>\r\n\
+     <body>\r\n<center><h1>401 Unauthorized</h1></center>\r\n</body>\r\n</html>\r\n";
 /// See [`OWN_401_PAGE`].
 pub(crate) const OWN_500_PAGE: &str =
-    "<html>\n<head><title>500 Internal Server Error</title></head>\n\
-     <body>\n<center><h1>500 Internal Server Error</h1></center>\n</body>\n</html>\n";
+    "<html>\r\n<head><title>500 Internal Server Error</title></head>\r\n\
+     <body>\r\n<center><h1>500 Internal Server Error</h1></center>\r\n</body>\r\n</html>\r\n";
 /// See [`OWN_401_PAGE`].
-pub(crate) const OWN_502_PAGE: &str = "<html>\n<head><title>502 Bad Gateway</title></head>\n\
-     <body>\n<center><h1>502 Bad Gateway</h1></center>\n</body>\n</html>\n";
+pub(crate) const OWN_502_PAGE: &str = "<html>\r\n<head><title>502 Bad Gateway</title></head>\r\n\
+     <body>\r\n<center><h1>502 Bad Gateway</h1></center>\r\n</body>\r\n</html>\r\n";
 /// See [`OWN_401_PAGE`].
 pub(crate) const OWN_503_PAGE: &str =
-    "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n\
-     <body>\n<center><h1>503 Service Temporarily Unavailable</h1></center>\n</body>\n</html>\n";
+    "<html>\r\n<head><title>503 Service Temporarily Unavailable</title></head>\r\n\
+     <body>\r\n<center><h1>503 Service Temporarily Unavailable</h1></center>\r\n</body>\r\n\
+     </html>\r\n";
 /// See [`OWN_401_PAGE`].
-pub(crate) const OWN_504_PAGE: &str = "<html>\n<head><title>504 Gateway Time-out</title></head>\n\
-     <body>\n<center><h1>504 Gateway Time-out</h1></center>\n</body>\n</html>\n";
+pub(crate) const OWN_504_PAGE: &str = "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n\
+     <body>\r\n<center><h1>504 Gateway Time-out</h1></center>\r\n</body>\r\n</html>\r\n";
 
 /// One answered request: the status line, the headers asserted on, and the body verbatim.
 pub(crate) struct Answered {

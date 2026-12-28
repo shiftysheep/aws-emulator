@@ -522,13 +522,13 @@ async fn the_basic_credentials_are_keyed_as_a_create_states_them() {
     }
 }
 
-/// What the catalog states an ARN-valued property must be: an IAM ARN, which is the form it
-/// publishes for the role a connection is reached as and for the secret its credentials are
-/// held in alike.
+/// What the catalog states the ROLE a connection is reached as must be: an IAM ARN, the form it
+/// publishes for the one property of this document whose value names a resource of that service.
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// The same requirement, read on the stored SECRET: both ARN-valued properties state it.
-const SECRET_ARN_VALIDATION_DESCRIPTION: &str = ARN_VALIDATION_DESCRIPTION;
+/// The same requirement, read on the stored SECRET: the ARN of a secret of the service that
+/// holds it, which is the form that property's value takes wherever the document reports it.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
 
 /// One value of a validated property, and whether the published pattern must admit it.
 struct FormRow {

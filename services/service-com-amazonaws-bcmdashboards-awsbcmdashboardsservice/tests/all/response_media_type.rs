@@ -3,15 +3,14 @@
 //! The media type this service's responses announce.
 //!
 //! The rule under test: this service's FRONT DOOR announces `application/x-amz-json-1.1` on
-//! what it answers — every success and every error a handler raises about stored state, except
-//! the SUCCESS of the operations that report stored dashboards (`GetDashboard`,
-//! `ListDashboards`), which carries the
-//! protocol-implied value while the error each raises about stored state carries the door's
-//! own — while the `application/x-amz-json-1.0` the model's `aws.protocols#awsJson1_0` trait
-//! implies stays on what the layers in front of that door answer: a refusal reporting the
-//! REQUEST as invalid, an unroutable request, a transport-level failure and the authentication
-//! refusal. A client (or a recording proxy) picks its JSON-protocol decoder from that header, so
-//! which value a response carries is part of the wire contract.
+//! what it answers — every success about a dashboard the caller stores and every error a
+//! handler raises about stored state — while `application/x-amz-json-1.0`, the value the
+//! model's `aws.protocols#awsJson1_0` trait implies, stays on what the OTHER announcers answer:
+//! the curated AWS-managed catalog's own reports (a read of a curated dashboard, a listing page
+//! holding curated references alone), a refusal reporting the REQUEST as invalid, everything
+//! the resource-tagging tier answers, an unroutable request, a transport-level failure and the
+//! authentication refusal. A client (or a recording proxy) picks its JSON-protocol decoder from
+//! that header, so which value a response carries is part of the wire contract.
 //!
 //! The rows span the LAYER that produced the response (a
 //! handler success, a handler's modelled exception about stored state, the boundary
@@ -28,6 +27,12 @@
 //! about stored state — the dimension a stamp applied per operation, or per status, would
 //! diverge on.
 //!
+//! A third suite spans the dimension the two dashboard REPORTS add: the dashboards a response
+//! reports, which say which tier owns them — every curated catalog entry, a dashboard the
+//! account created, and every page of the listing at several page sizes, where a page holding
+//! curated references alone is the catalog's and a page holding one of the caller's own is the
+//! door's.
+//!
 //! The REQUEST side stays awsJson1_0: the calls below are sent under
 //! `content-type: application/x-amz-json-1.0` (see [`super::dashboard_lifecycle::call`])
 //! and every one of them is understood. `tests/all/shared_media_type_rule.rs` varies that
@@ -42,7 +47,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bcmdashboards_awsbcmdashboardsservice::EmulatedService;
 
-use super::dashboard_lifecycle::{ok_call, router};
+use super::dashboard_lifecycle::{managed_dashboard_arns, ok_call, router};
+use super::managed_dashboard_catalog::AWS_MANAGED;
 use super::scheduled_report_lifecycle::{source_dashboard, EXECUTION_ROLE_ARN};
 
 /// The media type the model's `awsJson1_0` protocol trait implies, which every response the
@@ -165,14 +171,19 @@ async fn every_routed_response_announces_the_media_type_of_the_layer_that_answer
             operation: "GetDashboard",
             body: json!({"arn": arn}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
-            label: "a handler success: a paged listing",
+            label: "a handler success: a paged listing reporting a dashboard of the account's \
+                    own",
             operation: "ListDashboards",
-            body: json!({"maxResults": 1}),
+            // Every stored dashboard on one page: the `@range` ceiling `maxResults` declares
+            // (min 1 max 100, source: `smithy_query(query="operation",
+            // operation="ListDashboards")`), so the page holds the created dashboards beside
+            // the curated catalog.
+            body: json!({"maxResults": 100}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "a handler success: an empty listing",
@@ -471,18 +482,19 @@ async fn every_front_door_operation_announces_it_on_a_success_and_on_an_error_ab
     }
 }
 
-/// RULE: the operations that REPORT STORED DASHBOARDS announce the media type the model's
-/// protocol trait implies on SUCCESS and the front door's own on the error they raise about
-/// stored state — so which announcer answered one of them is read off the response's STATUS,
-/// not off the operation.
+/// RULE: a response that REPORTS DASHBOARDS is announced by the tier that owns the dashboards
+/// it reports — the curated AWS-managed catalog under the media type the model's protocol trait
+/// implies, the caller's own dashboard store under the front door's own label — so which
+/// announcer answered one of them is read off what the RESPONSE reports, not off the operation
+/// the request named and not off the status it carries.
 ///
-/// The rows cross the two operations that report stored dashboards (the single read and the
-/// listing) with a success and with an error about stored state, and the listing is driven over
-/// two page shapes — a page shorter than the stored set and a page holding all of it — so a
-/// value that held only for one page size fails here. Every other operation of the door keeps
-/// the door's own value on both statuses, which the table above pins.
+/// The rows cross the dashboard READ over every curated catalog entry an account holds without
+/// creating anything (`super::dashboard_lifecycle::managed_dashboard_arns`) and over a
+/// dashboard this account created, with the error that read raises about stored state — which
+/// reports no dashboard at all and is the door's — and with a listing page that reports the
+/// created dashboard beside the catalog.
 #[tokio::test]
-async fn the_dashboard_reads_announce_the_protocol_value_on_success_alone() {
+async fn a_dashboard_report_announces_the_tier_that_owns_what_it_reports() {
     let router = router();
     let first = ok_call(
         &router,
@@ -502,29 +514,34 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_success_alone() {
     let (prefix, _) = arn.rsplit_once('/').expect("an arn naming a resource");
     let unknown_arn = format!("{prefix}/no-such-dashboard");
 
+    // Every curated entry, read back one by one: each is the catalog tier's own report.
+    for curated in managed_dashboard_arns() {
+        let response = send(&router, "GetDashboard", &json!({"arn": curated})).await;
+        assert_media_type(
+            &format!("the read of the curated dashboard {curated}"),
+            &response,
+            200,
+            PROTOCOL_MEDIA_TYPE,
+        );
+    }
+
     let cases = [
         Case {
-            label: "the single read, on success",
+            label: "the single read of a dashboard the account created",
             operation: "GetDashboard",
             body: json!({"arn": arn.clone()}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
-            label: "the listing, on a page shorter than the stored set",
+            label: "the listing, on a page reporting the created dashboards too",
             operation: "ListDashboards",
-            // `maxResults` is `@range` min 1 max 100, source:
-            // `smithy_query(query="operation", operation="ListDashboards")`.
-            body: json!({"maxResults": 1}),
+            // Every stored dashboard on one page: the `@range` ceiling `maxResults` declares
+            // (min 1 max 100, source: `smithy_query(query="operation",
+            // operation="ListDashboards")`).
+            body: json!({"maxResults": 100}),
             status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
-        },
-        Case {
-            label: "the listing, on a page holding the whole stored set",
-            operation: "ListDashboards",
-            body: json!({}),
-            status: 200,
-            media_type: PROTOCOL_MEDIA_TYPE,
+            media_type: FRONT_DOOR_MEDIA_TYPE,
         },
         Case {
             label: "the single read, on the error it raises about stored state",
@@ -541,21 +558,20 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_success_alone() {
     }
 }
 
-/// RULE: the value a response of the operations that report stored dashboards announces is a
-/// fact of WHICH ANNOUNCER answered — the protocol-implied one on a success — and of nothing
-/// about the request: not which dashboard is reported, and not which page of the listing is
-/// served.
+/// RULE, as an INVARIANT over the listing: EVERY page the dashboard listing serves announces
+/// the tier that owns the references THAT page reports — the protocol-implied value for a page
+/// holding curated references alone, the front door's own for a page holding one of the
+/// caller's.
 ///
-/// The table above drives those two operations over an account whose dashboards it created.
-/// The rows here span the other dimension the stored set has: the AWS-managed catalog entries
-/// every account already holds without creating anything (`super::managed_dashboard_catalog`),
-/// each read back by the single read, beside a dashboard this account did create; and the
-/// listing walked to its last page at three page sizes — one reference per page, two per page,
-/// and the `@range` ceiling `maxResults` declares (min 1 max 100, source:
-/// `smithy_query(query="operation", operation="ListDashboards")`) — so a value that held only
-/// on a first page, on one page size, or on a dashboard a caller minted fails here.
+/// The table above states the rule row by row; this one walks the listing to its last page at
+/// three page sizes — one reference per page, two per page, and the `@range` ceiling
+/// `maxResults` declares (min 1 max 100, source: `smithy_query(query="operation",
+/// operation="ListDashboards")`) — so a value that held only on a first page, or only on one
+/// page size, fails here. The expectation of each page is computed from the `type` the page
+/// itself reports for its references, and the closing assertions check the walk reached a page
+/// of each kind, so a rule that collapsed onto one value would not pass unnoticed.
 #[tokio::test]
-async fn the_dashboard_reads_announce_the_protocol_value_on_every_entry_and_every_page() {
+async fn every_page_of_the_listing_announces_the_tier_of_what_that_page_reports() {
     let router = router();
     // One dashboard of the account's own, so the stored set holds both kinds at once.
     let created = ok_call(
@@ -570,6 +586,8 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_every_entry_and_ever
     // announces — the first one and every continuation page the cursor reaches — and
     // collecting what those pages reported.
     let mut reported: BTreeSet<String> = BTreeSet::new();
+    let mut curated_pages = 0_u32;
+    let mut own_pages = 0_u32;
     for page_size in [1_u64, 2, 100] {
         let mut token: Option<String> = None;
         let mut pages = 0_u32;
@@ -580,13 +598,27 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_every_entry_and_ever
             }
             let case = format!("the listing: page {pages} of a walk {page_size} reference(s) wide");
             let response = send(&router, "ListDashboards", &body).await;
-            assert_media_type(&case, &response, 200, PROTOCOL_MEDIA_TYPE);
             let page: Value = serde_json::from_slice(response.body())
                 .expect("a page of the listing is a JSON document");
             let references = page["dashboards"]
                 .as_array()
                 .unwrap_or_else(|| panic!("case {case:?}: no dashboards in {page}"))
                 .clone();
+            // Which tier this page is the report of: the curated catalog's exactly while every
+            // reference on it is curated.
+            let curated = !references.is_empty()
+                && references
+                    .iter()
+                    .all(|reference| reference["type"].as_str() == Some(AWS_MANAGED));
+            match curated {
+                true => curated_pages += 1,
+                false => own_pages += 1,
+            }
+            let expected = match curated {
+                true => PROTOCOL_MEDIA_TYPE,
+                false => FRONT_DOOR_MEDIA_TYPE,
+            };
+            assert_media_type(&case, &response, 200, expected);
             for reference in &references {
                 reported.insert(
                     reference["arn"]
@@ -622,18 +654,12 @@ async fn the_dashboard_reads_announce_the_protocol_value_on_every_entry_and_ever
         "case \"the walked listing\": expected the AWS-managed catalog beside the created \
          dashboard, got {reported:?}"
     );
-
-    // Read every dashboard the listing reported: each AWS-managed catalog entry an account
-    // holds without creating anything, and the one it created.
-    for arn in &reported {
-        let response = send(&router, "GetDashboard", &json!({ "arn": arn })).await;
-        assert_media_type(
-            &format!("the single read of {arn}"),
-            &response,
-            200,
-            PROTOCOL_MEDIA_TYPE,
-        );
-    }
+    assert!(
+        curated_pages > 0 && own_pages > 0,
+        "case \"the walked listing\": expected the walk to serve both a page of curated \
+         references alone and a page holding the account's own, got {curated_pages} curated \
+         page(s) and {own_pages} other page(s)"
+    );
 }
 
 /// A request that reaches this service but names no modelled operation is answered in front

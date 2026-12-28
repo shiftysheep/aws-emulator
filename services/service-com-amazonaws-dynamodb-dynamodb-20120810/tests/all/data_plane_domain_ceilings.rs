@@ -1379,10 +1379,9 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
 
     // Smithy models `BatchWriteItemInput$RequestItems` with `@length{min:1,max:25}` over
     // the write requests it carries (`smithy_query(query="operation",
-    // operation="BatchWriteItem")`), and a list outside that bound is stated at the end of the
-    // bound it broke: a list past the maximum against that ENTRY's own list, by the path the
-    // validator builds down to it and the `@length` maximum that list declares, and an EMPTY
-    // list at the map member, by the lowerCamel path the validator builds, carrying the value
+    // operation="BatchWriteItem")`), and a list outside that bound — at either end of it — is
+    // stated at the MAP MEMBER, because the bound is declared on the map's value shape: the
+    // lowerCamel path the validator builds, carrying the value
     // shape's whole set. The rows are both ends of it. A
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself
@@ -1399,8 +1398,8 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
         (
             "a batched write one request past the 25-request bound",
             json!({"RequestItems": {BATCH: write_requests(26)}}),
-            format!("RequestItems.{BATCH}.member"),
-            "Member must have length less than or equal to 25".to_string(),
+            "requestItems".to_string(),
+            value_set.to_string(),
         ),
     ] {
         let stated = refused(&router, case, "BatchWriteItem", body).await;

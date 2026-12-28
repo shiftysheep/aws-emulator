@@ -56,6 +56,12 @@ use super::{
     ObjectDestination, PendingDelivery, RecordFault,
 };
 
+/// One field of the destination table's partition spec, and one value of such a field, as the
+/// workspace states them.
+type PartitionField = ::service_common::iceberg_partitioning::Field;
+/// See [`PartitionField`].
+type PartitionValue = ::service_common::iceberg_partitioning::Value;
+
 /// The failure of a record whose own data the destination TABLE does not hold: a value that is
 /// not of the Iceberg type the column it stands in declares, or a record that is not one JSON
 /// object at all.
@@ -363,9 +369,39 @@ pub(super) async fn commit_buffer<Eng: Send + Sync + 'static>(
         if rows.is_empty() {
             continue;
         }
-        let added = rows.len();
-        let data = parquet_object(&binding.table, &columns, &rows).await?;
-        let snapshot = append_snapshot(engine, delivery, target, binding, &table, data, added, now)?;
+        // WHAT THE DESTINATION TABLE IS PARTITIONED BY, read off its own metadata document: a
+        // table of this format is partitioned by a transform of one of its columns, so the rows
+        // are grouped by the values those transforms give them and each group is written as one
+        // data file of that partition. A table that partitions nothing has one group holding
+        // every row of the buffer.
+        let current = current_metadata(engine, &table.metadata_location);
+        let spec = current
+            .as_ref()
+            .map(::service_common::iceberg_partitioning::fields_of)
+            .unwrap_or_default();
+        let mut files: Vec<AddedFile> = Vec::new();
+        let Some(grouped) = partitioned_rows(&spec, &columns, rows) else {
+            ::tracing::warn!(
+                database = %binding.database,
+                table = %binding.table,
+                partitions = MAX_COMMITTED_PARTITIONS,
+                "this buffer's records fall into more partitions of the destination table than \
+                 one commit writes here, so this delivery was left for a later one"
+            );
+            return None;
+        };
+        for (partition, rows) in grouped {
+            ::tokio::task::yield_now().await;
+            let records = i64::try_from(rows.len()).ok()?;
+            files.push(AddedFile {
+                body: parquet_object(&binding.table, &columns, &rows).await?,
+                records,
+                partition,
+            });
+        }
+        let snapshot = append_snapshot(
+            engine, delivery, target, binding, &table, current, &spec, files, now,
+        )?;
         commit.objects.extend(snapshot.objects);
         commit.advances.push(snapshot.advance);
     }
@@ -596,8 +632,9 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
     target: &IcebergTarget,
     binding: &DestinationTable,
     table: &CatalogTable,
-    data: Vec<u8>,
-    added: usize,
+    current: Option<::serde_json::Value>,
+    spec: &[PartitionField],
+    files: Vec<AddedFile>,
     now: SystemTime,
 ) -> Option<Snapshot> {
     let (bucket, _) =
@@ -608,24 +645,39 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
         role_arn: target.role_arn.clone(),
         logging: target.logging.clone(),
     };
-    let current = current_metadata(engine, &table.metadata_location);
     let held = held_state(engine, current.as_ref())?;
     // The sequence number of this commit, after the table's last one. A stored document
     // carrying a value nothing can follow is a state this commit cannot be built on, so the
     // buffer is owed again rather than committed under a number that wrapped.
     let sequence_number = held.last_sequence_number.checked_add(1)?;
     let snapshot_id = new_snapshot_id();
-    let data_name = format!(
-        "00000-{}-{}.parquet",
-        delivery.version_id,
-        ::uuid::Uuid::new_v4()
-    );
-    let data_path = format!("{}/data/{data_name}", table.location);
-    let data_size = i64::try_from(data.len()).ok()?;
-    let added = i64::try_from(added).ok()?;
+    // ONE DATA OBJECT per partition the buffer's rows fall in, each under that partition's own
+    // directory of the table's data, which is how Iceberg lays a partitioned table's data out.
+    // A table that partitions nothing has one file, written straight into that directory.
+    let mut written: Vec<(String, AddedFile)> = Vec::with_capacity(files.len());
+    for (position, file) in files.into_iter().enumerate() {
+        let path = ::service_common::iceberg_partitioning::partition_path(spec, &file.partition);
+        let directory = if path.is_empty() {
+            format!("{}/data", table.location)
+        } else {
+            format!("{}/data/{path}", table.location)
+        };
+        let name = format!(
+            "{position:05}-{}-{}.parquet",
+            delivery.version_id,
+            ::uuid::Uuid::new_v4()
+        );
+        written.push((format!("{directory}/{name}"), file));
+    }
+    let added: i64 = written
+        .iter()
+        .fold(0i64, |records, (_, file)| records.saturating_add(file.records));
+    let data_size: i64 = written.iter().try_fold(0i64, |bytes, (_, file)| {
+        i64::try_from(file.body.len()).ok().map(|size| bytes.saturating_add(size))
+    })?;
     let manifest_id = ::uuid::Uuid::new_v4();
     let manifest_path = format!("{}/metadata/{manifest_id}-m0.avro", table.location);
-    let manifest = manifest_object(&data_path, data_size, added, snapshot_id, sequence_number)?;
+    let manifest = manifest_object(&written, spec, snapshot_id, sequence_number)?;
     let manifest_list_path = format!(
         "{}/metadata/snap-{snapshot_id}-1-{manifest_id}.avro",
         table.location
@@ -636,6 +688,7 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
             path: manifest_path.clone(),
             length: i64::try_from(manifest.len()).ok()?,
             records: added,
+            files: i32::try_from(written.len()).ok()?,
             snapshot_id,
             sequence_number,
         },
@@ -649,6 +702,7 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
         Added {
             records: added,
             bytes: data_size,
+            files: i64::try_from(written.len()).ok()?,
         },
         &held,
         now,
@@ -659,17 +713,23 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
         next_metadata_number(&table.metadata_location),
         ::uuid::Uuid::new_v4()
     );
-    let objects = vec![
-        object_at(&data_path, data, target, &destination)?,
-        object_at(&manifest_path, manifest, target, &destination)?,
-        object_at(&manifest_list_path, manifest_list, target, &destination)?,
-        object_at(
-            &metadata_path,
-            ::serde_json::to_vec(&document).ok()?,
-            target,
-            &destination,
-        )?,
-    ];
+    let mut objects = Vec::with_capacity(written.len().saturating_add(3));
+    for (path, file) in written {
+        objects.push(object_at(&path, file.body, target, &destination)?);
+    }
+    objects.push(object_at(&manifest_path, manifest, target, &destination)?);
+    objects.push(object_at(
+        &manifest_list_path,
+        manifest_list,
+        target,
+        &destination,
+    )?);
+    objects.push(object_at(
+        &metadata_path,
+        ::serde_json::to_vec(&document).ok()?,
+        target,
+        &destination,
+    )?);
     Some(Snapshot {
         objects,
         advance: CatalogAdvance {
@@ -681,10 +741,105 @@ fn append_snapshot<Eng: Send + Sync + 'static>(
     })
 }
 
+/// One DATA FILE this delivery produced: the object's bytes, how many records it holds and
+/// WHICH PARTITION of the destination table those records belong to.
+struct AddedFile {
+    /// The Parquet object holding the rows.
+    body: Vec<u8>,
+    /// How many rows that is.
+    records: i64,
+    /// The partition every one of them falls in, as the fields of the table's partition spec.
+    /// EMPTY for a table that partitions nothing.
+    partition: Vec<(String, PartitionValue)>,
+}
+
+/// The buffer's `rows` grouped by the PARTITION of the destination table they belong to, in the
+/// order of those partitions' values — each group as the partition's own values and the rows
+/// that fall in it.
+///
+/// A table that partitions nothing has ONE group holding every row, which is the one data file
+/// a delivery to such a table has always written. A row whose source column holds no value falls
+/// in the partition every other such row falls in, which is what its transform answers for it.
+fn partitioned_rows(
+    spec: &[PartitionField],
+    columns: &[(String, FieldType)],
+    rows: Vec<Vec<Cell>>,
+) -> Option<Vec<::service_common::iceberg_partitioning::PartitionGroup<Vec<Cell>>>> {
+    // WHICH COLUMN each field of the spec reads, by the name the spec states — folded the way
+    // the catalog folds a column name, which is how a spec names the column it transforms.
+    let sources: BTreeMap<String, usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, (name, _))| {
+            (
+                ::service_com_amazonaws_glue_awsglue::state::fold_name(name),
+                at,
+            )
+        })
+        .collect();
+    // Grouped through the workspace's one grouping of a write by partition, which this writer
+    // supplies the CELLS to: a row here holds its values in the storage its own data object
+    // writes them as. A buffer falling into more partitions than one commit writes is answered
+    // as none, so the whole buffer is owed again rather than written in part.
+    ::service_common::iceberg_partitioning::grouped_by_partition(
+        spec,
+        rows,
+        MAX_COMMITTED_PARTITIONS,
+        |row, field| {
+            let at = sources.get(&field.column).copied();
+            let held = at.and_then(|at| row.get(at));
+            let typed = at
+                .and_then(|at| columns.get(at))
+                .map_or(FieldType::String, |(_, field)| *field);
+            match held {
+                Some(cell) => partition_value(field, cell, typed),
+                None => PartitionValue::Null,
+            }
+        },
+    )
+}
+
+/// How many PARTITIONS of one destination table one commit writes data files for.
+///
+/// A CHOSEN bound, for the same reason [`MAX_TABLE_COLUMNS`] is one: a commit builds one Parquet
+/// object per partition its records fall into, and which partition a record falls in follows from
+/// the record's own data — so this is what keeps a buffer from deciding how many objects one
+/// delivery builds. Far above the partitions one stream's buffer really spans, a buffer being the
+/// records of one window.
+const MAX_COMMITTED_PARTITIONS: usize = 1_000;
+
+/// The value one field of the spec gives a row whose source column holds `cell`, read as the
+/// storage that column's own Iceberg type is written in: a date as whole days, a timestamp as
+/// microseconds, a number as a number, and binary data as the text an AWS wire carries it as.
+fn partition_value(field: &PartitionField, cell: &Cell, typed: FieldType) -> PartitionValue {
+    use ::service_common::iceberg_partitioning::Cell as PartitionCell;
+
+    match cell {
+        Cell::Null => PartitionValue::Null,
+        Cell::Boolean(flag) => field.value(PartitionCell::Boolean(*flag)),
+        Cell::Int32(number) => field.value(match typed {
+            FieldType::Date => PartitionCell::Days(i64::from(*number)),
+            _ => PartitionCell::Number(i64::from(*number)),
+        }),
+        Cell::Int64(number) => field.value(match typed {
+            FieldType::Timestamp => PartitionCell::Micros(*number),
+            _ => PartitionCell::Number(*number),
+        }),
+        Cell::Float(number) => field.value(PartitionCell::Decimal(f64::from(*number))),
+        Cell::Double(number) => field.value(PartitionCell::Decimal(*number)),
+        Cell::Text(text) => field.value(PartitionCell::Text(text)),
+        Cell::Bytes(bytes) => {
+            let text = ::aws_smithy_types::base64::encode(bytes);
+            field.value(PartitionCell::Text(&text))
+        }
+    }
+}
+
 /// What one commit ADDS to the table, which its snapshot summary states.
 struct Added {
     records: i64,
     bytes: i64,
+    files: i64,
 }
 
 /// What the table already HOLDS, as the commit reads it off the table's current state: the
@@ -831,12 +986,13 @@ fn committed_metadata(
         "schema-id": 0,
         "summary": {
             "operation": APPEND_OPERATION,
-            // One data object per commit: this delivery's buffer is written as one file.
-            "added-data-files": "1",
+            // One data object per PARTITION the buffer's rows fell in, which for a table that
+            // partitions nothing is the one file this delivery's buffer was written as.
+            "added-data-files": added.files.to_string(),
             "added-records": added.records.to_string(),
             "added-files-size": added.bytes.to_string(),
             "total-records": held.total_records.saturating_add(added.records).to_string(),
-            "total-data-files": held.total_data_files.saturating_add(1).to_string(),
+            "total-data-files": held.total_data_files.saturating_add(added.files).to_string(),
             "total-files-size": held.total_files_size.saturating_add(added.bytes).to_string(),
         },
     });
@@ -1381,60 +1537,88 @@ fn write_row_group(
 // The commit's Avro objects: the manifest and the manifest list
 // ---------------------------------------------------------------------------
 
-/// The Avro schema of a MANIFEST, and the one of a MANIFEST LIST: the schemas of the
-/// containers a commit writes, read through the catalog for the same reason the values above
-/// are — one declaration for every writer of such a table in this emulator and for every
-/// reader that resolves a table through them ([`CONTENT_DATA`]).
-const MANIFEST_ENTRY_SCHEMA: &str =
-    ::service_com_amazonaws_glue_awsglue::state::ICEBERG_MANIFEST_ENTRY_SCHEMA;
-
-/// See [`MANIFEST_ENTRY_SCHEMA`].
+/// The Avro schema of a MANIFEST LIST: the schema of one of the two containers a commit writes,
+/// read through the catalog for the same reason the values above are — one declaration for every
+/// writer of such a table in this emulator and for every reader that resolves a table through
+/// them ([`CONTENT_DATA`]).
+///
+/// The MANIFEST's own schema is the destination TABLE's rather than one constant: it declares the
+/// table's partition fields inside each entry's partition record
+/// ([`::service_common::iceberg_manifest::manifest_entry_schema`]).
 const MANIFEST_FILE_SCHEMA: &str =
     ::service_com_amazonaws_glue_awsglue::state::ICEBERG_MANIFEST_FILE_SCHEMA;
 
-/// The MANIFEST object of a commit: the one data file this delivery added, recorded as the
-/// entry a reader of the snapshot resolves it through.
+/// The MANIFEST object of a commit: one entry per data file this delivery added, each recorded
+/// as the entry a reader of the snapshot resolves it through — with WHICH PARTITION of the table
+/// the file holds, as the fields of the table's own spec.
+///
+/// The schema of the container is the TABLE's: a manifest declares the table's partition fields
+/// inside each entry's partition record, so a reader of the container reads a file's partition
+/// out of the schema it was written under ([`::service_common::iceberg_manifest`]).
 fn manifest_object(
-    data_path: &str,
-    data_size: i64,
-    records: i64,
+    files: &[(String, AddedFile)],
+    spec: &[PartitionField],
     snapshot_id: i64,
     sequence_number: i64,
 ) -> Option<Vec<u8>> {
     use ::apache_avro::types::Value;
 
-    let schema = parse_schema(MANIFEST_ENTRY_SCHEMA)?;
+    let partition_fields: Vec<(String, ::service_common::iceberg_partitioning::Kind)> = spec
+        .iter()
+        .map(|field| (field.name.clone(), field.kind()))
+        .collect();
+    let declared = ::service_common::iceberg_manifest::manifest_entry_schema(&partition_fields);
+    let schema = parse_schema(&declared)?;
     let mut writer = ::apache_avro::Writer::new(&schema, Vec::new());
-    let data_file = Value::Record(vec![
-        ("content".to_string(), Value::Int(CONTENT_DATA)),
-        ("file_path".to_string(), Value::String(data_path.to_string())),
-        (
-            "file_format".to_string(),
-            Value::String(DATA_FILE_FORMAT.to_string()),
-        ),
-        ("partition".to_string(), Value::Record(Vec::new())),
-        ("record_count".to_string(), Value::Long(records)),
-        ("file_size_in_bytes".to_string(), Value::Long(data_size)),
-    ]);
-    let entry = Value::Record(vec![
-        ("status".to_string(), Value::Int(STATUS_ADDED)),
-        (
-            "snapshot_id".to_string(),
-            Value::Union(1, Box::new(Value::Long(snapshot_id))),
-        ),
-        (
-            "sequence_number".to_string(),
-            Value::Union(1, Box::new(Value::Long(sequence_number))),
-        ),
-        (
-            "file_sequence_number".to_string(),
-            Value::Union(1, Box::new(Value::Long(sequence_number))),
-        ),
-        ("data_file".to_string(), data_file),
-    ]);
-    if let Err(error) = writer.append(entry) {
-        ::tracing::warn!(%error, "the Avro writer refused this commit's manifest");
-        return None;
+    for (path, file) in files {
+        let values: Vec<(String, PartitionValue)> = spec
+            .iter()
+            .map(|field| {
+                let held = file
+                    .partition
+                    .iter()
+                    .find(|(name, _)| *name == field.name)
+                    .map_or(PartitionValue::Null, |(_, value)| value.clone());
+                (field.name.clone(), held)
+            })
+            .collect();
+        let data_file = Value::Record(vec![
+            ("content".to_string(), Value::Int(CONTENT_DATA)),
+            ("file_path".to_string(), Value::String(path.clone())),
+            (
+                "file_format".to_string(),
+                Value::String(DATA_FILE_FORMAT.to_string()),
+            ),
+            (
+                "partition".to_string(),
+                ::service_common::iceberg_manifest::partition_record(&values),
+            ),
+            ("record_count".to_string(), Value::Long(file.records)),
+            (
+                "file_size_in_bytes".to_string(),
+                Value::Long(i64::try_from(file.body.len()).ok()?),
+            ),
+        ]);
+        let entry = Value::Record(vec![
+            ("status".to_string(), Value::Int(STATUS_ADDED)),
+            (
+                "snapshot_id".to_string(),
+                Value::Union(1, Box::new(Value::Long(snapshot_id))),
+            ),
+            (
+                "sequence_number".to_string(),
+                Value::Union(1, Box::new(Value::Long(sequence_number))),
+            ),
+            (
+                "file_sequence_number".to_string(),
+                Value::Union(1, Box::new(Value::Long(sequence_number))),
+            ),
+            ("data_file".to_string(), data_file),
+        ]);
+        if let Err(error) = writer.append(entry) {
+            ::tracing::warn!(%error, "the Avro writer refused this commit's manifest");
+            return None;
+        }
     }
     writer
         .into_inner()
@@ -1449,6 +1633,7 @@ struct ManifestFile {
     path: String,
     length: i64,
     records: i64,
+    files: i32,
     snapshot_id: i64,
     sequence_number: i64,
 }
@@ -1487,7 +1672,7 @@ fn manifest_list_object(
             "added_snapshot_id".to_string(),
             Value::Long(added.snapshot_id),
         ),
-        ("added_files_count".to_string(), Value::Int(1)),
+        ("added_files_count".to_string(), Value::Int(added.files)),
         ("existing_files_count".to_string(), Value::Int(0)),
         ("deleted_files_count".to_string(), Value::Int(0)),
         ("added_rows_count".to_string(), Value::Long(added.records)),
@@ -1601,8 +1786,18 @@ mod tests {
     /// back through the same implementation.
     #[test]
     fn a_commit_writes_both_of_its_avro_objects() {
-        let manifest = manifest_object("s3://lake/t/data/a.parquet", 10, 3, 7, 1)
-            .expect("case the manifest: the Avro writer must take the entry");
+        let file = AddedFile {
+            body: vec![0u8; 10],
+            records: 3,
+            partition: Vec::new(),
+        };
+        let manifest = manifest_object(
+            &[("s3://lake/t/data/a.parquet".to_string(), file)],
+            &[],
+            7,
+            1,
+        )
+        .expect("case the manifest: the Avro writer must take the entry");
         assert!(
             manifest.starts_with(b"Obj"),
             "case the manifest: an Avro container opens with its magic, got {:?}",
@@ -1612,6 +1807,7 @@ mod tests {
             path: path.to_string(),
             length: 10,
             records: 3,
+            files: 1,
             snapshot_id: 7,
             sequence_number,
         };

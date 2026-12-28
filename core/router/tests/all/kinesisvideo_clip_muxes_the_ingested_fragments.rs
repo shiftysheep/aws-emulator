@@ -21,6 +21,12 @@
 //! The rows differ along what the rule generalises over: whether the ingested track
 //! declares codec private data at all, and how many fragments of how many frames the
 //! session submitted.
+//!
+//! The archived-document half of the fixture below is written for this target's remaining
+//! importers; the suites that moved into the Kinesis Video Streams crate read the same
+//! document from
+//! `services/service-com-amazonaws-kinesisvideo-kinesisvideo-20170930/tests/all/kinesisvideo_archived_media_fixture.rs`,
+//! so a change to the container's shape belongs in both.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};

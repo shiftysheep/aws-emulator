@@ -82,7 +82,11 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// no value pinned for any of them, so each reports its domain and no `ParameterValue`, and so
 /// are the two cluster-level facilities that build adds beside them — cluster cache management
 /// and the connect timeout of its write-forwarding layer.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
+///
+/// The document engine's list carries one: the recovery point objective of a GLOBAL database is
+/// published with no threshold pinned, since the engine blocks no commit until a caller sets
+/// one.
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 20] = [
     "ansi_constraint_trigger_ordering",
     "ansi_force_foreign_key_checks",
     "ansi_qualified_update_set_target",
@@ -101,6 +105,7 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
     "collation_database",
     "completion_type",
     "concurrent_insert",
+    "global_db_rpo",
     "host_cache_size",
 ];
 

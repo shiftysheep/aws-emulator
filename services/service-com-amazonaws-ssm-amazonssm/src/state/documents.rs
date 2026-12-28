@@ -754,6 +754,16 @@ fn supplied_body_structure(
     document_type: &str,
     parsed: &ParsedDocumentContent,
 ) -> Result<(), ContentRejection> {
+    // The one document type whose content is no document tree at all is a Change Calendar
+    // entry, which is an iCalendar body: a caller-supplied body that is no complete entry is
+    // refused HERE, where the write reads its content, rather than registered as a document a
+    // later read of the calendar could not read
+    // ([`super::change_calendar::calendar_content_rejection`]).
+    if document_type == super::change_calendar::CHANGE_CALENDAR_DOCUMENT_TYPE {
+        if let Some(why) = super::change_calendar::calendar_content_rejection(content) {
+            return Err(ContentRejection::Content(why));
+        }
+    }
     if let Some(member) = parsed.missing_steps_member(document_type) {
         return Err(ContentRejection::Content(missing_document_member_message(
             member,

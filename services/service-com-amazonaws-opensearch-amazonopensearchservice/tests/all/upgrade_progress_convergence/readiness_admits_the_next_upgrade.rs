@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::config_change_cancellation::cancel;
-use crate::domain_lifecycle::{poll_until, settled_domain};
+use crate::domain_lifecycle::{change_in_flight, poll_until, settled_domain};
 use crate::service_software_update::{seed, start as start_service_software, with_update_available};
 
 /// The service software release a case makes available for the deployment it starts: a
@@ -209,6 +209,11 @@ async fn finished_working(
                 "case {case}: expected the configuration change accepted, got {} with {:?}",
                 answer.status, answer.body
             );
+            // A cancel ends a change that is IN FLIGHT, so the change is held resting in it:
+            // the one this case starts moves a setting of the running cluster, which the
+            // service provisions nothing for and therefore has in force from the call that
+            // accepted it ([`change_in_flight`]).
+            change_in_flight(emulator, name);
             let cancelled = cancel(emulator, name, None).await;
             assert_eq!(
                 cancelled.status, 200,

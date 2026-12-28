@@ -21,6 +21,36 @@
 
 use super::ARN_NAMESPACE;
 
+/// The `CapacityProviderState` a provider whose compute could not be stood up reports, from the
+/// model's `CapacityProviderState` enum (`Pending | Active | Failed | Deleting`).
+///
+/// `CreateCapacityProvider` answers it for a placement Amazon EC2 CONFIRMED whose launch still
+/// produced no machine ([`instances::launch_managed_instances`]): such a provider holds no
+/// compute and nothing retries the launch, so it reports the state the model gives one rather
+/// than advancing to `Active` and leaving a client waiting for capacity that is not there. It
+/// lives here rather than beside the other three states in [`crate::state`] because only this
+/// module's launch path produces it, and [`super::CapacityProviderRecord::materialize`] leaves
+/// every state but `Pending` where it is.
+pub const CAPACITY_PROVIDER_STATE_FAILED: &str = "Failed";
+
+/// The Amazon EC2 COMPUTE a provider manages — the managed instance it launches in its own VPC
+/// configuration, the volumes and interfaces that launch creates with it, and the tags it
+/// propagates onto all three.
+///
+/// A child of this module rather than a sibling of it: the launch is driven entirely off the
+/// configuration the records here address and carry, and it writes into the service that OWNS
+/// instances rather than into this store.
+pub mod instances;
+
+/// Whether the NETWORK a provider is created with — the subnets its compute is launched in and
+/// the groups that compute comes up behind — is one Amazon EC2 can resolve at all, asked of
+/// that service before anything is persisted.
+///
+/// A child of this module for the reason [`instances`] is: the question is about the
+/// configuration the records here carry, and the answer comes from the service that owns the
+/// resources rather than from this store.
+pub mod subnets;
+
 /// The ARN vendor field an IAM role ARN carries, as the modelled pattern of the operator
 /// role member writes it
 /// (`smithy_query(query="shape",shape="CapacityProviderPermissionsConfig")`:

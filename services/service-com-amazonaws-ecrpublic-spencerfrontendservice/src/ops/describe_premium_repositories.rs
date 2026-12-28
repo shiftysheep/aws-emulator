@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribePremiumRepositories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribePremiumRepositories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribePremiumRepositories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the PREMIUM repositories held in [`crate::state`], in the order they were created,
+//! and writes nothing: it is purely a reporting operation, and the free tier's repositories
+//! are reported by `DescribeRepositories` instead.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +173,155 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribePremiumRepositories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribePremiumRepositoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribePremiumRepositories"))
+        // The Region this request was signed for was admitted at the front door, ahead of
+        // the model's own input validation and of this handler (`crate::service`'s
+        // `region_gate`), so nothing here reads it.
+        // Authorization comes first, exactly as the free tier's reader decides it: a request
+        // naming repositories is decided against each of them, and one naming none addresses
+        // the whole registry.
+        if let Some(denied) = crate::state::authorization::denied_on_repositories(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            input.repository_names.as_deref().unwrap_or_default(),
+        ) {
+            return Err(denied);
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribePremiumRepositoriesErrorModeled::ServerException(
+                ServerException {
+                    message: Some(
+                        "The ECR Public emulator could not reach its state store.".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // "If you specify repository names, you can't use maxResults or nextToken"
+        // (`repositoryNames`): a request that names the repositories it wants is not a scan to
+        // page through, so a page size or a cursor beside `repositoryNames` is refused before
+        // anything is read (`crate::state::pagination_beside_list_message`).
+        if let Some(message) = crate::state::pagination_beside_list_message(
+            crate::state::REPOSITORY_NAMES_PARAMETER,
+            input.repository_names.is_some(),
+            input.max_results,
+            input.next_token.as_deref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
+        let resume_after = match crate::state::decode_page_token(input.next_token.as_deref()) {
+            Ok(resume_after) => resume_after,
+            Err(message) => return Err(invalid_parameter(message)),
+        };
+        // A `nextToken` resumes THE LISTING THAT MINTED IT: this one walks the registry's
+        // PREMIUM repositories keyed in that listing's own key space
+        // (`crate::state::names_a_premium_listing_order_key`), so a cursor naming anything
+        // outside it — the bare creation-order key a listing of the free tier mints included —
+        // was minted by another listing of this service and is refused with the service's own
+        // clause for a token it did not issue, rather than served as a silent page.
+        if resume_after
+            .as_deref()
+            .is_some_and(|after| !crate::state::names_a_premium_listing_order_key(after))
+        {
+            return Err(invalid_parameter(crate::state::invalid_token_message()));
+        }
+        let page_size = crate::state::page_size(input.max_results);
+
+        // The ADDRESS this registry publishes, read before the store is locked because opening
+        // the socket that answers there is an await (`crate::state::gallery_socket`).
+        let gallery_authority =
+            crate::state::published_gallery_authority(&*self.engine, &state, ctx).await;
+        let store = state.lock();
+        // "If you do not specify a registry, the default public registry is assumed"
+        // (`registryId`). The member says WHERE the premium repositories are looked for, so a
+        // value naming a registry this service does not serve is well-formed input rather than
+        // a parameter fault: that registry holds no repository here, so a named one is not
+        // found and an unfiltered read reports none.
+        let requested_registry = input.registry_id.as_deref();
+        let serves_requested_registry = store.serves_requested_registry(requested_registry);
+
+        // Absent `repositoryNames` means every premium repository — "if this parameter isn't
+        // specified, all premium repositories in the registry are described" — and present, it
+        // means exactly the records those names ask for, one per element in request order (see
+        // the projection below). A name this registry holds in the FREE tier alone is not a
+        // premium repository, so it is not found here, exactly as a name it never held: a
+        // repository is addressed by name AND tier (`crate::state::repository_in`).
+        // Every reported repository is published under this registry's own URI: the universal
+        // prefix of the gallery this emulator serves, scoped by the registry's alias, so a
+        // client that enumerates premium repositories composes a pull reference on each of them
+        // exactly as it does on AWS.
+        let registry_uri = store.registry_uri(&gallery_authority);
+        if let Some(names) = input.repository_names.as_ref() {
+            // Decided in the order the request named them, so the first name this registry
+            // does not hold a premium repository under is the one reported.
+            for name in names {
+                if !serves_requested_registry
+                    || !store.holds_repository_in(name, crate::state::PREMIUM_REPOSITORY_TYPE)
+                {
+                    return Err(
+                        DescribePremiumRepositoriesErrorModeled::RepositoryNotFoundException(
+                            RepositoryNotFoundException {
+                                message: Some(
+                                    store.repository_not_found_in(name, requested_registry),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+        // `repositoryNames` is the request's own VECTOR of names rather than a set to filter
+        // the registry by, so the answer is one record per ELEMENT, in the order the request
+        // named them: a name given twice is answered twice, with the record of the repository
+        // it names both times — the same projection the free tier's reader serves, so a client
+        // zips either response positionally against the work list it built the request from. A
+        // request that names no repositories asks for the whole premium catalogue instead,
+        // which is walked in the order those repositories were created — the order that makes
+        // this listing's page token resumable.
+        let selected: Vec<(String, PremiumRepository)> = match input.repository_names.as_ref() {
+            Some(names) => names
+                .iter()
+                .enumerate()
+                .filter_map(|(position, name)| {
+                    let repository =
+                        store.repository_in(name, crate::state::PREMIUM_REPOSITORY_TYPE)?;
+                    Some((
+                        // Keyed by the element's POSITION in the request: the key orders the
+                        // projection and has to be unique, which a repeated name's own key
+                        // would not be.
+                        crate::state::premium_listing_order_key(position as u64),
+                        repository.as_premium_repository(&registry_uri),
+                    ))
+                })
+                .collect(),
+            None => store
+                .premium_repositories_in_creation_order()
+                .into_iter()
+                .filter(|_| serves_requested_registry)
+                .map(|(key, repository)| (key, repository.as_premium_repository(&registry_uri)))
+                .collect(),
+        };
+        drop(store);
+
+        // "Repositories in the DRAFT, AVAILABLE, and HIDDEN states are returned": every state a
+        // premium repository can be in, so the gallery state filters nothing out and is
+        // reported per record instead (`StoredRepository::as_premium_repository`).
+        let page = crate::state::page(selected, resume_after.as_deref(), page_size);
+        Ok(DescribePremiumRepositoriesOutput {
+            repositories: page.items,
+            next_token: page.next_token,
+        })
     }
+}
+
+/// Refuse a parameter this operation cannot serve, with the one client-input error every
+/// ECR Public operation declares.
+fn invalid_parameter(message: String) -> DescribePremiumRepositoriesError {
+    DescribePremiumRepositoriesErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+    })
+    .into()
 }

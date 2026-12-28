@@ -16,8 +16,8 @@
 //!    specified in a Map state", and `afterItemBatcher`, the batches a declared
 //!    `ItemBatcher` groups them into — and HOW that data is read is what the reader's own
 //!    `ReaderConfig` declares (`InputType`, its `CSV` default, `ItemsPointer`,
-//!    `MaxItems`). A state whose dataset the request supplies none of, and data the
-//!    declared input type cannot read, report no stage of their items;
+//!    `MaxItems`). A state whose dataset the request supplies none of reports no stage of
+//!    its items, and data the declared input type cannot read FAILS the state;
 //! 2. `inspectionData.maxConcurrency` is "the max concurrency of the Map state", which
 //!    every `Map` state has: the figure the definition declares, and otherwise the
 //!    language's own default — "MaxConcurrency … its default value is 0, which places no
@@ -66,7 +66,12 @@ fn listing_reader() -> String {
 /// `TestState`'s request body at the level that reports the data flow, carrying the
 /// mocked outcome a `Map` state is tested with and, where the row supplies one, the data
 /// its `ItemReader` read.
-fn request(definition: &str, data: Option<&str>) -> Value {
+///
+/// The mocked result is an array of `iterations` elements: a `Map` state's mocked result
+/// stands in for its ITERATIONS, one element each, and a request whose array fits another
+/// number of them is refused.
+fn request(definition: &str, data: Option<&str>, iterations: usize) -> Value {
+    let mocked = Value::Array(vec![Value::Null; iterations]).to_string();
     let mut body = json!({
         "definition": definition,
         "input": "{}",
@@ -74,7 +79,7 @@ fn request(definition: &str, data: Option<&str>) -> Value {
         "inspectionLevel": "TRACE",
         // "TestState only supports the following when a mock is specified: ... Map
         // states": the iterations themselves are the invocation this stands in for.
-        "mock": { "result": "[]" },
+        "mock": { "result": mocked },
     });
     if let Some(data) = data {
         body["stateConfiguration"] = json!({ "mapItemReaderData": data });
@@ -108,6 +113,14 @@ struct ReaderDataCase {
     after_item_batcher: Option<&'static str>,
     /// `maxConcurrency`, the concurrency the state runs under.
     max_concurrency: Option<f64>,
+    /// How many ITERATIONS the data makes — the items it holds, or the batches a
+    /// declared `ItemBatcher` groups them into — which the request's mocked result array
+    /// carries one element each of.
+    iterations: usize,
+    /// The status the state ends in: a state whose items were derived produces the
+    /// mocked outcome, and one whose supplied data the reader could not read fails for
+    /// that read.
+    status: &'static str,
 }
 
 /// A `Map` state tested with the data its `ItemReader` read reports the per-iteration
@@ -118,8 +131,9 @@ struct ReaderDataCase {
 /// rows, the CSV default of a reader declaring no input type, an array selected by an
 /// `ItemsPointer`, the metadata of a bucket listing), how many items it holds, whether
 /// the state transforms each item or groups them, what bounds how many items are
-/// delivered, which concurrency the definition declares, and the two cases that leave the
-/// items underived — data the input type cannot read, and no data at all.
+/// delivered, which concurrency the definition declares, and the two cases that derive no
+/// items — data the input type cannot read, which FAILS the read, and no data at all,
+/// which reads nothing.
 #[tokio::test]
 async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_derived_from() {
     let cases = vec![
@@ -130,6 +144,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}, {"index":1,"id":"k1"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "a JSONL dataset's lines are the items read",
@@ -140,6 +156,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             ),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 3,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "a CSV dataset's rows are the items read, its first row the header",
@@ -148,6 +166,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}, {"index":1,"id":"k1"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             // "If you don't specify ... CSV": the input type a reader declares none of.
@@ -157,6 +177,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 1,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "an ItemsPointer selects the array of items inside the document the data is",
@@ -168,6 +190,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}, {"index":1,"id":"k1"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "a state declaring no ItemSelector hands each iteration the item itself",
@@ -176,6 +200,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"id":"k0"}, {"id":"k1"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "an ItemBatcher groups the items read into the batches iterated",
@@ -187,10 +213,14 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(
                 r#"[{"index":0,"id":"k0"}, {"index":1,"id":"k1"}, {"index":2,"id":"k2"}]"#,
             ),
+            // The state renders each item with its `ItemSelector`, so the batches of
+            // those documents state each of them as the text it is carried as.
             after_item_batcher: Some(
-                r#"[{"Items":[{"index":0,"id":"k0"},{"index":1,"id":"k1"}]}, {"Items":[{"index":2,"id":"k2"}]}]"#,
+                r#"[{"Items":["{\"index\":0,\"id\":\"k0\"}","{\"index\":1,\"id\":\"k1\"}"]}, {"Items":["{\"index\":2,\"id\":\"k2\"}"]}]"#,
             ),
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             // "MaxItems — limits the number of data items passed", which bounds the data
@@ -204,6 +234,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}, {"index":1,"id":"k1"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "a listing's data is the object metadata it answers",
@@ -212,6 +244,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"Key":"k0","Size":3}, {"Key":"k1","Size":4}]"#),
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 2,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
             case: "a declared MaxConcurrency is the concurrency the state runs under",
@@ -223,14 +257,21 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: Some(r#"[{"index":0,"id":"k0"}]"#),
             after_item_batcher: None,
             max_concurrency: Some(7.0),
+            iterations: 1,
+            status: "SUCCEEDED",
         },
         ReaderDataCase {
-            case: "data the declared input type cannot read has no stage of its items",
+            // The READ is the state's own data flow rather than part of the invocation
+            // the mock stands in for, so data the reader cannot read fails the state and
+            // reports no stage of items nothing delivered.
+            case: "data the declared input type cannot read fails the state",
             definition: reader_state(&object_reader(r#""InputType":"JSON""#), &[SELECTOR]),
             data: Some("this is not the JSON array the reader was written for"),
             after_item_selector: None,
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 0,
+            status: "FAILED",
         },
         ReaderDataCase {
             case: "a reader whose dataset the request supplies none of has no stage of its items",
@@ -239,6 +280,8 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
             after_item_selector: None,
             after_item_batcher: None,
             max_concurrency: Some(0.0),
+            iterations: 0,
+            status: "SUCCEEDED",
         },
     ];
 
@@ -246,12 +289,16 @@ async fn a_map_states_supplied_item_reader_data_is_what_its_iterations_are_deriv
     for case in &cases {
         let label = case.case;
         let answered = emulator
-            .ok("TestState", &request(&case.definition, case.data))
+            .ok(
+                "TestState",
+                &request(&case.definition, case.data, case.iterations),
+            )
             .await;
         assert_eq!(
             answered.get("status").and_then(Value::as_str),
-            Some("SUCCEEDED"),
-            "case {label:?}: expected the mocked state to produce its output, got {answered:?}"
+            Some(case.status),
+            "case {label:?}: expected the state to end {:?}, got {answered:?}",
+            case.status
         );
         assert_eq!(
             stage(&answered, "afterItemSelector"),
@@ -305,7 +352,7 @@ async fn a_failed_iteration_count_is_weighed_against_the_items_the_supplied_data
     // (the failed-iteration count, whether the two items the data holds account for it)
     for (failures, accounted) in [(1, true), (2, true), (3, false)] {
         let case = format!("{failures} of the 2 iterations the data holds failed");
-        let mut body = request(&definition, Some(data));
+        let mut body = request(&definition, Some(data), 2);
         body["stateConfiguration"]["mapIterationFailureCount"] = json!(failures);
         let (status, answered) = emulator.call("TestState", &body).await;
         if accounted {

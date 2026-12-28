@@ -617,18 +617,19 @@ async fn a_completed_uploads_parts_are_barred_by_the_storage_class_they_are_stor
     let bucket = "multipart-part-read-classes";
     create_bucket(&router, bucket).await;
 
-    // "For completed multipart uploads, GetPart does not support retrieving a part from an
-    // object that is stored in the S3 Glacier Flexible Retrieval storage class, the S3 Glacier
-    // Deep Archive storage class, or the S3 Intelligent-Tiering storage class. Such requests
-    // will return an InvalidObjectState error" (`GetPart`'s own documentation) — the three
-    // classes that note names, each spelled as `StorageClass` spells it, beside two classes it
-    // does not name, which a part read of a completed upload is served from.
+    // `InvalidObjectState` is answered for an object that "is archived and inaccessible until
+    // restored" (the shape's own documentation), so what bars a part read of a completed upload
+    // is a storage class whose objects are not immediately retrievable at all: the S3 Glacier
+    // Flexible Retrieval class and the S3 Glacier Deep Archive class. The S3 Intelligent-Tiering
+    // class is named by `GetPart`'s own note, but recorded behaviour is that such a part IS
+    // served and reports that class — the class serves its objects straight away — so it sits
+    // here beside the two classes nothing bars.
     //
     // (the class the upload is stored in, whether a completed upload's part is served)
     let rows: &[(&str, bool)] = &[
         ("GLACIER", false),
         ("DEEP_ARCHIVE", false),
-        ("INTELLIGENT_TIERING", false),
+        ("INTELLIGENT_TIERING", true),
         ("STANDARD", true),
         ("STANDARD_IA", true),
     ];
@@ -664,12 +665,21 @@ async fn a_completed_uploads_parts_are_barred_by_the_storage_class_they_are_stor
 
         let answer = get_part(&router, bucket, &key, &upload_id, "1", &[]).await;
         match served {
-            true => assert_serves_the_whole_part(
-                &answer,
-                &format!("{class}: completed"),
-                &body,
-                COMPLETED,
-            ),
+            true => {
+                assert_serves_the_whole_part(
+                    &answer,
+                    &format!("{class}: completed"),
+                    &body,
+                    COMPLETED,
+                );
+                assert_eq!(
+                    answer.header("x-amz-storage-class").as_deref(),
+                    Some(*class),
+                    "case {class:?}: the completed upload's part reports the class it is \
+                     stored in, got {:?}",
+                    answer.header("x-amz-storage-class")
+                );
+            }
             false => {
                 assert_eq!(
                     answer.status, 403,

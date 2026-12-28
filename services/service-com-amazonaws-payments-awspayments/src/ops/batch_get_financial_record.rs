@@ -14,6 +14,12 @@
 //! `GetFinancialRecord` resolves its identifier through, so a key cannot name one
 //! record here and another one there.
 //!
+//! A key is a `FinancialRecordKey`, which carries the same "specify exactly one member"
+//! rule `GetFinancialRecord` states over its two identifier members. A key that sets both
+//! or neither never reaches this handler, because the union is already decoded by the time
+//! it runs: that half of the rule is stated in front of the operation
+//! ([`crate::service::union_arity`]), so `record_key` below only has one member to map.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

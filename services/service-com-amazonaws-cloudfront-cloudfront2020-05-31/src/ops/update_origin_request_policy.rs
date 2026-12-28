@@ -339,6 +339,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Under `allViewerAndWhitelistCloudFront` the `Headers` list names the headers
+        // CLOUDFRONT adds, so an update cannot store a list the create would have refused: a
+        // name outside the `CloudFront-*` namespace is refused here too, before the stored
+        // configuration moves ([`crate::state::non_cloudfront_whitelisted_header`]).
+        if let Some(header) = crate::state::non_cloudfront_whitelisted_header(&config) {
+            return Err(UpdateOriginRequestPolicyErrorModeled::InvalidArgument(
+                crate::state::invalid_cloudfront_header(header),
+            )
+            .into());
+        }
+
         // "A unique name to identify the origin request policy": a name identifies ONE
         // policy, so a name another policy holds cannot be moved onto this one. The policy
         // being updated already holds its own name, which is why the holder's id is

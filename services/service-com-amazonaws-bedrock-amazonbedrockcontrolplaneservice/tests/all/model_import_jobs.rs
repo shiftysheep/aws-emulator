@@ -558,9 +558,28 @@ async fn a_replayed_client_request_token_mints_nothing() {
     );
     let minted = first.text("jobArn");
 
-    // The replay answers with what the first call minted even when it names another job,
-    // and nothing is minted for those other names.
+    // A replay carrying the request the token was bound to answers with the job it minted,
+    // while one naming another job asks for work the token has not been used for and is
+    // refused — so nothing is minted for those other names either.
     let replay = create(
+        &emu,
+        create_body(
+            "token-minted",
+            "TokenMinted",
+            S3_URIS[0],
+            ROLE_ARNS[0],
+            json!({ "clientRequestToken": token }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        replay.text("jobArn"),
+        minted,
+        "case replay: a replayed clientRequestToken answers with the job the first call \
+         minted, got {:?}",
+        replay.body
+    );
+    let refused = create(
         &emu,
         create_body(
             "token-replayed",
@@ -572,11 +591,11 @@ async fn a_replayed_client_request_token_mints_nothing() {
     )
     .await;
     assert_eq!(
-        replay.text("jobArn"),
-        minted,
-        "case replay: a replayed clientRequestToken answers with the job the first call \
-         minted, got {:?}",
-        replay.body
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ConflictException")),
+        "case another request under the same token: it must be refused, got {} {:?}",
+        refused.status,
+        refused.body
     );
     for unminted in ["token-replayed", "TokenReplayed"] {
         let reply = get(&emu, unminted).await;

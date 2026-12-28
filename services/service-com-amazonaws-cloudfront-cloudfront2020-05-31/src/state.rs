@@ -697,15 +697,16 @@ pub const MAX_DISTRIBUTION_TENANTS: usize = 10_000;
 
 /// `DomainResult$Status` — "Whether the domain is active or inactive" — for a domain a
 /// distribution tenant is SERVED at: a viewer asking for it reaches the tenant, which takes
-/// both a certificate the domain can be served over and a DNS record that sends the viewer
-/// to the tenant's routing endpoint
+/// both a certificate the domain can be served over and this account's established control of
+/// the name
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::domain_is_active`]).
 pub const DOMAIN_STATUS_ACTIVE: &str = "active";
 
 /// `DomainResult$Status` for a domain the tenant holds but is NOT served at yet: the
 /// CloudFront managed certificate requested for it is still waiting to be validated
-/// ([`StoredDistributionTenant::domain_pending_validation`]), or no DNS record points the
-/// domain at the routing endpoint the tenant's viewers are routed through — either way a
+/// ([`StoredDistributionTenant::domain_pending_validation`]), or nothing this service can read
+/// establishes the account's control of the name
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::account_controls_domain`]) — either way a
 /// viewer asking for it reaches nothing. This is what a domain a tenant was just created
 /// with reads, since neither condition is met by writing the association down.
 pub const DOMAIN_STATUS_INACTIVE: &str = "inactive";
@@ -1187,13 +1188,14 @@ pub const MAX_FIELD_LEVEL_ENCRYPTION_CONFIGS: usize = 1_000;
 /// The most query argument-profile mappings ONE field-level encryption configuration may
 /// carry.
 ///
-/// CHOSEN by this emulator: the mappings are stored whole inside the configuration record,
-/// so this is what bounds one configuration's contribution to the store, and a request past
-/// it is refused with the modelled `TooManyFieldLevelEncryptionQueryArgProfiles` ("The
-/// maximum number of query arg profiles for field-level encryption have been created.").
-/// CloudFront's own ceiling is an account quota that can be raised and the model states no
-/// number, so this bound is the emulator's rather than a claim about the service.
-pub const MAX_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES: usize = 100;
+/// CloudFront's published quota is five query argument-profile mappings in a single
+/// field-level encryption configuration (the Amazon CloudFront Developer Guide's "Quotas",
+/// quotas on field-level encryption), and it is one of the fixed quotas — a request past it
+/// is refused with the modelled `TooManyFieldLevelEncryptionQueryArgProfiles`
+/// ([`TOO_MANY_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES_MESSAGE`]) rather than raised. The
+/// mappings are stored whole inside the configuration record, so the same number bounds one
+/// configuration's contribution to the store.
+pub const MAX_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES: usize = 5;
 
 /// The most content type-profile mappings ONE field-level encryption configuration may
 /// carry.
@@ -4805,6 +4807,13 @@ pub use continuous_deployment_policy_versions::*;
 /// `crate::state::<name>`.
 mod domain_status;
 pub use domain_status::*;
+
+/// WHICH header names an ORIGIN REQUEST POLICY's `Headers` list may carry under the behaviour
+/// that list belongs to, judged once for every payload that states such a configuration. A
+/// SUBMODULE for the same reason [`functions`] is one; `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+mod origin_request_policy_headers;
+pub use origin_request_policy_headers::*;
 
 /// The sentence a request PARAMETER the service will not act on is refused with, naming the
 /// member it travelled in. A SUBMODULE for the same reason [`functions`] is one; `pub use`

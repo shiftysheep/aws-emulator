@@ -449,19 +449,6 @@ fn one_character(cap: f32) -> f32 {
 /// tight measures half again what one of them does at the very narrowest.
 const NAMED_WIDTH_HALO: f32 = 0.35;
 
-/// How much of the cut it was named from the ink of ONE character may fall short of, as a share
-/// of that cut's own width ([`narrower_than_its_name`]).
-///
-/// What a mark may fall short by at all: the column or two the floor that tells ink from ground
-/// takes off either edge of a stroke, and a stroke the page's own rendering dropped. A share of
-/// the character's own width rather than a width of its own, because that is what the shortfall
-/// is measured against: a stem inks a tenth of a capital height and a `W` the better part of
-/// one, so a fixed margin is a whole letterform of the one and a hair of the other. A third,
-/// because ink missing more of its character's width than that is PART of a character — the
-/// piece a cut through the middle of a letter leaves — and no reading may report a part of one
-/// letter as another.
-const NAMED_WIDTH_SHORT: f32 = 0.34;
-
 /// How wide one mark of a line may be, as a multiple of the width of that line's OWN marks,
 /// before the segmentation looks for a cut inside it.
 ///
@@ -601,7 +588,9 @@ const CUT_COST_DIVIDED: f32 = 0.07;
 /// more than the halo two characters set tight leave between them. Where a character's own
 /// stroke really crosses the column ([`Ink::stroke_crosses_column`]) the cut severs that
 /// stroke, and a severed stroke reports a character the page never drew, so it is charged for
-/// one whether the column carries all of a stroke or the sliver a thin one leaves. What the
+/// one whether the column carries all of a stroke or the sliver a thin one leaves — but never
+/// for more than as much again as the column really carries, since what this stands for is the
+/// part of a stroke the floor took off and not a stroke the column has no ink of. What the
 /// cost still tells apart is the column carrying the BODY of a character — several strokes, or
 /// one standing the height of the line — from the column carrying one stroke, and both of
 /// those from the halo, which carries no stroke at all and severs nothing.
@@ -3015,27 +3004,6 @@ fn wider_than_its_name(run: &GlyphBox, whole: &Settled, line: glyphs::Line) -> b
         .is_some_and(|cut| (run.width() as f32) > (cut + NAMED_WIDTH_HALO) * line.cap)
 }
 
-/// Whether the ink a mark was named from is NARROWER than the character it was named as is
-/// drawn.
-///
-/// The mirror of [`wider_than_its_name`], and true for the same reason: a face sets each of its
-/// characters in the width of that character's own ink, so ink much narrower than the cut it was
-/// named from is not one drawing of that character either — it is PART of one, which is what a
-/// cut through the middle of a letter leaves. The halo a page's own rendering spreads either side
-/// of a stroke only ever makes a mark measure WIDER than the letterform it draws, so what a mark
-/// may fall short of its character by is the column or two the floor that tells ink from ground
-/// takes off each edge of it and the stroke a rendering dropped — a share of the cut rather than
-/// a width of its own ([`NAMED_WIDTH_SHORT`]), since a narrow character leaves a narrow margin
-/// and a wide one a wide margin.
-///
-/// Asked of a PIECE of a cut run, of the ink that piece was named over ([`name_piece`]): what the
-/// width of a whole run says is that it holds more than one character, which is already asked
-/// there, while what the width of a piece says is that the cut severed one.
-fn narrower_than_its_name(mark: &GlyphBox, named: glyphs::Named, line: glyphs::Line) -> bool {
-    glyphs::cut_of_width(&named)
-        .is_some_and(|cut| (mark.width() as f32) < (1.0 - NAMED_WIDTH_SHORT) * cut * line.cap)
-}
-
 /// Whether this mark names a character a WORD is set with: a letter or a figure, or a bare
 /// stem one of them is what it would be read as ([`glyphs::Named::letter`]).
 fn names_a_character_of_a_word(mark: &Settled) -> bool {
@@ -3149,9 +3117,12 @@ fn name_region(
 /// severed cross-stroke leaves — the crossing stroke settles it.
 ///
 /// Both readings are reported, because which of them the ink IS is the question: see
-/// [`Piece::instead`]. Neither of them names a character the ink it was named over is too narrow
-/// to be ([`narrower_than_its_name`]): a piece named as a character a face draws half again as
-/// wide is a part of one character reported as another.
+/// [`Piece::instead`]. Neither is held to the WIDTH the face sets its character in: the ink a
+/// division leaves either side of a cut is part of a character as often as it is one — the
+/// crossbar a cut severed is the character's own, and the piece that keeps the stem of it
+/// measures narrower than the face cuts that letter — so a piece whose ink agrees with a
+/// character the face draws wider is still that character, and refusing it there leaves the
+/// piece unnamed and the division untaken.
 ///
 /// The naming itself, with this request's budget already charged for it: the pieces of a run
 /// are named TOGETHER ([`named_together`]), so the whole set is charged against the budget
@@ -3164,14 +3135,12 @@ fn name_piece(
     band: &InkLine,
     line: glyphs::Line,
 ) -> Piece {
-    let own = glyphs::recognise(ink, &glyph, line)
-        .filter(|found| !narrower_than_its_name(&glyph, *found, line));
+    let own = glyphs::recognise(ink, &glyph, line);
     let crossing = ink
         .piece_in(glyph.x0, glyph.x1, within, band, Follow::of(line.cap))
         .filter(|piece| piece.glyph.width() > glyph.width())
         .and_then(|piece| {
             glyphs::recognise_region(ink, piece.glyph, line, &|x, y| piece.holds(x, y))
-                .filter(|found| !narrower_than_its_name(&piece.glyph, *found, line))
         });
     let (named, instead) = match (own, crossing) {
         // A piece whose own ink is NOTHING BUT A STEM is the ink of several characters at
@@ -3479,6 +3448,14 @@ fn cut_apart(
                 // face there costs the division between the letter and that mark more than either
                 // character is worth, so the two are reported as the one character their joined
                 // ink is shaped like and the punctuation the page drew is dropped.
+                //
+                // And the floor stands for a PART of a stroke the floor that tells ink from ground
+                // took off, so it is never charged as more than as much again as the column really
+                // carries: what bridges two letters set tight is the halo their own rendering
+                // leaves between them, a hair of ink nowhere near a stroke's weight, and a whole
+                // stroke charged there costs their division more than either letter is worth — so
+                // such a pair would be reported as the one character their joined ink is shaped
+                // like, exactly as the mark of punctuation above would be dropped.
                 let crossed = if to == last {
                     0.0
                 } else {
@@ -3487,7 +3464,13 @@ fn cut_apart(
                     let severed = if ink.stroke_crosses_column(at, band)
                         && ink.a_body_stands_either_side(at, &run, band, line.cap)
                     {
-                        carried.max(LEAST_STROKE_SEVERED * line.cap)
+                        // The floor stands for the part of a thin stroke the floor that tells
+                        // ink from ground took off the column, so it can stand for at most as
+                        // much again as the column really carries: a column carrying a hair of
+                        // ink carries a hair of a stroke, however thin the face's own strokes
+                        // are, and charging a whole one there costs the division between two
+                        // characters the page set tight more than either of them is worth.
+                        carried.max((LEAST_STROKE_SEVERED * line.cap).min(2.0 * carried))
                     } else {
                         carried
                     };
@@ -4688,6 +4671,10 @@ mod dropped_strokes;
 #[cfg(test)]
 mod crossbarred_stems;
 
+/// Reading two letters the page set so tight that one's CROSSBAR runs into the other.
+#[cfg(test)]
+mod touching_crossbars;
+
 /// Reading a character a face draws as another character and ONE STROKE MORE.
 #[cfg(test)]
 mod strokes_apart;
@@ -4710,6 +4697,14 @@ mod container_pages;
 #[cfg(test)]
 mod serif_pages;
 
+/// Reading the letterforms a face draws around a BOWL, which a comparison of two grids tells
+/// apart worst.
+///
+/// TODO: this file belongs at `src/state/ocr/round_letterforms.rs`; see the note in it.
+#[cfg(test)]
+#[path = "ocr/zzz_sweep_probe.rs"]
+mod round_letterforms;
+
 /// The same at either end of the range a document's own text is set at.
 #[cfg(test)]
 #[path = "ocr/zzz_word_probe.rs"]
@@ -4723,6 +4718,10 @@ mod pictures;
 #[cfg(test)]
 #[path = "ocr/zz_blob_probe.rs"]
 mod pictures_beside_text;
+
+#[cfg(test)]
+#[path = "ocr/zzz_pair_probe.rs"]
+mod adjacent_glyph_pairs;
 
 #[cfg(test)]
 mod tests;

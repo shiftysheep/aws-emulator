@@ -169,14 +169,17 @@ async fn every_catalogued_group_is_described_from_the_published_catalogue() {
 
             // "The labels that one or more rules in this rule group add to matching
             // web requests": the labels the catalogue CITES for the group, each
-            // fully qualified under the group's published namespace, plus the
-            // vendor-independent token labels it publishes. A group the catalogue
+            // fully qualified under the group's published namespace, plus the labels
+            // named after its own rules where its vendor publishes one per rule, plus
+            // the vendor-independent token labels it publishes. A group the catalogue
             // cites none for reports no such member at all.
             let namespace = group.managed_label_namespace();
             let expected_labels: BTreeSet<String> = group
                 .rules
                 .iter()
-                .filter_map(|rule| rule.label().map(|label| format!("{namespace}{label}")))
+                .filter_map(|rule| rule.label())
+                .chain(group.rule_named_labels())
+                .map(|label| format!("{namespace}{label}"))
                 .chain(group.token_labels.iter().map(|label| (*label).to_string()))
                 .collect();
             assert_eq!(

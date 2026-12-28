@@ -283,20 +283,6 @@ impl ComAmazonawsSsmAmazonssmState {
     ) -> bool {
         self.maintenance_window_targets_of(region, window_id).len() < MAX_TARGETS_PER_WINDOW
     }
-
-    /// The target `region` holds under the idempotency token `client_token`, or `None` when
-    /// no register carrying that token has run there.
-    pub fn maintenance_window_target_with_client_token(
-        &self,
-        region: &str,
-        client_token: &str,
-    ) -> Option<&MaintenanceWindowTargetRecord> {
-        self.maintenance_window_targets
-            .iter()
-            .filter(|((held, _), _)| held == region)
-            .map(|(_, record)| record)
-            .find(|record| record.client_token.as_deref() == Some(client_token))
-    }
 }
 
 /// Whether `key` is one of the filter keys a target describe takes

@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 
 use crate::configuration_set_event_destinations::{
-    reported_destination, reported_destinations, EventDestinations,
+    reported_destination, reported_destinations, with_destination, EventDestinations,
 };
 use crate::configuration_sets::{Reply, Ses};
 
@@ -77,12 +77,15 @@ fn second_definitions() -> Vec<(&'static str, Value)> {
     vec![
         (
             "the identical definition",
-            json!({"Enabled": true, "MatchingEventTypes": ["SEND"]}),
+            with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND"]})),
         ),
-        ("a definition that is disabled", json!({"Enabled": false})),
+        (
+            "a definition that is disabled",
+            with_destination(json!({"Enabled": false})),
+        ),
         (
             "a definition matching other event types",
-            json!({"Enabled": true, "MatchingEventTypes": ["BOUNCE", "COMPLAINT"]}),
+            with_destination(json!({"Enabled": true, "MatchingEventTypes": ["BOUNCE", "COMPLAINT"]})),
         ),
         (
             "a definition naming another destination object",
@@ -113,7 +116,7 @@ async fn a_duplicate_event_destination_name_is_refused_in_awss_own_sentence() {
             "case {destination:?}: the configuration set must be created first"
         );
 
-        let stored = json!({"Enabled": true, "MatchingEventTypes": ["SEND"]});
+        let stored = with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND"]}));
         let created = ses.create_destination(&set, destination, stored.clone()).await;
         assert_eq!(
             created.status,
@@ -175,7 +178,7 @@ async fn the_duplicate_sentence_names_whichever_destination_of_the_set_was_asked
     let held = ["first-dest", "second_dest", "T"];
     for name in held {
         let created = ses
-            .create_destination(set, name, json!({"Enabled": true, "MatchingEventTypes": ["OPEN"]}))
+            .create_destination(set, name, with_destination(json!({"Enabled": true, "MatchingEventTypes": ["OPEN"]})))
             .await;
         assert_eq!(
             created.status,
@@ -188,7 +191,7 @@ async fn the_duplicate_sentence_names_whichever_destination_of_the_set_was_asked
 
     for name in held {
         let duplicate = ses
-            .create_destination(set, name, json!({"Enabled": true}))
+            .create_destination(set, name, with_destination(json!({"Enabled": true})))
             .await;
         refused(
             &format!("a second attach of {name:?}"),
@@ -200,7 +203,7 @@ async fn the_duplicate_sentence_names_whichever_destination_of_the_set_was_asked
         // Repeating the refused request answers the same sentence: the refusal is decided
         // from the store, not from a one-shot guard.
         let again = ses
-            .create_destination(set, name, json!({"Enabled": true}))
+            .create_destination(set, name, with_destination(json!({"Enabled": true})))
             .await;
         refused(
             &format!("a third attach of {name:?}"),
@@ -246,7 +249,7 @@ async fn a_destination_name_is_taken_only_within_the_set_that_holds_it() {
             "case {set:?}: the configuration set must be created first"
         );
         let created = ses
-            .create_destination(set, destination, json!({"Enabled": true}))
+            .create_destination(set, destination, with_destination(json!({"Enabled": true})))
             .await;
         assert_eq!(
             created.status,
@@ -259,7 +262,7 @@ async fn a_destination_name_is_taken_only_within_the_set_that_holds_it() {
 
     for set in ["dup_scope_a", "dup_scope_b"] {
         let duplicate = ses
-            .create_destination(set, destination, json!({"Enabled": true}))
+            .create_destination(set, destination, with_destination(json!({"Enabled": true})))
             .await;
         refused(
             &format!("a second attach in {set:?}"),
@@ -282,7 +285,7 @@ async fn a_destination_name_is_taken_only_within_the_set_that_holds_it() {
         deleted.message()
     );
     let reattached = ses
-        .create_destination(set, destination, json!({"Enabled": false}))
+        .create_destination(set, destination, with_destination(json!({"Enabled": false})))
         .await;
     assert_eq!(
         reattached.status,
@@ -293,7 +296,11 @@ async fn a_destination_name_is_taken_only_within_the_set_that_holds_it() {
     );
     // While the other set, untouched, still refuses the name it holds.
     let duplicate = ses
-        .create_destination("dup_scope_b", destination, json!({"Enabled": true}))
+        .create_destination(
+            "dup_scope_b",
+            destination,
+            with_destination(json!({"Enabled": true})),
+        )
         .await;
     refused(
         "the set that still holds the name",

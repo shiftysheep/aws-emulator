@@ -161,12 +161,12 @@ const CARRIERS: [Carrier; 5] = [
 /// The WHOLE message `operation` states for a combining member carrying `value`: the clause its
 /// own form publishes, inside the envelope that operation counts such a clause in.
 ///
-/// The three single-item WRITES and the KEYED read name the member path and the rejected
-/// value; the table WALK states the requirement alone. The three single-item writes count
-/// the clause; the two paged reads state it bare.
+/// The keyed UPDATE, the keyed DELETE and the KEYED read name the member path and the rejected
+/// value; the table WALK and the single-item PUT state the requirement alone. The three
+/// single-item writes count the clause; the two paged reads state it bare.
 fn operator_refusal(operation: &str, value: &str) -> String {
     let clause = match operation {
-        "DeleteItem" | "PutItem" | "UpdateItem" | "Query" => {
+        "DeleteItem" | "UpdateItem" | "Query" => {
             enum_value_set_clause(value, MEMBER_PATH, &DECLARED)
         }
         _ => format!(

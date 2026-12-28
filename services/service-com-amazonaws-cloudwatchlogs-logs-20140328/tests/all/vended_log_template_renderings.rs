@@ -23,9 +23,12 @@
 //!   (the record's own ingestion timestamp, the resource the record came from and the instant of
 //!   the event) is not such a field, so a sender whose record opens with that envelope publishes
 //!   every part of it as optional.
-//! * the bare id of the sending resource and the suffix-path variable naming it are the same
-//!   identifier, so a sender that publishes no variable naming the sending resource publishes no
-//!   bare `resource_id` field either.
+//! * the bare id of the sending resource and the suffix-path variables are published
+//!   INDEPENDENTLY: the record a sender publishes decides whether a delivery may name the bare
+//!   `resource_id`, and the object layout it publishes decides which variables a suffix path may
+//!   write, so the catalogue holds senders that publish the bare id while partitioning their
+//!   objects by time alone, senders that offer the generic resource variable while publishing no
+//!   bare id, and senders that publish neither.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so what is
@@ -523,12 +526,12 @@ async fn the_envelope_fields_a_delivery_may_not_drop_are_published_per_sender() 
     );
 }
 
-/// The bare id of the sending resource and the suffix-path variable naming it are the same
-/// identifier: a sender that publishes no variable naming the sending resource publishes no bare
-/// `resource_id` field either — checked over every object-destination template the catalogue
-/// holds.
+/// The bare id of the sending resource and the suffix-path variables are two statements a sender
+/// publishes SEPARATELY — one about its record, one about the objects a delivery of it writes —
+/// so the catalogue holds every combination of them, checked over every object-destination
+/// template it publishes and pinned on the senders that stand for each combination.
 #[tokio::test]
-async fn a_sender_naming_no_resource_variable_publishes_no_bare_resource_id() {
+async fn the_bare_resource_id_and_the_suffix_path_variables_are_published_independently() {
     let logs = Logs::new();
     let templates = walk(
         &logs,
@@ -540,8 +543,17 @@ async fn a_sender_naming_no_resource_variable_publishes_no_bare_resource_id() {
         "the object-destination templates are under test, got none"
     );
 
-    let mut naming_a_resource = 0usize;
-    let mut naming_none = 0usize;
+    // (service, resource type): a sender that publishes the bare resource id while partitioning
+    // its objects by time alone, one that offers the generic resource variable while publishing no
+    // bare id, one that publishes both, and one that publishes neither.
+    let pinned: [(&str, &str, bool, bool); 4] = [
+        ("ec2", "instance", true, false),
+        ("s3", "bucket", false, true),
+        ("aidevops", "agent-space", true, true),
+        ("autoloop", "subscription", false, false),
+    ];
+
+    let mut seen: Vec<(String, bool, bool)> = Vec::new();
     for template in &templates {
         let case = key_of(template);
         let suffix_fields = strings(template, "allowedSuffixPathFields")
@@ -552,20 +564,39 @@ async fn a_sender_naming_no_resource_variable_publishes_no_bare_resource_id() {
         let publishes_resource_id = allowed_fields(template)
             .iter()
             .any(|(name, _)| name == RESOURCE_ID_FIELD);
-        if names_a_resource {
-            naming_a_resource += 1;
-        } else {
-            naming_none += 1;
-            assert!(
-                !publishes_resource_id,
-                "case {case}: this sender names no resource variable in {suffix_fields:?}, so it publishes no {RESOURCE_ID_FIELD:?} field"
-            );
+        let row = format!(
+            "{}|{}",
+            member(template, "service"),
+            member(template, "resourceType")
+        );
+        for (service, resource_type, expected_id, expected_variable) in pinned {
+            if row == format!("{service}|{resource_type}") {
+                assert_eq!(
+                    (publishes_resource_id, names_a_resource),
+                    (expected_id, expected_variable),
+                    "case {case}: expected (publishes {RESOURCE_ID_FIELD:?}, names a resource \
+                     variable) = ({expected_id}, {expected_variable}), got \
+                     ({publishes_resource_id}, {names_a_resource}) out of {suffix_fields:?}"
+                );
+            }
         }
+        seen.push((row, publishes_resource_id, names_a_resource));
     }
-    assert!(
-        naming_a_resource > 0 && naming_none > 0,
-        "both kinds of sender are under test, got {naming_a_resource} naming a resource and {naming_none} naming none"
-    );
+
+    for (service, resource_type, _, _) in pinned {
+        let row = format!("{service}|{resource_type}");
+        assert!(
+            seen.iter().any(|(reported, _, _)| *reported == row),
+            "case {row}: the catalogue publishes an object template for this sender, got none"
+        );
+    }
+    for combination in [(true, true), (true, false), (false, true), (false, false)] {
+        assert!(
+            seen.iter()
+                .any(|(_, id, variable)| (*id, *variable) == combination),
+            "the catalogue publishes a sender for the combination {combination:?}, got none"
+        );
+    }
 }
 
 /// The Amazon CodeWhisperer customization templates are published, and a delivery source over a

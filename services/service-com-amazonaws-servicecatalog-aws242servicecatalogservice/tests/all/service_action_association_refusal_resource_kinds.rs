@@ -3,13 +3,11 @@
 //! HOW a refusal about a self-service-action association NAMES the two resources the
 //! association hangs off.
 //!
-//! RULE: inside such a sentence each of the two is named by its RESOURCE KIND — the
-//! catalog's `Product` and `ProvisioningArtifact` — not by the lower-camel spelling of the
-//! request member that carried its id, which is the same spelling every other sentence of
-//! this service gives a resource kind (`ProvisioningArtifact not found for id: …`). The
-//! sentence is the only thing that tells these refusals apart from the operation's other
-//! refusals, since they share one error code and one status, so its fixed text is part of
-//! the contract.
+//! RULE: inside such a sentence the product is named by the ordinary lower-case noun and the
+//! version by the lower-camel `provisioningArtifact`, as the API itself words them — never
+//! by the emulator's internal type names for those resources. The sentence is the only thing
+//! that tells these refusals apart from the operation's other refusals, since they share one
+//! error code and one status, so its fixed text is part of the contract.
 //!
 //! Rows vary what the rule generalises over: which half of the association rule refused the
 //! request (a pair that is not stored, a pair already stored), which operation form carried
@@ -136,10 +134,10 @@ async fn refusal_sentence(
     }
 }
 
-/// RULE: both halves of the association rule name the product and the version by their
-/// resource kinds, in every operation form and for whichever product the version hangs off.
+/// RULE: both halves of the association rule word the product and the version the way the
+/// API does, in every operation form and for whichever product the version hangs off.
 #[tokio::test]
-async fn an_association_refusal_names_the_product_and_the_version_by_their_resource_kinds() {
+async fn an_association_refusal_words_the_product_and_the_version_as_the_api_does() {
     let router = emulator();
     let first = seed_version(&router, "kinds-first").await;
     let second = seed_version(&router, "kinds-second").await;
@@ -216,18 +214,19 @@ async fn an_association_refusal_names_the_product_and_the_version_by_their_resou
     for (case, form, associate, version, action, state_of_it) in rows {
         let sentence = refusal_sentence(case, &router, form, associate, version, action).await;
         let expected = format!(
-            "Service action {action} {state_of_it} Product {} and ProvisioningArtifact {}",
+            "Service action {action} {state_of_it} product {} and provisioningArtifact {}",
             version.product_id, version.provisioning_artifact_id
         );
         assert_eq!(
             sentence, expected,
             "case {case:?}: expected {expected:?}, got {sentence:?}"
         );
-        // The member-style spellings are what the sentence must NOT carry: a caller matching
-        // the refusal on its text has nothing else to match it on.
+        // The internal type names are what the sentence must NOT carry: a caller matching the
+        // refusal on its text has nothing else to match it on.
         assert!(
-            !sentence.contains("provisioningArtifact") && !sentence.contains(" product "),
-            "case {case:?}: the resource kinds must not be member-spelled, got {sentence:?}"
+            !sentence.contains(" Product ") && !sentence.contains("ProvisioningArtifact"),
+            "case {case:?}: the resources must not be named by the internal type names, got \
+             {sentence:?}"
         );
     }
 }

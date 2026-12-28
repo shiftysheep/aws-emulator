@@ -3177,6 +3177,19 @@ pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] 
         },
     ),
     (
+        // The `execute-api` plane of Amazon API Gateway: every REST API of a Region is reached at
+        // a host of ITS OWN under the service's domain
+        // (`{api-id}.execute-api.{region}.amazonaws.com`), so the name the service publishes is
+        // the WILDCARD those per-API hosts fall under — the way the Glue sessions plane below and
+        // Amazon S3 publish theirs — and an endpoint to it intercepts that one name, which is
+        // what makes a private API's own invoke host resolvable inside the VPC at all.
+        "execute-api",
+        EndpointServiceOffering {
+            dns_host: Some("*.execute-api"),
+            ..OFFERS_POLICY_AND_PRIVATE_DNS
+        },
+    ),
+    (
         // Amazon FinSpace, which a recorded `DescribeVpcEndpointServices` reports on IPv4 alone:
         // Amazon Web Services publishes no dual-stack endpoint for it, so it answers on neither
         // the IPv6 address type nor the dual-stack domain the services that have one publish a

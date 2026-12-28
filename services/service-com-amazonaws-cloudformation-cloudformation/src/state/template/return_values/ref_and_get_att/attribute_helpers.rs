@@ -8,6 +8,29 @@
 
 use super::*;
 
+/// What `Ref` returns for an `AWS::S3::MultiRegionAccessPointPolicy`, and the attributes it
+/// publishes before the put has answered.
+///
+/// "Ref returns the MrapName": the policy is the document ON a Multi-Region Access Point rather
+/// than a resource of S3 Control's own, so the access point its declaration names is its whole
+/// identity — which is why the declared property is evaluated here, against the same scope every
+/// other row reads a declared value through
+/// ([`crate::state::provisioning::s3control_resources::policy_identity`], which lives beside the
+/// arm that puts the document so the two cannot name the member differently).
+pub(super) fn mrap_policy_return_values(
+    properties: &Value,
+    name: &str,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+    attributes: BTreeMap<String, String>,
+) -> (String, BTreeMap<String, String>) {
+    let declared = resolve(properties, scope, budget).unwrap_or(Value::Null);
+    (
+        crate::state::provisioning::s3control_resources::policy_identity(&declared, name),
+        attributes,
+    )
+}
+
 /// The stand-in attributes one Amazon Redshift Serverless resource publishes before the owning
 /// service has made it: every attribute the type publishes, each a value only that service can
 /// produce ([`service_assigned_document`]) except `own_name`, the one that carries the

@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateNetworkingFlexCostAllocationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateNetworkingFlexCostAllocationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! "Disassociates a flex cost allocation policy from one or more network resources": a BATCH
+//! operation over association ids. Every id the account holds an association under is removed
+//! from the association slice of the store and reported among the disassociations, and every id
+//! it holds none under is reported as a batch ITEM failure rather than refusing the whole call,
+//! so this operation answers 200 whatever mix of ids it was given.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateNetworkingFlexCostAllocationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The association slice, its one writer and the wording of that item live in
+//! `crate::state::networking_flex_cost_allocation_policies` beside the store, so this operation
+//! and `AssociateNetworkingFlexCostAllocationPolicy` cannot hold two readings of one
+//! association.
 //!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
 //! [`smithy_server_runtime::Operation`]. The framework constructs one per service via
 //! `DisassociateNetworkingFlexCostAllocationPolicy::new(engine)` and drives it through the centralized request walk:
-//! deserialize → validate → `handle` → serialize. You write ONLY the `handle` body.
+//! deserialize -> validate -> `handle` -> serialize. You write ONLY the `handle` body.
 //!
 //! ## Reaching this service's state
 //!
-//! The engine is held on `self` (constructor-injected), NOT passed per request — so
+//! The engine is held on `self` (constructor-injected), NOT passed per request, so
 //! engine access is guaranteed by the time any request runs. Reach the store through
 //! [`crate::state::service_state`] and read and write it through the guard it hands back:
 //!
@@ -30,7 +31,7 @@
 //!     state.lock().your_field = /* ... */;
 //! ```
 //!
-//! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only —
+//! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only:
 //! headers, URI, method, and anything middleware placed in `ctx.parts().extensions`.
 //! The engine is NOT reached through `ctx`.
 //!
@@ -89,7 +90,8 @@ pub enum DisassociateNetworkingFlexCostAllocationPolicyErrorModeled {
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::disassociate_networking_flex_cost_allocation_policy::DisassociateNetworkingFlexCostAllocationPolicyError`). Wrapping the modeled enum is what
-/// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
+/// lets this operation answer the refusals this API words itself, such as the dry run flag's
+/// own, for an operation whose model declares no error at all.
 pub type DisassociateNetworkingFlexCostAllocationPolicyError = crate::scaffolded::Scaffolded<DisassociateNetworkingFlexCostAllocationPolicyErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
@@ -138,18 +140,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateNetworkingFlexCostAllocationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateNetworkingFlexCostAllocationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateNetworkingFlexCostAllocationPolicy"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{flex_cost_allocation_association_not_found, require_service_state};
+
+        // Nothing about this operation's answer depends on the request's metadata: the ids it
+        // acts on arrive in the body and an association belongs to the account rather than to a
+        // Region of it.
+        let _ = ctx;
+
+        // Every id in the list is inside the form `FlexCostAllocationPolicyAssociationId`
+        // publishes, and the list is within its own `@length`, by the time this handler runs:
+        // the modelled constraints are refused before it. What is left is whether the account
+        // holds an association under each id, which is a question for the store alone.
+
+        // DryRun sits BEFORE the first write: the flag asks whether the request WOULD have
+        // worked, and an id that names no association is reported per item rather than refusing
+        // the call, so a dry run of any well-formed list leaves every association in place.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // The ids are acted on in the order the request listed them, so a list that names one
+        // id twice removes it once and reports the repeat as an association that was already
+        // removed, which is the same answer a second call naming that id gets.
+        let mut disassociated: Vec<String> = Vec::new();
+        let mut failures = Vec::new();
+        for fca_policy_association_id in &input.fca_policy_association_ids {
+            if store
+                .remove_flex_cost_allocation_policy_association(fca_policy_association_id)
+                .is_some()
+            {
+                disassociated.push(fca_policy_association_id.clone());
+            } else {
+                failures.push(flex_cost_allocation_association_not_found(
+                    fca_policy_association_id,
+                ));
+            }
+        }
+
+        // Both lists are collections this service knows the contents of in full, so each is
+        // reported as a PRESENT-AND-EMPTY element when it holds nothing: a client that reads one
+        // unconditionally to decide what to do next is handed an answer either way.
+        Ok(DisassociateNetworkingFlexCostAllocationPolicyOutput {
+            fca_policy_disassociations: Some(disassociated),
+            fca_policy_disassociation_failures: Some(failures),
+        })
     }
 }

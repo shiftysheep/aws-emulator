@@ -14,8 +14,9 @@
 //!    <max>, found: <value>)]` above the maximum and `[numeric instance is lower
 //!    than the required minimum (minimum: <min>, found: <value>)]` below the
 //!    minimum, with the bound from the model and the number from the request.
-//! 3. A Region the partition turns on for every account is not a Region-opt target,
-//!    so both opt operations refuse it on its `RegionName` with
+//! 3. A `RegionName` that names nothing an opt call can act on — a Region the
+//!    partition turns on for every account, or a value no Region of the partition
+//!    carries — is refused on that member with
 //!    `<RegionName> is not a valid region for opt-in or opt-out.` — the Region code
 //!    taken from the request.
 //!
@@ -584,10 +585,10 @@ async fn a_region_that_is_not_an_opt_target_is_refused_with_the_opt_target_sente
 }
 
 /// The counter-case for rule 3: a Region that IS an opt target is not refused with
-/// that sentence, and a value that is no Region code at all earns the OTHER refusal
-/// of the same member rather than this one.
+/// that sentence, while a value that is no Region code at all names nothing an opt
+/// call can act on either, so it earns the same sentence with its own value in it.
 #[tokio::test]
-async fn an_opt_target_and_an_unknown_region_do_not_get_the_opt_target_sentence() {
+async fn an_opt_target_is_accepted_and_an_unknown_region_earns_the_same_sentence() {
     let router = emulator();
 
     for region in OPT_IN {
@@ -608,11 +609,11 @@ async fn an_opt_target_and_an_unknown_region_do_not_get_the_opt_target_sentence(
              got {} with {:?}",
             answer.status, answer.body
         );
-        assert_ne!(
+        assert_eq!(
             answer.message(),
             not_an_opt_target(value),
-            "case {value:?}: a value that is not a Region code must not be reported as a Region \
-             that cannot be opted into, got {:?}",
+            "case {value:?}: a value no Region of the partition carries names no opt target \
+             either, so it must earn that same sentence, got {:?}",
             answer.body
         );
     }

@@ -703,46 +703,69 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
             ],
             None,
         ),
-        // A fixed-shape line that also binds to an S3 Tables datasource: every field of the
-        // connection-log entry is mandatory, so a delivery of it carries them all.
+        // A fixed-shape line that also binds to an S3 Tables datasource: the columns the
+        // connection-log entry always carries are mandatory, and a delivery of it carries every
+        // column, the client-certificate ones included.
         (
             "a fixed-shape line bound to an S3 Tables datasource",
             "elasticloadbalancing",
             "loadbalancer",
             "ALB_CONNECTION_LOGS",
             &[
+                ("type", true),
+                ("version", true),
                 ("time", true),
-                ("client_ip", true),
-                ("client_port", true),
-                ("listener_port", true),
-                ("tls_protocol", true),
-                ("tls_cipher", true),
-                ("tls_handshake_latency", true),
-                ("leaf_client_cert_subject", true),
-                ("leaf_client_cert_validity", true),
-                ("leaf_client_cert_serial_number", true),
-                ("tls_verify_status", true),
-                ("conn_trace_id", true),
-                ("tls_keyexchange", true),
                 ("elb", true),
-                ("ip_address", true),
+                ("listener", true),
+                ("client_port", true),
+                ("destination_port", true),
+                ("connection_time", true),
+                ("tls_handshake_time", true),
+                ("received_bytes", true),
+                ("sent_bytes", true),
+                ("incoming_tls_alert", true),
+                ("chosen_cert_arn", true),
+                ("chosen_cert_serial", true),
+                ("tls_cipher", true),
+                ("tls_protocol_version", true),
+                ("tls_keyexchange", true),
+                ("domain_name", true),
+                ("alpn_fe_protocol", true),
+                ("alpn_be_protocol", true),
+                ("alpn_client_preference_list", true),
+                ("tls_connection_creation_time", true),
+                ("tls_verify_status", false),
+                ("leaf_client_cert_subject", false),
+                ("leaf_client_cert_validity", false),
+                ("leaf_client_cert_serial_number", false),
             ],
             &[
+                "type",
+                "version",
                 "time",
-                "client_ip",
+                "elb",
+                "listener",
                 "client_port",
-                "listener_port",
-                "tls_protocol",
+                "destination_port",
+                "connection_time",
+                "tls_handshake_time",
+                "received_bytes",
+                "sent_bytes",
+                "incoming_tls_alert",
+                "chosen_cert_arn",
+                "chosen_cert_serial",
                 "tls_cipher",
-                "tls_handshake_latency",
+                "tls_protocol_version",
+                "tls_keyexchange",
+                "domain_name",
+                "alpn_fe_protocol",
+                "alpn_be_protocol",
+                "alpn_client_preference_list",
+                "tls_connection_creation_time",
+                "tls_verify_status",
                 "leaf_client_cert_subject",
                 "leaf_client_cert_validity",
                 "leaf_client_cert_serial_number",
-                "tls_verify_status",
-                "conn_trace_id",
-                "tls_keyexchange",
-                "elb",
-                "ip_address",
             ],
             &[
                 PLAIN_FORMAT,
@@ -837,13 +860,20 @@ async fn each_senders_slice_opens_with_the_template_it_publishes_first() {
     let logs = Logs::new();
 
     // (service, the key of the template its slice opens with)
-    let cases: [(&str, &str); 8] = [
+    let cases: [(&str, &str); 9] = [
         ("bedrock", "bedrock|EVENT_LOGS|agent-alias|S3"),
+        // DevOps Agent vends one log type from two kinds of resource and publishes the AGENT SPACE
+        // first, so a caller that takes the head of this sender's list binds its delivery to the
+        // agent space rather than to one subscription within it.
+        ("aidevops", "aidevops|APPLICATION_LOGS|agent-space|S3"),
         (
             "bedrock-agentcore",
             "bedrock-agentcore|APPLICATION_LOGS|workload-identity|S3",
         ),
-        ("eks", "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|S3"),
+        (
+            "eks",
+            "eks|EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS|argocd|S3",
+        ),
         (
             "elasticloadbalancing",
             "elasticloadbalancing|ALB_CONNECTION_LOGS|loadbalancer|S3",
@@ -851,7 +881,7 @@ async fn each_senders_slice_opens_with_the_template_it_publishes_first() {
         ("autoloop", "autoloop|ERROR_LOGS|subscription|S3"),
         ("apigateway", "apigateway|EXECUTION_LOGS|stages|S3"),
         ("codewhisperer", "codewhisperer|EVENT_LOGS|customization|S3"),
-        ("events", "events|ERROR_LOGS|subscriber|S3"),
+        ("events", "events|INFO_LOGS|event-sourcev2|S3"),
     ];
 
     for (service, expected) in cases {

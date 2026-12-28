@@ -17,9 +17,12 @@
 //! `monitorArn`, length 20..512, pattern `^arn:.*$`), so the rows below span the forms such an
 //! ARN can take — this service's own monitor ARN, the `monitor:<id>` resource spelling, a
 //! monitor ARN of another partition, Region and account, another SERVICE's `monitor/<id>` ARN,
-//! the ARN of another resource type of this service (a performance monitor, the parent scope),
-//! another service's resource, one whose resource field carries no separator at all, and the
-//! ARN of a monitor that existed and was deleted — and the Region the request is signed for.
+//! the ARN of another resource type of this service (the parent scope), the ARN of a
+//! performance monitor this store holds none of, another service's resource, one whose
+//! resource field carries no separator at all, and the ARN of a monitor that existed and was
+//! deleted — and the Region the request is signed for. A `MonitorArn` names EITHER kind of
+//! monitor this service mints, so the ARN of a LIVE performance monitor is answered rather
+//! than reported absent, which is asserted here too.
 //! The rows carrying the ARN this service mints for a name are compared with `GetMonitor` on
 //! that name, which is what makes this a rule about the CONDITION rather than about one
 //! handler.
@@ -150,6 +153,15 @@ async fn a_monitor_addressed_by_arn_is_reported_missing_the_one_way() {
         performance.status, performance.body
     );
     let performance_arn = performance.text("monitorArn");
+    // A `MonitorArn` names either kind of monitor this service mints, so the ARN of a live
+    // PERFORMANCE monitor resolves as well: what the rows below are about is an ARN naming no
+    // monitor of either kind.
+    let for_performance = suggestions_for(&emulator, &performance_arn).await;
+    assert_eq!(
+        for_performance.status, 200,
+        "the ARN of a live performance monitor resolves: got {} with body {}",
+        for_performance.status, for_performance.body
+    );
 
     let absent = "arn-addressed-absent";
     let rows: Vec<ArnRow> = vec![
@@ -186,8 +198,10 @@ async fn a_monitor_addressed_by_arn_is_reported_missing_the_one_way() {
             minted_for: None,
         },
         ArnRow {
-            case: "another resource type of this service: a performance monitor's ARN",
-            monitor_arn: performance_arn.clone(),
+            case: "a performance monitor ARN for a name nothing was minted for",
+            monitor_arn: format!(
+                "arn:aws:{SIGNING_NAME}:{REGION}:{ACCOUNT_ID}:performancemonitor/{absent}"
+            ),
             minted_for: None,
         },
         ArnRow {

@@ -32,10 +32,55 @@
 //! needs data this emulator holds none of — which addresses belong to a bot operator's
 //! data centre, how a session's requests correlate over time — adds no label, so the rule
 //! keyed on it matches nothing, exactly as the data plane leaves every other criterion it
-//! cannot evaluate ([`super`]'s module docs).
+//! cannot evaluate ([`super`]'s module docs). What a request's WAF TOKEN was, on the other
+//! hand, is a verdict WAF's own inspection states for every request a token-requiring web
+//! ACL decides ([`super::MatchContext::add_token_labels`]), so the Bot Control rules keyed
+//! on that verdict act on it like any other rule acting on a label — at the protection
+//! level those rules belong to ([`runs_rule`]).
 
 use super::{InspectedRequest, MatchContext};
 use crate::ops::types::{ManagedRuleGroupConfig, ManagedRuleGroupStatement};
+use crate::state::PublishedManagedRule;
+
+/// The inspection level that runs a group's advanced rules beside its common ones
+/// (`InspectionLevel`'s own vocabulary), compared without regard to case like every other
+/// enum value a request carries.
+const TARGETED_INSPECTION_LEVEL: &str = "TARGETED";
+
+/// Whether `config` configures the Bot Control group at the TARGETED inspection level,
+/// which is what puts that group's advanced rules — and the token inspection they act on —
+/// in force.
+pub(super) fn targeted_bot_control(config: &ManagedRuleGroupConfig) -> bool {
+    config
+        .aws_managed_rules_bot_control_rule_set
+        .as_ref()
+        .is_some_and(|bot_control| {
+            bot_control
+                .inspection_level
+                .eq_ignore_ascii_case(TARGETED_INSPECTION_LEVEL)
+        })
+}
+
+/// Whether the group `managed` runs the published rule `published` for the request it is
+/// deciding.
+///
+/// A rule of the group's TARGETED protection level
+/// ([`PublishedManagedRule::is_targeted_level`]) runs only where the group's own
+/// configuration states that level: "the targeted level includes all common level rules and
+/// adds rules with more advanced inspection"
+/// (`AWSManagedRulesBotControlRuleSet$InspectionLevel`), so the common level runs the
+/// group's other rules and none of those. Every other rule runs whenever the group does.
+pub(super) fn runs_rule(
+    managed: &ManagedRuleGroupStatement,
+    published: &PublishedManagedRule,
+) -> bool {
+    !published.is_targeted_level()
+        || managed
+            .managed_rule_group_configs
+            .iter()
+            .flatten()
+            .any(targeted_bot_control)
+}
 
 /// The published slug of the Bot Control group's label namespace, which is what says a
 /// managed group IS that group's ([`crate::state::ManagedRuleGroupDescriptor::label_slug`]).

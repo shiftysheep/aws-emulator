@@ -15,9 +15,9 @@
 //! > entry's key — and a write answers the `keys` its entries addressed; a transaction DynamoDB
 //! > CANCELLED is reported as that service's own `TransactionCanceledException`, whose
 //! > sentence lists one reason code per entry in that order and whose reasons carry, per entry,
-//! > the code it was cancelled under, the sentence stating it and — ONLY where the called
-//! > service answered one — the item it was weighed against, so a reason no item was answered
-//! > for carries no such member at all
+//! > the code it was cancelled under and the sentence stating it — beside the item it was weighed
+//! > against on a WRITE, which holds nothing where the called service answered none, and with no
+//! > item member at all on a READ, which answers no item attributes with a cancellation
 //! > — with nothing written.
 //! > An entry missing what its action takes is
 //! > refused BEFORE the call in AppSync's own wording for that fault — which states the member
@@ -218,14 +218,14 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
          call's own envelope, got {:?}",
         cancelled.1
     );
-    // Each reason carries the code the entry was cancelled under and the sentence stating it,
-    // and the row it was weighed against ONLY where the called service answered one — so the
-    // entry nothing was wrong with is a two-member reason, and a response half comparing a
-    // reason against the shape the service documents sees exactly the members it answered.
+    // Each reason carries the code the entry was cancelled under, the sentence stating it and —
+    // this being a WRITE — the row it was weighed against: the row where the called service
+    // answered one and an explicit nothing where it answered none, so a response half reading
+    // `item` on a write's reason is never handed an absent member.
     assert_eq!(
         cancelled.2["cancellationReasons"],
         json!([
-            {"type": "None", "message": "None"},
+            {"type": "None", "message": "None", "item": Value::Null},
             {
                 "type": "ConditionalCheckFailed",
                 "message": "The conditional request failed",
@@ -233,7 +233,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
             },
         ]),
         "case \"a write transaction whose condition check was not met\": expected one reason \
-         per entry, carrying its item only where one was answered, got {:?}",
+         per entry, each carrying the same three members, got {:?}",
         cancelled.2
     );
     assert_eq!(
@@ -250,9 +250,9 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
          transaction must not have been applied"
     );
 
-    // The same cancellation with the return of the weighed row switched OFF carries NO item
-    // member at all: `returnValuesOnConditionCheckFailure` governs whether the called service
-    // answers that row, and a reason reports the members it was answered a value for.
+    // The same cancellation with the return of the weighed row switched OFF holds NOTHING in the
+    // item member rather than leaving it out: `returnValuesOnConditionCheckFailure` governs
+    // whether the called service answers that row, and a reason carries the member either way.
     let withheld = refused(
         "a cancelled transaction asking for no returned item",
         &api,
@@ -294,11 +294,12 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
             {
                 "type": "ConditionalCheckFailed",
                 "message": "The conditional request failed",
+                "item": Value::Null,
             },
-            {"type": "None", "message": "None"},
+            {"type": "None", "message": "None", "item": Value::Null},
         ]),
         "case \"a cancelled transaction asking for no returned item\": expected every reason to \
-         carry only the members the service answered, got {:?}",
+         carry the same three members, with nothing in the item, got {:?}",
         withheld.2
     );
     assert_eq!(
@@ -309,9 +310,10 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
     );
 
     // A cancelled READ is reported the same way, and NO reason of one carries an item member at
-    // all: an entry of a read is weighed against no item, so there is nothing for the called
-    // service to answer there — the key sent with the wrong datatype cancels the whole read, one
-    // reason per entry in request order, each holding exactly its code and its sentence.
+    // all: a transactional read answers no item attributes with a cancellation, so there is
+    // nothing for the called service to answer there — the key sent with the wrong datatype
+    // cancels the whole read, one reason per entry in request order, each stating its code and its
+    // sentence alone.
     let mistyped = refused(
         "a read transaction whose middle key is sent with the wrong datatype",
         &api,
@@ -354,7 +356,7 @@ async fn a_transactional_resolver_applies_every_entry_or_cancels_the_whole_trans
             {"type": "None", "message": "None"},
         ]),
         "case \"a read transaction whose middle key is sent with the wrong datatype\": expected \
-         one two-member reason per entry, got {:?}",
+         one reason per entry carrying its code and its sentence alone, got {:?}",
         mistyped.2
     );
     assert_eq!(
@@ -841,6 +843,144 @@ async fn a_versioned_data_source_serves_only_the_calls_its_versioning_is_defined
             row.writes_the_key,
             "case {case:?}: expected the key to be written {}, got otherwise",
             row.writes_the_key
+        );
+    }
+}
+
+/// RULE: every reason a cancelled transaction hands the response half states the code its entry
+/// was cancelled under and the sentence stating it, and carries the per-entry `item` payload only
+/// for the kind of transaction that HAS one — a WRITE, whose action asks for the row its condition
+/// was weighed against, where the member stands even when the called service answered no row. A
+/// READ returns no item attributes with a cancellation, so each of its reasons is its code and its
+/// sentence alone. The shape is the transaction KIND's, not the resolver's: the half that produced
+/// the request object reads the same reasons.
+///
+/// The rows span what the rule generalises over: the kind of transaction (a read and a write), the
+/// half the request object came from (APPSYNC_JS code and a Velocity mapping template), where in
+/// the transaction the cancelled entry stands (a later entry and the first), and whether the
+/// called service answered a row for it (a refused condition that did, and entries weighed against
+/// none).
+#[tokio::test]
+async fn a_cancelled_transaction_reason_carries_the_members_its_kind_has() {
+    let router = emulator();
+    let table_arn = create_table(&router).await;
+    create_ledger(&router).await;
+    let role = create_role(&router, "appsync-reason-members-role", &every_table(&table_arn)).await;
+    let api = create_api(&router, &role).await;
+    // One row to weigh a condition against, written through the transactional resolver itself.
+    answered(
+        "the row a condition is weighed against",
+        &api,
+        &json!({
+            "query": "mutation Store($id: String!, $qty: Int!, $other: String!) { \
+                      store(id: $id, qty: $qty, other: $other) }",
+            "variables": {"id": "R-1", "qty": 2, "other": "green"},
+        }),
+        "store",
+    )
+    .await;
+
+    // The READ: a key sent with the wrong datatype cancels the whole transaction, and no reason
+    // of one carries an item member — the call answers no item attributes with a cancellation.
+    let read = refused(
+        "a cancelled read, through an APPSYNC_JS resolver",
+        &api,
+        &json!({
+            "query": "query Read($request: String!) { read(request: $request) }",
+            "variables": {"request": json!({
+                "operation": "TransactGetItems",
+                "transactItems": [
+                    {"table": TABLE, "key": {KEY_ATTRIBUTE: {"S": "R-1"}}},
+                    {"table": LEDGER, "key": {KEY_ATTRIBUTE: {"N": "7"}}},
+                ],
+            }).to_string()},
+        }),
+        "read",
+    )
+    .await;
+    assert_reason_members(
+        "a cancelled read, through an APPSYNC_JS resolver",
+        &read.2,
+        2,
+        &["message", "type"],
+    );
+
+    // The WRITE, its request object rendered by a MAPPING TEMPLATE: its reasons carry the item
+    // member — the row where the called service answered one, and an explicit nothing on the entry
+    // nothing was wrong with.
+    let write = refused(
+        "a cancelled write, through a mapping template",
+        &api,
+        &json!({
+            "query": "mutation Settle($request: String!) { settleTemplate(request: $request) }",
+            "variables": {"request": json!({
+                "operation": "TransactWriteItems",
+                "transactItems": [
+                    {
+                        "table": TABLE,
+                        "operation": "ConditionCheck",
+                        "key": {KEY_ATTRIBUTE: {"S": "R-1"}},
+                        "condition": {"expression": "attribute_not_exists(#k)",
+                                      "expressionNames": {"#k": KEY_ATTRIBUTE}},
+                    },
+                    {
+                        "table": LEDGER,
+                        "operation": "PutItem",
+                        "key": {KEY_ATTRIBUTE: {"S": "R-2"}},
+                        "attributeValues": {"other": {"S": "red"}},
+                    },
+                ],
+            }).to_string()},
+        }),
+        "settleTemplate",
+    )
+    .await;
+    assert_reason_members(
+        "a cancelled write, through a mapping template",
+        &write.2,
+        2,
+        &["item", "message", "type"],
+    );
+    assert_eq!(
+        write.2["cancellationReasons"][0]["item"],
+        json!({KEY_ATTRIBUTE: "R-1", "qty": 2}),
+        "case \"a cancelled write, through a mapping template\": expected the row the condition \
+         was weighed against, got {:?}",
+        write.2
+    );
+    assert_eq!(
+        write.2["cancellationReasons"][1]["item"],
+        Value::Null,
+        "case \"a cancelled write, through a mapping template\": expected an explicit nothing on \
+         the entry nothing was wrong with, got {:?}",
+        write.2
+    );
+}
+
+/// Assert that the value a cancelled transaction carried holds one reason per entry and that
+/// EVERY one of them carries exactly `members` — a member the service does not send is absent and
+/// one it does is present, whatever was answered for that entry. Which members, never their order:
+/// `members` is read as a set.
+fn assert_reason_members(case: &str, carried: &Value, entries: usize, members: &[&str]) {
+    let expected: std::collections::BTreeSet<&str> = members.iter().copied().collect();
+    let reasons = carried["cancellationReasons"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a list of reasons, got {carried}"));
+    assert_eq!(
+        reasons.len(),
+        entries,
+        "case {case:?}: expected one reason per entry, got {carried}"
+    );
+    for (at, reason) in reasons.iter().enumerate() {
+        let carries: std::collections::BTreeSet<&str> = reason
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case:?}: expected reason {at} to be an object"))
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            carries, expected,
+            "case {case:?}: expected reason {at} to carry exactly {expected:?}, got {reason}"
         );
     }
 }

@@ -695,8 +695,12 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             "InvalidKeyUsageException",
         ),
         (
+            // The source key is named, so the request is well formed and the refusal is
+            // about that key's own spec: naming a source algorithm and NO source key is a
+            // malformed request instead (`super::decrypt_algorithm_key_identifier`).
             "a SourceEncryptionAlgorithm the source key spec does not support",
             json!({"CiphertextBlob": blob, "DestinationKeyId": other_id,
+                   "SourceKeyId": source_id,
                    "SourceEncryptionAlgorithm": "RSAES_OAEP_SHA_1",
                    "SourceEncryptionContext": context(&[("k", "v")])}),
             400,

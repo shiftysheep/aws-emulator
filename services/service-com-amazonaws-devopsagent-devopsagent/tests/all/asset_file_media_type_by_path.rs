@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The media type an asset file's served `metadata` reports, and what the file's PATH has
-//! to do with it: nothing.
+//! to do with it in an asset the agent plane AUTHORS as a set of files: nothing.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document`, and the one member this service
-//! maintains in it — `mimeType` — describes the individual file: it is the generic media type
-//! of the FORM its content was stored in (text, the markdown this plane's assets
-//! are authored in; opaque bytes, a binary stream), whatever the file's own name reads as. A media
+//! maintains in it — `mimeType` — describes the individual file. For a file of an asset whose
+//! item is a set of authored files (a skill, which every case below but the last stores into)
+//! it is the generic media type of the FORM its content was stored in (text, the markdown this
+//! plane's assets are authored in; opaque bytes, a binary stream), whatever the file's own name
+//! reads as. A media
 //! type the caller wrote into the file's own metadata document is the file's declared type
-//! and is reported instead of it.
+//! and is reported instead of it. The last case is the contrast the rule turns on: an asset
+//! whose item IS the single file the caller supplied holds that caller's own file, so there
+//! the NAME is what answers.
 //!
 //! The suffix catalog below is written out here rather than read off the service: each row
 //! names the media type the IANA media-type registry publishes for that suffix — the value a
-//! reader of the file's NAME would report, and which this service reports for none of these
-//! files. The rows
+//! reader of the file's NAME would report, and which this service reports for none of a
+//! skill's files. The rows
 //! span suffixes the asset plane's other suites store files under (`.md`, `.json`) beside
 //! ones they do not (`.txt`, `.html`, `.csv`, `.png`, `.pdf`, `.svg`, `.zip`, `.gif`), a
 //! suffix written in upper case, a suffix the registry publishes nothing for, and no
@@ -254,7 +258,7 @@ fn row_path(prefix: &str, row: &SuffixRow) -> String {
     }
 }
 
-/// The media type a file stored with the given form must report: the generic
+/// The media type a file of a SKILL stored with the given form must report: the generic
 /// media type of that stored form, whatever the path's suffix publishes.
 fn expected_media_type(text_body: bool) -> &'static str {
     if text_body {
@@ -265,7 +269,8 @@ fn expected_media_type(text_body: bool) -> &'static str {
 }
 
 /// RULE: every operation that serves a stored file's `metadata` — the create that wrote it,
-/// a read of it, the listing it appears in, and the update that rewrote it — reports the
+/// a read of it, the listing it appears in, and the update that rewrote it — reports, for a
+/// file of an asset the plane AUTHORS as a set of files, the
 /// generic media type of the form the file's content is held in, whatever the file's own path
 /// names.
 #[tokio::test]
@@ -380,11 +385,12 @@ async fn a_files_reported_media_type_is_not_the_one_its_path_names() {
     }
 }
 
-/// RULE (what it means for the value to be per-file): files of ONE asset are each reported as
+/// RULE (what it means for the value to be per-file): files of ONE skill are each reported as
 /// the generic media type of the form THEIR OWN content is held in — whichever write put
 /// them there, the create an asset's content arrives on, a bundle entry, or the file plane's
-/// own create — so two files of one asset differ in the reported type exactly when the forms
-/// their contents are held in differ.
+/// own create — so two files of one skill differ in the reported type exactly when the forms
+/// their contents are held in differ; and the one file an asset of a type whose item IS that
+/// file holds is reported as what its own NAME publishes.
 #[tokio::test]
 async fn files_of_one_asset_are_reported_as_their_own_stored_forms() {
     let router = new_router();
@@ -492,9 +498,10 @@ async fn files_of_one_asset_are_reported_as_their_own_stored_forms() {
          {MEDIA_TYPE_MARKDOWN:?}"
     );
 
-    // An asset whose content IS one file, written as text at a name that names a data
-    // format: the file is reported as the markdown form the text is held in, whatever that
-    // name names.
+    // An asset whose item IS one file the caller supplied, written as text at a name that
+    // names a data format: the file is that caller's own file, so it is reported as what its
+    // NAME says it is — the contrast to every skill file above, which is reported as the form
+    // it is held in.
     let (status, one_file) = call(
         &router,
         "POST",
@@ -527,12 +534,16 @@ async fn files_of_one_asset_are_reported_as_their_own_stored_forms() {
     );
     assert_eq!(
         whole["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
+        json!({"mimeType": MEDIA_TYPE_JSON}),
         "the one-file asset: GetAssetFile served {:?}, expected mimeType {:?}",
         whole["file"]["metadata"],
-        MEDIA_TYPE_MARKDOWN
+        MEDIA_TYPE_JSON
     );
 }
+
+/// The media type the IANA registry publishes for the `.json` suffix, written out here from
+/// the registry rather than read off the service.
+const MEDIA_TYPE_JSON: &str = "application/json";
 
 /// RULE (what the maintained value never does): a media type the caller declared in the
 /// file's own metadata document is reported for every one of these paths and both stored

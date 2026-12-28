@@ -214,7 +214,7 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     // Short waits: both readings are the ordered span, so they are the same reading — up to and
     // including the longest wait neither cap binds, which is the wait whose share is exactly the
     // narrower of the two caps.
-    for seconds in [0_u64, 1, 3, 6, 30, 60, 67] {
+    for seconds in [0_u64, 1, 3, 6, 30, 60, 67, 75] {
         let stated = Duration::from_secs(seconds);
         let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);
@@ -226,7 +226,7 @@ fn the_two_readings_agree_until_the_narrower_cap_binds() {
     }
     // And a wait past that: the hosted reading outlives the other by more than one published
     // period, which is what a client that has to wait for a period to close needs of it.
-    for seconds in [75_u64, 90, 120, 180, 300, 600, 1_700, 3_600] {
+    for seconds in [90_u64, 120, 180, 300, 600, 1_700, 3_600] {
         let stated = Duration::from_secs(seconds);
         let hosted = published_period_wait_ceiling(stated);
         let unhosted = wait_ceiling(stated);

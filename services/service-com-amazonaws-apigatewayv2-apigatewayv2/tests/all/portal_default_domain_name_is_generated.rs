@@ -12,10 +12,10 @@
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service MINTS
 //! > the value — no caller supplies it — and MANAGES what answers there, and it is the ONE
-//! > domain a consumer of the portal is handed: so what this emulator mints is a NAME it
-//! > generates for that portal — `p-{portalId}.apigw-portal.{region}.{zone}`, portless and
-//! > multi-label, with no scheme and no path in it, and never the `<address>:<port>` of the
-//! > listener it opened for the portal, which is no domain name at all. It is settled ONCE, by
+//! > domain a consumer of the portal is handed: so what this emulator publishes is the ADDRESS
+//! > it serves that portal's site at — the `host:port` of the listener it opened for the portal,
+//! > with no scheme and no path in it — and never a name no resolver of this machine answers
+//! > for, which is no reachable address at all. It is settled ONCE, by
 //! > the
 //! > create, so
 //! > every later reader reports that one value, and the value is a host this emulator claims
@@ -27,7 +27,7 @@
 //! `EndpointConfigurationRequest` alternative the create names (API Gateway's default domain
 //! and a domain the account brought with its certificate) and HOW MANY portals the account
 //! holds when the collection is read — so a `ListPortals` page carries one row per portal and
-//! each row carries its own name.
+//! each row carries its own address.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -144,7 +144,7 @@ async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row, index: usize) -
 }
 
 /// RULE: every operation that reports a portal reports the one value the service minted for
-/// it — the NAME it generated for that portal — and never the value of
+/// it — the ADDRESS this emulator serves that portal's site at — and never the value of
 /// another portal's or of the endpoint the reading call reached.
 #[tokio::test]
 async fn every_reader_reports_the_announced_default_domain_of_the_portal() {

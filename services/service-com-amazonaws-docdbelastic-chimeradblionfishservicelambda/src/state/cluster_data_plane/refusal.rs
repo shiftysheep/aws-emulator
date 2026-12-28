@@ -8,13 +8,22 @@
 //! client, and the sentence is what a person debugging reads.
 //!
 //! An elastic cluster words some of those refusals differently from an Amazon DocumentDB
-//! cluster of instances, and some of them carry no `codeName` at all, so an elastic refusal is
-//! built by this endpoint and never taken from the document engine's own builders. The ones
-//! raised by the command layer itself — the handshake, the authorization gate, a command that
-//! could not be read — are here; the ones that come with a rule of their own are built beside
-//! that rule, with the reading of it ([`super::sharding`]). A refusal the shared command layer
-//! raised keeps its own code, name and sentence ([`From<WireFault>`]), because that layer
-//! answers for the document engine and not for this endpoint's own rules.
+//! cluster of instances, so which code, name and sentence one carries is settled here rather
+//! than wherever the shared layer settles its own. Whether a reply carries a `codeName` at all
+//! is decided REFUSAL BY REFUSAL and never by which endpoint answers it: the member is the name
+//! this wire publishes for that refusal's code, so a refusal of a code published under a name
+//! carries it ([`authorization_failed`], [`invalid_namespace`]) and one of a code answered with
+//! the code alone carries none ([`invalid_auth_mechanism`], the shard-key refusals of
+//! [`super::sharding`]).
+//!
+//! The ones raised by the command layer itself — the handshake, the authorization gate, a
+//! command that could not be read — are here; the ones that come with a rule of their own are
+//! built beside that rule, with the reading of it ([`super::sharding`]). A refusal the shared
+//! command layer raised keeps its own code, name and sentence ([`From<WireFault>`]), because
+//! that layer answers for the document engine and not for this endpoint's own rules — so a
+//! refusal this endpoint raises through one of that layer's builders ([`failed_to_parse`],
+//! [`illegal_operation`], [`command_not_found`]) is answered under the name that builder
+//! publishes, whichever of this endpoint's own rules read the command.
 //!
 //! Reading a reply as a refusal is the same thing the other way round: whether a reply reports
 //! the command it answers as having been carried out at all is its `ok`, and nothing else
@@ -154,5 +163,148 @@ pub fn invalid_namespace(namespace: &str) -> Refusal {
         code: 73,
         code_name: Some("InvalidNamespace"),
         message: format!("Invalid namespace specified '{namespace}'"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use ::bson::Bson;
+
+    use crate::state::cluster_data_plane::sharding;
+
+    /// One row of the refusal table: the case, the refusal as this endpoint raises it, the
+    /// numeric `code` the reply carries, and the `codeName` it carries — `None` for a code this
+    /// wire answers with the code alone.
+    type RefusalRow = (&'static str, Refusal, i32, Option<&'static str>);
+
+    /// A `shardCollection` this endpoint refuses, raised through the reading of the command
+    /// itself so the refusal is the one a client of that command is answered with.
+    fn refused_shard_collection(namespace: &str, command: &Document) -> Refusal {
+        let mut volume = document_engine::documents::Volume::default();
+        let mut keys = sharding::ShardKeys::default();
+        sharding::shard_collection(
+            &mut volume,
+            &mut keys,
+            command,
+            &Bson::String(namespace.to_string()),
+        )
+        .expect_err("the command is one this endpoint refuses")
+    }
+
+    /// RULE: whether a refusal's reply carries a `codeName` is decided for that refusal — the
+    /// member is there, carrying the name this wire publishes for the refusal's code, exactly
+    /// when the refusal has one — and never by which endpoint or which layer answered, so ONE
+    /// command is refused with a name by one of its rules and with the code alone by another.
+    ///
+    /// The rows span what the rule generalises over: which layer words the refusal (this
+    /// endpoint's own wording, and one taken from the shared command layer's builders, whose
+    /// codes are all published under a name), how it is raised (built here, read off a command
+    /// by this endpoint's own rules), and whether the code it carries is published under a name
+    /// at all. The three `shardCollection` rows are three rules of the SAME command.
+    #[test]
+    fn a_refusal_carries_the_name_its_own_code_is_published_under() {
+        let two_fields = ::bson::doc! { "key": { "tenant": "hashed", "region": "hashed" } };
+        let one_hashed_field = ::bson::doc! { "key": { "tenant": "hashed" } };
+        let rows: Vec<RefusalRow> = vec![
+            (
+                "the authorization gate",
+                authorization_failed(),
+                13,
+                Some("AuthorizationFailed"),
+            ),
+            (
+                "a mechanism this cluster does not offer",
+                invalid_auth_mechanism("PLAIN"),
+                300,
+                None,
+            ),
+            ("a user that does not exist", user_does_not_exist(), 18, None),
+            ("a proof that did not hold", authentication_failed(), 18, None),
+            (
+                "a command that could not be read",
+                failed_to_parse("a command this endpoint could not read"),
+                9,
+                Some("FailedToParse"),
+            ),
+            (
+                "a command the cluster's state does not admit",
+                illegal_operation("a command this cluster will not serve now"),
+                20,
+                Some("IllegalOperation"),
+            ),
+            (
+                "a command this endpoint does not serve",
+                command_not_found("thisCommandIsNotServed"),
+                59,
+                Some("CommandNotFound"),
+            ),
+            (
+                "a namespace that is no namespace",
+                invalid_namespace("orders"),
+                73,
+                Some("InvalidNamespace"),
+            ),
+            (
+                "shardCollection of a malformed namespace",
+                refused_shard_collection("orders", &one_hashed_field),
+                73,
+                Some("InvalidNamespace"),
+            ),
+            (
+                "shardCollection carrying no key",
+                refused_shard_collection("shop.orders", &Document::new()),
+                9,
+                Some("FailedToParse"),
+            ),
+            (
+                "shardCollection whose key names two fields",
+                refused_shard_collection("shop.orders", &two_fields),
+                61,
+                None,
+            ),
+        ];
+        for (case, refusal, code, name) in &rows {
+            let reply = refusal.to_reply();
+            assert!(
+                !served(&reply),
+                "case {case}: expected the reply to report the command as refused, got {reply:?}"
+            );
+            assert_eq!(
+                reply.get_i32("code").ok(),
+                Some(*code),
+                "case {case}: expected code {code}, got {reply:?}"
+            );
+            assert_eq!(
+                refusal.code_name,
+                *name,
+                "case {case}: expected the refusal to carry the name {name:?}, got {:?}",
+                refusal.code_name
+            );
+            assert_eq!(
+                reply.get_str("codeName").ok(),
+                *name,
+                "case {case}: expected the reply to carry the name {name:?}, got {reply:?}"
+            );
+            assert_eq!(
+                reply.contains_key("codeName"),
+                name.is_some(),
+                "case {case}: expected the member to be present {}, got {reply:?}",
+                name.is_some()
+            );
+        }
+        // The choice is per refusal and not per endpoint: the SAME command is refused both ways.
+        let shard_collection_names: Vec<Option<&str>> = rows
+            .iter()
+            .filter(|(case, _refusal, _code, _name)| case.starts_with("shardCollection"))
+            .map(|(_case, _refusal, _code, name)| *name)
+            .collect();
+        assert!(
+            shard_collection_names.iter().any(Option::is_some)
+                && shard_collection_names.iter().any(Option::is_none),
+            "expected one command to be refused both with a name and with the code alone, got \
+             {shard_collection_names:?}"
+        );
     }
 }

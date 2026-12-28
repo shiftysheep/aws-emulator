@@ -720,11 +720,14 @@ async fn a_schema_attribute_name_already_declared_is_refused_with_the_structured
 /// in use earns.
 const POOL_ALREADY_HAS_A_DOMAIN: &str = "User pool already has a domain configured.";
 
-/// The one sentence the refusal of a name that is ALREADY IN USE carries — the same name
-/// again on the pool that holds it, or a name another pool holds. It reports that the NAME
-/// exists, whichever pool's configuration holds it, and is answered ahead of the pool's own
-/// one-domain-per-kind refusal.
+/// The sentence the refusal of a name the pool the request NAMES already holds carries: it
+/// reports that the name is already there on the configuration the request is addressed to,
+/// and is answered ahead of the pool's own one-domain-per-kind refusal.
 const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
+
+/// The sentence the refusal of a name ANOTHER pool holds carries: it reports the association
+/// the name already has, without naming which pool holds it.
+const DOMAIN_OF_ANOTHER_POOL: &str = "Domain already associated with another user pool.";
 
 #[tokio::test]
 async fn a_taken_name_is_refused_as_a_name_that_exists_whichever_pool_holds_it() {
@@ -756,15 +759,15 @@ async fn a_taken_name_is_refused_as_a_name_that_exists_whichever_pool_holds_it()
         // The rows differ along WHOSE domain configuration the requested name
         // collides with: another pool's, or the asking pool's own — by the same
         // name again, or by a second prefix domain of a different name. A name
-        // already in use is ONE class whichever pool holds it; the pool's own
-        // filled slot is the other.
+        // already in use is refused by the association it has; the pool's own filled slot is
+        // another class again.
         let second = format!("second-prefix-{index}");
         let rows: &[(&str, &str, &str, &str)] = &[
             (
                 "another pool asking for a name this one holds",
                 claimant.as_str(),
                 domain.as_str(),
-                DOMAIN_ALREADY_EXISTS,
+                DOMAIN_OF_ANOTHER_POOL,
             ),
             (
                 "the holding pool asking for the same name again",
@@ -916,7 +919,7 @@ async fn a_name_that_already_exists_is_refused_before_the_pools_own_domain_slot(
                 "another pool asking for that name",
                 claimant.as_str(),
                 taken,
-                DOMAIN_ALREADY_EXISTS,
+                DOMAIN_OF_ANOTHER_POOL,
             ),
             (
                 "the holding pool asking for a free name of the same kind",

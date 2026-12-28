@@ -43,8 +43,8 @@
 
 use crate::connection_mode_immutable::get_distribution_config;
 use crate::distribution_lifecycle::{
-    create_distribution, emulator, get_distribution, update_distribution, Answer, Node,
-    API_VERSION,
+    create_distribution, emulator, get_distribution, update_distribution, uploaded_server_certificate,
+    Answer, Node, API_VERSION,
 };
 // The key group surface's own calls: a behaviour may only trust a group the account HOLDS, so
 // a row that states `TrustedKeyGroups` names one created through them.
@@ -1344,9 +1344,26 @@ struct MethodRow {
 const ACM_ARN: &str = "arn:aws:acm:us-east-1:000000000000:certificate/\
      11111111-2222-3333-4444-555555555555";
 
-/// An IAM server certificate id, within the 32-character maximum
-/// `ViewerCertificate$IAMCertificateId` carries.
-const IAM_ID: &str = "ASCAEXAMPLE1234567890";
+/// The SERVER CERTIFICATE the rows that name one of the caller's own in Identity and Access
+/// Management are created under: a real certificate, uploaded through that service's own
+/// `UploadServerCertificate` and covering every alternate domain name those rows claim (one
+/// label under `example.com`), because an id that service holds nothing under names no
+/// certificate at all.
+///
+/// Read by the [`settled_members`] submodule too, through its `use super::*`.
+pub(crate) async fn uploaded_certificate(router: &MultiServiceRouter, case: &str) -> String {
+    uploaded_server_certificate(
+        router,
+        case,
+        &format!("config-defaults-{case}"),
+        &[IAM_CERTIFICATE_DOMAIN.to_string()],
+    )
+    .await
+}
+
+/// The name that certificate covers: the wildcard one label above the zone those rows claim
+/// their alternate domain names in, so one certificate serves every row.
+const IAM_CERTIFICATE_DOMAIN: &str = "*.example.com";
 
 /// A `ViewerCertificate` on a certificate of the caller's own, which states both members
 /// the caller decides there: a distribution using `Aliases` names one of
@@ -1366,8 +1383,9 @@ pub(crate) fn aliases(name: &str) -> String {
     format!("<Aliases><Quantity>1</Quantity><Items><CNAME>{name}</CNAME></Items></Aliases>")
 }
 
-/// The rows the certificate-method rule is asserted over.
-fn method_rows() -> Vec<MethodRow> {
+/// The rows the certificate-method rule is asserted over, where `iam_id` is the id Identity
+/// and Access Management minted for the server certificate the IAM rows name.
+fn method_rows(iam_id: &str) -> Vec<MethodRow> {
     let standard = |case: &'static str, certificate: String, expected: &str| MethodRow {
         case,
         certificate,
@@ -1445,7 +1463,7 @@ fn method_rows() -> Vec<MethodRow> {
         ));
         rows.push(own(
             "an IAM certificate of the caller's own",
-            own_certificate("IAMCertificateId", IAM_ID, method, DECLARED_POLICY),
+            own_certificate("IAMCertificateId", iam_id, method, DECLARED_POLICY),
             method,
         ));
     }
@@ -1472,7 +1490,8 @@ fn method_rows() -> Vec<MethodRow> {
 #[tokio::test]
 async fn the_default_certificate_is_served_over_the_method_the_distribution_is_reached_by() {
     let router = emulator();
-    for (index, row) in method_rows().into_iter().enumerate() {
+    let iam_id = uploaded_certificate(&router, "certificate-method").await;
+    for (index, row) in method_rows(&iam_id).into_iter().enumerate() {
         let case = row.case;
         let multi_tenant = !row.tenancy.is_empty();
         // `PriceClass` "only supports standard distributions", so only a standard

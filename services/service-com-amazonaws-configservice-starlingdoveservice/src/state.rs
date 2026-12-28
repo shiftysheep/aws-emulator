@@ -2210,6 +2210,17 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// [`crate::ops::put_resource_config::MAX_RESOURCE_CONFIGURATION_BYTES`] and at most
     /// [`TAGS_PER_RESOURCE_QUOTA`] tags.
     pub discovered_resources: BTreeMap<(String, String), DiscoveredResourceEntry>,
+    /// Where the next observation of each resource type RESUMES re-reading the resources
+    /// the inventory already holds a configuration item for — the id the last observation
+    /// of that type read last, keyed by the resource type.
+    ///
+    /// One observation re-reads a bounded number of already-recorded resources and leaves
+    /// the rest to the observations after it
+    /// ([`recording::ObservationPlan`]), so this is what makes those turns come round:
+    /// every recorded resource is re-read within a bounded number of observations however
+    /// many of them the account holds. Bounded by the number of resource types this
+    /// emulator observes ([`OBSERVABLE_RESOURCE_TYPES`]) — one entry each.
+    pub observation_resumes_after: BTreeMap<String, String>,
     /// The state recording RESUMED at, for each resource the stopped window left in a
     /// state the inventory does not record — keyed by the same `(resourceType,
     /// resourceId)` pair as the inventory above, written through

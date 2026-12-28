@@ -320,10 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // outside the modelled bound.
             return Err(AssociateGlossaryTermsErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(format!(
-                        "An asset cannot be associated with more than {} glossary terms",
-                        crate::state::MAX_ASSET_GLOSSARY_TERMS
-                    )),
+                    message: Some(crate::state::asset_glossary_term_limit_message()),
                     from_federation_source: None,
                 },
             )

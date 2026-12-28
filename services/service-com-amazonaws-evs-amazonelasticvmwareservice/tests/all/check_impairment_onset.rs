@@ -150,7 +150,7 @@ async fn put_ported_cores(router: &Emulator, case: &str, ported: u64) -> (i64, i
 
 /// A reported `Timestamp` as the epoch milliseconds this service stores: the wire form is
 /// epoch seconds with a millisecond fraction.
-fn epoch_ms(case: &str, what: &str, reported: &Value) -> i64 {
+pub(crate) fn epoch_ms(case: &str, what: &str, reported: &Value) -> i64 {
     let seconds = reported
         .as_f64()
         .unwrap_or_else(|| panic!("case {case:?}: {what} is not a timestamp, got {reported}"));

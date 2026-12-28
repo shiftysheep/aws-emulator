@@ -267,18 +267,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // `operations` is a list because a Lightsail call can act on
             // several resources at once, and this one does: setting bucket
-            // access joins the RESOURCE the request names to the BUCKET it is
-            // given or refused access to, so the call answers one entry PER
-            // affected resource — the resource whose access the call set first,
-            // then the entry keyed to the bucket whose record carries the grant
-            // — and both are terminal because the access is set as this call
-            // returns: there is nothing for the clock to settle later. The entry
-            // keyed to the instance is what leaves the grant in THAT resource's
-            // own operation history.
+            // access joins the BUCKET the call is about — "sets the Amazon
+            // Lightsail resources that can access the specified Lightsail
+            // bucket", and the bucket's record is what carries the grant — to
+            // the RESOURCE the request names, so the call answers one entry PER
+            // affected resource: the bucket's own first, then the entry keyed to
+            // the instance whose access was set. Both are terminal because the
+            // access is set as this call returns: there is nothing for the clock
+            // to settle later. The entry keyed to the instance is what leaves
+            // the grant in THAT resource's own operation history.
             //
-            // Both entries detail the STORE the access was set for, as the
-            // object-storage plane holds it: that plane serves this call, the
-            // access it set is access to that store, and each entry's
+            // Both entries DETAIL the STORE the access was set on, as the
+            // object-storage plane holds it
+            // (`crate::state::backing_bucket_store_id`): that plane serves this
+            // call, the access it set is access to that store, and each entry's
             // `resourceName` already names the resource the entry is keyed to —
             // the bucket on one, the instance on the other — so neither entry
             // details a name a caller reading it already holds.
@@ -295,8 +297,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                     crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
                     crate::state::OperationSubject {
-                        resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
-                        resource_name: &input.resource_name,
+                        resource_type: crate::state::RESOURCE_TYPE_BUCKET,
+                        resource_name: &input.bucket_name,
                         location: &operation_location,
                     },
                     &store_id,
@@ -306,8 +308,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                     crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
                     crate::state::OperationSubject {
-                        resource_type: crate::state::RESOURCE_TYPE_BUCKET,
-                        resource_name: &input.bucket_name,
+                        resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                        resource_name: &input.resource_name,
                         location: &operation_location,
                     },
                     &store_id,

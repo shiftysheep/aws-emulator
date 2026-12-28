@@ -69,6 +69,27 @@ fn config_xml(
     ordered_extra: Option<&str>,
     config_extra: &str,
 ) -> String {
+    config_xml_under_cache_key(
+        reference,
+        behavior_extra,
+        ordered_extra,
+        config_extra,
+        MANAGED_CACHE_KEY,
+    )
+}
+
+/// The same document with the DEFAULT cache behaviour's cache key named: a behaviour that
+/// attaches a cache policy may state no member of the deprecated cache-key group beside it —
+/// "the parameter MaxTTL cannot be used when a cache policy is associated to the cache
+/// behavior" — so a row whose member belongs to that group states the group itself instead of
+/// the policy ([`DirectOnly::document`]).
+fn config_xml_under_cache_key(
+    reference: &str,
+    behavior_extra: &str,
+    ordered_extra: Option<&str>,
+    config_extra: &str,
+    cache_key: &str,
+) -> String {
     let ordered = ordered_extra
         .map(|extra| {
             format!(
@@ -87,7 +108,7 @@ fn config_xml(
          </Items></Origins>\
          <DefaultCacheBehavior><TargetOriginId>primary</TargetOriginId>\
          <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>{behavior_extra}\
-         {MANAGED_CACHE_KEY}</DefaultCacheBehavior>{ordered}\
+         {cache_key}</DefaultCacheBehavior>{ordered}\
          <Comment>{reference}</Comment>\
          <Enabled>true</Enabled>{config_extra}\
          </DistributionConfig>"
@@ -209,22 +230,58 @@ impl DirectOnly {
     /// configuration that declares an alternate domain name has to name one whichever
     /// connection mode it states: the member under test is then the only thing the two
     /// sides of the row differ on.
+    /// A row of the deprecated cache-key group states that GROUP rather than a cache policy on
+    /// the standard side, because a behaviour attaching a policy may state no member of the
+    /// group beside it ("the parameter MaxTTL cannot be used when a cache policy is associated
+    /// to the cache behavior"). The multi-tenant side keeps the policy, so the member under
+    /// test is the only member of the group that configuration carries and the refusal names
+    /// it.
     fn document(self, reference: &str, tenancy: &str) -> String {
         let certificate = if self.member == "Aliases" {
             CUSTOM_VIEWER_CERTIFICATE
         } else {
             ""
         };
+        let legacy_group = tenancy == DIRECT_MEMBERS
+            && self.at == Where::DefaultBehavior
+            && LEGACY_CACHE_KEY_GROUP.contains(&self.member);
         let (behavior, ordered, config) = match self.at {
             Where::Config => (
                 String::new(),
                 None,
                 format!("{}{certificate}{tenancy}", self.xml),
             ),
-            Where::DefaultBehavior => (self.xml.to_string(), None, tenancy.to_string()),
+            Where::DefaultBehavior => (
+                self.behavior_members(legacy_group),
+                None,
+                tenancy.to_string(),
+            ),
             Where::OrderedBehavior => (String::new(), Some(self.xml), tenancy.to_string()),
         };
-        config_xml(reference, &behavior, ordered, &config)
+        let cache_key = if legacy_group { "" } else { MANAGED_CACHE_KEY };
+        config_xml_under_cache_key(reference, &behavior, ordered, &config, cache_key)
+    }
+
+    /// What this row states inside the DEFAULT cache behaviour: its own member, and — when the
+    /// behaviour states the deprecated GROUP instead of a cache policy — the two members of
+    /// that group a behaviour stating it has to carry, in the order the behaviour shape
+    /// declares them, so the behaviour describes a cache key at all ("a `DefaultCacheBehavior`
+    /// must include either a `CachePolicyId` or `ForwardedValues`", and `MinTTL` beside it).
+    fn behavior_members(self, legacy_group: bool) -> String {
+        if !legacy_group {
+            return self.xml.to_string();
+        }
+        let mut out = String::new();
+        for (member, xml) in [
+            ("ForwardedValues", LEGACY_FORWARDED_VALUES),
+            ("MinTTL", LEGACY_MIN_TTL),
+        ] {
+            out.push_str(if self.member == member { self.xml } else { xml });
+        }
+        if self.member != "ForwardedValues" && self.member != "MinTTL" {
+            out.push_str(self.xml);
+        }
+        out
     }
 
     /// A short label for this row, so every case's caller reference is its own.
@@ -232,6 +289,18 @@ impl DirectOnly {
         format!("{}-{:?}", self.member, self.at).to_lowercase()
     }
 }
+
+/// The members of the deprecated cache-key group a behaviour attaching a cache policy may not
+/// state beside it, in the order `DefaultCacheBehavior` declares them.
+const LEGACY_CACHE_KEY_GROUP: [&str; 4] = ["ForwardedValues", "MinTTL", "DefaultTTL", "MaxTTL"];
+
+/// The `ForwardedValues` cache key a behaviour of that group states, and the `MinTTL` beside
+/// it: the two members a behaviour attaching no cache policy has to carry.
+const LEGACY_FORWARDED_VALUES: &str = "<ForwardedValues><QueryString>false</QueryString>\
+     <Cookies><Forward>none</Forward></Cookies></ForwardedValues>";
+
+/// See [`LEGACY_FORWARDED_VALUES`].
+const LEGACY_MIN_TTL: &str = "<MinTTL>0</MinTTL>";
 
 /// The configuration-level members that make a configuration MULTI-TENANT.
 const TENANT_MEMBERS: &str = "<ConnectionMode>tenant-only</ConnectionMode>";

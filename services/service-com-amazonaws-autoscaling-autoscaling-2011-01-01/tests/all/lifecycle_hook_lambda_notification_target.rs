@@ -74,25 +74,25 @@ const NOTIFICATION_SERVICE: &str = "AWS Auto Scaling";
 
 /// The IAM action an invocation of a function performs, which is what a grant admitting the
 /// delivery has to name ("Actions defined by AWS Lambda", IAM Service Authorization Reference).
-const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+pub(crate) const INVOKE_ACTION: &str = "lambda:InvokeFunction";
 
 /// The service principal Amazon EC2 Auto Scaling acts under, which the role a group is bound to
 /// by default is linked to — the other spelling of the same caller.
 const AUTOSCALING_SERVICE_PRINCIPAL: &str = "autoscaling.amazonaws.com";
 
 /// The module and attribute the deployment package carries its handler as.
-const HANDLER: &str = "lambda_function.lambda_handler";
+pub(crate) const HANDLER: &str = "lambda_function.lambda_handler";
 
 /// The runtime the deployed functions run under.
-const RUNTIME: &str = "python3.12";
+pub(crate) const RUNTIME: &str = "python3.12";
 
 /// The execution role the created functions name. No IAM store is mounted here, so it is a value
 /// the create carries rather than a record this suite relies on.
-const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
+pub(crate) const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
 
 /// What the handler prefixes the event it was handed with, so the delivered document is told
 /// from every other line the runtime writes into the log group.
-const MARKER: &str = "DELIVERED:";
+pub(crate) const MARKER: &str = "DELIVERED:";
 
 /// The handler the rows deploy: it prints the WHOLE event it was invoked with, as JSON, on one
 /// line — so what is asserted is the document the function itself received.
@@ -108,10 +108,10 @@ def lambda_handler(event, context):
 /// How long this suite waits for work another service owes — a created function becoming
 /// `Active`, the asynchronous invocation, and the handler's own log delivery — before giving up
 /// on it. Generous on purpose: nothing here is asserted about how fast the host runs.
-const WORK_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const WORK_WAIT: Duration = Duration::from_secs(60);
 
 /// How often it looks while waiting for one of those conditions.
-const LOOK_INTERVAL: Duration = Duration::from_millis(50);
+pub(crate) const LOOK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The whole message a request whose function target admits the invocation to nobody is refused
 /// with: fixed text around the ONE ARN the request carried. Spelled out here rather than taken
@@ -127,7 +127,7 @@ fn unable_to_publish_message(target_arn: &str) -> String {
 ///
 /// Written out here rather than taken from the crate: this is the principal AWS has a client
 /// grant the invocation to, so a different spelling in the implementation must fail a row.
-fn service_linked_role_arn() -> String {
+pub(crate) fn service_linked_role_arn() -> String {
     format!(
         "arn:aws:iam::{}:role/aws-service-role/{AUTOSCALING_SERVICE_PRINCIPAL}/\
          AWSServiceRoleForAutoScaling",
@@ -137,7 +137,7 @@ fn service_linked_role_arn() -> String {
 
 /// One emulator: Auto Scaling, AWS Lambda and CloudWatch Logs over ONE shared engine — the
 /// three services the decision, the delivery and the run's own log travel through.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = new_engine();
     seed_launch_templates(&engine, &[TEMPLATE]);
     let mut router = MultiServiceRouter::new();
@@ -158,7 +158,7 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 ///
 /// The wire itself is the harness's one `restJson1` sender (`support::rest_json`), so this suite
 /// writes no second copy of it.
-async fn lambda(
+pub(crate) async fn lambda(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -167,9 +167,9 @@ async fn lambda(
     rest_json(router, "lambda", method, path, body).await
 }
 
-/// A .zip deployment package holding the handler above as `lambda_function.py`, written in
-/// memory the way a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries it.
-fn package() -> String {
+/// A .zip deployment package holding `source` as `lambda_function.py`, written in memory the way
+/// a caller uploads one and base64-encoded as `FunctionCode$ZipFile` carries it.
+pub(crate) fn package_of(source: &str) -> String {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -178,15 +178,21 @@ fn package() -> String {
             .start_file("lambda_function.py", options)
             .expect("the entry starts");
         writer
-            .write_all(HANDLER_SOURCE.as_bytes())
+            .write_all(source.as_bytes())
             .expect("the entry's bytes");
         writer.finish().expect("a finished archive");
     }
     base64::engine::general_purpose::STANDARD.encode(buffer.into_inner())
 }
 
-/// Create the function `name` over AWS Lambda's own wire and answer the ARN it assigned.
-async fn given_function(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+/// Create the function `name` over AWS Lambda's own wire, deploying `source` as its handler
+/// module, and answer the ARN it assigned.
+pub(crate) async fn given_function_running(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    source: &str,
+) -> String {
     let (status, created) = lambda(
         router,
         "POST",
@@ -197,7 +203,7 @@ async fn given_function(router: &MultiServiceRouter, case: &str, name: &str) -> 
             "Runtime": RUNTIME,
             "Handler": HANDLER,
             "Timeout": 20,
-            "Code": {"ZipFile": package()},
+            "Code": {"ZipFile": package_of(source)},
         })),
     )
     .await;
@@ -213,7 +219,7 @@ async fn given_function(router: &MultiServiceRouter, case: &str, name: &str) -> 
 }
 
 /// Grant `action` on the function `name` to `principal`, the way a client does.
-async fn given_permission(
+pub(crate) async fn given_permission(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -243,7 +249,7 @@ async fn given_permission(
 /// depends on how long the host took to get there.
 ///
 /// "During this time, you can't invoke or modify the function" (`CreateFunction`).
-async fn until_active(router: &MultiServiceRouter, case: &str, name: &str) {
+pub(crate) async fn until_active(router: &MultiServiceRouter, case: &str, name: &str) {
     let deadline = Instant::now() + WORK_WAIT;
     loop {
         let (_, configuration) = lambda(
@@ -267,7 +273,7 @@ async fn until_active(router: &MultiServiceRouter, case: &str, name: &str) {
 /// Every document the function `name` was invoked with, as the handler printed it into the
 /// function's own log group — "By default, Lambda functions send logs to a default log group
 /// named `/aws/lambda/<function name>`" (`LoggingConfig$LogGroup`).
-async fn delivered(router: &MultiServiceRouter, name: &str) -> Vec<Value> {
+pub(crate) async fn delivered(router: &MultiServiceRouter, name: &str) -> Vec<Value> {
     let (status, body) = json_rpc(
         router,
         "logs",
@@ -401,7 +407,7 @@ async fn a_function_target_carries_no_role_and_is_proved_by_its_own_policy() {
     for (index, row) in rows().into_iter().enumerate() {
         let case = row.case;
         let function = format!("asg-hook-fn-{index}");
-        let arn = given_function(&router, case, &function).await;
+        let arn = given_function_running(&router, case, &function, HANDLER_SOURCE).await;
         if let Some((action, principal)) = row.grant.as_ref() {
             given_permission(&router, case, &function, action, principal).await;
         }
@@ -488,7 +494,7 @@ async fn an_admitted_function_target_is_run_with_the_test_notification() {
         let group = format!("asg-hook-fn-delivery-{index}");
         let function = format!("asg-hook-delivery-fn-{index}");
         create_group(&router, &group).await;
-        let arn = given_function(&router, case, &function).await;
+        let arn = given_function_running(&router, case, &function, HANDLER_SOURCE).await;
         given_permission(
             &router,
             case,

@@ -11,13 +11,13 @@
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service MINTS
-//! > it, and what a consumer does with it is RESOLVE it: every view of the portal reports the
-//! > NAME this service generated for that portal — a portless, multi-label DNS name, with no
-//! > scheme, no userinfo and no path, because what the member carries
-//! > is a domain name and nothing else. The portal's URL-typed members send a client to the
-//! > ADDRESS that name stands for with the scheme, port and path a URL needs
-//! > (`Preview$PreviewUrl`), and this service's
-//! > portal plane answers for the published name, so a consumer that writes it reaches that
+//! > it, and what a consumer does with it is REACH THE SITE at it: every view of the portal
+//! > reports the ADDRESS this emulator serves that portal's website at — the `host:port` of the
+//! > socket opened for it, with no scheme, no userinfo and no path — because no resolver on this
+//! > machine answers for a name this emulator composed, so a name published here would be a
+//! > portal address nothing reaches. The portal's URL-typed members are built over that same
+//! > address with the scheme and path a URL needs (`Preview$PreviewUrl`), and this service's
+//! > portal plane answers for the published value, so a consumer that dials it reaches that
 //! > site. It is settled once by the create, so no view substitutes the authority the reading
 //! > call happened to reach this emulator at.
 //!
@@ -38,6 +38,11 @@ use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
 use crate::portal_lifecycle::assert_announced_default_domain;
+
+/// The single path segment a portal's preview is served under, the one the portal's own
+/// `Preview$PreviewUrl` announces it at (`crate::state::PORTAL_PREVIEW_SEGMENT`).
+const PORTAL_PREVIEW_SEGMENT: &str =
+    service_com_amazonaws_apigatewayv2_apigatewayv2::state::PORTAL_PREVIEW_SEGMENT;
 
 /// One row: where the calls are addressed, the Region they are signed for, and the domain
 /// configuration the create names.
@@ -120,9 +125,8 @@ fn reported(case: &str, view: &str, body: &Value) -> String {
 }
 
 /// Assert `name` is the published domain every view reports, through the shared reading of
-/// this member (`crate::portal_lifecycle::assert_announced_default_domain`): the NAME this
-/// service generated for the portal, as a bare host with no scheme, userinfo, path or port.
-/// This
+/// this member (`crate::portal_lifecycle::assert_announced_default_domain`): the ADDRESS this
+/// emulator serves the portal's site at, with no scheme, userinfo or path. This
 /// suite therefore states no second reading of the member's form.
 fn assert_published_name_shape(case: &str, view: &str, portal_id: &str, name: &str) {
     assert_announced_default_domain(&format!("{case}: {view}"), name, portal_id);
@@ -340,9 +344,8 @@ async fn the_published_name_is_answered_for_and_the_site_is_served_through_it() 
         let page = fetch_path_until_served(&emulator, case, &read_name, "/").await;
         served(case, &page, &portal_id);
 
-        // The update view publishes that same name, while the URL-typed member that sends a
-        // client to the site carries the address it is served at: the two members address one
-        // site.
+        // The update view publishes that same address, which the URL-typed member that sends a
+        // client to the site is built over: the two members address one site.
         let (status, patched) = call_at_host(
             &emulator,
             row.host,
@@ -395,11 +398,11 @@ async fn the_published_name_is_answered_for_and_the_site_is_served_through_it() 
             .get("preview")
             .map(|preview| as_str(preview, "previewUrl"))
             .unwrap_or_default();
-        assert!(
-            preview_url.starts_with("https://") && !preview_url.contains(&read_name),
-            "case {case:?}: expected the preview URL on the dialable address this emulator \
-             serves the site at rather than on the published name, got {preview_url:?} beside \
-             {read_name:?}"
+        assert_eq!(
+            preview_url,
+            format!("https://{read_name}/{PORTAL_PREVIEW_SEGMENT}"),
+            "case {case:?}: expected the preview URL on the address the read view published, \
+             got {preview_url:?} beside {read_name:?}"
         );
     }
 }

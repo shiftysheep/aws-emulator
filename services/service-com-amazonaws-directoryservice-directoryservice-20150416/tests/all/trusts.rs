@@ -306,9 +306,12 @@ async fn created_trusts_are_reported_from_persisted_state() {
         "case \"minted ids\": expected every CreateTrust to mint its own TrustId, got {minted:?}"
     );
 
-    // Past the transition the create owes, so every row's state is the settled one and
-    // the table's assertions do not race the clock.
-    tokio::time::sleep(PAST_ONE_SPAN).await;
+    // Every row's state is read once the transition its create owes has been MADE: the
+    // condition is polled for, the way a client with a waiter polls, so the table's
+    // assertions neither race the clock nor depend on how fast the host runs.
+    for trust_id in &minted {
+        settles_on(&router, trust_id, TRUST_STATE_CREATED, "minted ids").await;
+    }
 
     for (row, trust_id) in table.iter().zip(&minted) {
         let case = row.case;
@@ -393,13 +396,15 @@ async fn created_trusts_are_reported_from_persisted_state() {
                 domain = row.remote_domain_name
             ),
             (true, Some(forwarder)) => {
+                // A forwarder reports both address families it holds, and the EMPTY list
+                // for the family the create named no address of.
                 let expected_v4 = match &row.forwarder_ip_addrs {
                     Some(addrs) => json!(addrs),
-                    None => Value::Null,
+                    None => json!([]),
                 };
                 let expected_v6 = match &row.forwarder_ipv6_addrs {
                     Some(addrs) => json!(addrs),
-                    None => Value::Null,
+                    None => json!([]),
                 };
                 assert_eq!(
                     forwarder["DnsIpAddrs"], expected_v4,

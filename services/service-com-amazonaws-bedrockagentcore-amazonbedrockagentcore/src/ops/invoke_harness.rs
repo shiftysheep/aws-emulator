@@ -38,7 +38,14 @@
 //!    continues — the request the loop made is answered with the result
 //!    [`crate::state::skipped_tool_result`] composes for a call that was not carried out,
 //!    fed back into the conversation before the turn ends.
-//! 6. The TURN is composed and framed: the loop answers out of the conversation when this
+//! 6. The SKILLS the invocation runs with are fetched with the harness's execution role
+//!    ([`crate::state::fetched_skills`]) and each load the runtime carried out is REPORTED on
+//!    the stream as the tool call it was ([`crate::state::skills_tool_runs`]): a `toolUse`
+//!    block of the kind `HarnessToolUseType` declares for a tool the server runs itself,
+//!    answered by the `toolResult` the skill's documents are the content of — so a caller that
+//!    configured a skill is told what the agent was given, and not only that something was
+//!    loaded.
+//! 7. The TURN is composed and framed: the loop answers out of the conversation when this
 //!    emulator can compute the answer from it ([`crate::state::computed_answer_clauses`]),
 //!    asks for a tool when it cannot and tools are on offer
 //!    ([`crate::state::tool_request_for_turn`]), and reports the results the caller handed
@@ -92,10 +99,13 @@
 //!   `actorId`, `runtimeUserId` and the tracing headers — the rest of the invocation.
 //! * `skills` (HarnessSkills) — where the agent fetches its instructions from, overriding the
 //!   harness's own. A skill kept in Amazon S3 is fetched with the harness's execution role
-//!   before the loop runs, and its instructions go into the prompt the turn is composed over; a
+//!   before the loop runs, its instructions go into the prompt the turn is composed over, and the
+//!   load the runtime made of it is reported on the stream as the tool call it was — a
+//!   `server_tool_use` block answered by the `toolResult` the skill's documents are the content
+//!   of ([`crate::state::skills_tool_runs`]); a
 //!   fetch the permissions in force withhold is refused ON THE STREAM (HTTP 200) as
 //!   `runtimeClientError`, because the fetch happens in the runtime the harness runs on
-//!   ([`crate::state::fetched_skill_instructions`]). A skill naming a filesystem path of the
+//!   ([`crate::state::fetched_skills`]). A skill naming a filesystem path of the
 //!   runtime, a git repository or the skills baked into the runtime is read and left unfetched:
 //!   this emulator reaches none of those.
 //!
@@ -421,7 +431,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         // harness's otherwise. A skill names where the agent FETCHES its instructions from, so
         // the ones kept in Amazon S3 are fetched before the loop runs — with the harness's own
         // execution role, which is the identity AWS makes that read as
-        // ([`crate::state::fetched_skill_instructions`]). An agent must not run instructions it
+        // ([`crate::state::fetched_skills`]). An agent must not run instructions it
         // had no permission to fetch, so a fetch the permissions in force WITHHOLD stops the
         // turn: the request reached the agent loop and the fetch happens in the runtime the
         // harness runs on, so the refusal travels ON THE STREAM the invocation opened, as the
@@ -433,7 +443,7 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             Some(declared) => crate::state::ConfiguredSkill::of_request(declared),
             None => harness.skills.clone(),
         };
-        let skill_instructions = match crate::state::fetched_skill_instructions(
+        let fetched_skills = match crate::state::fetched_skills(
             ctx,
             &crate::state::request_region(ctx.parts()),
             &harness.execution_role_arn,
@@ -452,7 +462,11 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
         // system prompt in the text the turn is composed over and is counted with it.
         let system_prompt: Vec<String> = system_prompt
             .into_iter()
-            .chain(skill_instructions)
+            .chain(
+                fetched_skills
+                    .iter()
+                    .flat_map(|skill| skill.documents.iter().cloned()),
+            )
             .collect();
         // Counting the tokens of a conversation the CALLER chose the size of is CPU-bound
         // work (a byte-pair encode), so it happens on a blocking thread rather than on an
@@ -517,6 +531,27 @@ impl<Eng: Send + Sync + 'static> InvokeHarness<Eng> {
             stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
             stream.message_stop(crate::state::HARNESS_STOP_HOOK_STOPPED)?;
             return self.answer(stream, input_tokens, started);
+        }
+
+        // The skills the invocation runs with were LOADED by the runtime itself, with the
+        // harness's execution role, before the loop ran: that is a tool call the runtime carried
+        // out rather than one it asks the caller for, so the stream reports it as the call it
+        // was and answers it with the documents the fetch really read
+        // ([`crate::state::skills_tool_runs`]) — which is how a caller that configured a skill
+        // learns what the agent was given. Reported after the hooks that decide whether the
+        // invocation runs at all, so an invocation one of them stopped carries no turn content.
+        let skill_loads = crate::state::skills_tool_runs(&fetched_skills, seq);
+        if !skill_loads.is_empty() {
+            stream.message_start(crate::state::HARNESS_ROLE_ASSISTANT)?;
+            for load in &skill_loads {
+                stream.server_tool_call(load)?;
+            }
+            stream.message_stop(crate::state::HARNESS_STOP_TOOL_USE)?;
+            stream.message_start(crate::state::HARNESS_ROLE_USER)?;
+            for load in &skill_loads {
+                stream.tool_result_blocks(&load.tool_use_id, &load.status, &load.documents)?;
+            }
+            stream.message_stop(crate::state::HARNESS_STOP_TOOL_RESULT)?;
         }
 
         // The tools the agent may use: the invocation's own narrowing when it carries one,
@@ -857,6 +892,61 @@ impl<'p> ServedStream<'p> {
         )
     }
 
+    /// The one tool-call block of a message reporting a call the RUNTIME itself carried out:
+    /// the block opening under the id the call is reported with, of the kind
+    /// `HarnessToolUseType` declares for a tool the server runs
+    /// ([`crate::state::SERVER_TOOL_USE_TYPE`]), the arguments it was made with, and the
+    /// block's end.
+    ///
+    /// Framed for the load of a skill, which the runtime makes with the harness's execution
+    /// role before the agent loop runs ([`crate::state::skills_tool_runs`]).
+    fn server_tool_call(
+        &mut self,
+        call: &crate::state::SkillsToolRun,
+    ) -> Result<(), InvokeHarnessErrorModeled> {
+        let index = self.opening_block();
+        let arguments = call.input_json().to_string();
+        // What the stream carries for the call is the tool's name and the argument document, so
+        // that is what its output tokens are counted over — the same reading a request the loop
+        // makes of its caller is counted by ([`Self::tool_request`]).
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(crate::state::harness_text_tokens(&call.name))
+            .saturating_add(crate::state::harness_text_tokens(&arguments));
+        self.framed(
+            EVENT_CONTENT_BLOCK_START,
+            &HarnessContentBlockStartEvent {
+                content_block_index: index,
+                start: HarnessContentBlockStart::toolUse(HarnessToolUseBlockStart {
+                    tool_use_id: call.tool_use_id.clone(),
+                    name: call.name.clone(),
+                    r#type: Some(crate::state::SERVER_TOOL_USE_TYPE.to_string()),
+                    // A tool the runtime serves itself is served by no MCP server, so there is
+                    // no server name to report for it.
+                    server_name: None,
+                }),
+            },
+            &HarnessContentBlockStartEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_DELTA,
+            &HarnessContentBlockDeltaEvent {
+                content_block_index: index,
+                delta: HarnessContentBlockDelta::toolUse(HarnessToolUseBlockDelta {
+                    input: arguments,
+                }),
+            },
+            &HarnessContentBlockDeltaEvent::SCHEMA,
+        )?;
+        self.framed(
+            EVENT_CONTENT_BLOCK_STOP,
+            &HarnessContentBlockStopEvent {
+                content_block_index: index,
+            },
+            &HarnessContentBlockStopEvent::SCHEMA,
+        )
+    }
+
     /// One tool-result block of a message the loop carries back into the conversation: the
     /// block opening under the id of the request it answers and the status that call ended
     /// in, the text of the result, and the block's end.
@@ -875,6 +965,19 @@ impl<'p> ServedStream<'p> {
         status: &str,
         text: &str,
     ) -> Result<(), InvokeHarnessErrorModeled> {
+        self.tool_result_blocks(tool_use_id, status, ::std::slice::from_ref(&text))
+    }
+
+    /// [`Self::tool_result`] for a call whose result is SEVERAL blocks of text:
+    /// `HarnessContentBlockDelta$toolResult` is a list of them, so one result carries every
+    /// block the call produced, in the order it produced them — which is what the load of a
+    /// skill standing over more than one document answers with.
+    fn tool_result_blocks(
+        &mut self,
+        tool_use_id: &str,
+        status: &str,
+        texts: &[impl AsRef<str>],
+    ) -> Result<(), InvokeHarnessErrorModeled> {
         let index = self.opening_block();
         self.framed(
             EVENT_CONTENT_BLOCK_START,
@@ -891,9 +994,14 @@ impl<'p> ServedStream<'p> {
             EVENT_CONTENT_BLOCK_DELTA,
             &HarnessContentBlockDeltaEvent {
                 content_block_index: index,
-                delta: HarnessContentBlockDelta::toolResult(vec![
-                    HarnessToolResultBlockDelta::Text(text.to_string()),
-                ]),
+                delta: HarnessContentBlockDelta::toolResult(
+                    texts
+                        .iter()
+                        .map(|text| {
+                            HarnessToolResultBlockDelta::Text(text.as_ref().to_string())
+                        })
+                        .collect(),
+                ),
             },
             &HarnessContentBlockDeltaEvent::SCHEMA,
         )?;

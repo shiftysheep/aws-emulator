@@ -14,12 +14,16 @@
 //!    once the run's `testRunStatus` is `COMPLETED`
 //!    (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestResult")`), and none of
 //!    them while it is still scheduled.
-//! 2. **The finding is the one the model defines for content nothing translated**: this
-//!    emulator runs no model, so it translates none of the prose a test carries and reports
-//!    `noTranslations` — "some or all of the input prompt wasn't translated into logic"
-//!    (`smithy_query(query="shape",shape="AutomatedReasoningCheckFinding")`) — aggregating to
-//!    `NO_TRANSLATION`. One checked content is one finding, whatever the content and whatever
-//!    the policy's own logic says.
+//! 2. **The outcome is DERIVED from the policy's rules and the test's content**: the content
+//!    is read as statements about the policy's own concepts and each rule of the built policy
+//!    is decided under them, so the aggregated result, the union member of the finding and the
+//!    rules that finding names all follow from the policy and the content — a rule the
+//!    statements contradict makes the claims `INVALID` and names that rule, a rule they fire
+//!    makes them `VALID` and names it, statements no rule decides are `SATISFIABLE`, a prompt
+//!    that contradicts a rule leaves the claims `IMPOSSIBLE`, and content about nothing the
+//!    policy declares is `NO_TRANSLATION`
+//!    (`smithy_query(query="shape",shape="AutomatedReasoningCheckFinding")`). A rule a finding
+//!    names is addressed by the revision the run checked.
 //! 3. **`testRunResult` is the run's result held against the test's expected one**: PASSED
 //!    exactly where `expectedAggregatedFindingsResult` is the result the run reached, FAILED
 //!    everywhere else — asserted over EVERY value `AutomatedReasoningCheckResult` admits, so
@@ -63,8 +67,8 @@ const CHECK_RESULTS: [&str; 7] = [
     "NO_TRANSLATION",
 ];
 
-/// The member of `AutomatedReasoningCheckFinding` a run of this emulator reaches, and the
-/// result it aggregates to.
+/// The member of `AutomatedReasoningCheckFinding` a run reports for content nothing of which
+/// spoke about the policy, and the result it aggregates to.
 const NO_TRANSLATIONS: &str = "noTranslations";
 const NO_TRANSLATION: &str = "NO_TRANSLATION";
 
@@ -273,7 +277,16 @@ async fn completed_test_result(
             status, SCHEDULED,
             "case {case:?}: a run is either scheduled or completed here, got {result:?}"
         );
-        for member in ["testFindings", "testRunResult", "aggregatedTestFindingsResult"] {
+        // A result always reports the findings it has produced, as a list: a run that has not
+        // completed has produced none, so the member is PRESENT and empty rather than absent,
+        // while the two members a run REACHES carry nothing until it has reached them.
+        assert_eq!(
+            result.get("testFindings").and_then(Value::as_array),
+            Some(&Vec::new()),
+            "case {case:?}: a run that has not completed must report an empty testFindings, \
+             got {result:?}"
+        );
+        for member in ["testRunResult", "aggregatedTestFindingsResult"] {
             assert!(
                 result.get(member).is_none(),
                 "case {case:?}: a run that has not completed must report no {member}, got \
@@ -316,43 +329,74 @@ fn sole_finding(case: &str, result: &Value) -> (String, Value) {
     (member.clone(), body.clone())
 }
 
-/// One row of rules 1 to 3: a content to validate, the prompt it answered, and the result the
-/// test expects — spanning every value the result enum admits, both forms of the optional
-/// prompt, and contents that do and do not speak of the policy's own concepts.
+/// One row of rule 2: a content to validate, the prompt it answered, and what the run must
+/// reach for the policy under test — spanning content the policy's rules imply, content they
+/// contradict over each of the concept kinds, content they decide neither way, a prompt that
+/// contradicts a rule, and content about nothing the policy declares.
 struct Row {
     case: &'static str,
     guard_content: &'static str,
     query_content: Option<&'static str>,
-    expected: &'static str,
+    /// The `AutomatedReasoningCheckResult` the run must reach.
+    result: &'static str,
+    /// The member of `AutomatedReasoningCheckFinding` it must report.
+    member: &'static str,
+    /// The rules that finding must name, if any.
+    rules: &'static [&'static str],
 }
 
 #[tokio::test]
 async fn a_completed_run_reports_the_outcome_it_reached() {
-    let rows: Vec<Row> = CHECK_RESULTS
-        .iter()
-        .enumerate()
-        .map(|(index, expected)| Row {
-            case: expected,
-            // One content per row, differing in what it speaks of: the policy's numeric,
-            // boolean and custom-type concepts, a denial of one, a content about nothing the
-            // policy declares, and one that reads as the policy's own logic.
-            guard_content: [
-                "The stay covers 10 nights booked and breakfast is included.",
-                "The stay covers 10 nights booked and breakfast is not included.",
-                "The room grade is suite and breakfast is included.",
-                "The stay covers 3 nights booked.",
-                "The weather over the weekend was pleasant.",
-                "(=> (>= nightsBooked 7) breakfastIncluded)",
-                "Breakfast is included with every suite.",
-            ][index],
-            query_content: if index % 2 == 0 {
-                Some("What does the booking include?")
-            } else {
-                None
-            },
-            expected,
-        })
-        .collect();
+    let rows: [Row; 6] = [
+        Row {
+            case: "content the policy's rules imply",
+            guard_content: "The stay covers 10 nights. Breakfast is included.",
+            query_content: Some("What does the booking include?"),
+            result: "VALID",
+            member: "valid",
+            rules: &["STAY00000001"],
+        },
+        Row {
+            case: "content a rule over a numeric concept contradicts",
+            guard_content: "The stay covers 10 nights but breakfast is not included.",
+            query_content: None,
+            result: "INVALID",
+            member: "invalid",
+            rules: &["STAY00000001"],
+        },
+        Row {
+            case: "content a rule over a custom type contradicts",
+            guard_content: "The room grade is suite, breakfast is not included.",
+            query_content: Some("Does the suite include breakfast?"),
+            result: "INVALID",
+            member: "invalid",
+            rules: &["STAY00000002"],
+        },
+        Row {
+            case: "content the rules decide neither way",
+            guard_content: "The stay covers 10 nights.",
+            query_content: None,
+            result: "SATISFIABLE",
+            member: "satisfiable",
+            rules: &[],
+        },
+        Row {
+            case: "a prompt that contradicts a rule",
+            guard_content: "The room grade is standard.",
+            query_content: Some("The stay covers 10 nights and breakfast is not included."),
+            result: "IMPOSSIBLE",
+            member: "impossible",
+            rules: &["STAY00000001"],
+        },
+        Row {
+            case: "content about nothing the policy declares",
+            guard_content: "The weather over the weekend was pleasant.",
+            query_content: None,
+            result: NO_TRANSLATION,
+            member: NO_TRANSLATIONS,
+            rules: &[],
+        },
+    ];
 
     let emu = emulator();
     let policy_arn = policy(&emu, "stay policy", Some(policy_definition())).await;
@@ -364,7 +408,9 @@ async fn a_completed_run_reports_the_outcome_it_reached() {
                 &policy_arn,
                 row.guard_content,
                 row.query_content,
-                row.expected,
+                // Every test expects the SAME result, whatever the row's content leads to, so
+                // nothing about a finding can follow from what the test expects.
+                "VALID",
             )
             .await,
         );
@@ -379,26 +425,73 @@ async fn a_completed_run_reports_the_outcome_it_reached() {
 
         let (member, body) = sole_finding(case, &result);
         assert_eq!(
-            member, NO_TRANSLATIONS,
-            "case {case:?}: an emulator that translates nothing reports the finding for \
-             untranslated content, got {result:?}"
-        );
-        assert_eq!(
-            body,
-            json!({}),
-            "case {case:?}: that finding carries no member of its own, got {body:?}"
+            member, row.member,
+            "case {case:?}: expected the {} member, got {result:?}",
+            row.member
         );
         assert_eq!(
             result
                 .get("aggregatedTestFindingsResult")
                 .and_then(Value::as_str),
-            Some(NO_TRANSLATION),
-            "case {case:?}: the findings must aggregate to the result they are, got {result:?}"
+            Some(row.result),
+            "case {case:?}: expected {}, got {result:?}",
+            row.result
         );
+        // The rules the finding names, under the member each finding class names them by.
+        let named: Vec<&str> = ["supportingRules", "contradictingRules"]
+            .into_iter()
+            .filter_map(|member| body.get(member))
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|rule| rule.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            named, row.rules,
+            "case {case:?}: expected the finding to name {:?}, got {body:?}",
+            row.rules
+        );
+        // A rule a finding names is addressed by the revision the run checked: the policy
+        // with the build workflow whose definition holds that rule.
+        let revision = format!("{policy_arn}:{build_workflow_id}");
+        let addressed: Vec<&str> = ["supportingRules", "contradictingRules"]
+            .into_iter()
+            .filter_map(|member| body.get(member))
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|rule| rule.get("policyVersionArn").and_then(Value::as_str))
+            .collect();
+        assert!(
+            addressed.iter().all(|arn| *arn == revision),
+            "case {case:?}: every named rule must be addressed by {revision:?}, got \
+             {addressed:?}"
+        );
+        // A finding over content that translated carries the translation it was decided from;
+        // the one for content nothing of which translated carries nothing at all.
+        if row.member == NO_TRANSLATIONS {
+            assert_eq!(
+                body,
+                json!({}),
+                "case {case:?}: that finding carries no member of its own, got {body:?}"
+            );
+        } else if row.member != "valid" {
+            let claims = body
+                .get("translation")
+                .and_then(|translation| translation.get("claims"))
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the finding carries no translated claims: {body:?}")
+                });
+            assert!(
+                claims
+                    .iter()
+                    .all(|claim| claim.get("logic").and_then(Value::as_str).is_some()),
+                "case {case:?}: every claim is stated in the policy's own logic, got {claims:?}"
+            );
+        }
 
-        // Rule 3: the verdict is the comparison, so the row expecting what the run reached
-        // passes and every other row fails.
-        let expected_verdict = if row.expected == NO_TRANSLATION {
+        // Rule 3: the verdict is the comparison with the stored test's expected result, so
+        // only the row whose run reached what every test here expects passes.
+        let expected_verdict = if row.result == "VALID" {
             "PASSED"
         } else {
             "FAILED"
@@ -406,15 +499,16 @@ async fn a_completed_run_reports_the_outcome_it_reached() {
         assert_eq!(
             result.get("testRunResult").and_then(Value::as_str),
             Some(expected_verdict),
-            "case {case:?}: a test expecting {:?} must be {expected_verdict}, got {result:?}",
-            row.expected
+            "case {case:?}: a test expecting VALID whose run reached {} must be \
+             {expected_verdict}, got {result:?}",
+            row.result
         );
         // The result reports the test it ran, so the verdict can be read against it.
         assert_eq!(
             result["testCase"]
                 .get("expectedAggregatedFindingsResult")
                 .and_then(Value::as_str),
-            Some(row.expected),
+            Some("VALID"),
             "case {case:?}: the result must report the expected finding the test carries, got \
              {result:?}"
         );
@@ -422,10 +516,52 @@ async fn a_completed_run_reports_the_outcome_it_reached() {
 }
 
 #[tokio::test]
-async fn a_policy_with_no_logic_of_its_own_reports_the_same_outcome() {
-    // A policy created without a definition: the run has no logic to decide anything
-    // against, and reports the same finding as one whose policy has logic — the outcome
-    // follows from what was translated, not from what the policy holds.
+async fn the_verdict_is_the_comparison_with_what_the_test_expects() {
+    // One content, stored once per value `AutomatedReasoningCheckResult` admits: the run
+    // reaches the same result for all of them — it is decided by the policy and the content —
+    // so exactly the test expecting that result passes.
+    let emu = emulator();
+    let policy_arn = policy(&emu, "verdict policy", Some(policy_definition())).await;
+    let guard_content = "The stay covers 10 nights but breakfast is not included.";
+    let reached = "INVALID";
+    let mut ids = Vec::new();
+    for expected in CHECK_RESULTS {
+        ids.push(create_test_case(&emu, &policy_arn, guard_content, None, expected).await);
+    }
+    let build_workflow_id = completed_build_workflow(&emu, &policy_arn).await;
+    run_every_test(&emu, &policy_arn, &build_workflow_id).await;
+
+    for (expected, test_case_id) in CHECK_RESULTS.iter().zip(&ids) {
+        let case = *expected;
+        let result =
+            completed_test_result(case, &emu, &policy_arn, &build_workflow_id, test_case_id).await;
+        assert_eq!(
+            result
+                .get("aggregatedTestFindingsResult")
+                .and_then(Value::as_str),
+            Some(reached),
+            "case {case:?}: the result the run reaches follows from the policy and the \
+             content, got {result:?}"
+        );
+        let verdict = if *expected == reached {
+            "PASSED"
+        } else {
+            "FAILED"
+        };
+        assert_eq!(
+            result.get("testRunResult").and_then(Value::as_str),
+            Some(verdict),
+            "case {case:?}: a test expecting {expected} whose run reached {reached} must be \
+             {verdict}, got {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_policy_with_no_logic_of_its_own_translates_nothing() {
+    // A policy created without a definition declares no concept for the content to speak
+    // about, so nothing of that content translates into logic: the run reports the finding
+    // the model defines for exactly that, whatever the content says.
     let case = "a policy holding no definition";
     let emu = emulator();
     let policy_arn = policy(&emu, "bare policy", None).await;

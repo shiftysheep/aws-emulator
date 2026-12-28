@@ -27,12 +27,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_controlcatalog_controlcatalog::state::{
-    catalog_published_control_arns, published_mapping_control_arns,
-    ComAmazonawsControlcatalogControlcatalogState as Catalog, ControlMappingRecord, MappingDetails,
-    PUBLISHED_FRAMEWORKS,
+    catalog_published_control_arns, mapping_only_common_control_arns,
+    published_mapping_control_arns, ComAmazonawsControlcatalogControlcatalogState as Catalog,
+    ControlMappingRecord, MappingDetails, PUBLISHED_FRAMEWORKS,
 };
 
-use crate::control_catalog::{catalog_arn, drain, error_code, Emulator};
+use crate::control_catalog::{catalog_arn, catalog_kind_arn, drain, error_code, Emulator};
 
 /// The route `ListControlMappings` is bound to, and the member carrying its items
 /// (`POST /list-control-mappings`, `ControlMappings`).
@@ -401,11 +401,11 @@ enum PublishedRow {
     /// A FRAMEWORK row: the designator the catalog publishes the framework under, and
     /// that framework's own identifier for the requirement.
     Framework(&'static str, &'static str),
-    /// A COMMON_CONTROL row. Which common control a control implements is published
-    /// content, but the ARN naming it is one the catalog assigns, so the row is pinned by
-    /// its kind and its place in the sequence and its target is checked against the
-    /// common controls `ListCommonControls` serves.
-    CommonControl,
+    /// A COMMON_CONTROL row, by the identifier the catalog publishes the common control's
+    /// ARN under — the identifier the row has to carry for a client to join the mapping to
+    /// the common-control taxonomy, whether or not this emulator also holds that common
+    /// control's own published entry.
+    CommonControl(&'static str),
     /// A RELATED_CONTROL row: the opaque identifier the catalog publishes the related
     /// control's ARN under, and the relation it publishes between the two.
     RelatedControl(&'static str, &'static str),
@@ -432,12 +432,12 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
         "CONFIG.COGNITO-IDP.DT.1",
         &[
             PublishedRow::Framework("NIST-CSF-v1.1", "PR.AC-4"),
-            PublishedRow::Framework("AWS-WAF-v10", "SEC08-BP04"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "8.2.5"),
             PublishedRow::Framework("CIS-v7.1", "16.3"),
             PublishedRow::Framework("PCI-DSS-v4.0", "8.2.1"),
             PublishedRow::Framework("PCI-DSS-v3.2.1", "8.6"),
             PublishedRow::Framework("FedRAMP-r4", "AC-12"),
-            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-12"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "8.3.3"),
             PublishedRow::Framework("FedRAMP-r4", "AC-3"),
             PublishedRow::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.4.1"),
             PublishedRow::Framework("NIST-SP-800-171-r2", "3.1.2"),
@@ -453,7 +453,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.2.3"),
             PublishedRow::Framework("PCI-DSS-v3.2.1", "8.2"),
             PublishedRow::Framework("PCI-DSS-v4.0", "8.2.5"),
-            PublishedRow::CommonControl,
+            PublishedRow::CommonControl("8vtkbmh266wkjbvuxcy20tfa2"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "8.2.1"),
+            PublishedRow::Framework("AWS-WAF-v10", "SEC08-BP04"),
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "AC-12"),
+            PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.2"),
+            PublishedRow::Framework("PCI-DSS-v3.2.1", "6.5.10"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-03.01"),
+            PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "CC6.1"),
         ],
     ),
     (
@@ -464,8 +471,11 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.22"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
             PublishedRow::Framework("CIS-v8.0", "3.3"),
-            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.02"),
-            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.01"),
+            // [5] The COMMON_CONTROL row the publication names in this place, over a common
+            // control this emulator holds no published entry of: the row carries the
+            // identifier the catalog publishes that common control under.
+            PublishedRow::CommonControl("1d01qjgc798y7qvapb22amb3a"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "1.3.1"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7(3)"),
             PublishedRow::Framework("AWS-WAF-v10", "SEC05-BP02"),
             PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.3"),
@@ -477,14 +487,22 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-01.02"),
             PublishedRow::Framework("FedRAMP-r5", "SC-7 (3)"),
             PublishedRow::Framework("ACSC-Essential-Eight-Nov-2022", "ACSC-EE-ML3-5.4"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.02"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.DS-01.01"),
+            PublishedRow::Framework("NIST-SP-800-171-r2", "3.1.3"),
+            PublishedRow::Framework("NIST-SP-800-171-r2", "3.13.1"),
+            PublishedRow::Framework("FedRAMP-r4", "SC-7 (5)"),
+            PublishedRow::Framework("FedRAMP-r4", "SC-7 (3)"),
+            PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SC-7(5)"),
         ],
     ),
     (
         "CONFIG.EC2.DT.1",
         &[
-            PublishedRow::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "10.4.2"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.9"),
-            PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
+            // [2] The COMMON_CONTROL row the publication names in this place.
+            PublishedRow::CommonControl("be13otgkbmy60qc52qmdvq7ko"),
             // [3] The related control the publication names in this place, which the
             // catalog publishes this control as a COMPLEMENTARY to.
             PublishedRow::RelatedControl("ywt2dac1mdoeffk216hldg2q", "COMPLEMENTARY"),
@@ -492,13 +510,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
             PublishedRow::Framework("ISO-IEC-27001:2022-Annex-A", "8.16"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
+            PublishedRow::Framework("PCI-DSS-v4.0", "10.4.2"),
         ],
     ),
     // The retention a Kinesis data stream holds its records for: one framework stating two
-    // of its requirements for the control (`CRI-Profile-v2.2`), a requirement read at the
-    // edition the catalog publishes it under (`PCI-DSS-v3.2.1` 3.1 and
-    // `SSAE-18-SOC-2-Oct-2023` C1.1), and the COMMON_CONTROL row published after the
-    // framework rows.
+    // of its requirements for the control (`CRI-Profile-v2.2`), a requirement read at each
+    // edition the catalog publishes it under (`PCI-DSS-v4.0.1`, `PCI-DSS-v4.0` and
+    // `PCI-DSS-v3.2.1`), and the COMMON_CONTROL row published after the framework rows.
     (
         "CONFIG.KINESIS.DT.1",
         &[
@@ -508,22 +527,23 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CIS-v8.0", "3.4"),
             PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SI-12"),
             PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "C1.1"),
-            PublishedRow::Framework("PCI-DSS-v3.2.1", "3.1"),
-            PublishedRow::CommonControl,
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "3.2.1"),
+            PublishedRow::CommonControl("cka0tukunopu3vqts04wqfq2z"),
             // [8] The related control the publication names in this place.
             PublishedRow::RelatedControl("bmnq0zblbrnn2ee921xh24pn2", "ALTERNATIVE"),
             PublishedRow::Framework("FedRAMP-r4", "SI-12"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SI-12"),
             PublishedRow::Framework("FedRAMP-r5", "SI-12"),
             PublishedRow::Framework("PCI-DSS-v4.0", "3.2.1"),
+            PublishedRow::Framework("PCI-DSS-v3.2.1", "3.1"),
         ],
     ),
     // The security-group rule that opens a remote administration port to the internet: a
     // control enhancement spelled as the baseline that lists it spells its enhancements
     // (`FedRAMP-r5` and `FedRAMP-r4`, both SC-7 (5)), a benchmark read at the edition the
-    // catalog cross-walks the control at (`CIS-AWS-Benchmark-v1.2`), and a published set
-    // carrying no COMMON_CONTROL row, because the common control the publication names
-    // for it is one this catalog does not publish.
+    // catalog cross-walks the control at (`CIS-AWS-Benchmark-v1.2`), two relations the
+    // publication names in places of its own, and a COMMON_CONTROL row over a common control
+    // this emulator holds no published entry of.
     (
         "CT.EC2.PR.4",
         &[
@@ -533,12 +553,19 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("FedRAMP-r5", "SC-7"),
             PublishedRow::Framework("FedRAMP-r4", "SC-7 (5)"),
             PublishedRow::Framework("PCI-DSS-v4.0", "1.3.1"),
-            PublishedRow::Framework("CIS-v8.0", "12.2"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "1.3.2"),
             PublishedRow::Framework("FedRAMP-r5", "AC-4"),
             PublishedRow::Framework("CIS-v7.1", "12.4"),
-            // [10] The related control the publication names in this place, which the
+            // [9] A related control the publication names in this place.
+            PublishedRow::RelatedControl("df2ta5ytg2zatj1q7y5e09u32", "COMPLEMENTARY"),
+            PublishedRow::Framework("CIS-v8.0", "12.2"),
+            // [11] The related control the publication names in this place, which the
             // catalog publishes this proactive control as a COMPLEMENTARY to.
             PublishedRow::RelatedControl("5z82gribzptw1rdfcau8z9z7w", "COMPLEMENTARY"),
+            PublishedRow::Framework("FedRAMP-r4", "SC-7"),
+            PublishedRow::Framework("CIS-v8.0", "4.4"),
+            PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
+            PublishedRow::CommonControl("9vdb29o7zzu3aiwpqh5m35gvq"),
         ],
     ),
 ];
@@ -559,6 +586,9 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
         .keys()
         .map(String::as_str)
         .collect();
+    // The common controls a published row names by the identifier the catalog publishes them
+    // under without this emulator holding their own published entry.
+    let published_common_controls = mapping_only_common_control_arns();
 
     // The table's rows are the controls the catalog records a published mapping set for;
     // checking the two agree is what keeps a set added to the service from going
@@ -648,7 +678,7 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
                         "case {case}: expected the published FRAMEWORK row {name} / {item}, \
                          got {mapping:?}"
                     ),
-                    PublishedRow::CommonControl => {
+                    PublishedRow::CommonControl(identifier) => {
                         assert_eq!(
                             mapping["MappingType"].as_str(),
                             Some("COMMON_CONTROL"),
@@ -657,10 +687,21 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
                         let target = mapping["Mapping"]["CommonControl"]["CommonControlArn"]
                             .as_str()
                             .unwrap_or_default();
+                        assert_eq!(
+                            target,
+                            catalog_kind_arn("common-control", identifier),
+                            "case {case}: expected the COMMON_CONTROL row to name the common \
+                             control the catalog publishes under {identifier}"
+                        );
+                        // A target this emulator also holds the published entry of reads
+                        // back through `ListCommonControls`; one it does not carries the
+                        // catalog's own identifier and nothing else, which is what the
+                        // equality above pins.
                         assert!(
-                            common_controls.contains(target),
-                            "case {case}: the COMMON_CONTROL target {target} is not a common \
-                             control the catalog publishes"
+                            common_controls.contains(target)
+                                || published_common_controls.iter().any(|arn| arn == target),
+                            "case {case}: the COMMON_CONTROL target {target} is named by no \
+                             identifier the catalog publishes"
                         );
                     }
                     PublishedRow::RelatedControl(identifier, relation) => assert_eq!(
@@ -693,7 +734,7 @@ async fn a_control_reports_the_mapping_rows_the_catalog_publishes_for_it() {
                 .iter()
                 .filter_map(|row| match row {
                     PublishedRow::Framework(name, _) => Some(*name),
-                    PublishedRow::CommonControl | PublishedRow::RelatedControl(..) => None,
+                    PublishedRow::CommonControl(_) | PublishedRow::RelatedControl(..) => None,
                 })
                 .collect();
             assert_eq!(
@@ -853,7 +894,7 @@ async fn narrowing_a_published_set_by_mapping_type_keeps_the_published_rows_in_o
                             PublishedRow::RelatedControl(identifier, relation),
                             "RELATED_CONTROL",
                         ) => Some(Some((catalog_arn(identifier), (*relation).to_string()))),
-                        (PublishedRow::CommonControl, "COMMON_CONTROL") => Some(None),
+                        (PublishedRow::CommonControl(_), "COMMON_CONTROL") => Some(None),
                         _ => None,
                     })
                     .collect();

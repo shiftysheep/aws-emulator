@@ -170,9 +170,18 @@ async fn launched_instance(
     instances[0].clone()
 }
 
-/// The body `DescribeVolumes` answers for the ONE volume `instance_id` holds, looked for
-/// again until it is there or [`DEADLINE`] passes.
-async fn root_volume(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
+/// The body `DescribeVolumes` answers for the volume `instance_id` holds AT `device`, looked
+/// for again until it is there or [`DEADLINE`] passes.
+///
+/// Selected by the device as well as the instance, because a version that maps a device
+/// BESIDE the AMI's root one has the launch create a volume there too: the device is what
+/// tells the root volume from the rest of what the instance holds.
+async fn root_volume(
+    router: &MultiServiceRouter,
+    case: &str,
+    instance_id: &str,
+    device: &str,
+) -> String {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let (status, body) = ec2_query(
@@ -181,6 +190,8 @@ async fn root_volume(router: &MultiServiceRouter, case: &str, instance_id: &str)
             &[
                 p("Filter.1.Name", "attachment.instance-id"),
                 p("Filter.1.Value.1", instance_id),
+                p("Filter.2.Name", "attachment.device"),
+                p("Filter.2.Value.1", device),
             ],
         )
         .await;
@@ -188,12 +199,12 @@ async fn root_volume(router: &MultiServiceRouter, case: &str, instance_id: &str)
             status, 200,
             "case {case:?}: DescribeVolumes expected 200, got {status}: {body}"
         );
-        // One root volume per launch: a second one would mean two volumes answer for the
+        // One volume per device: a second one would mean two volumes answer for the
         // same device. Counted on the ARN, which one volume reports exactly once — its
         // `volumeId` is reported again inside its own attachment.
         let volumes = tag_values(&body, "volumeArn");
         if volumes.len() >= 2 {
-            panic!("case {case:?}: the instance must hold exactly one volume, got {body}");
+            panic!("case {case:?}: the instance must hold exactly one volume at {device}, got {body}");
         }
         if volumes.len() == 1 {
             return body;
@@ -215,7 +226,10 @@ async fn ami_root_volume(router: &MultiServiceRouter, index: usize) -> (String, 
     create_launch_template(router, &template, None, &[]).await;
     let instance_id =
         launched_instance(router, &format!("root-baseline-{index}"), &template, Source::Own).await;
-    let body = root_volume(router, case, &instance_id).await;
+    // The baseline launch maps nothing, so the one volume it created is the root one: it is
+    // found by the instance alone, and the device it reports is what every later case selects
+    // the root volume by.
+    let body = any_volume(router, case, &instance_id).await;
     let device = tag_value(&body, "device");
     assert!(
         !device.is_empty(),
@@ -226,6 +240,40 @@ async fn ami_root_volume(router: &MultiServiceRouter, index: usize) -> (String, 
         tag_value(&body, "size"),
         tag_value(&body, "volumeType"),
     )
+}
+
+/// The body `DescribeVolumes` answers for the one volume `instance_id` holds, whatever device
+/// it is attached at — what the baseline launch above reads, since it is the launch that
+/// discovers the AMI's own root device.
+async fn any_volume(router: &MultiServiceRouter, case: &str, instance_id: &str) -> String {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let (status, body) = ec2_query(
+            router,
+            "DescribeVolumes",
+            &[
+                p("Filter.1.Name", "attachment.instance-id"),
+                p("Filter.1.Value.1", instance_id),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeVolumes expected 200, got {status}: {body}"
+        );
+        let volumes = tag_values(&body, "volumeArn");
+        if volumes.len() >= 2 {
+            panic!("case {case:?}: the instance must hold exactly one volume, got {body}");
+        }
+        if volumes.len() == 1 {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the group's launch must give its instance a root volume, got {body}"
+        );
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
 }
 
 /// One row: the Amazon EBS members the version's root-device mapping declares, and where the
@@ -310,7 +358,7 @@ async fn every_ebs_member_of_the_versions_root_mapping_reaches_the_volume() {
         create_launch_template(&router, &template, Some(&root_device), row.ebs).await;
         let instance_id =
             launched_instance(&router, &format!("root-{index}"), &template, row.source).await;
-        let body = root_volume(&router, case, &instance_id).await;
+        let body = root_volume(&router, case, &instance_id, &root_device).await;
 
         for (member, value) in row.ebs {
             let element = reported_element(member);
@@ -390,7 +438,7 @@ async fn a_member_the_version_leaves_out_falls_back_to_the_ami() {
         create_launch_template(&router, &template, device, row.ebs).await;
         let instance_id =
             launched_instance(&router, &format!("fallback-{index}"), &template, row.source).await;
-        let body = root_volume(&router, case, &instance_id).await;
+        let body = root_volume(&router, case, &instance_id, &root_device).await;
 
         assert_eq!(
             (
@@ -492,8 +540,8 @@ async fn a_group_instance_and_a_launch_from_the_same_version_agree() {
             "case {case:?}: RunInstances must report its instance, got {body}"
         );
 
-        let group_volume = root_volume(&router, case, &by_group).await;
-        let launch_volume = root_volume(&router, case, &by_run_instances).await;
+        let group_volume = root_volume(&router, case, &by_group, &root_device).await;
+        let launch_volume = root_volume(&router, case, &by_run_instances, &root_device).await;
         let members = |volume: &str| -> Vec<String> {
             COMPARED
                 .iter()

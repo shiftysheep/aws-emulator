@@ -12,12 +12,13 @@
 //!   sentence ([`NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE`]) — by `CreateGroup`
 //!   and by `UpdateGroup`, so a group can be created in no state an update
 //!   refuses;
-//! * `GetInsightSummaries` ANSWERS a window reaching further back than the
-//!   documented lookback — "the start time can't be more than 30 days old"
-//!   (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`) states
-//!   how far back insights are reported, not a request the service refuses — so
-//!   such a window is 200 with the insights it overlaps, an empty list when it
-//!   overlaps none;
+//! * an insight read REFUSES a window bound reaching further back than the
+//!   published lookback — "the start time can't be more than 30 days old"
+//!   (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`), the
+//!   interval the service searches — with 400 `InvalidRequestException` and the
+//!   fixed sentence naming the member at fault, while a window inside it is
+//!   answered with the insights it overlaps, an empty list when it overlaps
+//!   none;
 //! * the group selector is judged BEFORE the window, so a request that names no
 //!   single group is refused for its selector
 //!   ([`CONFLICTING_GROUP_SELECTORS_MESSAGE`]) whatever window it carries;
@@ -31,19 +32,21 @@
 //!   can carry.
 //!
 //! The rows differ along what each rule generalises over: which operation and
-//! which `InsightsEnabled` spelling for the first; how far back the window
-//! begins, how wide it is and how it meets a stored insight's own interval for
-//! the second; which selector mistake the request makes and which window it
-//! carries beside it for the third; which selector names the group and whether
-//! the group never existed or was deleted for the fourth; and WHICH required
-//! members a request omits, and how many, for the fifth.
+//! which `InsightsEnabled` spelling for the first; which read carries the bound,
+//! how far back the window begins, how wide it is and how it meets a stored
+//! insight's own interval for the second; which selector mistake the request
+//! makes and which window it carries beside it for the third; which selector
+//! names the group and whether the group never existed or was deleted for the
+//! fourth; and WHICH required members a request omits, and how many, for the
+//! fifth.
 
 use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::ops::types::Insight;
 use service_com_amazonaws_xray_awsxray::state::{
-    named_group_not_found_message, ComAmazonawsXrayAwsxrayState,
-    CONFLICTING_GROUP_SELECTORS_MESSAGE, NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE,
+    named_group_not_found_message, window_too_old_message, ComAmazonawsXrayAwsxrayState,
+    CONFLICTING_GROUP_SELECTORS_MESSAGE, MAX_INSIGHT_LOOKBACK_DAYS,
+    NOTIFICATIONS_WITHOUT_INSIGHTS_MESSAGE,
 };
 
 use crate::xray_wire::{Answer, Xray};
@@ -168,14 +171,16 @@ async fn notifications_without_insights_is_refused_with_one_fixed_sentence() {
 }
 
 // =============================================================================
-// 2. How far back a window reaches is not a reason to refuse it
+// 2. A window bound older than the published lookback is refused
 // =============================================================================
 
-/// How far back `GetInsightSummariesRequest$StartTime` is documented to point:
-/// "the start time can't be more than 30 days old"
-/// (`smithy_query(query="doc",shape="GetInsightSummariesRequest",member="StartTime")`).
-/// It says over which window insights are REPORTED, so a window reaching further
-/// back selects none of them — it is not a request the service refuses.
+/// How far back the insight reads publish that their window may point: "the
+/// start time can't be more than 30 days old"
+/// (`smithy_query(query="doc",shape="GetInsightSummariesRequest",member="StartTime")`,
+/// the same sentence on its `EndTime` and on
+/// `GetInsightImpactGraphRequest$StartTime`). It is the interval the service
+/// SEARCHES, so a bound older than it names a period nothing was looked for in
+/// and the request is refused.
 const DOCUMENTED_LOOKBACK_DAYS: f64 = 30.0;
 
 /// Create the insights-enabled group every row below is scoped to.
@@ -196,27 +201,77 @@ async fn create_watched_group(xray: &Xray) {
     );
 }
 
+/// A well-formed `InsightId` the impact-graph rows below ask about. The bound is
+/// judged before the insight is resolved, so no row depends on the store holding
+/// one.
+const ASKED_INSIGHT: &str = "44444444-5555-4666-8777-888888888888";
+
+/// `GetInsightImpactGraph` over `[start, end]`.
+async fn impact_graph(xray: &Xray, start: f64, end: f64) -> Answer {
+    xray.call(
+        "/InsightImpactGraph",
+        &json!({"InsightId": ASKED_INSIGHT, "StartTime": start, "EndTime": end}),
+    )
+    .await
+}
+
 #[tokio::test]
-async fn an_insight_window_reaching_past_the_documented_lookback_is_answered_empty() {
+async fn a_window_bound_older_than_the_published_lookback_is_refused() {
     let xray = Xray::new();
     create_watched_group(&xray).await;
 
     let documented = DOCUMENTED_LOOKBACK_DAYS * DAY;
+    // The sentence is fixed text naming the member at fault and the published
+    // bound, with nothing from the request in it.
+    let start_refusal = window_too_old_message("StartTime", MAX_INSIGHT_LOOKBACK_DAYS);
+    assert_eq!(
+        start_refusal, "StartTime parameter cannot be earlier than 30 days ago",
+        "the fixed text must be the service's own, got {start_refusal:?}"
+    );
 
     // Rows differ in how far back the window begins — one second past the
-    // documented lookback, a day past it, a month, a year — in how wide it is,
-    // and in whether the window ENDS in the past too; a window inside the
-    // lookback is the control at the end of the table.
-    let windows: Vec<(&str, f64, f64)> = vec![
-        ("one second past the documented lookback", documented + 1.0, 60.0),
+    // published lookback, a day past it, a month, a year — and in how wide it
+    // is, so the refusal is about the bound and not about one interval.
+    let past: Vec<(&str, f64, f64)> = vec![
+        ("one second past the published lookback", documented + 1.0, 60.0),
         ("a day past it", documented + DAY, 3_600.0),
         ("a month past it", documented + 30.0 * DAY, DAY),
         ("a year past it, a wide window", documented + 365.0 * DAY, 30.0 * DAY),
         ("a window ending in the distant past", 400.0 * DAY, DAY),
-        ("one second inside it", documented - 1.0, 60.0),
+    ];
+    for (case, begins_ago, width) in &past {
+        let start = now() - begins_ago;
+        let refused =
+            summaries(&xray, start, start + width, &json!({"GroupName": "watched"})).await;
+        assert_refused(
+            &format!("GetInsightSummaries over a window beginning {case}"),
+            &start_refusal,
+            &refused,
+        );
+        // The same bound stands on the other insight read, whose `StartTime`
+        // publishes the same sentence — and it is judged before the insight is
+        // resolved, so the refusal is the window's and not the lookup's.
+        let graphed = impact_graph(&xray, start, start + width.min(5.0 * 3_600.0)).await;
+        assert_refused(
+            &format!("GetInsightImpactGraph over a window beginning {case}"),
+            &start_refusal,
+            &graphed,
+        );
+    }
+
+    // The boundary and the control: a bound inside the published lookback is
+    // answered, however near the horizon it sits, so the refusals above are
+    // about how OLD the bound is and nothing else. (The horizon moves with the
+    // clock, so the nearest row sits a minute inside it rather than exactly on
+    // it: a bound AT the horizon is past it by the time the handler reads its
+    // own clock.)
+    let inside: Vec<(&str, f64, f64)> = vec![
+        ("a minute inside the published lookback", documented - 60.0, 60.0),
+        ("an hour inside it", documented - 3_600.0, 60.0),
+        ("a day inside it", documented - DAY, DAY),
         ("the last hour", 3_600.0, 3_600.0),
     ];
-    for (case, begins_ago, width) in windows {
+    for (case, begins_ago, width) in inside {
         let start = now() - begins_ago;
         let answered =
             summaries(&xray, start, start + width, &json!({"GroupName": "watched"})).await;
@@ -224,7 +279,7 @@ async fn an_insight_window_reaching_past_the_documented_lookback_is_answered_emp
         assert_eq!(
             (answered.status, listed),
             (200, Some(0)),
-            "case {case:?}: a window holding no insight must be answered with an empty listing, got {answered:?}"
+            "case {case:?}: a window inside the lookback holding no insight must be answered with an empty listing, got {answered:?}"
         );
         assert!(
             answered.get("NextToken").is_null(),
@@ -234,15 +289,15 @@ async fn an_insight_window_reaching_past_the_documented_lookback_is_answered_emp
 }
 
 #[tokio::test]
-async fn an_insight_older_than_the_documented_lookback_is_listed_over_a_window_holding_it() {
+async fn an_insight_inside_the_published_lookback_is_listed_over_a_window_holding_it() {
     // The empty answers above are the listing of a window holding nothing; this
-    // is the same window holding an insight, so the read SERVES it rather than
-    // merely not failing on it. Nothing in the X-Ray API creates an insight, so
+    // is the same read over a window holding an insight, so it SERVES one rather
+    // than merely not failing. Nothing in the X-Ray API creates an insight, so
     // the store is seeded the way the `GetInsight` cases seed it.
     let (xray, engine) = Xray::with_engine();
     create_watched_group(&xray).await;
 
-    let began = now() - 200.0 * DAY;
+    let began = now() - 10.0 * DAY;
     let ended = began + DAY;
     let stored = "33333333-4444-4555-8666-777777777777";
     {
@@ -262,8 +317,8 @@ async fn an_insight_older_than_the_documented_lookback_is_listed_over_a_window_h
     }
 
     // Rows differ in how the window meets the insight's own interval, all of
-    // them further back than the documented lookback: around it, inside it, and
-    // overlapping each of its bounds.
+    // them inside the published lookback: around it, inside it, and overlapping
+    // each of its bounds.
     let rows: Vec<(&str, f64, f64)> = vec![
         ("a window around the insight", began - DAY, ended + DAY),
         ("a window inside the insight's interval", began + 3_600.0, ended - 3_600.0),
@@ -294,8 +349,8 @@ async fn an_insight_older_than_the_documented_lookback_is_listed_over_a_window_h
     // insight.
     let elsewhere = summaries(
         &xray,
-        began - 30.0 * DAY,
-        began - 29.0 * DAY,
+        began - 2.0 * DAY,
+        began - DAY,
         &json!({"GroupName": "watched"}),
     )
     .await;
@@ -326,7 +381,7 @@ async fn the_group_selector_is_judged_before_the_window() {
 
     // Rows differ in WHICH selector mistake the request makes (neither selector,
     // both at once) and in which window it carries alongside it — one the
-    // service answers, one reaching far further back than the documented
+    // service answers, one reaching far further back than the published
     // lookback, and one that runs backwards. The selector is what the refusal
     // states in every row.
     let windows: Vec<(&str, f64, f64)> = vec![
@@ -350,18 +405,33 @@ async fn the_group_selector_is_judged_before_the_window() {
         }
     }
 
-    // The positive control: ONE selector over the oldest of those windows is
+    // The positive control: ONE selector over a window the read serves is
     // answered, so the rows above refuse the selector and not the window.
     let answered = summaries(
+        &xray,
+        now() - 3_600.0,
+        now(),
+        &json!({"GroupName": "watched"}),
+    )
+    .await;
+    assert_eq!(
+        answered.status, 200,
+        "one selector over a window the read serves must be answered, got {answered:?}"
+    );
+    // And the window a row above carried beside its bad selector is refused for
+    // the WINDOW once the selector is right, so the two refusals are not the
+    // same judgement: the selector is simply judged first.
+    let for_the_window = summaries(
         &xray,
         now() - 365.0 * DAY,
         now() - 364.0 * DAY,
         &json!({"GroupName": "watched"}),
     )
     .await;
-    assert_eq!(
-        answered.status, 200,
-        "one selector over a year-old window must be answered, got {answered:?}"
+    assert_refused(
+        "one selector over a year-old window",
+        &window_too_old_message("StartTime", MAX_INSIGHT_LOOKBACK_DAYS),
+        &for_the_window,
     );
 }
 

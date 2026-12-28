@@ -38,7 +38,7 @@ use service_com_amazonaws_securityagent_securityagent::ops::types::{
 };
 use service_com_amazonaws_securityagent_securityagent::state::{
     service_state, ThreatRecord, AGENT_SPACE_NOT_FOUND, MAX_THREATS_PER_THREAT_MODEL_JOB,
-    MAX_THREAT_LIST_ENTRIES, THREAT_ACTOR_CUSTOMER, THREAT_ID_PREFIX, THREAT_MODEL_JOB_NOT_FOUND,
+    MAX_THREAT_LIST_ENTRIES, THREAT_ACTOR_CUSTOMER, THREAT_ID_PREFIX, THREAT_JOB_NOT_FOUND,
     THREAT_STATUS_OPEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -534,14 +534,14 @@ async fn a_create_the_service_refuses_stores_nothing() {
             json!({"agentSpaceId": agent_space_id, "threatJobId": unknown_job}),
             404,
             "ResourceNotFoundException",
-            THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+            THREAT_JOB_NOT_FOUND.to_string(),
         ),
         (
             "a job of another agent space",
             json!({"agentSpaceId": agent_space_id, "threatJobId": other_job}),
             404,
             "ResourceNotFoundException",
-            THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+            THREAT_JOB_NOT_FOUND.to_string(),
         ),
         (
             "a severity outside the enum",

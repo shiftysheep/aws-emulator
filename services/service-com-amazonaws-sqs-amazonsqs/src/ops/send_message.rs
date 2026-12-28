@@ -423,13 +423,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // punctuation", at most 128 of them), so it is refused for its form before the
         // content-based-deduplication fallback decides anything.
         //
-        // A token this queue DERIVED is not a value any producer provided, and the
-        // `MessageDeduplicationId` a receive reports "[r]eturns the value provided by the
-        // producer that calls the SendMessage action"
-        // (`ReceiveMessageRequest$MessageSystemAttributeNames`): the derived token
-        // deduplicates the send and is reported to nobody, so the message records only what
-        // the producer gave it.
-        let provided_deduplication_id = input.message_deduplication_id.clone();
+        // Whichever of the two resolved it, that token IS the message's
+        // `MessageDeduplicationId`: it is the identity the send was admitted under, and it
+        // "is available to the consumer of the message", so the message records it and a
+        // receive reports it — a producer's own value verbatim, and a derived one as the
+        // lower-case hex digest the queue deduplicated the body under.
         let deduplication_id = match input.message_deduplication_id.clone() {
             Some(given) => {
                 if !fifo {
@@ -456,9 +454,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "When you set FifoQueue, you can't set DelaySeconds per message. You can set
         // this parameter only on a queue level." What a FIFO queue cannot honour is a
         // message held back from its group, so it is a POSITIVE per-message delay that
-        // is refused; a delay of zero asks for nothing the queue does not already do.
-        // The queue's own value applies when the request names none; either way the
-        // value must be inside the range the model documents for the attribute.
+        // is refused; a delay of zero asks for nothing, so it is accepted and then counts
+        // for exactly as much as leaving the member out — the QUEUE's own delay still
+        // holds the message back, since a FIFO queue takes no per-message delay at all.
+        // A standard queue does take one, so there a zero is the delay the message gets.
+        // Either way the value must be inside the range the model documents for the
+        // attribute.
         let (min_delay, max_delay) = sqs::integer_bounds(sqs::DELAY_SECONDS);
         if let Some(requested) = input.delay_seconds.filter(|delay| fifo && *delay > 0) {
             return Err(Scaffolded::invalid_parameter_value(sqs::invalid_parameter_message(
@@ -467,7 +468,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 sqs::QUEUE_TYPE_PARAMETER_REASON,
             )));
         }
-        let delay = match input.delay_seconds {
+        let delay = match input.delay_seconds.filter(|_| !fifo) {
             Some(requested) => i64::from(requested),
             None => queue.integer(sqs::DELAY_SECONDS),
         };
@@ -613,7 +614,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             message_attributes,
             message_system_attributes,
             message_group_id: group_id,
-            message_deduplication_id: provided_deduplication_id,
+            message_deduplication_id: deduplication_id.clone(),
             sequence_number: sequence_number.clone(),
             sent_at: now,
             // The queue this send enqueues the message in is the one it was sent to, so

@@ -123,6 +123,7 @@ pub mod consent_portal;
 pub(crate) mod dataset_collection_reads;
 pub(crate) mod dataset_download;
 pub mod entitlement;
+pub(crate) mod gateway_refusal;
 pub mod mcp;
 pub mod payment_connector_authorization;
 pub(crate) mod served_page;
@@ -133,8 +134,8 @@ use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::ProtocolError;
 use service_common::validation::SubmittedEcho;
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    Refused, ServerHttpProtocol, Service, Violation,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
+    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -156,7 +157,12 @@ const ENDPOINT_PREFIX: &str = "bedrock-agentcore-control";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The model-derived half of this service, with the ONE refusal a gateway's own data
+    /// plane words itself stated in that gateway's words rather than the authentication
+    /// layer's ([`gateway_refusal`]). Every other question — identity, the protocol, the
+    /// routing table, every other rendering — is answered by the generated definition it
+    /// wraps.
+    entry: gateway_refusal::GatewayEndpointRefusals<Eng>,
     /// The SAME shared engine the entry constructed every operation from, kept so
     /// the pre-authorization seam below can read this service's store. A routing
     /// decision that depends on stored state has no handler to read it in.
@@ -440,7 +446,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
         Self {
             gateway_mcp: mcp::GatewayMcpSurface::new(Arc::clone(&engine)),
             dataset_download: dataset_download::DatasetDownloadPlane::new(Arc::clone(&engine)),
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: gateway_refusal::GatewayEndpointRefusals::new(Arc::clone(&engine)),
             engine,
             denial: CapacityProviderDenial,
             dataset_collection_read: dataset_collection_reads::CollectionRead,

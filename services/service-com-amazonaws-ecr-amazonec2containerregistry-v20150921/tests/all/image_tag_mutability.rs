@@ -353,8 +353,9 @@ async fn the_setting_a_put_stored_decides_whether_a_later_push_may_move_a_tag() 
         }
         ok(&router, case, "PutImageTagMutability", &put).await;
 
-        let first = format!("{{\"schemaVersion\":2,\"image\":\"first-{index}\"}}");
-        let second = format!("{{\"schemaVersion\":2,\"image\":\"second-{index}\"}}");
+        let first = format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"first-{index}\"}}");
+        let second =
+            format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"second-{index}\"}}");
         ok(
             &router,
             case,

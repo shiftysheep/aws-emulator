@@ -377,8 +377,12 @@ async fn run(emulator: &Emulator, row: &Row) -> (Value, Vec<Expected>) {
             (
                 answered,
                 vec![
-                    Expected::region_scoped("Instance", INSTANCE, &store),
+                    // The bucket is the resource the call is about — "sets the
+                    // Lightsail resources that can access the specified bucket"
+                    // — so its own entry comes first and the instance whose
+                    // access was set is the mirror.
                     Expected::region_scoped("Bucket", BUCKET, &store),
+                    Expected::region_scoped("Instance", INSTANCE, &store),
                 ],
             )
         }
@@ -390,8 +394,8 @@ async fn run(emulator: &Emulator, row: &Row) -> (Value, Vec<Expected>) {
             (
                 answered,
                 vec![
-                    Expected::region_scoped("Instance", INSTANCE, &store),
                     Expected::region_scoped("Bucket", BUCKET, &store),
+                    Expected::region_scoped("Instance", INSTANCE, &store),
                 ],
             )
         }

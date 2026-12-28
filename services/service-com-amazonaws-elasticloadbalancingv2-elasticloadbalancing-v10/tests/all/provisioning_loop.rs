@@ -422,6 +422,28 @@ async fn create_alb(router: &MultiServiceRouter, name: &str) -> String {
         .unwrap_or_else(|| panic!("case create {name}: no LoadBalancerArn in {}", reply.body))
 }
 
+/// REPEAT the create of `name` — the idempotent repeat the model documents — and answer the
+/// ARN it reports.
+///
+/// It asserts no `State.Code`, unlike [`create_alb`]: a repeat MINTS nothing, so what it
+/// answers is the stored load balancer as it stands, and the initial state is a claim about
+/// the call that created that load balancer rather than about every call carrying its name.
+async fn repeat_create_alb(router: &MultiServiceRouter, name: &str) -> String {
+    let mut form = action("CreateLoadBalancer");
+    form.push(p("Name", name));
+    form.push(p("Subnets.member.1", "subnet-11111111"));
+    form.push(p("Subnets.member.2", "subnet-22222222"));
+    let reply = call(router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "case repeat create {name}: expected 200, got {} body {}",
+        reply.status, reply.body
+    );
+    reply
+        .text("LoadBalancerArn")
+        .unwrap_or_else(|| panic!("case repeat create {name}: no LoadBalancerArn in {}", reply.body))
+}
+
 /// Create an HTTP/80 target group and answer its ARN.
 pub(crate) async fn create_http_target_group(router: &MultiServiceRouter, name: &str) -> String {
     let mut form = action("CreateTargetGroup");
@@ -1315,7 +1337,7 @@ async fn a_repeat_with_the_same_settings_is_idempotent_and_a_different_one_is_a_
 
     // Load balancer: same name, same settings -> the stored resource.
     let first = create_alb(&router, "dup-alb").await;
-    let second = create_alb(&router, "dup-alb").await;
+    let second = repeat_create_alb(&router, "dup-alb").await;
     assert_eq!(
         first, second,
         "case load balancer repeat: the model documents the operation as idempotent, got {first} then {second}"

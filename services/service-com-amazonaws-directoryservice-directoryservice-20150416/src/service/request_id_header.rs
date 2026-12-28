@@ -22,6 +22,11 @@
 //! (`vendor/` is read-only), so this module adds it, from the id the document states where
 //! there is one. It rewrites no byte of the body.
 //!
+//! The wrapper below hands a SUCCESS document to
+//! [`crate::service::event_topic_request_id`] first, because the event-topic answers state
+//! their id in the body as well and no modelled member carries it; the header is then taken
+//! from the document that module left, so the two report one value.
+//!
 //! This service's model declares TWO wire protocols side by side, `awsJson1_1` and
 //! `rpcv2Cbor`
 //! (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-directoryservice-directoryservice-20150416/smithy-model/com-amazonaws-directoryservice-directoryservice-20150416.json")`),
@@ -59,8 +64,9 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Servic
 const REQUEST_ID_HEADER: &str = "x-amzn-requestid";
 
 /// The member every error shape of this service states that id in; see
-/// `crate::state::refusal`.
-const REQUEST_ID_MEMBER: &str = "RequestId";
+/// `crate::state::refusal` — and the member the event-topic answers state it in in their
+/// own document ([`super::event_topic_request_id`]).
+pub(super) const REQUEST_ID_MEMBER: &str = "RequestId";
 
 /// The media type the `rpcv2Cbor` protocol labels every body it writes with, a failure's
 /// included: what tells this module which codec wrote the document it is reading.
@@ -71,7 +77,7 @@ const CBOR_MEDIA_TYPE: &str = "application/cbor";
 /// The media type alone decides, read as a media type — the part before any parameter,
 /// case-insensitively — because that is what the header states and its case is not
 /// significant.
-fn answered_in_cbor(resp: &RtResponse) -> bool {
+pub(super) fn answered_in_cbor(resp: &RtResponse) -> bool {
     resp.headers().get("content-type").is_some_and(|header| {
         header
             .split(';')
@@ -223,7 +229,25 @@ impl ErasedOperation for RequestIdHeaderOperation {
                 ));
             }
             match modeled_operation(svc, req) {
-                Some(op) => with_request_id_header(op.run(svc, req, ctx).await),
+                Some(op) => {
+                    // The answer, then the two things this service states about it that the
+                    // framework's renderers do not write: the request id an event-topic
+                    // answer carries in its own document, and the one every answer carries
+                    // in the header. In that order, so the header reports the id the
+                    // document states rather than a second one.
+                    let answered = op.run(svc, req, ctx).await;
+                    let operation = svc
+                        .definition()
+                        .wire_protocol(req)
+                        .protocol()
+                        .routing_key(req)
+                        .unwrap_or_default();
+                    with_request_id_header(
+                        crate::service::event_topic_request_id::with_stated_request_id(
+                            operation, answered,
+                        ),
+                    )
+                }
                 // Unreachable through `Service::override_operation`, which claims a
                 // request only when the routing table holds its key; answered as the
                 // framework answers an unroutable request rather than guessed at.

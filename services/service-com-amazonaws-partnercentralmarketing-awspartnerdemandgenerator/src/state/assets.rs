@@ -64,6 +64,30 @@ const ASSET_REASON_REQUIRED_FIELD_MISSING: &str = "REQUIRED_FIELD_MISSING";
 /// when the blueprint is not on the campaign's bound template".
 pub const ENTRY_ERROR_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// `ConflictException$Reason` for a stop that has to wait for the campaign to complete,
+/// as `DeactivateCampaignAsset` names it (`ASSET_NOT_DEACTIVATABLE`) — one of the
+/// `SCREAMING_SNAKE_CASE` tokens `ConflictException$Reason` carries.
+const CONFLICT_REASON_ASSET_NOT_DEACTIVATABLE: &str = "ASSET_NOT_DEACTIVATABLE";
+
+/// The `CampaignAssetTemplateType`s whose activation ARMS something that happens later —
+/// an email's scheduled send, a social post that has not published yet — rather than
+/// publishing an artifact other assets and already-sent emails link to. Members of
+/// [`crate::ops::types::CAMPAIGN_ASSET_TEMPLATE_TYPE_VALUES`], which is the same
+/// vocabulary an asset's `Category` carries.
+const WITHDRAWABLE_ASSET_TYPES: &[&str] = &["EMAIL", "SOCIAL_POST"];
+
+/// Whether stopping this asset has to wait for its campaign to complete.
+///
+/// An asset whose activation published an artifact — a document, a banner, a landing page
+/// — is "refused with `ASSET_NOT_DEACTIVATABLE` until the campaign has completed", because
+/// its URL has to keep working for everything that linked to it and the partner fixes one
+/// in place instead; only once the campaign can activate nothing again is the removal
+/// allowed, and then it is permanent. Every other kind arms a later send, which is
+/// withdrawn at any point in the run window.
+pub fn stop_awaits_campaign_completion(record: &CampaignAssetRecord) -> bool {
+    !WITHDRAWABLE_ASSET_TYPES.contains(&record.blueprint.asset_type)
+}
+
 /// A stored campaign asset: which blueprint it was instantiated from, whether it is live,
 /// and the partner's own copy for each editable slot of that blueprint.
 #[derive(Debug, Clone)]
@@ -303,6 +327,27 @@ pub fn campaign_asset_not_found(identifier: &str) -> crate::ops::types::Resource
         message: format!("Campaign asset {identifier} does not exist."),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(CAMPAIGN_ASSET_RESOURCE_TYPE.to_string()),
+    }
+}
+
+/// `ConflictException` for a stop of an asset whose activation published something other
+/// assets and already-sent emails link to, while its campaign can still activate it again.
+///
+/// The campaign is named beside the asset, because the campaign completing is what lifts
+/// the refusal, and the partner's way through until then is to update the asset and
+/// activate it again, which keeps its URL.
+pub fn asset_not_deactivatable(
+    asset_id: &str,
+    campaign_id: &str,
+) -> crate::ops::types::ConflictException {
+    crate::ops::types::ConflictException {
+        message: format!(
+            "Campaign asset {asset_id} cannot be deactivated until campaign {campaign_id} has \
+             completed. Update it and activate it again to change what it published."
+        ),
+        resource_id: Some(asset_id.to_string()),
+        resource_type: Some(CAMPAIGN_ASSET_RESOURCE_TYPE.to_string()),
+        reason: Some(CONFLICT_REASON_ASSET_NOT_DEACTIVATABLE.to_string()),
     }
 }
 

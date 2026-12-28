@@ -1365,14 +1365,21 @@ fn given_endpoint(estate: &Estate) -> String {
 }
 
 /// Run `body` on a thread with the stack the assembled router needs ([`BOOT_STACK_SIZE`]).
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(name: &str, body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(body)
-        .expect("a sized thread")
-        .join()
-        .expect("the suite thread");
+    fn driven(name: &str, body: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(body)
+            .expect("a sized thread")
+            .join()
+            .expect("the suite thread");
+    }
+    driven(name, Box::new(body));
 }
 
 /// Drive ONE row of the table through `endpoint`: attach the document it states, then make the

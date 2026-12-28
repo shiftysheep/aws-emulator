@@ -335,6 +335,53 @@ impl DryRun {
     }
 }
 
+/// The options whose change re-provisions the cluster, and so needs a blue/green
+/// deployment rather than an in-place one.
+///
+/// `DryRunResults$DeploymentType` documents the four values and what each MEANS, but
+/// not which option falls in which class; this split is the emulator's own, and it is
+/// the one its update path implements: changing the shape of the provisioned cluster
+/// (its nodes, storage, encryption, network or endpoint) replaces it, while the rest
+/// are settings applied to the running cluster.
+///
+/// `OPT_CLUSTER_CONFIG` and `OPT_EBS_OPTIONS` are NOT among them: each of those
+/// containers carries properties of both kinds at once, so a change to one is
+/// classified by the properties it moves (`crate::ops::update_domain_config`).
+pub const CLUSTER_SHAPING_OPTIONS: &[&str] = &[
+    OPT_ENCRYPTION_AT_REST_OPTIONS,
+    OPT_NODE_TO_NODE_ENCRYPTION_OPTIONS,
+    OPT_DOMAIN_ENDPOINT_OPTIONS,
+    OPT_VPC_OPTIONS,
+    OPT_IP_ADDRESS_TYPE,
+    OPT_ADVANCED_SECURITY_OPTIONS,
+    OPT_IDENTITY_CENTER_OPTIONS,
+    OPT_COGNITO_OPTIONS,
+    OPT_AIML_OPTIONS,
+    OPT_DEPLOYMENT_STRATEGY_OPTIONS,
+    OPT_USE_CASE,
+    OPT_ENGINE_MODE,
+];
+
+/// Whether a change to `option` gives the domain new NODES, so the service has nodes to
+/// PROVISION for it.
+///
+/// A wider set than the options a blue/green deployment is needed for: the cluster's own
+/// configuration and the storage its data is held on ARE its nodes, so a change to either
+/// gives the domain nodes it did not have — a tier scaled out gets new ones without the
+/// cluster having to be replaced to make them — and so does every option that does
+/// replace the cluster.
+///
+/// ONE statement of that set, because two rules read it: the network interfaces a
+/// VPC-access domain's nodes are reached on are replaced rather than reconciled for such a
+/// change ([`crate::state::ec2_domain_interfaces`]), and the window the clock owes the
+/// change is the deployment's ([`domain_status_work_span`]) — a change that provisions
+/// nothing has nothing to wait for.
+#[must_use]
+pub fn replaces_the_nodes(option: &str) -> bool {
+    matches!(option, OPT_CLUSTER_CONFIG | OPT_EBS_OPTIONS)
+        || CLUSTER_SHAPING_OPTIONS.contains(&option)
+}
+
 /// `DryRunResults$DeploymentType` for "the update requires a blue/green deployment".
 pub const DEPLOYMENT_BLUE_GREEN: &str = "Blue/Green";
 

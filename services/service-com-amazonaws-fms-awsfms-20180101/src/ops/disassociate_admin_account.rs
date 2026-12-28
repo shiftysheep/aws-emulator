@@ -86,14 +86,18 @@
 //! [`crate::ops::types::ACCOUNT_ROLE_STATUS_VALUES`]) carries the non-terminal
 //! `PENDING_DELETION` / `DELETING` beside the terminal `DELETED`, so the
 //! administrator role is being torn down for a while after this call rather than
-//! vanishing with it. This handler records the request by moving the association
-//! to `PENDING_DELETION` and storing the instant the tear-down completes
-//! ([`crate::state::DISASSOCIATION_SPAN`] from now); nothing sleeps for it.
+//! vanishing with it, and it holds BOTH of those non-terminal statuses on the
+//! way: `PENDING_DELETION` from this call, then `DELETING` for the last
+//! [`crate::state::ROLE_DELETING_SPAN`] of the tear-down. This handler records
+//! the request by moving the association to `PENDING_DELETION` and storing the
+//! instant the tear-down completes ([`crate::state::DISASSOCIATION_SPAN`] from
+//! now); nothing sleeps for it.
+//! [`AdminAccountRecord::role_status_at`](crate::state::AdminAccountRecord::role_status_at)
+//! derives from that instant which of those statuses the role holds, and
 //! [`AdminAccountRecord::is_active_at`](crate::state::AdminAccountRecord::is_active_at)
-//! derives from that instant whether an administrator still holds the slot, and
+//! derives from it whether an administrator still holds the slot, while
 //! [`settle_admin_account_at`](crate::state::ComAmazonawsFmsAwsfms20180101State::settle_admin_account_at)
-//! persists the `DELETED` status that follows, for whichever operation looks
-//! next.
+//! persists whichever of them is due, for whichever operation looks next.
 //!
 //! A delegated administrator's removal is not instantaneous either, for the same
 //! modelled reason: `OrganizationStatus` carries the non-terminal `OFFBOARDING`

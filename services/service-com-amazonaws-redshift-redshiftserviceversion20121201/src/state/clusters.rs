@@ -617,7 +617,7 @@ pub enum SubnetGroupNotFoundWording {
 }
 
 /// How an operation that resolves a `ClusterSubnetGroupName` to nothing says so,
-/// quoting the identifier in the form the service RESOLVES it in.
+/// quoting the identifier the REQUEST named.
 ///
 /// Recorded Amazon Redshift wording for `ClusterSubnetGroupNotFoundFault` ("The
 /// cluster subnet group name does not refer to an existing cluster subnet
@@ -625,24 +625,22 @@ pub enum SubnetGroupNotFoundWording {
 /// raises the fault, so two operations that word it the same way cannot drift
 /// apart.
 ///
-/// The one variable part is the identifier, named in the documented lower-case
-/// form — "Amazon Redshift stores the value as a lowercase string"
-/// ([`normalized_subnet_group_name`]) — because that is the identifier the
-/// lookup this refusal reports on was made with: a request spelling it in
-/// another case asks about the same group and is told about the same identifier.
-/// Folded HERE so no raiser of the fault can leak the request's spelling into
-/// the sentence.
+/// The one variable part is the identifier, named exactly as the request spelled
+/// it. A group keeps the spelling its create carried and every read reports that
+/// spelling ([`normalized_subnet_group_name`] is the folded form the RESOLUTION
+/// is made in, not the form anything is reported in), so a caller that addresses
+/// a group by a name it holds is told about the string it sent: the name in the
+/// refusal, the name a read reports and the name a create echoed are one string.
 pub fn subnet_group_not_found_message(
     wording: SubnetGroupNotFoundWording,
     requested: &str,
 ) -> String {
-    let name = normalized_subnet_group_name(requested);
     match wording {
         SubnetGroupNotFoundWording::NotFound => {
-            format!("Cluster Subnet group '{name}' not found.")
+            format!("Cluster Subnet group '{requested}' not found.")
         }
         SubnetGroupNotFoundWording::DoesNotExist => {
-            format!("Cluster subnet group '{name}' does not exist.")
+            format!("Cluster subnet group '{requested}' does not exist.")
         }
     }
 }

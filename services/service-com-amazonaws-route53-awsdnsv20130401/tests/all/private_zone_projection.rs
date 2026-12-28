@@ -34,7 +34,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -162,10 +162,10 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");
-    // The accelerated-recovery member reports the setting an accepted
-    // `UpdateHostedZoneFeatures` left, and nothing has configured the feature on these zones
-    // — a private zone cannot have it configured at all — so no projection here carries it.
-    let expected_accelerated = None;
+    // The accelerated-recovery member reports the status the zone is in, and nothing has
+    // configured the feature on these zones, so a public zone reports the off status while a
+    // private one — which the feature does not apply to — reports no status at all.
+    let expected_accelerated = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
     assert_eq!(
         accelerated, expected_accelerated,
         "case {label:?}: expected the accelerated-recovery status {expected_accelerated:?}, \

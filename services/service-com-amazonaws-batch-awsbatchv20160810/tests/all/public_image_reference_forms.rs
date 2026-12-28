@@ -305,7 +305,8 @@ async fn prepared() -> (Emulator, String) {
             "PutImage",
             json!({
                 "repositoryName": &path,
-                "imageManifest": json!({"schemaVersion": 2}).to_string(),
+                "imageManifest": json!({"schemaVersion": 2, "layers": [{"size": 1}]})
+                    .to_string(),
                 "imageTag": UNPUBLISHED_TAG,
             }),
         )

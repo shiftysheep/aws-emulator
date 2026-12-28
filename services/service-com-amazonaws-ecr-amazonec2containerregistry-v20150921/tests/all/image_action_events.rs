@@ -145,7 +145,8 @@ async fn a_push_and_a_delete_are_served_with_no_event_bus_to_publish_onto() {
     )
     .await;
 
-    let manifest = json!({"schemaVersion": 2, "marker": "events"}).to_string();
+    let manifest =
+        json!({"schemaVersion": 2, "layers": [{"size": 1}], "marker": "events"}).to_string();
     let pushed = ok(
         &router,
         case,

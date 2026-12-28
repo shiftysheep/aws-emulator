@@ -73,24 +73,19 @@ const ERROR_ELEMENT_CLOSE: &str = "</Error>";
 /// The envelope element this module adds.
 const REQUEST_ID_OPEN: &str = "<RequestId>";
 
-/// Mint the id one response reports as its own: 8-4-4-4-12 lowercase hex, the form the
-/// framework's query renderer puts in a successful response's `ResponseMetadata/RequestId`.
+/// Mint the id one response reports as its own: a UUID, the form the framework's query
+/// renderer puts in a successful response's `ResponseMetadata/RequestId`, so an error
+/// envelope's id has the same form as a success envelope's.
 ///
 /// A CORRELATION id, not a security token, so the requirement is that it is well formed
-/// and distinct per response — not that it is unpredictable. It is the digest of a
-/// per-process sequence number and the wall clock, taken with this crate's existing
-/// maintained digest (`sha2`, the same one `crate::state` derives wire-visible tokens
-/// with), so two responses answered in the same nanosecond still report different ids.
-/// It needs no state of this service's own, so a request that failed before the store was
-/// reached still answers with one.
-///
-/// Deliberately not a `uuid` dependency: this crate's test suite records why a new
-/// workspace lockfile entry is avoided here (mainline rewrites `Cargo.lock` continuously
-/// and the gate's squash merge cannot resolve a lockfile both sides changed), and the
-/// digest that mints this id is already a dependency.
+/// and distinct per response — not that it is unpredictable. WHICH UUID is decided by a
+/// per-process sequence number and the wall clock, so two responses answered in the same
+/// nanosecond still report different ids; the layout is the shared renderer's
+/// (`service_common::stable_uuid_bytes` / `uuid_from_random_bytes`, the same pair
+/// `crate::state` mints its content-addressed identifiers with), so no group boundary is
+/// written here. It needs no state of this service's own, so a request that failed before
+/// the store was reached still answers with one.
 pub fn new_request_id() -> String {
-    use sha2::Digest;
-
     /// Distinguishes two ids minted inside one clock tick.
     static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -99,18 +94,10 @@ pub fn new_request_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_nanos())
         .unwrap_or_default();
-    let mut digest = sha2::Sha256::new();
-    digest.update(sequence.to_le_bytes());
-    digest.update(nanos.to_le_bytes());
-    let hex = hex::encode(digest.finalize());
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    ::service_common::uuid_from_random_bytes(::service_common::stable_uuid_bytes(&[
+        &sequence.to_string(),
+        &nanos.to_string(),
+    ]))
 }
 
 /// Add `<RequestId>` to an awsQuery `<ErrorResponse>` document, as the last child of the

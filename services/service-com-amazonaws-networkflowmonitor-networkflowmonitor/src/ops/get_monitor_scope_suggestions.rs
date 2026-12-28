@@ -175,16 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.settle(::std::time::SystemTime::now());
 
         // `monitorArn` is only constrained to be SOME ARN by the model, so whether
-        // it names a monitor of this service is this handler's to enforce. This
-        // operation DOES model `ResourceNotFoundException`, so an ARN the store cannot
-        // resolve is reported as the absence it is — through the ONE renderer of that
-        // condition (`state::monitor_arn_not_found`), so a client reads here the answer
-        // every operation that resolves a monitor gives: this service's one sentence
-        // for a missing monitor, closed by the envelope of the call that decided it.
-        // The monitor is resolved BY the ARN the request carried, so that is the ARN
-        // the answer names it by — which, for an ARN of the form this service mints,
-        // is the very ARN the name-addressed sites report.
-        let Some(monitor) = state.monitor_by_arn(&input.monitor_arn) else {
+        // it names a monitor of this service is this handler's to enforce. A
+        // `MonitorArn` names a monitor OR a performance monitor — both families mint
+        // one and report it under that member — so the ARN is resolved against
+        // whichever of them holds it (`state::monitored_state_by_arn`), and only an
+        // ARN naming no monitor at all is the absence this operation models. That
+        // absence is reported through the ONE renderer of the condition
+        // (`state::monitor_arn_not_found`), so a client reads here the answer every
+        // operation that resolves a monitor gives. The monitor is resolved BY the ARN
+        // the request carried, so that is the ARN the answer names it by.
+        let Some((monitor_status, active_at)) = state.monitored_state_by_arn(&input.monitor_arn)
+        else {
             return Err(
                 GetMonitorScopeSuggestionsErrorModeled::ResourceNotFoundException(
                     crate::state::monitor_arn_not_found(&input.monitor_arn),
@@ -195,7 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // This emulator observes no network flow, so no account outside the
         // monitor's scope is seen sending traffic to or receiving it from the
-        // monitor's resources: there is no account to suggest adding.
+        // monitor's resources: there is no account to suggest adding. `accountsToAdd`
+        // is `@required`, so that is an EMPTY list in the answer rather than an
+        // absent member or a refusal.
         //
         // No page of this answer issues a resume token, so a `nextToken` the request
         // carried is one these suggestions never minted: it resolves past the end of
@@ -212,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Network Flow Monitor last determined the coverage": the instant the
         // monitor came up, read off the record so two readers see one value, and
         // absent while no coverage has been determined.
-        let (status, updated_at) = match monitor.monitor_status {
+        let (status, updated_at) = match monitor_status {
             crate::state::MonitorStatus::Pending => ("PENDING", None),
             crate::state::MonitorStatus::Active => (
                 if accounts_to_add.is_empty() {
@@ -220,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 } else {
                     "INCOMPLETE"
                 },
-                Some(::aws_smithy_types::DateTime::from(monitor.active_at)),
+                Some(crate::state::reported_instant(active_at)),
             ),
         };
 

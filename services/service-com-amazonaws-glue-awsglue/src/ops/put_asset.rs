@@ -22,6 +22,15 @@
 //! is read through one accessor (`crate::state::requested_asset_type_identifier`,
 //! `crate::state::requested_form_type_identifier`).
 //!
+//! The `Identifier` is the caller's own and is stored VERBATIM: the member carries
+//! `skip_validation` (see [`super::types::recorded_catalog_shapes`]), so an identifier of any
+//! shape is stored and reported back, and every operation that addresses an asset resolves it
+//! rather than holding it to the expression the model declares.
+//!
+//! A `ClientToken` names ONE request: a replay of it is answered with the answer that request
+//! was served with and writes nothing, and a different request under it is refused
+//! ([`crate::state::IdempotentWrites`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -292,20 +301,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A unique, case-sensitive identifier that you provide to ensure the idempotency
-        // of the request" (`ClientToken`): a retry of the very same put — same identifier,
-        // same token — is answered with the record that put already stored, so the retry
-        // neither rewrites the asset nor moves the instant it was last updated at. The
-        // request's references are resolved FIRST, so a retry is served only while the
-        // request it retries is one this catalog would still serve: a retry naming an asset
+        // of the request" (`ClientToken`): the token names ONE request. A REPLAY of that
+        // request — the same identifier, the same asset type, name, description and forms —
+        // is answered with the answer the first one was served with and writes nothing at
+        // all, so neither the asset nor the instant it was last updated at moves, even where
+        // another write has landed on it since. A DIFFERENT request under that token asks for
+        // a second asset under one idempotency identifier, so what it sent is refused with
+        // this operation's modelled client-input error and the stored asset is left exactly
+        // as it is, rather than being overwritten behind a 200. Both are decided against the
+        // ledger of served tokens (`crate::state::IdempotentWrites`), not against the record:
+        // the answer a replay is owed is the FIRST answer.
+        //
+        // The request's references are resolved FIRST, so a replay is served only while the
+        // request it replays is one this catalog would still serve: a replay naming an asset
         // type or a form type the store no longer holds is refused like any other put
         // naming an entity that does not exist.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(stored) = store
-                .asset(&input.identifier)
-                .filter(|asset| asset.client_token.as_deref() == Some(token))
-                .cloned()
-            {
-                return Ok(asset_response(&stored));
+        let fingerprint = input.client_token.as_deref().map(|_| {
+            crate::state::put_asset_fingerprint(&input, &asset_type_identifier, &forms)
+        });
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), &fingerprint) {
+            if let Some(served) = store.client_tokens.served(token) {
+                match (&served.answer, served.request == *fingerprint) {
+                    (crate::state::IdempotentAnswer::Asset(asset), true) => {
+                        let replayed = asset.as_ref().clone();
+                        ::tracing::info!(
+                            operation = "PutAsset",
+                            asset = %replayed.id,
+                            "a replayed PutAsset token submitted the request it was served \
+                             for, so nothing was written"
+                        );
+                        return Ok(asset_response(&replayed));
+                    }
+                    _ => {
+                        return Err(PutAssetErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::NOT_FULLY_IDENTICAL_REQUEST.to_string(),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into());
+                    }
+                }
             }
         }
 
@@ -360,6 +398,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             forms = stored.forms.len(),
             "stored a Glue asset"
         );
+        // What this token stands for, for the replay of this very request: the request it
+        // named and the answer it is being served with.
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), fingerprint) {
+            store.client_tokens.record(
+                token,
+                fingerprint,
+                crate::state::IdempotentAnswer::Asset(Box::new(stored.clone())),
+            );
+        }
 
         // Every member comes from the record now in the store, so the put reports the asset
         // a later `GetAsset` of the same identifier reports.

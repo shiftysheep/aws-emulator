@@ -3,13 +3,16 @@
 //! End-to-end tests for two identity rules of this service.
 //!
 //! 1. Every id Route 53 Resolver mints is its resource kind's prefix followed by
-//!    the lower-case hex digits AWS mints for THAT kind: a Resolver id carries
+//!    the lower-case hex digits AWS mints for THAT kind: a Resolver endpoint id,
+//!    and the ids of the resources that point at one, carry
 //!    [`MINTED_ID_HEX_DIGITS`] of them — the width the model itself states for
 //!    the one AWS id it constrains, the Outpost id inside `OutpostArn`'s pattern
-//!    (`op-[a-f0-9]{17}`) — and a DNS Firewall id carries
+//!    (`op-[a-f0-9]{17}`) — a DNS Firewall id carries
 //!    [`FIREWALL_ID_HEX_DIGITS`], the width of the ids DNS Firewall publishes its
-//!    own managed domain lists under. So a client that validates AWS's id shape,
-//!    or builds an ARN from it, accepts what this emulator mints.
+//!    own managed domain lists under, and a configuration id carries
+//!    [`CONFIGURATION_ID_HEX_DIGITS`]. An ARN the service builds over an id
+//!    carries that same id in its resource field. So a client that validates
+//!    AWS's id shape, or builds an ARN from it, accepts what this emulator mints.
 //!
 //! 2. A member the model documents as the ID of a resource is not satisfied by
 //!    an Amazon Resource Name naming that resource: an ARN is no ID, so it is
@@ -26,7 +29,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    DNSSEC_STATUS_DISABLED, FIREWALL_ID_HEX_DIGITS, MINTED_ID_HEX_DIGITS,
+    CONFIGURATION_ID_HEX_DIGITS, DNSSEC_STATUS_DISABLED, FIREWALL_ID_HEX_DIGITS,
+    MINTED_ID_HEX_DIGITS,
 };
 
 use super::harness::{
@@ -104,7 +108,10 @@ async fn inbound_endpoint(router: &Emulator, creator: &str) -> String {
 /// prefix, the width and the operation that mints the id: both endpoint
 /// directions, an endpoint's own network interfaces, a Resolver rule, a
 /// rule-to-VPC association, a query logging configuration and its VPC
-/// association, and the DNS Firewall resources a create and an associate mint.
+/// association, the configurations a VPC has whether or not anything wrote to
+/// them (its Resolver behavior configuration, reported by a read and by a write,
+/// and its DNS Firewall configuration), and the DNS Firewall resources a create
+/// and an associate mint.
 /// Each id is also asserted to be unique across the kinds, so one counter
 /// minting them all cannot collide.
 #[tokio::test]
@@ -117,21 +124,21 @@ async fn every_minted_id_carries_the_services_id_shape() {
     let rule = forward_rule(&router, "id-shape-rule", "shape.example.com", &outbound).await;
     let rule_association = associate(&router, &rule, "vpc-00000000000000101").await;
 
-    let config = string_member(
-        ok(
-            &router,
-            "CreateResolverQueryLogConfig",
-            json!({
-                "CreatorRequestId": "id-shape-config",
-                "Name": "id-shape-config",
-                "DestinationArn": "arn:aws:s3:::amzn-s3-demo-bucket-id-shape",
-            }),
-        )
-        .await
+    let created_config = ok(
+        &router,
+        "CreateResolverQueryLogConfig",
+        json!({
+            "CreatorRequestId": "id-shape-config",
+            "Name": "id-shape-config",
+            "DestinationArn": "arn:aws:s3:::amzn-s3-demo-bucket-id-shape",
+        }),
+    )
+    .await;
+    let created_config = created_config
         .get("ResolverQueryLogConfig")
-        .expect("the create answers a ResolverQueryLogConfig"),
-        "Id",
-    );
+        .expect("the create answers a ResolverQueryLogConfig");
+    let config = string_member(created_config, "Id");
+    let config_arn = string_member(created_config, "Arn");
     let config_association = string_member(
         ok(
             &router,
@@ -186,6 +193,51 @@ async fn every_minted_id_carries_the_services_id_shape() {
         "Id",
     );
 
+    // The configurations every VPC has carry ids of their own, reported by the
+    // read and by the write that settles one.
+    router.hold_vpcs(["vpc-00000000000000101"]);
+    let resolver_config = string_member(
+        ok(
+            &router,
+            "GetResolverConfig",
+            json!({ "ResourceId": "vpc-00000000000000101" }),
+        )
+        .await
+        .get("ResolverConfig")
+        .expect("the read answers a ResolverConfig"),
+        "Id",
+    );
+    let updated_resolver_config = string_member(
+        ok(
+            &router,
+            "UpdateResolverConfig",
+            json!({
+                "ResourceId": "vpc-00000000000000101",
+                "AutodefinedReverseFlag": "DISABLE",
+            }),
+        )
+        .await
+        .get("ResolverConfig")
+        .expect("the update answers a ResolverConfig"),
+        "Id",
+    );
+    assert_eq!(
+        updated_resolver_config, resolver_config,
+        "a VPC's Resolver configuration keeps one identity across the read and the write, \
+         got {resolver_config:?} then {updated_resolver_config:?}"
+    );
+    let firewall_config = string_member(
+        ok(
+            &router,
+            "GetFirewallConfig",
+            json!({ "ResourceId": "vpc-00000000000000101" }),
+        )
+        .await
+        .get("FirewallConfig")
+        .expect("the read answers a FirewallConfig"),
+        "Id",
+    );
+
     // The addresses an endpoint answers on carry minted ids of their own.
     let addresses = ok(
         &router,
@@ -207,8 +259,9 @@ async fn every_minted_id_carries_the_services_id_shape() {
 
     // Each kind with the width AWS mints its ids at: a DNS Firewall id is as
     // wide as the ids the service publishes its own managed domain lists under
-    // (`rslvr-fdl-fe17696f22a445f6` and its siblings), every other id of this
-    // service as wide as a Resolver endpoint's.
+    // (`rslvr-fdl-fe17696f22a445f6` and its siblings), a configuration id as wide
+    // as the ids AWS reports for a configuration, and an endpoint id and the ids
+    // of the resources that point at one as wide as a Resolver endpoint's.
     let mut minted: Vec<(&str, String, usize)> = vec![
         (
             "an outbound Resolver endpoint",
@@ -224,13 +277,23 @@ async fn every_minted_id_carries_the_services_id_shape() {
         ),
         (
             "a query logging configuration",
-            config,
-            MINTED_ID_HEX_DIGITS,
+            config.clone(),
+            CONFIGURATION_ID_HEX_DIGITS,
         ),
         (
             "a query logging association",
             config_association,
-            MINTED_ID_HEX_DIGITS,
+            CONFIGURATION_ID_HEX_DIGITS,
+        ),
+        (
+            "a VPC's Resolver configuration",
+            resolver_config,
+            CONFIGURATION_ID_HEX_DIGITS,
+        ),
+        (
+            "a VPC's DNS Firewall configuration",
+            firewall_config,
+            FIREWALL_ID_HEX_DIGITS,
         ),
         (
             "a DNS Firewall domain list",
@@ -280,6 +343,14 @@ async fn every_minted_id_carries_the_services_id_shape() {
              resources"
         );
     }
+
+    // An ARN this service builds over a minted id carries that id verbatim in its
+    // resource field, so the id shape is the ARN's shape too.
+    assert_eq!(
+        config_arn,
+        format!("arn:aws:route53resolver:{REGION}:{ACCOUNT}:resolver-query-log-config/{config}"),
+        "the configuration's Arn must carry its own Id in the resource field, got {config_arn:?}"
+    );
 }
 
 /// A `ResourceId` that names the resource by its ARN instead of by its ID is

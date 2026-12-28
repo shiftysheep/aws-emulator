@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Amazon EMR's published default-quota catalog.
+
+use super::*;
+
+/// One per-API REQUEST-RATE quota of this service: the requests of one EMR operation that
+/// may be made per second.
+///
+/// Every member of such a row but the operation's own name and the limit is the same across
+/// the class — counted with the `None` unit and published over the one-second window — so
+/// one constructor fills them and two rows of the class cannot drift apart. This service
+/// words such a quota as the SENTENCE that states the allowance, with the operation named in
+/// it, rather than with the terse `Rate of <Api> requests` phrase other services publish, so
+/// the `QuotaName` is built from that sentence around the operation's own name.
+///
+/// SOURCE: the recorded default-quota listing of the `elasticmapreduce` service code, which
+/// states which `QuotaCode` throttles which operation, the wording each row is published
+/// under and the one-second window. The row publishes no `Description`: the sentence AWS
+/// publishes under those codes is not among the data available here, and this service states
+/// no sourced sentence whose class form one could be taken from (see the module header of
+/// [`super`]).
+fn emr_api_rate(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
+    quota(
+        format!("The maximum number of {api_name} API requests that you can make per second."),
+        per_second,
+    )
+    .code(code)
+    .period(1, "SECOND")
+}
+
+/// Amazon EMR's published default-quota catalog.
+///
+/// SOURCE: AWS's published Service Quotas data for the `elasticmapreduce` service code (what
+/// `aws service-quotas list-aws-default-service-quotas --service-code elasticmapreduce`
+/// reports), and the recorded default-quota listing of that code for which `QuotaCode` each
+/// quota is published under, the wording AWS states it with, its limit and the window it
+/// publishes.
+///
+/// This service publishes one request-rate row per API operation beside the clusters an
+/// account may have running, and the code is the only thing that says which operation a rate
+/// row is for, so the rows whose code no source available here names are left to the
+/// default-quota-set gap rather than bound to an operation guessed at here.
+pub(in crate::state) fn elasticmapreduce_quotas() -> Vec<QuotaRow> {
+    vec![
+        // The CLUSTERS of one account that may be active at once, the one row of this
+        // catalog AWS publishes under a code of its own rather than in the `L-` namespace:
+        // the recorded default-quota listing of this code states `ActiveClusters`, which is
+        // also the descriptive form of the quota's own name, so the row answers to the code
+        // AWS publishes it under either way (see `super::super::descriptive_quota_code`).
+        quota("Active clusters", 100.0),
+        // The per-API rates whose `QuotaCode`, throttled operation and requests per second a
+        // source available here states. The step read is published at the higher per-second
+        // allowance that source states for it; the security-configuration deletion's own
+        // figure is not among that data, so it carries the allowance this service publishes
+        // its non-read paths at — the figure of the sourced `ListReleaseLabels` row — rather
+        // than a number chosen here, and it is replaced the moment its own figure can be
+        // sourced (see the module header of [`super`]).
+        emr_api_rate("L-27ABC861", "ListReleaseLabels", API_RATE),
+        emr_api_rate("L-B810434D", "DescribeStep", 10.0),
+        emr_api_rate("L-F0B1A0AC", "DeleteSecurityConfiguration", API_RATE),
+    ]
+}
+
+/// The requests of one of this service's non-read paths that may be made per second.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this
+/// per-second allowance for the release-label listing the evidence behind this catalog
+/// cites, so it is the figure that CLASS is published at rather than one row's own limit.
+const API_RATE: f64 = 5.0;

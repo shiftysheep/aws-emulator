@@ -442,29 +442,49 @@ pub fn automated_reasoning_policy_test_case(
 /// The `AutomatedReasoningPolicyTestResult` a stored run of a stored test is reported as.
 ///
 /// ONE mapping, so the read of a single result and a listing of a build workflow's results
-/// report the same run the same way. The test it ran is reported through
-/// [`automated_reasoning_policy_test_case`], so a result carries exactly the test a read of
-/// that test reports.
+/// report the same run the same way, save for the finding detail `detail` decides. The test it
+/// ran is reported through [`automated_reasoning_policy_test_case`], so a result carries
+/// exactly the test a read of that test reports.
 ///
-/// `testFindings`, `aggregatedTestFindingsResult` and `testRunResult` are what the run
-/// REACHED, so they are reported once the run has completed and not before: a run the clock
-/// still owes its completion has reached nothing yet, and every one of the three is an
-/// OPTIONAL member
+/// `aggregatedTestFindingsResult` and `testRunResult` are what the run REACHED, so they are
+/// reported once the run has completed and not before: a run the clock still owes its
+/// completion has reached nothing yet, and both are OPTIONAL members
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestResult")`), so a result
-/// that carries no finding yet is one the shape admits. What a completed run reports —
-/// including why it reports the finding it does — is [`automated_reasoning_policy_check`],
-/// and the run passed when what it reached is the result the stored test expects.
+/// that has reached no verdict yet is one the shape admits. What a completed run reports — the
+/// finding it reached by checking the test's content against the policy the build workflow
+/// under test built — is [`automated_reasoning_policy_check`], and the run passed when what it
+/// reached is the result the stored test expects.
+///
+/// `testFindings` is always PRESENT, empty for a result that carries no finding to report, so
+/// a caller reading "the findings this run produced" reads a list rather than having to tell an
+/// absent member from an empty one. `detail` is what decides whether the per-finding detail
+/// goes in it: [`TestFindingsDetail::Reported`] for the read of ONE result, which is the call
+/// that serves a finding's translation and its supporting or contradicting rules, and
+/// [`TestFindingsDetail::Withheld`] for a LISTING, which reports each result's status,
+/// aggregate and verdict with the findings list empty — a page of up to a hundred results, each
+/// carrying every claim and rule of its own finding, is not what a listing answers with.
 #[must_use]
 pub fn automated_reasoning_policy_test_result(
     run: &AutomatedReasoningPolicyTestRunRecord,
     test_case: &AutomatedReasoningPolicyTestCaseRecord,
+    policy: &AutomatedReasoningPolicyUnderTest,
+    steps: &mut u32,
+    detail: TestFindingsDetail,
 ) -> AutomatedReasoningPolicyTestResult {
-    let check = (run.status == TEST_RUN_STATUS_COMPLETED).then(automated_reasoning_policy_check);
+    let check = (run.status == TEST_RUN_STATUS_COMPLETED)
+        .then(|| automated_reasoning_policy_check(policy, test_case, steps));
+
     AutomatedReasoningPolicyTestResult {
         test_case: automated_reasoning_policy_test_case(test_case),
         policy_arn: run.policy_arn.clone(),
         test_run_status: run.status.to_string(),
-        test_findings: check.as_ref().map(|check| check.findings.clone()),
+        test_findings: Some(match detail {
+            TestFindingsDetail::Reported => check
+                .as_ref()
+                .map(|check| check.findings.clone())
+                .unwrap_or_default(),
+            TestFindingsDetail::Withheld => Vec::new(),
+        }),
         test_run_result: check.as_ref().map(|check| {
             check
                 .test_run_result(&test_case.expected_aggregated_findings_result)
@@ -475,18 +495,33 @@ pub fn automated_reasoning_policy_test_result(
     }
 }
 
+/// Whether a projected `AutomatedReasoningPolicyTestResult` carries the DETAIL of the findings
+/// the run it reports produced.
+///
+/// The read of one result and a listing of a build workflow's results report the same run the
+/// same way member for member save this one: the detail of a finding — the translation it was
+/// reached from and the rules that support or contradict it — is what the read of ONE result
+/// is for, and a listing reports the verdict without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestFindingsDetail {
+    /// Report each finding the run produced, as the read of one result does.
+    Reported,
+    /// Report the findings list empty, as a listing of a build workflow's results does.
+    Withheld,
+}
+
 /// The `AutomatedReasoningPolicyTestResult` a stored test NO run of a build workflow has been
 /// scheduled for is reported as.
 ///
 /// A listing of a build workflow's results reports one result per test the policy holds, so a
 /// test this build workflow has never run is reported as the run it has not had: the status
 /// `AutomatedReasoningPolicyTestRunStatus$NOT_STARTED`
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`) and none of
-/// the three OPTIONAL members a run REACHES — there is no finding, no aggregate and no verdict
-/// until something has run. `updatedAt` is the instant the TEST was last written, which is when
-/// what this result reports last changed, and the test it reports is the one
-/// [`automated_reasoning_policy_test_case`] reports, so a listed test is the same object
-/// wherever it is read.
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestRunStatus")`), the empty
+/// findings list every projected result carries one of, and neither of the two members a run
+/// REACHES — there is no aggregate and no verdict until something has run. `updatedAt` is the
+/// instant the TEST was last written, which is when what this result reports last changed, and
+/// the test it reports is the one [`automated_reasoning_policy_test_case`] reports, so a listed
+/// test is the same object wherever it is read.
 #[must_use]
 pub fn automated_reasoning_policy_test_result_not_started(
     policy_arn: &str,
@@ -496,7 +531,7 @@ pub fn automated_reasoning_policy_test_result_not_started(
         test_case: automated_reasoning_policy_test_case(test_case),
         policy_arn: policy_arn.to_string(),
         test_run_status: TEST_RUN_STATUS_NOT_STARTED.to_string(),
-        test_findings: None,
+        test_findings: Some(Vec::new()),
         test_run_result: None,
         aggregated_test_findings_result: None,
         updated_at: date_time(test_case.updated_at),

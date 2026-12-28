@@ -71,6 +71,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # comes from the maintained zone database rather than from a table written here. The
 # `chrono` extension of that database, already in this workspace's lock file.
 chrono-tz = "0.10"
+# `iceberg_partitioning`: the 32-bit MurmurHash3 an Apache Iceberg bucketing partition
+# transform is defined by, from the maintained implementation of that hash.
+murmur3 = "0.5"
 # `xray_segments`: the in-process X-Ray client a service REPORTS its own segments through —
 # the API Gateway stage that served a traced request, the Lambda invocation it reached — built
 # once here for every producer. Only the generated client is needed: the emulator supplies the

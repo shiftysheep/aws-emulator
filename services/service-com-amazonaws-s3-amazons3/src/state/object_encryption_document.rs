@@ -62,6 +62,7 @@ const OBJECT_ENCRYPTION_DOCUMENT: DocumentSchema = DocumentSchema {
     required: OBJECT_ENCRYPTION_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: &[],
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the re-encryption `document` for its SHAPE: an element the published

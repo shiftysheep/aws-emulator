@@ -245,6 +245,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // What the commit's key questions are about: the bundle it lands in — the resource
+        // every cryptographic operation on its key is performed for — and the key that
+        // bundle is under NOW, which a rotation has to move the content off. Read under its
+        // own guard and judged with NONE held, because those questions read another
+        // service's store. A request naming no stored bundle, or a parent version the
+        // bundle does not hold, is refused by the resolution below instead, so nothing is
+        // asked of KMS for it.
+        let fenced = {
+            let store = state.lock();
+            store
+                .configuration_bundles
+                .get(&input.bundle_id)
+                .map(|record| {
+                    let parent_key_arn = input
+                        .parent_version_ids
+                        .first()
+                        .and_then(|parent_version_id| record.version(parent_version_id))
+                        .and_then(|parent| parent.kms_key_arn.clone());
+                    (record.bundle_arn.clone(), parent_key_arn)
+                })
+        };
+        if let Some((bundle_arn, parent_key_arn)) = fenced {
+            let commit_refusal = |refusal| match refusal {
+                crate::state::KeyRefusal::Validation(refused) => {
+                    UpdateConfigurationBundleErrorModeled::ValidationException(refused)
+                }
+                crate::state::KeyRefusal::AccessDenied(refused) => {
+                    UpdateConfigurationBundleErrorModeled::AccessDeniedException(refused)
+                }
+            };
+            // The key this commit wraps the new version under: a data key is drawn from it
+            // for the components this request carries, so the commit is conditioned on what
+            // that key is and on the authorities in force on it for this caller.
+            if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+                if let Some(refusal) = crate::state::key_refusal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &crate::state::KeyRequest::new(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        kms_key_arn,
+                        &bundle_arn,
+                    )
+                    .with_context(crate::state::CONFIGURATION_BUNDLE_ARN_CONTEXT_KEY),
+                )
+                .await
+                {
+                    return Err(commit_refusal(refusal).into());
+                }
+                // A rotation also moves what the OLD key holds: re-wrapping the versions
+                // the bundle already holds onto the new key decrypts them under the old
+                // one, so a key whose authorities no longer admit that re-encryption stops
+                // the rotation with nothing committed and the bundle still under the key it
+                // was under.
+                let rotating = parent_key_arn
+                    .as_deref()
+                    .is_some_and(|under| under != kms_key_arn);
+                if rotating {
+                    if let Some(parent_key_arn) = parent_key_arn.as_deref() {
+                        if let Some(refusal) = crate::state::key_refusal(
+                            &*self.engine,
+                            ctx,
+                            &region,
+                            &crate::state::KeyRequest::new(
+                                crate::state::KMS_KEY_ARN_MEMBER,
+                                parent_key_arn,
+                                &bundle_arn,
+                            )
+                            .with_context(crate::state::CONFIGURATION_BUNDLE_ARN_CONTEXT_KEY)
+                            .reported_as(kms_key_arn)
+                            .for_operations(&[
+                                crate::state::RE_ENCRYPT_FROM_OPERATION,
+                                crate::state::DECRYPT_OPERATION,
+                            ]),
+                        )
+                        .await
+                        {
+                            return Err(commit_refusal(refusal).into());
+                        }
+                    }
+                }
+            }
+        }
+
         let mut store = state.lock();
 
         // A replayed request carrying the same `clientToken` answers with the

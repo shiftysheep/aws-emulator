@@ -31,6 +31,15 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
 use crate::amend_benefit_application::message_of;
 use crate::benefit_application_lifecycle::{error_code, text, Harness};
 
+// The other side of the same wire value — that the `Revision` the writes REPORT is produced
+// by the one rendering the gate above compares against — is its own suite in the submodule
+// below. `tests/all/revision_conflict_message.rs` is itself loaded by `#[path]` from
+// `tests/all.rs`, so a submodule of it is looked up beside it rather than in a directory
+// named after it: the `#[path]` here is what points at
+// `tests/all/revision_conflict_message/`.
+#[path = "revision_conflict_message/revision_text_one_rendering.rs"]
+mod revision_text_one_rendering;
+
 /// Builds one request of a revision-checking operation, from the catalog, the application
 /// id, the revision the request names and its `ClientToken`.
 type RequestBuilder = fn(&str, &str, &str, &str) -> Value;

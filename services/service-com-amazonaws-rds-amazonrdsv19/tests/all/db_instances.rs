@@ -86,6 +86,21 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
 /// every call below sends unless it names another one.
 pub(crate) const AWS_ENDPOINT: &str = "https://rds.amazonaws.com/";
 
+/// Record `directory_id` in the AD directory inventory the engine shares, as the plane that
+/// OWNS directories does when it creates one.
+///
+/// A database joins only a directory the account holds — a `Domain` naming any other is
+/// refused — so a suite that joins one over a router carrying this service alone records it
+/// here first, in the one inventory every service of the emulator reads.
+///
+/// `pub(crate)` for the sibling suites of this one test target.
+pub(crate) fn hold_directory(engine: &engine::InMemoryEngine, directory_id: &str) {
+    engine
+        .state::<::service_common::ad_directories::AdDirectoryInventory>()
+        .lock()
+        .register(directory_id);
+}
+
 /// One awsQuery call against `region`, returning the HTTP status and the XML body.
 pub(crate) async fn call_in<N: AsRef<str>, V: AsRef<str>>(
     router: &MultiServiceRouter,
@@ -2246,7 +2261,10 @@ struct FilterCase {
 
 #[tokio::test]
 async fn instance_filters_select_by_every_documented_name() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
+    // The `domain` filter selects by the directory an instance JOINED, and an instance joins
+    // only a directory the account holds, so the one this row names is recorded first.
+    hold_directory(&engine, "d-emu1");
     create_available_instance(
         &router,
         "emu-filter-pg",

@@ -11,8 +11,12 @@
 //! * `TagResource` writes the tags the request carries onto the set the resource HOLDS — a
 //!   key the resource does not carry is added, a key it carries has its value replaced, and
 //!   every other tag is left alone;
+//! * `UntagResource` takes the keys the request names off that set, leaves every other tag
+//!   alone, and removes nothing for a key the resource does not carry;
 //! * `ListTagsForResource` reports exactly that stored set, for a resource carrying none
 //!   too;
+//! * a tag key in the `aws:` namespace AWS reserves for itself is no caller's to write or
+//!   to remove: every call carrying one is refused whole, leaving the stored set untouched;
 //! * a tag set belongs to the resource it was written against, and to no other;
 //! * an ARN this account holds no resource under is refused by both, with the one wording
 //!   this service words that refusal in;
@@ -40,8 +44,8 @@ use service_com_amazonaws_elbproxy_elbproxy::ops::types::{
     ListTagsForResourceInput, ListTagsForResourceOutput, ProxyConfiguration,
     ProxyIpAddressingConfiguration, ProxyIpConfiguration, ProxyNetworkUserConfiguration,
     ProxyVpcUserConfiguration, SecurityGroupDetails, SubnetDetails, TagResourceInput,
-    CREATE_PROXY_INPUT_SCHEMA, DELETE_PROXY_INPUT_SCHEMA, LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA,
-    TAG_RESOURCE_INPUT_SCHEMA,
+    UntagResourceInput, CREATE_PROXY_INPUT_SCHEMA, DELETE_PROXY_INPUT_SCHEMA,
+    LIST_TAGS_FOR_RESOURCE_INPUT_SCHEMA, TAG_RESOURCE_INPUT_SCHEMA, UNTAG_RESOURCE_INPUT_SCHEMA,
 };
 use service_com_amazonaws_elbproxy_elbproxy::{state, EmulatedService};
 
@@ -265,6 +269,19 @@ impl Emulator {
         .await
     }
 
+    /// Take the tags `tag_keys` names off the resource `resource_arn` names.
+    async fn untag(&self, resource_arn: &str, tag_keys: &[&str]) -> Answer {
+        self.call(
+            "UntagResource",
+            UNTAG_RESOURCE_INPUT_SCHEMA,
+            &UntagResourceInput {
+                resource_arn: resource_arn.to_string(),
+                tag_keys: tag_keys.iter().map(|key| key.to_string()).collect(),
+            },
+        )
+        .await
+    }
+
     /// Read the tags the resource `resource_arn` names holds.
     async fn list_tags(&self, resource_arn: &str) -> Answer {
         self.call(
@@ -304,6 +321,18 @@ impl Emulator {
             answered.status,
             200,
             "case {case:?}: TagResource expected 200, got {} with body {}",
+            answered.status,
+            answered.render()
+        );
+    }
+
+    /// Remove `tag_keys` from `resource_arn`, failing the case when the removal is refused.
+    async fn untag_ok(&self, case: &str, resource_arn: &str, tag_keys: &[&str]) {
+        let answered = self.untag(resource_arn, tag_keys).await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: UntagResource expected 200, got {} with body {}",
             answered.status,
             answered.render()
         );
@@ -360,6 +389,10 @@ fn assert_refusal(case: &str, answer: &Answer, status: u16, code: &str, message:
 /// One row of the write table: the case, the tags that call writes, and the WHOLE set the
 /// resource holds afterwards.
 type WriteRow = (&'static str, HashMap<String, String>, Vec<(String, String)>);
+
+/// One row of the removal table: the case, the keys that call names, and the WHOLE set the
+/// resource holds afterwards.
+type RemovalRow = (&'static str, &'static [&'static str], Vec<(String, String)>);
 
 /// RULE: a tag write adds the keys the resource does not carry and replaces the values of
 /// the keys it does, leaving every other tag alone; a read reports exactly that stored set.
@@ -650,4 +683,226 @@ async fn a_write_past_the_ceiling_is_refused_whole() {
         2,
         "case {replace_case:?}: expected both replaced values stored, got {after:?}"
     );
+}
+
+/// RULE: a removal takes exactly the keys the request names off the set the resource HOLDS,
+/// leaves every other tag alone, and removes nothing for a key the resource does not carry —
+/// so a read after a round trip of writes and removals reports what they left.
+#[tokio::test]
+async fn a_removal_takes_the_named_keys_off_and_leaves_every_other_tag() {
+    let emulator = Emulator::new();
+    let case = "a resource created with tags";
+    let proxy = emulator
+        .proxy(case, "untagged-later-proxy", &[("env", "prod"), ("stage", "beta")])
+        .await;
+    emulator
+        .tag_ok(
+            case,
+            &proxy,
+            tag_map(&[("team", "networking"), ("owner", "platform")]),
+        )
+        .await;
+
+    let held = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        sorted(
+            pairs
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.to_string())),
+        )
+    };
+
+    // (case, the keys this removal names, the WHOLE set the resource then holds) — the rows
+    // differ in how many keys one call names and in whether the resource carries them.
+    let rows: Vec<RemovalRow> = vec![
+        (
+            "one key the resource carries",
+            &["stage"],
+            held(&[
+                ("env", "prod"),
+                ("owner", "platform"),
+                ("team", "networking"),
+            ]),
+        ),
+        (
+            "a key the resource does not carry removes nothing",
+            &["absent"],
+            held(&[
+                ("env", "prod"),
+                ("owner", "platform"),
+                ("team", "networking"),
+            ]),
+        ),
+        (
+            "the same key again, already gone",
+            &["stage"],
+            held(&[
+                ("env", "prod"),
+                ("owner", "platform"),
+                ("team", "networking"),
+            ]),
+        ),
+        (
+            "several keys at once, one of them absent",
+            &["owner", "team", "absent"],
+            held(&[("env", "prod")]),
+        ),
+        ("the last key the resource carries", &["env"], Vec::new()),
+    ];
+
+    for (row_case, removed, expected) in rows {
+        emulator.untag_ok(row_case, &proxy, removed).await;
+        let actual = emulator.tags_of(row_case, &proxy).await;
+        assert_eq!(
+            actual, expected,
+            "case {row_case:?}: expected the tag set {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: a tag key in the `aws:` namespace AWS reserves for its own metadata is no caller's
+/// to write or to remove — whatever the case of the prefix and whichever operation carries
+/// it, the request is refused whole with the modelled 400 `ValidationException`, naming the
+/// operation it invoked, and the stored tag set is left exactly as it was.
+#[tokio::test]
+async fn a_tag_key_aws_reserves_is_refused_on_every_call_that_writes_or_removes_tags() {
+    let emulator = Emulator::new();
+    let case = "a resource carrying the account's own tags";
+    let proxy = emulator
+        .proxy(case, "reserved-key-proxy", &[("env", "prod"), ("stage", "beta")])
+        .await;
+    let untouched = vec![
+        ("env".to_string(), "prod".to_string()),
+        ("stage".to_string(), "beta".to_string()),
+    ];
+
+    // The message each operation words the refusal in: one sentence whose only variable part
+    // is the operation name as the request invoked it, lower-cased.
+    let tag_refusal = "An error occurred when calling the tagresource operation: Tag keys \
+                       beginning with aws: are reserved for AWS use.";
+    let untag_refusal = "An error occurred when calling the untagresource operation: Tag keys \
+                         beginning with aws: are reserved for AWS use.";
+    let create_refusal = "An error occurred when calling the createproxy operation: Tag keys \
+                          beginning with aws: are reserved for AWS use.";
+
+    // (case, the keys the call carries) — spanning the case of the prefix, what follows it,
+    // and whether the call also carries keys the account may hold.
+    let reserved_rows: Vec<(&str, &[&str])> = vec![
+        ("the prefix in lower case", &["aws:owner"]),
+        ("the prefix in upper case", &["AWS:owner"]),
+        ("the prefix in mixed case", &["Aws:Cloudformation:Stack-Name"]),
+        ("the prefix with nothing after it", &["aws:"]),
+        ("a reserved key beside a legal one", &["team", "aws:owner"]),
+        ("two reserved keys", &["aws:owner", "aws:created-by"]),
+    ];
+
+    for (row_case, keys) in reserved_rows {
+        let written = emulator
+            .tag(
+                &proxy,
+                keys.iter().map(|key| (key.to_string(), "x".to_string())).collect(),
+            )
+            .await;
+        assert_refusal(row_case, &written, 400, "ValidationException", tag_refusal);
+
+        let removed = emulator.untag(&proxy, keys).await;
+        assert_refusal(row_case, &removed, 400, "ValidationException", untag_refusal);
+
+        let after = emulator.tags_of(row_case, &proxy).await;
+        assert_eq!(
+            after, untouched,
+            "case {row_case:?}: expected the stored tags unchanged by a refused call, got \
+             {after:?}"
+        );
+    }
+
+    // A create carries tags too, and the same rule holds for them: the proxy is not created,
+    // which is why the same name is still free afterwards.
+    let create_case = "a create carrying a reserved key";
+    let refused = emulator
+        .call(
+            "CreateProxy",
+            CREATE_PROXY_INPUT_SCHEMA,
+            &CreateProxyInput {
+                name: "reserved-create-proxy".to_string(),
+                r#type: PROXY_TYPE.to_string(),
+                proxy_version: "1.0".to_string(),
+                role_arn: ROLE_ARN.to_string(),
+                configuration: ProxyConfiguration {
+                    configuration_file: Some(ConfigurationFile {
+                        configuration_bytes: b"listeners: []".to_vec(),
+                    }),
+                    configuration_archive: None,
+                },
+                network_configuration: ProxyNetworkUserConfiguration {
+                    ip_configuration: ProxyIpConfiguration {
+                        ip_addressing_configuration: ProxyIpAddressingConfiguration {
+                            ipv4_addressability: "internal".to_string(),
+                            ipv6_addressability: "off".to_string(),
+                        },
+                    },
+                    vpc_configuration: ProxyVpcUserConfiguration {
+                        subnets: vec![SubnetDetails {
+                            subnet_id: "subnet-0123456789abcdef0".to_string(),
+                        }],
+                        security_groups: vec![SecurityGroupDetails {
+                            security_group_id: "sg-0123456789abcdef0".to_string(),
+                        }],
+                    },
+                },
+                tags: Some(tag_map(&[("env", "prod"), ("aws:owner", "platform")])),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_refusal(
+        create_case,
+        &refused,
+        400,
+        "ValidationException",
+        create_refusal,
+    );
+    let created = emulator
+        .proxy(create_case, "reserved-create-proxy", &[("env", "prod")])
+        .await;
+    let created_tags = emulator.tags_of(create_case, &created).await;
+    assert_eq!(
+        created_tags,
+        vec![("env".to_string(), "prod".to_string())],
+        "case {create_case:?}: expected the refused create to have stored nothing, so the \
+         name is free and the proxy created under it carries only the legal tag, got \
+         {created_tags:?}"
+    );
+}
+
+/// RULE: only the reserved namespace itself is reserved — a key that merely resembles it is
+/// the account's to write, read and remove like any other.
+#[tokio::test]
+async fn a_key_that_only_resembles_the_reserved_namespace_is_the_accounts_to_hold() {
+    let emulator = Emulator::new();
+    let case = "keys outside the reserved namespace";
+    let proxy = emulator.proxy(case, "aws-lookalike-proxy", &[]).await;
+
+    // Keys sharing letters with the reserved prefix but lying outside the namespace: the
+    // prefix without its colon, a longer word starting with it, the prefix behind another
+    // segment, and the prefix behind a space.
+    let legal: &[&str] = &["aws", "awsome", "my-aws:key", " aws:owner", "AWSKEY"];
+
+    for key in legal {
+        emulator
+            .tag_ok(case, &proxy, tag_map(&[(key, "held")]))
+            .await;
+        let after = emulator.tags_of(case, &proxy).await;
+        assert!(
+            after
+                .iter()
+                .any(|(held, value)| held == key && value == "held"),
+            "case {key:?}: expected the key stored like any other, got {after:?}"
+        );
+        emulator.untag_ok(case, &proxy, &[key]).await;
+        let after = emulator.tags_of(case, &proxy).await;
+        assert!(
+            after.iter().all(|(held, _)| held != key),
+            "case {key:?}: expected the key removed like any other, got {after:?}"
+        );
+    }
 }

@@ -354,8 +354,8 @@ pub(crate) fn assert_polls_a_change(case: &str, reply: &Reply) {
         panic!("case {case:?}: a change id is reported behind /change/, got {id:?}")
     });
     assert!(
-        bare.starts_with('C') && bare.len() == 15,
-        "case {case:?}: a minted change id is C plus 14 characters, got {bare:?}"
+        bare.starts_with('C') && bare.len() == 14,
+        "case {case:?}: a minted change id is C plus 13 characters, got {bare:?}"
     );
     let status = member(case, reply, "ChangeInfo/Status");
     // The modelled `ChangeStatus` values

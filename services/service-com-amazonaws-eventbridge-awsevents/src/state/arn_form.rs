@@ -38,12 +38,12 @@
 //! BOTH names (`rule/<bus>/<rule>`), so the grammars are what split it into the
 //! one rule it addresses.
 //!
-//! What such a grammar never decides is whether a resource EXISTS, and an
-//! `archive/<name>` segment carries nothing but the one name: the archive an ARN
-//! of that type names is whatever text follows the type, resolved against the
-//! account's archives ([`super::archive_name_in_arn`] states that reading), so a
-//! name no create could have minted is an archive that is not there rather than a
-//! value that is no archive ARN.
+//! What such a grammar never decides is whether a resource EXISTS. An
+//! `archive/<name>` segment carries nothing but the one name, held to
+//! `ArchiveName`'s own grammar ([`is_archive_name`], read by
+//! [`super::archive_name_in_arn`]): a name inside it is an archive to resolve
+//! against the account, and text outside it names no archive of anybody's and so
+//! is no archive ARN at all.
 
 /// Longest name an event bus can carry, in characters, and the characters its
 /// name is written with.
@@ -77,6 +77,20 @@ pub fn is_rule_name(name: &str) -> bool {
     let length = name.chars().count();
     (1..=MAX_RULE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)
 }
+
+/// Whether `name` is a name an archive can carry ([`MAX_ARCHIVE_NAME_CHARS`]).
+pub fn is_archive_name(name: &str) -> bool {
+    let length = name.chars().count();
+    (1..=MAX_ARCHIVE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)
+}
+
+/// Longest name an archive can carry, in characters.
+///
+/// `ArchiveName` is `@length 1..48` with `@pattern ^[\.\-_A-Za-z0-9]+$`
+/// (`smithy_query(query="shape", shape="ArchiveName")`) — the same character set
+/// as a rule's name — so no archive of any account has a name outside that
+/// grammar and an ARN whose `archive/` segment is outside it names no archive.
+pub const MAX_ARCHIVE_NAME_CHARS: usize = 48;
 
 /// Whether `character` is one the names of this service's resources are written
 /// with: an ASCII alphanumeric, or one of the three punctuation characters both
@@ -372,6 +386,58 @@ mod tests {
                 refusal.as_deref(),
                 Some(super::super::invalid_arn_violation(value).as_str()),
                 "case {case:?}: expected the family sentence, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE: an `archive/<name>` segment names an archive only while `<name>` is a
+    /// name an archive can be called — `ArchiveName`'s `@length 1..48` over
+    /// `^[\.\-_A-Za-z0-9]+$` — so text outside that grammar names no archive of any
+    /// account and the ARN carrying it is no archive ARN.
+    ///
+    /// The rows differ along what the grammar covers: the LENGTH (the empty name,
+    /// one character, each published bound and one past it) and the CHARACTERS (the
+    /// published punctuation, upper case, digits, and each class outside the set —
+    /// a space, a colon, the separator a resource segment splits on, and non-ASCII
+    /// text). The bounds are written out here rather than imported, so a wrong
+    /// constant in the implementation cannot make a row pass.
+    #[test]
+    fn an_archive_name_is_the_grammar_an_archive_can_be_created_under() {
+        let at_the_bound = "a".repeat(48);
+        let past_the_bound = "a".repeat(49);
+        // (case, the name, whether an archive can carry it)
+        let rows: [(&str, String, bool); 12] = [
+            ("the empty name", String::new(), false),
+            ("one character", "a".to_string(), true),
+            (
+                "the published punctuation, upper case and digits",
+                "a.b-c_D9".to_string(),
+                true,
+            ),
+            ("the published maximum", at_the_bound, true),
+            (
+                "one character past the published maximum",
+                past_the_bound,
+                false,
+            ),
+            ("a space", "two words".to_string(), false),
+            ("a colon", "a:b".to_string(), false),
+            ("the resource separator", "a/b".to_string(), false),
+            ("a plus sign", "a+b".to_string(), false),
+            ("an asterisk", "a*".to_string(), false),
+            ("non-ASCII text", "ümlaut".to_string(), false),
+            (
+                "a name of 48 non-ASCII characters, inside the length bound",
+                "é".repeat(48),
+                false,
+            ),
+        ];
+        for (case, name, carried) in rows {
+            assert_eq!(
+                is_archive_name(&name),
+                carried,
+                "case {case:?}: expected is_archive_name({name:?}) to be {carried}, got {}",
+                is_archive_name(&name)
             );
         }
     }

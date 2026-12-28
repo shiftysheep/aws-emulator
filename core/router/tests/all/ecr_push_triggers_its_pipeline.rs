@@ -614,7 +614,7 @@ fn manifest_digest(manifest: &str) -> String {
 
 /// A manifest whose bytes — and so whose digest — are the row's own.
 fn manifest_of(marker: &str) -> String {
-    json!({"schemaVersion": 2, "marker": marker}).to_string()
+    json!({"schemaVersion": 2, "layers": [{"size": 1}], "marker": marker}).to_string()
 }
 
 /// The source revision the execution recorded for its `Image` action, as the execution's
@@ -1526,10 +1526,17 @@ fn a_tag_filtered_rule_admits_only_that_tags_push_onto_an_approval_gated_pipelin
 }
 
 /// Run `body` on a thread with the stack the whole-router assembly needs.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(body: impl FnOnce() + Send + 'static) {
-    let handle = std::thread::Builder::new()
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(body)
-        .expect("the sized thread starts");
-    handle.join().expect("the suite's thread does not panic");
+    fn driven(body: Box<dyn FnOnce() + Send + 'static>) {
+        let handle = std::thread::Builder::new()
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(body)
+            .expect("the sized thread starts");
+        handle.join().expect("the suite's thread does not panic");
+    }
+    driven(Box::new(body));
 }

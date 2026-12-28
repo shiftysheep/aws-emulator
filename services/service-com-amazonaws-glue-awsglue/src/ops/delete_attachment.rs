@@ -9,6 +9,13 @@
 //! none of, or a name that asset holds no attachment under, is refused with the modelled
 //! `EntityNotFoundException` and deletes nothing.
 //!
+//! The asset identifier is RESOLVED and not constraint-checked (`skip_validation`, see
+//! [`super::types::delete_attachment_types`]), so an identifier of any shape reaches the
+//! lookup. An `IterableFormName` outside the set this catalog supports
+//! ([`crate::state::SUPPORTED_ITERABLE_FORMS`]) names no iterable form at all and is refused as
+//! invalid input naming that set, while a supported name the asset does not carry is the miss
+//! above.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -224,11 +231,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A delete that names an ITEM targets that item inside one of the asset's iterable
-        // forms. Nothing writes an iterable form onto an asset, so such a request names an
-        // entity that does not exist and is refused with the same modelled miss, in the one
-        // wording this surface refuses that target with
+        // forms. A form name outside the set this catalog supports
+        // (`crate::state::is_supported_iterable_form`) names no iterable form at all, so the
+        // request itself is unservable and is refused with the modelled
+        // `InvalidInputException` naming the supported set
+        // (`crate::state::unknown_iterable_form_message`); a SUPPORTED name still has to be
+        // one the asset carries, and nothing writes an iterable form onto an asset, so such a
+        // request names an entity that does not exist and is refused with the modelled miss,
+        // in the one wording this surface refuses that target with
         // (`crate::state::iterable_form_not_found_message`).
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
+            if !crate::state::is_supported_iterable_form(iterable_form_name) {
+                return Err(DeleteAttachmentErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::unknown_iterable_form_message(
+                            iterable_form_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
             return Err(DeleteAttachmentErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::iterable_form_not_found_message(

@@ -195,13 +195,16 @@ pub fn no_such_connector_profile_addressed(connector_profile_name: &str) -> Stri
 }
 
 /// The message of the `ResourceNotFoundException` an `UpdateConnectorProfile` addressing a
-/// connector profile the account does not hold is refused with.
+/// connector profile the account does not hold is refused with, and the one an
+/// `UpdateConnectorRegistration` addressing a custom connector the account has no registration
+/// for is refused with.
 ///
 /// AppFlow words THAT absence generically: the sentence is fixed from end to end and interpolates
-/// nothing at all — not the name the request addressed, not the configuration it carried — so an
-/// update's refusal echoes none of the request back. Which is why it is not
+/// nothing at all — not the name or the label the request addressed, not the configuration it
+/// carried — so an update's refusal echoes none of the request back. Which is why it is not
 /// [`no_such_connector_profile_addressed`], the sentence a `DeleteConnectorProfile` states the
-/// same absence with.
+/// same absence with, nor
+/// [`super::connector_with_label_does_not_exist`], the one an `UnregisterConnector` states.
 pub const DESIRED_RESOURCE_ABSENT: &str = "The desired resource does not exist.";
 
 /// The message of the `ResourceNotFoundException` a request naming a `kmsArn` that resolves

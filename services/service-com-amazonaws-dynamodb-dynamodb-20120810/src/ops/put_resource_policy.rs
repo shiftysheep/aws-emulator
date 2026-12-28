@@ -20,6 +20,13 @@
 //! data plane starts honouring the policy one [`crate::state::STATUS_TRANSITION`]
 //! after this call, so a request made straight afterwards is still authorized as it
 //! was. `GetResourcePolicy` reports it immediately — this store holds one copy of it.
+//! Until that application falls due the resource is PENDING its previous policy update,
+//! and a further policy write against it — this call or `DeleteResourcePolicy` — is
+//! refused `ResourceInUseException`, as is the deletion of the table carrying it
+//! ([`crate::state::ResourcePolicySlot::update_pending`]). That hold is read AFTER the
+//! request's own `ExpectedRevisionId`: a caller whose expectation the stored revision
+//! does not meet is told its view is stale, which is what it has to reread on, rather
+//! than told to wait for a write it has already lost.
 //!
 //! A document past the documented 20 KB is `LimitExceededException` and one that is
 //! not a policy document is `ValidationException`. A statement `Condition` is part of
@@ -296,14 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table can carry. A table whose deletion is already due is gone by the time
         // this lookup runs, and answers `ResourceNotFoundException` above.
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
-        // The propagation of the write this resource already carries is a property of what
-        // a READ reports ([`crate::state::ResourcePolicySlot::visible`]), never a lock on
-        // the resource: this write is decided on the revision the writes have left, however
-        // recently the previous one landed. `ResourceInUseException` is the resource's own
-        // availability — "you attempted to recreate an existing table. You tried to delete a
-        // table currently in the CREATING state" (the `ResourceInUseException` doc) — which
-        // the table status above answers.
-        //
         // "When you provide an expected revision ID, if the revision ID of the existing
         // policy on the resource doesn't match or if there's no policy attached to the
         // resource, your request will be rejected with a PolicyNotFoundException. To
@@ -330,6 +329,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &resource.table,
                 attached_revision_id,
             ));
+        }
+
+        // A policy write the resource is still applying HOLDS it: until that application
+        // falls due the resource is pending its previous policy update, so this further
+        // write is refused rather than allowed to overwrite a revision the service has not
+        // finished putting in force — "you tried to update a resource that was already being
+        // updated. When appropriate, wait for the ongoing update to complete and attempt the
+        // request again" (the `ResourceInUseException` doc). Decided AFTER the request's own
+        // expectation: an `ExpectedRevisionId` that does not match the revision the writes
+        // have left is a statement about a view the caller holds, which no waiting can make
+        // true, and "if you specified an ExpectedRevisionId, it's possible that a policy is
+        // present for the resource but its revision ID didn't match the expected value"
+        // (the `PolicyNotFoundException` doc) is the answer the caller has to reread on. A
+        // request whose expectation the resource MEETS is the one the hold applies to
+        // ([`crate::state::ResourcePolicySlot::update_pending`]).
+        if slot.update_pending(now) {
+            return Err(policy_update_pending(&resource.table));
         }
 
         // Every accepted attach is a NEW revision of this resource's policy, and
@@ -394,6 +410,15 @@ fn lift(error: crate::state::RequestError) -> PutResourcePolicyError {
             crate::scaffolded::Scaffolded::validation(message)
         }
     }
+}
+
+/// The modelled refusal of a policy write against a resource that is still applying the
+/// policy write before it ([`crate::state::policy_update_pending_message`]).
+fn policy_update_pending(table: &str) -> PutResourcePolicyError {
+    PutResourcePolicyErrorModeled::ResourceInUseException(ResourceInUseException {
+        message: Some(crate::state::policy_update_pending_message(table)),
+    })
+    .into()
 }
 
 /// The modelled refusal for an `ExpectedRevisionId` the attached policy does not match.

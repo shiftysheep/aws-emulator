@@ -520,16 +520,16 @@ pub(super) const SEED: &[SeedReport<'static>] = &[
         // response reports the title as published.
         id: "report-CBwlYI1PGW4jKnah",
         name: "ISO/IEC 20000-1:2018 Certificate letter with Scope",
-        // INFERRED, not transcribed: the recorded entry discloses neither this document's
-        // description nor its category, acceptance class or period text. The sentence below
-        // states what this class publishes — the certificate letter of a certification
-        // programme, naming the body that issued it and the scope the certificate covers — and
-        // is MARKED inferred, so nothing here presents it as the publisher's own prose; a later
-        // reading of the published record rewrites it.
-        description: "Certificate letter issued by an independent certification body, with \
-                      the scope it covers, attesting that the AWS service management system \
-                      is certified against the ISO/IEC 20000-1:2018 standard for information \
-                      technology service management.",
+        // TRANSCRIBED from the recorded catalog entry for this id, which discloses the
+        // description AWS publishes the document under: a certificate letter published WITH ITS
+        // SCOPE carries that scope statement as its description — which management system, of
+        // which part of the business, the certification is limited to — rather than a gloss of
+        // the certificate class. A published description is reported AS PUBLISHED, so nothing
+        // here rewrites it.
+        description: "The scope of the ISO/IEC 20000-1:2018 certification is limited to the IT \
+                      Service Management System (ITSMS) of AWS India DC Operations that \
+                      supports the delivery of Security Operations Center (SOC) and Network \
+                      Operation Center (NOC) managed services.",
         series: "ISO",
         // INFERRED: a certificate is published in the category the catalog's other
         // certificates carry.
@@ -538,26 +538,32 @@ pub(super) const SEED: &[SeedReport<'static>] = &[
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "ISO-IEC-20000-1-2018-Certificate-Letter-with-Scope.pdf",
         term_object: "ISO-IEC-20000-1-2018-Certificate-Letter-with-Scope-Term.txt",
-        // INFERRED: the recording discloses no period text for this id, so the width is the
-        // second resolution the rest of this class carries.
-        period_fraction: FractionalSeconds::Canonical,
-        // INFERRED: the annual November cycle, the last two of it for the two versions the
-        // recorded key reports. A certificate is granted for the period that FOLLOWS the audit
-        // which granted it, so a version's `published_at` opens the window it covers, the way
-        // the health-data certification above carries its anniversary cycle.
+        // Published at MILLISECOND resolution, as the recorded entry reports this report's
+        // `periodStart` (`2023-07-24T00:00:00.000Z`, a whole second closed with a three-digit
+        // fractional group) — content of the record, which is why rows of this class carry both
+        // widths.
+        period_fraction: FractionalSeconds::Milliseconds,
+        // The VALIDITY the recorded entry reports for the version it names, TRANSCRIBED for the
+        // second version: the certification takes effect on 24 July 2023. Its close and the
+        // window of the version before it are INFERRED — the recording discloses neither — from
+        // the three-year term a management-system certificate is granted for, which the ISO
+        // certificate above carries as well (15 November 2024 to 14 November 2027, three years
+        // less a day): the previous certificate ran the three years up to the day this one
+        // takes effect. A certificate is granted for the period that FOLLOWS the audit which
+        // granted it, so a version's `published_at` opens the window it covers.
         versions: &[
             SeedVersion {
                 version: 1,
-                period_start: T2023NOV,
-                period_end: T2024OCT31,
-                published_at: T2023NOV,
+                period_start: T2020JUL24,
+                period_end: T2023JUL23,
+                published_at: T2020JUL24,
                 sequence_number: 1,
             },
             SeedVersion {
                 version: 2,
-                period_start: T2024NOV,
-                period_end: T2025OCT31,
-                published_at: T2024NOV,
+                period_start: T2023JUL24,
+                period_end: T2026JUL23,
+                published_at: T2023JUL24,
                 sequence_number: 2,
             },
         ],

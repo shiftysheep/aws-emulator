@@ -42,7 +42,10 @@
 //! anything is put anywhere — the one decision every object a build writes goes through
 //! ([`super::artifact_upload::withheld_object_writes`]) — and raw data the documents in force
 //! withhold is raw data the store would refuse, so nothing of the export is written and the
-//! phase that puts a build's output reports the refusal.
+//! phase that puts a build's output reports the refusal. It is also SIGNED as that role, with
+//! the session CodeBuild assumed it in for the build
+//! ([`super::artifact_upload::upload_client`]), so the store decides the write against the
+//! export bucket's own policy as a write by the build's role rather than by anybody else.
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -310,7 +313,7 @@ pub async fn export_raw_data(
             return Some(context);
         }
     }
-    let client = ::service_common::s3_client::s3_client(callback, region);
+    let client = artifact_upload::upload_client(callback, region, identity);
     for (key, bytes) in &objects {
         let mut writing = client
             .put_object()

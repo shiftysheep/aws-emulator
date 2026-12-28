@@ -6,6 +6,12 @@
 //! holding no control panel is `ResourceNotFoundException` (404). Assertion rules and
 //! gating rules are listed together, each under the `Rule` member its own kind fills.
 //!
+//! The position the cursor names travels inside the token
+//! ([`crate::state::page_cursor`]), so paging needs no server-side bookkeeping, this call
+//! writes nothing, a safety rule deleted between two pages leaves the rest of the walk
+//! reachable, and a `NextToken` this service did not issue for this control panel's listing
+//! is `ValidationException` (400).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -195,9 +201,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both kinds of rule are listed together, in the order they were created: a page
         // carries each one under the member its own kind fills.
         let ordered = guard.ordered_safety_rules(&input.control_panel_arn);
-        let Some(page) = crate::state::paginate(
+        // The control panel addressed scopes the sequence a cursor names a position in:
+        // another panel's rules are another listing.
+        let scope = crate::state::page_scope(Self::NAME, Some(&input.control_panel_arn));
+        let page_token_key = guard.page_token_key();
+        let Some(page) = crate::state::paginate_records(
+            &page_token_key,
+            &scope,
             &ordered,
-            |rule: &crate::state::SafetyRuleRecord| rule.arn.as_str(),
             input.next_token.as_deref(),
             input.max_results,
         ) else {

@@ -558,6 +558,12 @@ async fn an_elb_health_checked_group_reports_the_verdict_of_its_classic_load_bal
 /// Scaling waits before checking the health status of an EC2 instance that has come into
 /// service and marking it unhealthy due to a failed health check", so an instance inside that
 /// window keeps `Healthy` however its registration is reported.
+///
+/// The member here answers the load balancer's checks from the start — nothing is ever started
+/// in its guest — so the failing verdict is reached while Amazon EC2 goes on RUNNING the
+/// instance: the window this test is about is the one the `ELB` verdict is held off by, and a
+/// member Amazon EC2 no longer runs is a different check's business, which no grace period
+/// holds off.
 #[tokio::test]
 async fn an_instance_inside_the_grace_period_is_not_marked_on_a_failed_check() {
     let row = &Row {
@@ -568,19 +574,12 @@ async fn an_instance_inside_the_grace_period_is_not_marked_on_a_failed_check() {
         health_check_type: "ELB",
         attached_after_create: false,
     };
-    let (router, engine) = emulator_with_classic_elb();
+    let (router, _engine) = emulator_with_classic_elb();
     // An hour of grace, which no leg of this test waits out: the window is what the
     // derivation must respect, not a span anything here sleeps for.
     seed_group(&router, row, "3600").await;
 
-    let instance = serving_instance(&router, &engine, row.case, row.group, row.load_balancer).await;
-    ec2_ok(
-        &router,
-        row.case,
-        "StopInstances",
-        &[p("InstanceId.1", instance.as_str())],
-    )
-    .await;
+    let instance = member_in_service(&router, row.case, row.group).await;
     // The load balancer has reached the failing verdict — so what the group reports from here
     // is the derivation's own reading of the grace period rather than a verdict that has not
     // arrived yet.
@@ -597,4 +596,22 @@ async fn an_instance_inside_the_grace_period_is_not_marked_on_a_failed_check() {
         row.case,
         row.group
     );
+}
+
+/// The one instance the group `group` holds, once the group has brought it into service —
+/// without starting anything in its guest, so the load balancer's checks of it are answered by
+/// nothing.
+async fn member_in_service(router: &MultiServiceRouter, case: &str, group: &str) -> String {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let held = group_instances(router, case, group).await;
+        if let Some((_, instance_id)) = held.iter().find(|(state, _)| state == IN_SERVICE) {
+            return instance_id.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {group} to bring its instance into service, got {held:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
 }

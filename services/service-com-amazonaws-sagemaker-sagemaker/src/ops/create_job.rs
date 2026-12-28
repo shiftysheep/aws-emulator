@@ -2,10 +2,14 @@
 
 //! @op CreateJob
 //!
-//! Mints a model-customization job: the record `DescribeJob` replays, and the
-//! registration the AgenticRFT job runtime data plane resolves a job ARN against — that
-//! service binds no call that creates a job, so a job exists for it only because this
-//! operation recorded one in the shared directory ([`crate::state::job_directory`]).
+//! Mints a model-customization job: the record `DescribeJob` replays, the registration the
+//! AgenticRFT job runtime data plane resolves a job ARN against — that service binds no call
+//! that creates a job, so a job exists for it only because this operation recorded one in the
+//! shared directory ([`crate::state::job_directory`]) — and, for a configuration document that
+//! declares a workload this service PERFORMS, the run of that workload itself
+//! ([`crate::state::run_evaluation_job`]): the dataset's records are read, the declared
+//! operations are computed over them and the reports are written, so the terminal status the
+//! clock then reveals is backed by work that really ran.
 //!
 //! ## Shape of an operation
 //!
@@ -197,74 +201,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &format!("{}/{}", input.job_category, input.job_name),
         );
 
-        let mut store = state.lock();
-        // `JobName`'s doc: "The name must be unique within your account and Amazon Web
-        // Services Region" — so a second create under a name already held is the modelled
-        // `ResourceInUse` rather than a second job, whatever category it names, and the
-        // stored job is left untouched rather than overwritten.
-        //
-        // Identity is resolved BEFORE the store bound: a create that collides with a job
-        // already held asks for no new capacity, so the name is what refuses it however
-        // full the store is.
-        if store.jobs.contains_key(&input.job_name) {
-            return Err(CreateJobErrorModeled::ResourceInUse(ResourceInUse {
-                // The sentence this resource kind answers a collision with, naming the one
-                // name the caller has to change (`crate::state::job_already_exists`).
-                message: Some(crate::state::job_already_exists(&input.job_name)),
-            })
-            .into());
-        }
-        // The store is bounded, so a caller varying `JobName` cannot grow it without end.
-        // `ResourceLimitExceeded` is the limit failure this operation models.
-        if !store.jobs_below_quota() {
-            return Err(CreateJobErrorModeled::ResourceLimitExceeded(
-                ResourceLimitExceeded {
-                    message: Some(format!(
-                        "The account-level service limit for jobs is {}, with current \
-                         utilization of {} and a request delta of 1.",
-                        crate::state::JOB_QUOTA,
-                        store.jobs.len()
-                    )),
-                },
-            )
-            .into());
-        }
+        // The whole of this service's own store is reached inside ONE scope, which ends
+        // before anything is awaited: no guard is held across an await.
+        let (registration, declared, datasets) = {
+            let mut store = state.lock();
+            // `JobName`'s doc: "The name must be unique within your account and Amazon Web
+            // Services Region" — so a second create under a name already held is the modelled
+            // `ResourceInUse` rather than a second job, whatever category it names, and the
+            // stored job is left untouched rather than overwritten.
+            //
+            // Identity is resolved BEFORE the store bound: a create that collides with a job
+            // already held asks for no new capacity, so the name is what refuses it however
+            // full the store is.
+            if store.jobs.contains_key(&input.job_name) {
+                return Err(CreateJobErrorModeled::ResourceInUse(ResourceInUse {
+                    // The sentence this resource kind answers a collision with, naming the one
+                    // name the caller has to change (`crate::state::job_already_exists`).
+                    message: Some(crate::state::job_already_exists(&input.job_name)),
+                })
+                .into());
+            }
+            // The store is bounded, so a caller varying `JobName` cannot grow it without end.
+            // `ResourceLimitExceeded` is the limit failure this operation models.
+            if !store.jobs_below_quota() {
+                return Err(CreateJobErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(format!(
+                            "The account-level service limit for jobs is {}, with current \
+                             utilization of {} and a request delta of 1.",
+                            crate::state::JOB_QUOTA,
+                            store.jobs.len()
+                        )),
+                    },
+                )
+                .into());
+            }
 
-        let now = ::std::time::SystemTime::now();
-        // The job runtime data plane resolves the `JobArn` a sampling call carries
-        // against the jobs this service holds, so the job goes into the SHARED directory
-        // as well as this service's own store — from the moment this call accepts it,
-        // which is when the job exists.
-        let registration = ::service_common::agentic_rft_jobs::JobRecord {
-            name: input.job_name.clone(),
-            category: input.job_category.clone(),
-            arn: arn.clone(),
-        };
-        store.jobs.insert(
-            input.job_name.clone(),
-            crate::state::Job {
-                name: input.job_name,
+            let now = ::std::time::SystemTime::now();
+            // The job runtime data plane resolves the `JobArn` a sampling call carries
+            // against the jobs this service holds, so the job goes into the SHARED directory
+            // as well as this service's own store — from the moment this call accepts it,
+            // which is when the job exists.
+            let registration = ::service_common::agentic_rft_jobs::JobRecord {
+                name: input.job_name.clone(),
+                category: input.job_category.clone(),
                 arn: arn.clone(),
-                category: input.job_category,
-                role_arn: input.role_arn,
-                config_schema_version: input.job_config_schema_version,
-                config_document: input.job_config_document,
-                tags: input.tags.unwrap_or_default(),
-                status: crate::state::JOB_STATUS_IN_PROGRESS.to_string(),
-                secondary_status: crate::state::JOB_SECONDARY_STATUS_STARTING.to_string(),
-                creation_time: now,
-                last_modified_time: now,
-                // Nobody has asked this job to stop, so the clock owes it no move at all.
-                stop_requested_at: None,
-            },
-        );
-        drop(store);
+            };
+            // The evaluation this job's configuration document declares, for a document that
+            // declares one: the workload this service PERFORMS itself
+            // (`crate::state::declared_evaluation`). A document that declares none — the
+            // fine-tuning categories, whose rollouts the caller's own harness drives through
+            // the job runtime data plane — asks this service for no work, so nothing is run
+            // and nothing decides such a job's outcome.
+            let declared = crate::state::declared_evaluation(&input.job_config_document);
+            store.jobs.insert(
+                input.job_name.clone(),
+                crate::state::Job {
+                    name: input.job_name.clone(),
+                    arn: arn.clone(),
+                    category: input.job_category.clone(),
+                    role_arn: input.role_arn.clone(),
+                    config_schema_version: input.job_config_schema_version,
+                    config_document: input.job_config_document.clone(),
+                    tags: input.tags.unwrap_or_default(),
+                    status: crate::state::JOB_STATUS_IN_PROGRESS.to_string(),
+                    secondary_status: crate::state::JOB_SECONDARY_STATUS_STARTING.to_string(),
+                    creation_time: now,
+                    last_modified_time: now,
+                    // Nothing has failed: the job has just been accepted.
+                    failure_reason: None,
+                    // Nobody has asked this job to stop, so the clock owes it no move at all.
+                    stop_requested_at: None,
+                    // Filled in by the job's own run below, once it has reported.
+                    run: None,
+                },
+            );
+            // The datasets the declared evaluation reads, resolved against this account's hub
+            // contents under the guard that holds the store: references only, so every Amazon
+            // S3 read is made afterwards with no guard held.
+            let datasets = declared.as_ref().map(|declared| {
+                crate::state::evaluated_dataset_locations(&store, &declared.dataset_arns)
+            });
+            (registration, declared, datasets)
+        };
         // LOCK ORDER (`crate::state::job_directory`): this service's own store first, the
         // shared directory second. An engine that holds no directory leaves it unwritten
         // — the record is an aid to the data plane, never part of this operation's own
         // answer.
         if let Some(directory) = crate::state::job_directory(&*self.engine) {
             directory.lock().register(registration);
+        }
+
+        // The job's own WORK, for a job whose workload this service performs: the records of
+        // the dataset are read, the declared operations are computed over them and the reports
+        // are written under the declared output location. What it produced is RECORDED on the
+        // job below, not revealed here — the stages of the work and the terminal status that
+        // follows them are owed by the clock, which `Job::settle_status` materialises as each
+        // falls due. The two values are resolved together above, so a declared evaluation
+        // always has its dataset resolution beside it.
+        if let (Some(declared), Some(datasets)) = (declared, datasets) {
+            let outcome = match datasets {
+                Ok(datasets) => {
+                    crate::state::run_evaluation_job(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        crate::state::EvaluatedJob {
+                            name: &input.job_name,
+                            arn: &arn,
+                            category: &input.job_category,
+                            role_arn: &input.role_arn,
+                            document: &input.job_config_document,
+                        },
+                        &declared,
+                        &datasets,
+                    )
+                    .await
+                }
+                // A dataset this account holds nothing under is the JOB's own failure: the
+                // create has already been accepted, so the reason is what the job reports.
+                Err(reason) => crate::state::JobRunOutcome::failed(reason),
+            };
+            let reported_at = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            // A job a delete took while its work was in flight is attributed nothing: the
+            // store is re-reached here, and a pair it no longer holds leaves neither a run on
+            // the job nor a record on the dataset.
+            if store
+                .job_mut(&input.job_category, &input.job_name)
+                .is_some()
+            {
+                if outcome.failure_reason.is_none() {
+                    // The dataset records the job that ran over it, which is what a reader of
+                    // the dataset's own hub content reports back.
+                    crate::state::record_dataset_job_metadata(
+                        &mut store,
+                        &outcome.evaluated_datasets,
+                        &input.job_name,
+                        &input.job_category,
+                    );
+                }
+                if let Some(job) = store.jobs.get_mut(&input.job_name) {
+                    job.run = Some(outcome.recorded_at(reported_at));
+                }
+            }
+            drop(store);
         }
 
         crate::state::record_state_change(Self::NAME, &arn, ctx);

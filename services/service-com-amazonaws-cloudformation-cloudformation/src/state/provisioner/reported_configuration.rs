@@ -1186,6 +1186,21 @@ impl Provisioner {
             Self::RedshiftEventSubscription => {
                 describe_event_subscription(ctx, region, physical_resource_id).await
             }
+            // The same service's own reads of the snapshot schedule, the usage limit, the
+            // scheduled action and the manual snapshot the stack created, each by the
+            // identifier it is held under.
+            Self::RedshiftSnapshotSchedule => {
+                describe_snapshot_schedule(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftUsageLimit => {
+                describe_usage_limit(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftScheduledAction => {
+                describe_redshift_scheduled_action(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftSnapshot => {
+                describe_cluster_snapshot(ctx, region, physical_resource_id).await
+            }
             // The AgentCore control plane's own read of the identity, by the name it was
             // created under.
             Self::BedrockAgentCoreWorkloadIdentity => {
@@ -1442,6 +1457,19 @@ impl Provisioner {
                 resource,
             ))
             .await,
+            // That service's own read of the app block, application, directory config,
+            // entitlement, user or binding the declaration addresses: the paged `Describe…` or
+            // `List…` it publishes, narrowed to the identity the stack published. Boxed, as
+            // the arms that reach a service through another of this emulator's own are.
+            Self::AppStreamEstate(resource_kind) => {
+                Box::pin(describe_appstream_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // That service's own read of the EC2 Image Builder resource the ARN the stack
             // published addresses. Boxed, as the arms that reach a service through another of
             // this emulator's own are.
@@ -1632,6 +1660,16 @@ impl Provisioner {
             // this resource's physical id.
             Self::CodeGuruProfilerProfilingGroup => {
                 describe_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
+            // Internet Monitor's own read of ONE monitor, by the name that is this resource's
+            // physical id.
+            Self::InternetMonitorMonitor => {
+                Box::pin(describe_internetmonitor_monitor(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // Security Hub's own read of each V2 resource, by the ARN that service answered
             // for it.
@@ -1983,6 +2021,31 @@ impl Provisioner {
             // emulator's own are.
             Self::TranscribeResource(kind) => {
                 Box::pin(describe_transcribe_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Amazon Translate's own read of the resource this physical id names — its `Get…`
+            // of the one kind the declaration is, addressed by the name inside that identifier.
+            // Boxed, as the arms that reach a service through another of this emulator's own
+            // are.
+            Self::TranslateResource(kind) => {
+                Box::pin(describe_translate_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // AWS Glue DataBrew's own `Describe…` of ONE resource, by the name it was created
+            // under — its own read of the kind the declaration is. Boxed, as the arms that reach
+            // a service through another of this emulator's own are.
+            Self::DataBrewResource(kind) => {
+                Box::pin(describe_databrew_resource(
                     ctx,
                     region,
                     kind,

@@ -20,8 +20,8 @@
 //!    settings in effect", and `RequestedFunctionScalingConfig`, "the scaling configuration
 //!    that was requested". Scaling a Managed Instances function is the SERVICE's job from
 //!    the moment the function exists, so a qualifier no `PutFunctionScalingConfig` call has
-//!    touched already has the service-managed bounds IN EFFECT, with nothing outstanding to
-//!    report as requested.
+//!    touched already has the service-managed bounds IN EFFECT, and reports those same
+//!    bounds as the requested configuration.
 //! 3. `PutFunctionScalingConfig`'s `FunctionState` is "the current state of the function
 //!    after applying the scaling configuration": the configuration is applied to the
 //!    qualifier its `@required` `Qualifier` names, so the state reported is that
@@ -349,7 +349,7 @@ async fn a_managed_instances_version_reports_its_creation_until_the_clock_closes
 }
 
 /// RULE 2 and RULE 3: a qualifier no call has configured reports the service-managed bounds
-/// as the ones IN EFFECT with no request outstanding, and the write reports the state of the
+/// as the ones IN EFFECT and as the ones REQUESTED, and the write reports the state of the
 /// qualifier it was applied to.
 #[tokio::test]
 async fn an_unconfigured_qualifier_reports_the_service_managed_bounds_as_applied() {
@@ -389,10 +389,10 @@ async fn an_unconfigured_qualifier_reports_the_service_managed_bounds_as_applied
             ),
             (
                 Some(json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM })),
-                None
+                Some(json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }))
             ),
             "qualifier {qualifier:?}: expected the service-managed floor reported as the \
-             configuration in effect and nothing reported as requested, got {}",
+             configuration in effect and as the one requested, got {}",
             String::from_utf8_lossy(&read.body)
         );
 

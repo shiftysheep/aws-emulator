@@ -401,7 +401,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|part| part.part_number > marker)
             .collect();
         let page = usize::try_from(max_parts).unwrap_or(0);
-        let truncated = above_marker.len() > page;
+        // "A list can be truncated if the number of parts exceeds the limit returned in the
+        // MaxParts element" (`ListPartsOutput$IsTruncated`): the listing is truncated when the
+        // bound stopped it short of the last part above the marker, which is what tells a
+        // client there is another page to ask for.
+        //
+        // A bound of ZERO stops it short of nothing: it asks for no part at all, so the
+        // listing carried out everything it was asked for and there is no page to resume —
+        // recorded behaviour answers such a request as a page that is NOT truncated, where
+        // reporting one would send a client round a loop whose every pass asks for no part and
+        // is told more remain.
+        let truncated = page > 0 && above_marker.len() > page;
         // Each part is reported from the RECORDED part: its number, the instant it was
         // uploaded, the entity tag the upload answered for it, the size of the bytes it
         // holds (`Part`'s own members) and the digest of those bytes under the member its
@@ -434,21 +444,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         // The two pagination markers this listing is paginated by
         // (`inputToken PartNumberMarker` / `outputToken NextPartNumberMarker`, from this
-        // operation's `@paginated` trait), both reported on EVERY page: the position the
-        // page began after, and the position the next page resumes after. "This element
-        // specifies the last part in the list, as well as the value to use for the
-        // part-number-marker request parameter in a subsequent request"
-        // (`ListPartsOutput$NextPartNumberMarker`) — so the next marker is the number of
-        // the last part the page carried, and the page's own marker when it carried none,
-        // which is the position a resumed listing continues from either way. A page that
-        // carried every part above the marker reports the same value and is not truncated:
-        // the marker says where the listing got to, `IsTruncated` says whether anything is
-        // left.
+        // operation's `@paginated` trait), both reported on EVERY page: the position the page
+        // began after, and the position a next page resumes after. "This element specifies the
+        // LAST PART IN THE LIST, as well as the value to use for the part-number-marker request
+        // parameter in a subsequent request" (`ListPartsOutput$NextPartNumberMarker`) — so the
+        // marker is the number of the last part THIS page carried, whether or not anything was
+        // left over, which is the position a resumed listing continues after.
+        //
+        // A page that carried NO part has no such part, so nothing resumes after it and the
+        // marker states the position a listing of this upload's parts STARTS from
+        // ([`NO_NEXT_PART_NUMBER_MARKER`]) rather than the position the page began at, which
+        // would send a client that read it back to the page it already holds. The same rule the
+        // other part-page container of this service is answered under
+        // (`crate::ops::get_object_attributes` reports `0` for a page past the last part);
+        // `IsTruncated` is what says whether anything is left.
         let next_marker = parts
             .last()
             .and_then(|part| part.part_number)
-            .unwrap_or(marker)
+            .unwrap_or(NO_NEXT_PART_NUMBER_MARKER)
             .to_string();
+
+        // The encoding method this listing was asked for, echoed back in the element the result
+        // carries for it. `ListPartsOutput` binds no member for it at all
+        // (`smithy_query(query="operation",operation="ListParts")` lists no `EncodingType`),
+        // so the value travels to the serializer as the note that exists for exactly that
+        // ([`crate::service::wire::note_echoed_encoding_type`]), as the REQUEST spelled it —
+        // the reading every other listing of this service echoes its own under
+        // ([`crate::service::wire::encoding_type_as_sent`]) — and only for a request that named
+        // the one method the model publishes ([`crate::state::ENCODING_TYPE_URL`]), since no
+        // other names an encoding at all. Recorded behaviour: a part listing asked for
+        // `encoding-type=url` reports it.
+        crate::service::wire::note_echoed_encoding_type(
+            crate::service::wire::encoding_type_as_sent(ctx.parts()).filter(|requested| {
+                requested.eq_ignore_ascii_case(crate::state::ENCODING_TYPE_URL)
+            }),
+        );
 
         // When the bucket's lifecycle configuration aborts this upload, if any rule does.
         let abort = bucket.multipart_upload_abort(&upload.key, upload.initiated_at);
@@ -521,6 +551,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// uploaded parts. The limit of 1,000 parts is also the default value" (`ListParts`'s own
 /// documentation). A larger `max-parts` is answered with this many.
 const MAX_PARTS_PER_PAGE: i32 = 1000;
+
+/// The `NextPartNumberMarker` a page that carried NO part reports: `0`, the position a listing
+/// of an upload's parts begins at, since "only parts with higher part numbers will be listed"
+/// (`ListPartsRequest$PartNumberMarker`) and every part number is above it.
+///
+/// Such a page listed no part for a next one to resume after, so the element states the start of
+/// the listing rather than a position a client would read as one (recorded behaviour, and the
+/// reading the other part-page container of this service is answered under).
+const NO_NEXT_PART_NUMBER_MARKER: i32 = 0;
 
 /// The feature `input` asks for that this emulator does not serve, if any — named for the
 /// 501 that refuses it, the way `HeadObject` names its own.

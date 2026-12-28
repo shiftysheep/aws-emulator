@@ -1151,12 +1151,16 @@ async fn a_dry_run_stores_nothing_and_reports_the_permitted_outcome() {
     }
 }
 
-/// RULE 6: a dry run asks whether the request WOULD have worked, so one that would have been
-/// refused is refused with THAT reason rather than reported as permitted. The rows are an
-/// excluded parameter pairing and a value outside the model.
+/// RULE 6: a dry run asks whether the request WOULD have worked, so one the create's own
+/// reading of the request would have refused is refused with THAT reason rather than reported
+/// as permitted. A value held to a rule the MODEL declares is a different matter: the request
+/// is not made, so that value is never read at all and the probe's own verdict is what such a
+/// request is answered (`dry_run_precedes_modelled_value_rules.rs` owns that rule). The rows
+/// are an excluded parameter pairing, which the create reads, and a value outside the modelled
+/// catalog, which it never reaches.
 #[tokio::test]
 async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
-    let cases: Vec<(&str, PathRequest, &str)> = vec![
+    let cases: Vec<(&str, PathRequest, u16, &str)> = vec![
         (
             "an excluded pairing",
             PathRequest {
@@ -1169,6 +1173,7 @@ async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
                 }),
                 ..PathRequest::default()
             },
+            400,
             INVALID_PARAMETER_COMBINATION,
         ),
         (
@@ -1178,32 +1183,26 @@ async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
                 protocol: Some("icmp"),
                 ..PathRequest::default()
             },
-            "",
+            DRY_RUN_STATUS,
+            DRY_RUN_OPERATION,
         ),
     ];
 
-    for (case, request, expected_code) in cases {
+    for (case, request, expected_status, expected_code) in cases {
         let (router, engine) = super::ec2_query::emulator();
         let mut dry = params(&request, "token-dry-refusal");
         dry.push(param("DryRun", "true"));
 
         let (status, body) = create_with(&router, &dry).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected the refusal's own HTTP 400, got {status} with body {body}"
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
-        assert_ne!(
-            error_code(&body),
-            DRY_RUN_OPERATION,
-            "case {case:?}: expected the refusal rather than a permitted dry run, got {body}"
+        let answered = error_code(&body);
+        assert_eq!(
+            answered, expected_code,
+            "case {case:?}: expected {expected_code}, got {answered:?} in {body}"
         );
-        if !expected_code.is_empty() {
-            assert_eq!(
-                error_code(&body),
-                expected_code,
-                "case {case:?}: expected {expected_code}, got {body}"
-            );
-        }
         assert_eq!(
             stored(&engine),
             0,

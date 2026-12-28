@@ -561,8 +561,8 @@ pub struct EmailIdentityRecord {
     /// has been materialised.
     pub last_checked_at: Option<SystemTime>,
     /// When the next search falls due, [`VERIFICATION_PROBE_INTERVAL`] after the last
-    /// one; the first is owed at creation, so it is the instant the identity was
-    /// created.
+    /// one; the first is owed one such interval after the identity was created, so a
+    /// read made in the same breath as the create reports no attempt yet.
     pub next_check_due_at: SystemTime,
     /// When this identity's verification last succeeded, which
     /// `VerificationInfo$LastSuccessTimestamp` reports. `None` while it never has.
@@ -663,10 +663,15 @@ impl EmailIdentityRecord {
             // Nothing has been found in the domain's DNS yet; the first search is owed
             // below.
             dkim_records_found_at: None,
-            // SES starts looking for the records it told the caller to publish as
-            // soon as verification starts, so the first search is owed at once.
+            // SES starts looking for the records it told the caller to publish as soon
+            // as verification starts, and the first ATTEMPT it has to report
+            // (`VerificationInfo$LastCheckedTimestamp`, and with it the reason that
+            // attempt failed) is one search cadence out: a read taken in the same breath
+            // as the create reports no attempt made yet, which is what AWS answers there.
             last_checked_at: None,
-            next_check_due_at: now,
+            next_check_due_at: now
+                .checked_add(VERIFICATION_PROBE_INTERVAL)
+                .unwrap_or(now),
             last_success_at: None,
             certificates: BTreeMap::new(),
             // Published to the account registry by the operation that created the
@@ -881,25 +886,29 @@ impl EmailIdentityRecord {
                 };
             }
         }
-        if self.verification_status == SesStatus::Pending
-            && self.verification_move_owed
-            && now >= self.verification_due_at
-        {
-            if self.verification_can_complete() {
-                self.verification_status = SesStatus::Success;
-                self.verified_for_sending = true;
-                self.last_success_at = Some(now);
-                if self.dkim.status == SesStatus::Pending {
-                    self.dkim.status = SesStatus::Success;
-                }
-            } else {
-                // The records this identity is waiting on can never be published
-                // ([`Self::verification_can_complete`]), so the window SES searches for
-                // them in runs out with them not found and the verification ENDS there:
-                // "if the required DNS records aren't detected" within the window the
-                // verification fails, which is the state a read then reports, with the
-                // reason the lookup failed beside it ([`Self::verification_info`]).
+        if self.verification_status == SesStatus::Pending && self.verification_move_owed {
+            if self.dkim_search_window_has_run_out(now) {
+                // The window SES searches for the records in has run out with them not
+                // found, so the verification ENDS there rather than completing: "if the
+                // required DNS records aren't detected within 72 hours" the setup does not
+                // complete. A read then reports that failure with the reading the last
+                // search answered with beside it ([`Self::verification_info`]).
                 self.verification_status = SesStatus::Failed;
+            } else if now >= self.verification_due_at {
+                if self.verification_can_complete() {
+                    self.verification_status = SesStatus::Success;
+                    self.verified_for_sending = true;
+                    self.last_success_at = Some(now);
+                    if self.dkim.status == SesStatus::Pending {
+                        self.dkim.status = SesStatus::Success;
+                    }
+                } else {
+                    // The records this identity is waiting on can never be published
+                    // ([`Self::verification_can_complete`]), so no search can ever find
+                    // them and the verification ends in failure wherever the move it was
+                    // owed falls due.
+                    self.verification_status = SesStatus::Failed;
+                }
             }
         }
         if let Some(mail_from) = self.mail_from.as_mut() {
@@ -911,41 +920,107 @@ impl EmailIdentityRecord {
 
     /// Whether this identity's verification can ever complete.
     ///
-    /// A domain identity is verified by records published in that domain's own DNS
-    /// zone, so one whose name no DNS zone can cover ([`dns_zone_can_exist`]) can
-    /// never be verified however long the caller waits: the search keeps answering
-    /// "no such name", so the identity waits the search window out and the
-    /// verification then fails ([`Self::settle`]), with `VerificationInfo` saying
-    /// why. An email-address identity is verified by the recipient following the link
-    /// in the verification message, which no DNS name decides.
+    /// A domain identity is verified by records published in that domain's own DNS zone,
+    /// so one whose name no DNS zone can cover ([`dns_zone_can_exist`]) can never be
+    /// verified however long the caller waits: the search keeps answering "no such name",
+    /// so the verification fails wherever the move it was owed falls due
+    /// ([`Self::settle`]), with `VerificationInfo` saying why. An email-address identity
+    /// is verified by the recipient following the link in the verification message, which
+    /// no DNS name decides.
+    ///
+    /// This is about the name alone. Whether the records a name whose zone MAY exist was
+    /// told to publish are actually there is what the search answers, and a window of it
+    /// run out with them not found fails the verification just the same
+    /// ([`Self::dkim_search_window_has_run_out`]).
     pub(super) fn verification_can_complete(&self) -> bool {
         self.identity_kind != IdentityKind::Domain || dns_zone_can_exist(identity_domain(&self.name))
+    }
+
+    /// Whether the window Amazon SES searches for this identity's Easy DKIM records in
+    /// has RUN OUT with those records not found.
+    ///
+    /// Easy DKIM completes only once Amazon SES DETECTS the CNAME records the domain's
+    /// owner was told to publish, and it keeps looking for them for
+    /// [`DKIM_RECORD_SEARCH_WINDOW`] counted from the create: "if the required DNS
+    /// records aren't detected within 72 hours" the setup does not complete and the owner
+    /// starts it over. So the end of that window is a transition of its own that the
+    /// clock owes a domain identity whose verification rests on those records
+    /// ([`Self::verification_rests_on_dkim_publication`]) and whose search has not found
+    /// them ([`Self::dkim_records_found_at`], which the publication pass keeps in
+    /// agreement with the account's own DNS): it FAILS the verification instead of
+    /// completing it, however long the caller then waits.
+    ///
+    /// Whether a zone covering the name could exist at all ([`dns_zone_can_exist`])
+    /// decides WHICH reading of the failed lookup is reported ([`dkim_lookup_error`]),
+    /// not whether the window runs out: a name whose zone resolves and a name no zone can
+    /// cover both end here while the records are not published.
+    ///
+    /// An email-address identity is verified by the recipient following the link in the
+    /// verification message, and a domain whose DKIM key the CALLER owns (BYODKIM)
+    /// publishes a record this service holds no public key to compare, so neither is
+    /// searched for here and no window runs out on either.
+    fn dkim_search_window_has_run_out(&self, now: SystemTime) -> bool {
+        self.verification_rests_on_dkim_publication()
+            && self.dkim_records_found_at.is_none()
+            && self
+                .created_at
+                .checked_add(DKIM_RECORD_SEARCH_WINDOW)
+                .is_some_and(|ends_at| now >= ends_at)
     }
 
     /// The modelled `VerificationInfo` view of the search for this identity's DNS
     /// records: when it last ran, when it last succeeded, and the reason the identity
     /// could not be verified once that search has failed to verify it.
     ///
-    /// `ErrorType` is "the reason for the FAILURE describing why Amazon SES was not
-    /// able to successfully verify the identity", so it is reported beside a
-    /// verification that HAS failed — the two states the model states a failure in,
-    /// `FAILED` ("the verification process failed") and `TEMPORARY_FAILURE`
-    /// ([`SesStatus::is_failure`]) — and beside no other: an identity SES is still
-    /// looking for the records of has failed at nothing yet, however many searches have
-    /// run without finding them, and neither has one whose verification completed or
-    /// was never initiated. Which reason it is is the reading of a failed lookup this
-    /// name answers ([`dkim_lookup_error`]). No `SOARecord`: SES reports the
-    /// start-of-authority record it read out of the zone, and nothing here reads a zone.
+    /// `ErrorType` is "the reason for the failure describing why Amazon SES was not able
+    /// to successfully verify the identity" and sits beside `LastCheckedTimestamp`,
+    /// "the last time a verification ATTEMPT was made for this identity", so what it
+    /// reports is the outcome of that attempt: once a search has looked for the records
+    /// and not found them, the reading it answered with is reported — beside a
+    /// `VerificationStatus` that is still `PENDING` while the window SES keeps searching
+    /// in is open, and beside the failure the window running out leaves
+    /// ([`Self::settle`]). It is absent where no attempt has been made and nothing has
+    /// failed yet — which is what a read taken in the same breath as the create answers —
+    /// and where the records were found, since nothing then failed to verify the identity
+    /// ([`Self::last_lookup_reading`]). Which reading it is is the one this name answers
+    /// ([`dkim_lookup_error`]). No `SOARecord`: SES reports the start-of-authority record
+    /// it read out of the zone, and nothing here reads a zone.
     pub fn verification_info(&self) -> crate::ops::types::VerificationInfo {
         crate::ops::types::VerificationInfo {
             last_checked_timestamp: self.last_checked_at.map(::aws_smithy_types::DateTime::from),
             last_success_timestamp: self.last_success_at.map(::aws_smithy_types::DateTime::from),
-            error_type: self
-                .verification_status
-                .is_failure()
-                .then(|| dkim_lookup_error(identity_domain(&self.name)).to_string()),
+            error_type: self.last_lookup_reading().map(str::to_string),
             soa_record: None,
         }
+    }
+
+    /// The `VerificationError` the search for this identity's DNS records has answered
+    /// with, or `None` where it found them or has nothing to answer yet.
+    ///
+    /// The records are not there while the publication pass has not found them
+    /// ([`Self::dkim_records_found_at`], which it keeps in agreement with the account's
+    /// own DNS), and a verification that completed was completed by a search that found
+    /// what it was looking for — so neither answers a reading. What is left answers one
+    /// as soon as Amazon SES has either MADE an attempt ([`Self::last_checked_at`]) or
+    /// CONCLUDED that it could not verify the identity ([`SesStatus::is_failure`], the
+    /// two states the model states a failure in): the reason the lookup failed is what
+    /// the attempt answered rather than what the process it feeds has settled on, so a
+    /// verification SES is still searching for reports it beside `PENDING`, and one whose
+    /// failure the account holds from elsewhere reports it with no attempt of this
+    /// service's behind it. An identity nobody has initiated the process for
+    /// (`NOT_STARTED`) has had neither, and so answers none.
+    ///
+    /// The records are published in a DOMAIN's own zone, so it is a domain identity's
+    /// search this reports; an address identity reports the search of the domain identity
+    /// that covers it, where there is one
+    /// ([`super::ComAmazonawsSesv2SimpleemailserviceV2State::verification_info_of`]).
+    fn last_lookup_reading(&self) -> Option<&'static str> {
+        let searched_or_concluded = self.identity_kind == IdentityKind::Domain
+            && self.verification_status != SesStatus::NotStarted
+            && (self.last_checked_at.is_some() || self.verification_status.is_failure());
+        let found = self.dkim_records_found_at.is_some()
+            || self.verification_status == SesStatus::Success;
+        (searched_or_concluded && !found).then(|| dkim_lookup_error(identity_domain(&self.name)))
     }
 
     /// The recommendations this identity's record yields, with their ARNs minted in

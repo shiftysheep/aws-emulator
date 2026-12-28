@@ -421,9 +421,9 @@ const WORDING_ROWS: &[WordingRow] = &[
         connection_type: "MICROSOFTTEAMS",
         member: "OAuth2Properties",
         key: "Scope",
-        // The catalog records no label of its own for this member, so it is published under
-        // the label composed from the member's own name.
-        display_name: Some("Scope"),
+        // The catalog publishes this member under its own label for what the value is, and not
+        // under the label composed from the member's own name.
+        display_name: Some("OAuth Scopes"),
         default_value: Some("offline_access https://graph.microsoft.com/.default"),
         validated: false,
     },

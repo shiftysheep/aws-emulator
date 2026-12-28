@@ -476,14 +476,25 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
             status: 400,
         },
         Row {
-            // A pair Amazon Translate serves and this emulator holds no
-            // bilingual lexicon for: not a pair the SERVICE rejects, so it is
-            // answered as what it is — a translation nobody has written here —
-            // rather than with the document that was sent.
-            case: "a pair this emulator holds no lexicon for",
+            // A pair Amazon Translate serves that this service cannot translate.
+            // Its only refusal for a pair is the modelled one: the operation's
+            // contract binds no other error, and no other status, to a pair.
+            case: "a pair this service cannot translate",
+            source: "en",
+            target: "ko",
+            status: 400,
+        },
+        Row {
+            case: "English into Hindi",
+            source: "en",
+            target: "hi",
+            status: 200,
+        },
+        Row {
+            case: "English into Japanese",
             source: "en",
             target: "ja",
-            status: 501,
+            status: 200,
         },
     ];
 
@@ -506,24 +517,7 @@ async fn a_document_translation_has_english_on_one_side_of_its_pair() {
             "case {:?}: expected HTTP {}, got {status} {body}",
             row.case, row.status
         );
-        if row.status == 501 {
-            assert_eq!(
-                error_code(&body),
-                "NotImplemented",
-                "case {:?}: got {body}",
-                row.case
-            );
-            assert_eq!(
-                message(&body),
-                format!(
-                    "this emulator holds no bilingual lexicon for {} into {}, so a \
-                     translation of that language pair is not implemented here",
-                    row.source, row.target
-                ),
-                "case {:?}: the refusal names the pair nothing is written for, got {body}",
-                row.case
-            );
-        } else if row.status != 200 {
+        if row.status != 200 {
             assert_eq!(
                 error_code(&body),
                 "UnsupportedLanguagePairException",

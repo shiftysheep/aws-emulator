@@ -105,7 +105,7 @@ const BARE_NAME_IMAGE: &str = "busybox:latest";
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// How long this suite waits for a task to reach its terminal status, and how often it looks

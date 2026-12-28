@@ -941,9 +941,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // same way), and neither is the ANNOTATION directive, which states which of the
         // source's annotations the copy carries over, where a self-copy's source and
         // destination are one object.
+        //
+        // And what each of them would be CHANGED TO is the EFFECTIVE value the copy would
+        // store, not the header the request spelled: a write that names no storage class and no
+        // encryption is stored under the destination bucket's own defaults
+        // ([`crate::state::Bucket::default_storage_class`] and
+        // [`crate::state::Bucket::default_object_encryption`] are what this copy stores by,
+        // below), so a bucket default the object is not stored under IS a change this copy
+        // makes. That is why the request-header reading here is only half of the condition: the
+        // other half compares those effective values with the ones the object already carries,
+        // once the destination bucket and the source object have both been resolved.
         let onto_itself =
             source.bucket == input.bucket && source.key == input.key && source.version_id.is_none();
-        let changes_nothing = !replaces_metadata
+        let names_no_change = !replaces_metadata
             && input.storage_class.is_none()
             && input.website_redirect_location.is_none()
             && requested.names_no_member();
@@ -978,8 +988,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         let mut encryption = if requested.names_no_member() {
             destination.default_object_encryption()
         } else {
-            requested.clone()
+            // A copy that names an encryption of its own still takes the bucket's S3 Bucket Key
+            // setting where it named none itself, the way a `PutObject` of the same object does
+            // ([`crate::state::ObjectEncryption::inheriting_the_bucket_key`] carries that rule).
+            requested
+                .clone()
+                .inheriting_the_bucket_key(&destination.default_object_encryption())
         };
+        // What this copy would APPLY to the two attributes the destination bucket carries a
+        // default for, settled here so the self-copy guard below judges the write this request
+        // would really perform rather than the headers it spelled.
+        //
+        // A bucket default is APPLIED by the copy: "Amazon S3 uses the default storage class for
+        // new objects that you write to the bucket without the `x-amz-storage-class` request
+        // header" (`PutBucketDefaultStorageClass`'s own documentation, which names `CopyObject`
+        // as one of the writes it governs), and the default encryption configuration is what
+        // such a write is stored under. So a destination bucket carrying a default
+        // CONFIGURATION of its own for one of those attributes is a bucket where this copy does
+        // apply something to the object, and the self-copy is served (recorded behaviour: the
+        // same self-copy that is refused on a bucket carrying no default of its own is admitted
+        // once one is set). A bucket carrying none applies only what the request named, and the
+        // two values below are then what the copy would store — which is a change where they
+        // differ from what the object already carries (an object written under a class of its
+        // own, say).
+        let applies_a_bucket_default = destination.configured_default_storage_class().is_some()
+            || destination
+                .configured_default_encryption_algorithm()
+                .is_some();
+        let effective_storage_class = input
+            .storage_class
+            .clone()
+            .unwrap_or_else(|| destination.default_storage_class().to_string());
+        let effective_sse_algorithm = encryption.sse_algorithm.clone();
         // The ACL this copy asks the DESTINATION object to be stored with: "when you copy an
         // object, the ACL metadata is not preserved and is set to private by default … to
         // override the default ACL setting, specify a new ACL when you generate a copy request"
@@ -1249,10 +1289,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         };
 
         // The ILLEGAL SELF-COPY, answered now that the source has been resolved: the object
-        // this request addresses twice is one that exists, which is what makes copying it onto
-        // itself without changing any of the four attributes the refusal names a request that
-        // would leave the store exactly as it is (see the two conditions above).
-        if onto_itself && changes_nothing {
+        // this request addresses twice is one that exists, and the write this copy would
+        // perform would leave every one of the four attributes the refusal names as they stand
+        // — the request named none of them, the destination bucket carries no default of its own
+        // for the copy to apply, and the values it would store are the ones the object already
+        // carries (see the conditions above).
+        if onto_itself
+            && names_no_change
+            && !applies_a_bucket_default
+            && effective_storage_class == source_object.storage_class
+            && effective_sse_algorithm == source_object.encryption.sse_algorithm
+        {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,
                 crate::state::INVALID_REQUEST_STATUS,

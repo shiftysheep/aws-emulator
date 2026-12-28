@@ -258,16 +258,30 @@ impl EmailIdentityRecord {
     /// Whether this identity's verification is waiting on DKIM records that the account's
     /// DNS has to carry before SES can complete it.
     ///
-    /// A DOMAIN identity whose Easy DKIM setup SES generated ([`DkimOrigin::AwsSes`] with a
-    /// token set) and whose verification is still owed its move: only such an identity is
-    /// proven by a published record. An address identity is verified by the recipient of
-    /// the message SES sends to it, a domain whose keys the CALLER owns (BYODKIM) publishes
-    /// a record this service holds no public key to compare, and a verification that has
-    /// completed or that nothing owes a move to is waiting on nothing at all.
+    /// A DOMAIN identity whose Easy DKIM setup SES generated and whose verification is
+    /// still owed its move ([`Self::verification_rests_on_dkim_publication`]): only such
+    /// an identity is proven by a published record, and a verification that has completed
+    /// or that nothing owes a move to is waiting on nothing at all.
     pub fn awaits_dkim_publication(&self) -> bool {
-        self.identity_kind == IdentityKind::Domain
+        self.verification_rests_on_dkim_publication()
             && self.verification_status == SesStatus::Pending
             && self.verification_move_owed
+    }
+
+    /// Whether what COMPLETES this identity's verification is the Easy DKIM records this
+    /// service searches the account's own DNS for.
+    ///
+    /// A DOMAIN identity whose Easy DKIM setup Amazon SES generated ([`DkimOrigin::AwsSes`]
+    /// with a token set): those are the records its owner was told to publish and the ones
+    /// [`dkim_records_published`] looks for, so finding them is what brings the
+    /// verification move forward, and not finding them before the search window runs out is
+    /// what fails it
+    /// ([`super::EmailIdentityRecord::dkim_search_window_has_run_out`]). An address identity
+    /// is verified by the recipient of the message SES sends to it, and a domain whose keys
+    /// the CALLER owns (BYODKIM) publishes a record this service holds no public key to
+    /// compare, so neither rests on a search this service makes.
+    pub(crate) fn verification_rests_on_dkim_publication(&self) -> bool {
+        self.identity_kind == IdentityKind::Domain
             && self.dkim.origin == DkimOrigin::AwsSes
             && !self.dkim.tokens.is_empty()
     }

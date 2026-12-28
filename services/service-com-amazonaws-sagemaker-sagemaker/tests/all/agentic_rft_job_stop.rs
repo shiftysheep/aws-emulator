@@ -51,6 +51,17 @@ const SCHEMA_VERSION: &str = "1.0.0";
 /// is `one of: AgentRFT | AgentRFTEvaluation`.
 const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
+/// The job TYPE one of those categories is spelled by in the sentence a job the account does
+/// not hold is reported with: the category's own name in the constant form, written out here
+/// rather than derived, so the expectation does not come from the code under test.
+fn job_type_of(category: &str) -> &'static str {
+    match category {
+        "AgentRFT" => "AGENT_RFT",
+        "AgentRFTEvaluation" => "AGENT_RFT_EVALUATION",
+        other => panic!("the suite drives no other category: {other}"),
+    }
+}
+
 /// A `JobConfigDocument` conforming to the schema this service publishes for both
 /// categories through `DescribeJobSchemaVersion`.
 fn config_document() -> String {
@@ -481,9 +492,9 @@ async fn a_job_that_is_no_longer_running_has_nothing_to_stop() {
 }
 
 /// RULE: a `(JobCategory, JobName)` pair the account holds no job under names nothing to
-/// stop, so the stop is refused with the modelled `ResourceNotFound` — quoting the
-/// identifier as the caller sent it, the same sentence the reader refuses with — and
-/// creates nothing.
+/// stop, so the stop is refused with the modelled `ResourceNotFound` — the sentence every job
+/// operation words that fact with, naming the name as the caller sent it and the job type its
+/// category is spelled by — and creates nothing.
 #[tokio::test]
 async fn a_pair_that_names_no_job_is_refused_with_resource_not_found() {
     let emulator = Emulator::new();
@@ -537,7 +548,10 @@ async fn a_pair_that_names_no_job_is_refused_with_resource_not_found() {
         );
         assert_eq!(
             message(&refused),
-            format!("Could not find job \"{name}\"."),
+            format!(
+                "Job '{name}' not found for jobType {}",
+                job_type_of(category)
+            ),
             "case {case:?}: refusal sentence, got {refused}"
         );
 

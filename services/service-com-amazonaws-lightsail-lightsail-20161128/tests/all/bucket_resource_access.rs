@@ -239,7 +239,7 @@ fn assert_one_terminal_operation(
     );
     for (operation, (resource_type, resource_name)) in operations
         .iter()
-        .zip([("Instance", instance), ("Bucket", bucket)])
+        .zip([("Bucket", bucket), ("Instance", instance)])
     {
         let details = store;
         assert_eq!(

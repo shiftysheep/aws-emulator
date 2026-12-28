@@ -783,10 +783,10 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
     }
 }
 
-/// An `aws:sleep` step waits out its own span: a span no longer than the walk's own clock
-/// carries ([`automation::OWN_CLOCK_HORIZON`]) is over as soon as the execution is read, a
-/// longer one holds the execution `InProgress` until that instant has passed, and a span the
-/// step cannot read fails the step rather than being waited out for a guess.
+/// An `aws:sleep` step waits out its own span: the span the runbook asked for is spent in HOST
+/// time, so an execution reads `InProgress` at the step until that instant has passed whatever
+/// the length of the wait, a span of no length is over as soon as the step is entered, and a
+/// span the step cannot read fails the step rather than being waited out for a guess.
 #[tokio::test]
 async fn a_sleep_step_waits_out_its_own_span() {
     let (router, engine) = service();
@@ -794,9 +794,8 @@ async fn a_sleep_step_waits_out_its_own_span() {
     let at = ::aws_smithy_types::DateTime::from(SystemTime::now() + Duration::from_secs(1_800))
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("an instant renders");
-    // One row per form of the wait: a span of no length, two spans of different lengths — one
-    // the execution's own clock carries and one a client watches — an instant, and the values
-    // that name no wait at all.
+    // One row per form of the wait: a span of no length, two spans of different lengths, an
+    // instant, and the values that name no wait at all.
     let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "a span of no length",
@@ -805,13 +804,13 @@ async fn a_sleep_step_waits_out_its_own_span() {
             "Success",
         ),
         (
-            "a span of seconds the own clock carries",
+            "a span of seconds",
             json!({"Duration": "PT30S"}),
-            "Success",
+            "InProgress",
             "Success",
         ),
         (
-            "a span of minutes and seconds a client watches",
+            "a span of minutes and seconds",
             json!({"Duration": "PT2M30S"}),
             "InProgress",
             "Success",

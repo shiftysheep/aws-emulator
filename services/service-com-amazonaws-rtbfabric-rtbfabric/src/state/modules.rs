@@ -23,12 +23,17 @@
 //! `ModuleId`, the names `ModuleName`, the versions `SemanticVersion` and the
 //! statuses `ModuleVersionStatus`
 //! (`smithy_query(query="shape", shape="ModuleId,ModuleName,SemanticVersion,
-//! ModuleVersionStatus")`). What a version grants and what it can be configured
-//! with is not published — the two reads of a module "never return how a module is
-//! implemented" — so each version's permissions, capabilities and configuration
-//! schema are this emulator's, stated as the modelled `ConfigurableAction` requires
-//! (`OBSERVE` "Requires READ_REQUEST_BODY or READ_REQUEST_HEADERS", `FILTER`
-//! "Requires FILTER"). What the four reads answer is read out of this ONE catalog,
+//! ModuleVersionStatus")`). An entry's description, the capabilities a version
+//! exposes and the schema of the parameters it takes are the module's OWN
+//! published metadata wherever the service publishes it, since that is what a
+//! client choosing a built-in and building its `configurationValues` reads; where
+//! it is not published — the two reads of a module "never return how a module is
+//! implemented" — a version's permissions and capabilities are this emulator's,
+//! stated as the modelled `ConfigurableAction` requires (`OBSERVE` "Requires
+//! READ_REQUEST_BODY or READ_REQUEST_HEADERS", `FILTER` "Requires FILTER") and a
+//! version that exposes no capability at all carries none, which is the case the
+//! modelled `FlowModule` states for `selectedActions`: "If it exposes none, omit
+//! this field". What the four reads answer is read out of this ONE catalog,
 //! so a module a listing reports is a module its own reader resolves, with the same
 //! versions under both of its readers.
 //!
@@ -252,6 +257,21 @@ const RATE_LIMITER_SCHEMA: &str = concat!(
     r#""additionalProperties":false}"#
 );
 
+/// The JSON Schema the no-bid built-in's current version takes its parameters
+/// under: the two parameters that built-in's own parameter shape declares, each
+/// bounded exactly as the model bounds it — `reason`, a string of 1 to 50
+/// characters matching the shape's pattern, and `reasonCode`, an integer from 0
+/// through 10 (`smithy_query(query="shape", shape="NoBidModuleParameters")`).
+/// The share of the link's traffic the module answers is not one of them: that
+/// share is the flow attachment's own `activationPercentage`, not a value
+/// carried in `configurationValues`.
+const NO_BID_SCHEMA: &str = concat!(
+    r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","#,
+    r#""type":"object","additionalProperties":false,"properties":{"#,
+    r#""reason":{"type":"string","minLength":1,"maxLength":50,"pattern":"^[a-zA-Z0-9]*\\z"},"#,
+    r#""reasonCode":{"type":"integer","minimum":0,"maximum":10}}}"#
+);
+
 /// The modules the catalog holds: the AWS built-ins, by the ids, names and
 /// versions the service's module-discovery documentation publishes — the only ids
 /// a client can name — each with the permissions and capabilities the modelled
@@ -318,7 +338,10 @@ pub static AVAILABLE_MODULES: &[AvailableModule] = &[
     AvailableModule {
         module_id: "module-noBid",
         module_name: "NoBidModule",
-        description: Some("Answers a bid request with a no-bid, carrying it no further."),
+        description: Some(
+            "Returns a no-bid response for a share of the link's bid requests without \
+             forwarding them.",
+        ),
         subscription_type: SUBSCRIPTION_TYPE_AWS_BUILT_IN,
         subscription_status: SUBSCRIPTION_STATUS_ACTIVE,
         marketplace_product_id: None,
@@ -328,8 +351,11 @@ pub static AVAILABLE_MODULES: &[AvailableModule] = &[
             version: "1.0.0",
             status: MODULE_VERSION_STATUS_ACTIVE,
             permissions: &["FILTER"],
-            configurable_actions: &["FILTER"],
-            configuration_schema: None,
+            // This built-in answers the bid request itself and forwards it no
+            // further, so a flow attaching it turns no capability on: the
+            // catalog reports it with none.
+            configurable_actions: &[],
+            configuration_schema: Some(NO_BID_SCHEMA),
             release_notes: None,
             created_at: CATALOG_EPOCH + 3 * QUARTER,
             updated_at: CATALOG_EPOCH + 3 * QUARTER,
@@ -408,6 +434,16 @@ mod tests {
         SUBSCRIPTION_TYPE_AWS_BUILT_IN,
     };
 
+    /// The members of the modelled `ConfigurableAction`
+    /// (`smithy_query(query="shape", shape="ConfigurableAction")`), which is what
+    /// a version's `configurableActions` is drawn from.
+    const CONFIGURABLE_ACTION_VALUES: &[&str] = &[
+        "FILTER",
+        "ENRICH_REQUEST_EXT",
+        "ENRICH_REQUEST_HEADERS",
+        "OBSERVE",
+    ];
+
     /// Every entry of the catalog satisfies the model's own constraints on the
     /// members it fills, and every module resolves through its own reader.
     #[test]
@@ -473,10 +509,36 @@ mod tests {
                     (1..=16).contains(&version.permissions.len()),
                     "case {case:?}: the modelled ModulePermissionList length is 1..16"
                 );
+                // A version's capabilities are the ones a flow may turn on when
+                // it attaches that version, so a version exposing NONE is a
+                // version a flow attaches while choosing none: "If it exposes
+                // none, omit this field" (`smithy_query(query="shape",
+                // shape="FlowModule")`, member `selectedActions`). The catalog
+                // is therefore held to the list's modelled maximum, to its
+                // `@uniqueItems`, and to membership of the enum.
                 assert!(
-                    (1..=16).contains(&version.configurable_actions.len()),
-                    "case {case:?}: the modelled ConfigurableActionList length is 1..16"
+                    version.configurable_actions.len() <= 16,
+                    "case {case:?}: the modelled ConfigurableActionList holds at most 16, got {:?}",
+                    version.configurable_actions
                 );
+                for action in version.configurable_actions {
+                    assert!(
+                        CONFIGURABLE_ACTION_VALUES.contains(action),
+                        "case {case:?}: expected a member of the modelled ConfigurableAction, got \
+                         {action:?}"
+                    );
+                    assert_eq!(
+                        version
+                            .configurable_actions
+                            .iter()
+                            .filter(|held| *held == action)
+                            .count(),
+                        1,
+                        "case {case:?}: the modelled ConfigurableActionList is @uniqueItems, got \
+                         {:?}",
+                        version.configurable_actions
+                    );
+                }
                 assert!(
                     version.updated_at >= version.created_at,
                     "case {case:?}: a version cannot have changed before it was created"

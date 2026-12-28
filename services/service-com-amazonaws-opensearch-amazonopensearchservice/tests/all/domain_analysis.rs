@@ -703,14 +703,14 @@ async fn a_query_past_the_clause_ceiling_is_refused_rather_than_analyzed() {
     .await;
     assert_eq!(
         (refused.status, error_type(&refused)),
-        (400, "illegal_argument_exception".to_string()),
+        (400, "search_phase_execution_exception".to_string()),
         "case \"a terms clause past the engine's term ceiling\": expected the refusal, got {} \
          with {:?}",
         refused.status,
         refused.body
     );
     assert!(
-        refused.body["error"]["reason"]
+        refused.body["error"]["root_cause"][0]["reason"]
             .as_str()
             .unwrap_or_default()
             .contains("index.max_terms_count"),

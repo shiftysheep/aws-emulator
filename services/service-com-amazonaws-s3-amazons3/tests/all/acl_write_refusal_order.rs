@@ -25,9 +25,11 @@
 //! The rows differ along what the rule generalises over: WHICH operation sets the ACL
 //! (`PutBucketAcl` and `PutObjectAcl` bind the same forms), what the request states (a canned
 //! value outside the set the surface accepts, a grantee naming no account, a policy whose
-//! owner is another account, two header forms at once, a document that does not validate, no
-//! document at all), and whether the bucket's ownership setting disables ACLs or leaves them
-//! in force.
+//! owner is another account, two header forms at once, a document that does not validate in
+//! each of the ways one can fail to — a member the published schema requires left out, an
+//! element it declares nowhere, a container it names none of, nothing in the container at all —
+//! and no document at all), and whether the bucket's ownership setting disables ACLs or leaves
+//! them in force.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -107,6 +109,70 @@ fn rows() -> Vec<Row> {
                 "<AccessControlPolicy><Owner><ID>{owner}</ID></Owner><AccessControlList>\
                  <Grant><Permission>READ</Permission></Grant></AccessControlList>\
                  </AccessControlPolicy>"
+            ),
+            enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+            disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+        },
+        Row {
+            // A `Grantee` whose kind nothing states: the model makes `Grantee$Type` required
+            // and an `@xmlAttribute`, so a document leaving the attribute out is one the
+            // published schema cannot read at all — and S3 answers an ACL document it cannot
+            // read with the ACL refusal, not with the generic schema one.
+            case: "a grantee whose xsi:type the document leaves out",
+            canned: None,
+            grants: Vec::new(),
+            body: format!(
+                "<AccessControlPolicy><Owner><ID>{owner}</ID></Owner><AccessControlList>\
+                 <Grant><Grantee><ID>{owner}</ID></Grantee><Permission>READ</Permission>\
+                 </Grant></AccessControlList></AccessControlPolicy>"
+            ),
+            enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+            disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+        },
+        Row {
+            // An element the published schema declares nowhere: a codec reads it by ignoring
+            // it, so the ACL stored would be missing whatever it was meant to carry.
+            case: "a document naming an element the published schema does not declare",
+            canned: None,
+            grants: Vec::new(),
+            body: format!(
+                "<AccessControlPolicy><Owner><ID>{owner}</ID></Owner><AccessControlList>\
+                 <Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+                 xsi:type=\"CanonicalUser\"><ID>{owner}</ID></Grantee>\
+                 <Permission>READ</Permission><Invented>x</Invented></Grant>\
+                 </AccessControlList></AccessControlPolicy>"
+            ),
+            enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+            disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+        },
+        Row {
+            // The two containers the published ACL carries, one of them left out.
+            case: "a document naming no access control list at all",
+            canned: None,
+            grants: Vec::new(),
+            body: format!("<AccessControlPolicy><Owner><ID>{owner}</ID></Owner></AccessControlPolicy>"),
+            enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+            disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+        },
+        Row {
+            case: "a container with neither of them",
+            canned: None,
+            grants: Vec::new(),
+            body: "<AccessControlPolicy></AccessControlPolicy>".to_string(),
+            enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+            disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
+        },
+        Row {
+            // An ACL grants permissions; it does not transfer the resource, so a document
+            // naming ANOTHER account as the owner is no access control list for this one —
+            // the same refusal, and answered before the bucket's posture like every other
+            // statement about the document itself.
+            case: "a document whose Owner is another account",
+            canned: None,
+            grants: Vec::new(),
+            body: policy(
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                &owner,
             ),
             enabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),
             disabled: (MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE.to_string()),

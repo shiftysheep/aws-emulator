@@ -87,7 +87,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-// The separator between the placement rank a cursor resumes after and the filter it was
+// The separator between the placement rank a cursor resumes before and the filter it was
 // issued under: the one `crate::state::CURSOR_SEPARATOR` every listing of this service
 // agrees on, so a token means one thing.
 use crate::state::CURSOR_SEPARATOR;
@@ -193,12 +193,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|ids| ids.iter().collect());
 
         // The cursor a previous page handed back: the placement rank this page resumes
-        // after, together with the filter it was issued under. A token this service did
-        // not issue, or one issued for a different listing, is refused rather than served
-        // as a page of another listing.
+        // BEFORE — the listing is reported newest-first, so a page carries on at the ranks
+        // below the one it ended on — together with the filter it was issued under. A token
+        // this service did not issue, or one issued for a different listing, is refused
+        // rather than served as a page of another listing.
         let filter = cursor_filter(&input.directory_id, input.domain_controller_ids.as_ref());
-        let after_seq = match input.next_token.as_deref() {
-            None => 0,
+        let before_seq = match input.next_token.as_deref() {
+            None => u64::MAX,
             Some(token) => crate::state::decode_cursor(CURSOR_KIND, token)
                 .and_then(|value| {
                     let (seq, issued_for) = value.split_once(CURSOR_SEPARATOR)?;
@@ -258,14 +259,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // Every controller the request asks for, in placement order, from the cursor on.
-        // Each one is rendered against the directory it resides in, which is where its
-        // network — the VPC, its subnet's Availability Zone and the address it answers DNS
-        // at — is recorded.
+        // Every controller the request asks for, in the order this listing reports them —
+        // the most recently placed first
+        // ([`crate::state::Directory::domain_controllers_in_report_order`]) — from the
+        // cursor on. Each one is rendered against the directory it resides in, which is
+        // where its network — the VPC, its subnet's Availability Zone and the address it
+        // answers DNS at — is recorded.
         let mut selected: Vec<(u64, DomainController)> = directory
-            .domain_controllers_in_placement_order()
+            .domain_controllers_in_report_order()
             .into_iter()
-            .filter(|controller| controller.seq > after_seq)
+            .filter(|controller| controller.seq < before_seq)
             .filter(|controller| {
                 requested_ids
                     .as_ref()

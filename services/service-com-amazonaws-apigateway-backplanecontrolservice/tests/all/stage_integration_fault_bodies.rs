@@ -680,8 +680,8 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/nowhere",
             headers: &[],
             status: 403,
-            // The one default body this plane terminates, with its single line feed.
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            // This default body ends at its document, as every other default body does.
+            body: "{\"message\":\"Missing Authentication Token\"}",
             error_type: Some("MissingAuthenticationTokenException"),
         },
         Row {

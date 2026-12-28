@@ -109,6 +109,11 @@
 //! the caller sent (up to [`LARGEST_QUOTED_VALUE_BYTES`]), and [`stated_violations`] —
 //! which `override_refusal` goes through as well — words them, so the two refusal paths
 //! cannot drift.
+//!
+//! One value is never restored: that of a member the model marks `@sensitive`. AWS states
+//! such a clause as the member and the requirement with NOTHING between them, because the
+//! value is the thing the mark says not to disclose — so the framework's own redaction of it
+//! STANDS, and the restoration above puts back the echo of every other member only.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema_server::ProtocolError;
@@ -813,7 +818,7 @@ fn stated_refusal<O: Operation>(
     req: &RtRequest,
 ) -> Option<(Vec<Violation>, Refused)> {
     let (walked, mut collections) =
-        service_common::validation::refusing_violations_with_lists_quoting_up_to::<O>(
+        service_common::validation::refusing_violations_with_lists_withholding_sensitive_quoting_up_to::<O>(
             protocol,
             req,
             LARGEST_QUOTED_VALUE_BYTES,

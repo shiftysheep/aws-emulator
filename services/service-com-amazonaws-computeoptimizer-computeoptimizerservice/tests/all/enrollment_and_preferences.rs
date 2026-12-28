@@ -1818,8 +1818,10 @@ fn scope_row_request(row: &ScopeRow, scope: Option<&Value>) -> Value {
     request
 }
 
-/// How many preference records a `GetRecommendationPreferences` response reports.
-fn reported_records(read: &Value) -> usize {
+/// How many preference records a `GetRecommendationPreferences` response reports. Shared with
+/// the suites that read a record back after a write or a deletion, so none of them can count
+/// one answer differently.
+pub(crate) fn reported_records(read: &Value) -> usize {
     read["recommendationPreferencesDetails"]
         .as_array()
         .map_or(0, Vec::len)

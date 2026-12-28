@@ -400,6 +400,22 @@ fn assert_annotation(row: &Row, body: &str, expected_status: &str) {
     );
 }
 
+/// The diagnostic S3 reports for an annotation role that cannot be used, spelled out by hand so
+/// this suite pins the wire text rather than reading it out of the code under test: fixed text
+/// for this error class, interpolating nothing from the request or from what the emulator holds,
+/// which is why an operator — and any automation matching on it — can read out of it what the
+/// role has to grant, which principal its trust policy has to admit, what a bucket encrypted
+/// with a customer key needs, and what replacing the table takes.
+const ANNOTATION_ROLE_PERMISSIONS_SENTENCE: &str = "The annotation role does not have sufficient \
+     permissions. Ensure the role grants s3:GetObjectAnnotation, \
+     s3:GetObjectVersionAnnotation, s3:ListBucket, and s3:ListBucketVersions on the bucket, \
+     and that the role's trust policy allows metadata.s3.amazonaws.com to assume it. If the \
+     bucket or its objects/annotations are encrypted with a KMS key, ensure the role also has \
+     kms:Decrypt permission. Additionally, ensure that the KMS key used to encrypt the bucket \
+     still exists, is active and has a resource policy granting access to the S3 service \
+     principals. To create a new S3 Metadata table, you must delete the S3 Metadata \
+     configuration for this bucket, and then create a new S3 Metadata configuration.";
+
 #[tokio::test]
 async fn the_error_code_of_an_annotation_role_without_the_permissions_is_the_published_one() {
     // Spelled out by hand, so the wire value a client branches on is pinned here and not
@@ -407,6 +423,14 @@ async fn the_error_code_of_an_annotation_role_without_the_permissions_is_the_pub
     assert_eq!(
         ANNOTATION_ROLE_PERMISSIONS_CODE, "InsufficientAnnotationRolePermissions",
         "the ErrorDetails code of an annotation role that does not grant the metadata \
+         service what reading annotations needs"
+    );
+    // And the sentence beside it, which the rows above assert the wire carries: it is the
+    // service's own FIXED diagnostic for that class, so the text is pinned here in full rather
+    // than only compared against itself.
+    assert_eq!(
+        ANNOTATION_ROLE_PERMISSIONS_MESSAGE, ANNOTATION_ROLE_PERMISSIONS_SENTENCE,
+        "the ErrorDetails message of an annotation role that does not grant the metadata \
          service what reading annotations needs"
     );
 }

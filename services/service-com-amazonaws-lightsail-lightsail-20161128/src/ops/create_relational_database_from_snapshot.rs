@@ -264,14 +264,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // narrower of the two the member describes.
         let publicly_accessible = input.publicly_accessible.unwrap_or(false);
         let now = crate::state::now_ms();
+        // The DNS zone this emulator may announce the restored database's own
+        // endpoint host in, read off the address this request reached it at.
+        let zone = crate::state::announced_database_zone(ctx);
 
         // Everything the restored database inherits is resolved against the
-        // store FIRST and the record is built here; the database's own endpoint
-        // is opened afterwards, with no store guard held, and the record is
-        // admitted to the store with that endpoint on it. So nothing binds a
-        // listener for a restore that was going to be refused, and no read ever
-        // sees a restored database whose endpoint nothing serves.
-        let prepared = crate::state::with_state(&*self.engine, |store| {
+        // store FIRST and the record is built here, endpoint included; the
+        // listener that SERVES that endpoint is opened afterwards, with no store
+        // guard held, and the record is admitted to the store with the plane
+        // beside it. So nothing binds a listener for a restore that was going to
+        // be refused, and no read ever sees a restored database whose published
+        // endpoint nothing serves.
+        let record = crate::state::with_state(&*self.engine, |store| {
             // A database name addresses one database, so restoring onto one this
             // account already holds is refused rather than silently replacing a
             // record that holds data.
@@ -423,6 +427,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let location = crate::state::StoredLocation::zonal(&availability_zone, &region);
 
             let id = store.mint_uuid();
+            // The DB INSTANCE the restored database runs as, as the database
+            // service that runs it addresses it: what its support code names and
+            // the first label of the endpoint host announced for it. It is the
+            // restored database's own, never the snapshotted database's.
+            let backing = crate::state::backing_database_id(&id);
+            let endpoint_port = crate::state::relational_database_engine_port(blueprint.engine);
             // The restored database is reached with the master user password the
             // snapshot captured, as a version created by this restore — the
             // instant `GetRelationalDatabaseMasterUserPassword` reports for the
@@ -450,7 +460,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // support code, creation time and endpoint are newly minted
                 // here, not the snapshotted database's.
                 arn: crate::state::relational_database_arn(&region, &id),
-                support_code: crate::state::support_code(&name),
+                support_code: crate::state::support_code(&backing),
                 created_at_ms: now,
                 location: location.clone(),
                 tags,
@@ -472,10 +482,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // with it on, however it was created.
                 backup_retention_enabled: true,
                 secondary_availability_zone,
-                // Filled in from the endpoint opened for this database below,
-                // which is the address its engine is served at.
-                endpoint_address: String::new(),
-                endpoint_port: 0,
+                // The endpoint this database publishes: the port the
+                // blueprint's engine listens on and the name this emulator
+                // announces the restored database's own DB instance at. The
+                // socket opened for it below answers at that pair too.
+                endpoint_address: crate::state::relational_database_endpoint_address(
+                    &backing, &region, &zone,
+                ),
+                endpoint_port,
                 // The certificate authority a new database's server
                 // certificate is issued under, until an
                 // `UpdateRelationalDatabase` call associates another one with
@@ -502,19 +516,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)??;
 
-        // The restored database's own ENGINE ENDPOINT: an address inside this
-        // emulator, where the blueprint's engine is served, which is what it
-        // publishes as its `masterEndpoint` once it reports `available`.
+        // The LISTENER that serves the restored database's engine, on the
+        // endpoint the record above already publishes: the core binds the socket
+        // and the plane records the published pair as one it answers at. The
+        // listener is handed this database's NAME alone, and every session
+        // opened on it is admitted against the stored record that name resolves
+        // to at login time — the master user and the CURRENT master password the
+        // restore wrote above — so a login presenting any other credential is
+        // refused by the shared wire, beside the readiness refusal a database
+        // that is still being created answers with.
         let plane = crate::state::open_relational_database_plane(
             &*self.engine,
             &name,
-            prepared.blueprint.engine,
+            record.blueprint.engine,
         )
         .await
         .map_err(data_plane_unavailable)?;
-        let mut record = prepared;
-        record.endpoint_address = plane.endpoint().address.clone();
-        record.endpoint_port = plane.endpoint().port;
         let location = record.location.clone();
         let due_at_ms = record.due.map(|due| due.at_ms);
 

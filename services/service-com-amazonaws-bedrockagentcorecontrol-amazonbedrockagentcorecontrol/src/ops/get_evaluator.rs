@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetEvaluatorErrorModeled::InternalServerException(InternalServerException {
@@ -187,21 +187,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // An evaluator whose deletion the clock has already made due is gone before this read
-        // looks for it, so a read past that span is the modelled 404 rather than a record the
-        // deletion should already have removed.
-        store.expire_deleted_evaluators(now);
+        // What this read reports is read under one guard, which is released with the block:
+        // the key question below reads another service's store and must not be asked with
+        // this one held.
+        let (output, fenced) = {
+            let mut store = state.lock();
+            // An evaluator whose deletion the clock has already made due is gone before this
+            // read looks for it, so a read past that span is the modelled 404 rather than a
+            // record the deletion should already have removed.
+            store.expire_deleted_evaluators(now);
 
-        // `evaluatorId` also admits the `Builtin.…` and `ThirdParty.…` evaluators the service
-        // itself provides, which this emulator holds none of; the store is keyed by the id a
-        // create minted, and an id naming no stored evaluator is the modelled 404 rather than
-        // an empty envelope.
-        let locked = store.evaluator_locked_for_modification(&input.evaluator_id);
-        let record = store.evaluators.get(&input.evaluator_id).ok_or_else(|| {
-            GetEvaluatorErrorModeled::ResourceNotFoundException(crate::state::evaluator_not_found())
-        })?;
+            // `evaluatorId` also admits the `Builtin.…` and `ThirdParty.…` evaluators the
+            // service itself provides, which this emulator holds none of; the store is keyed
+            // by the id a create minted, and an id naming no stored evaluator is the
+            // modelled 404 rather than an empty envelope.
+            let locked = store.evaluator_locked_for_modification(&input.evaluator_id);
+            let record = store.evaluators.get(&input.evaluator_id).ok_or_else(|| {
+                GetEvaluatorErrorModeled::ResourceNotFoundException(
+                    crate::state::evaluator_not_found(),
+                )
+            })?;
+            let fenced = record
+                .kms_key_arn
+                .clone()
+                .map(|kms_key_arn| (kms_key_arn, record.evaluator_arn.clone()));
+            (
+                record.get_output(now, input.included_data.as_deref(), locked),
+                fenced,
+            )
+        };
 
-        Ok(record.get_output(now, input.included_data.as_deref(), locked))
+        // An evaluator encrypted under a CUSTOMER MANAGED key keeps its instructions and
+        // rating scale wrapped under it, so reporting them decrypts that material for the
+        // caller making this read: a caller the key no longer admits is refused here rather
+        // than served data it could not open itself. A projection that reports neither
+        // member needs no decryption, so it is served whatever the key admits
+        // (`crate::state::customer_managed_key`).
+        if crate::state::evaluator_read_decrypts(input.included_data.as_deref()) {
+            if let Some((kms_key_arn, evaluator_arn)) = fenced {
+                let region = crate::state::request_region(ctx.parts());
+                if let Some(refused) = crate::state::read_denial(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &crate::state::KeyRequest::new(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        &kms_key_arn,
+                        &evaluator_arn,
+                    )
+                    .with_context(crate::state::EVALUATOR_ARN_CONTEXT_KEY)
+                    .for_operations(&[crate::state::DECRYPT_OPERATION]),
+                )
+                .await
+                {
+                    return Err(GetEvaluatorErrorModeled::AccessDeniedException(refused).into());
+                }
+            }
+        }
+
+        Ok(output)
     }
 }

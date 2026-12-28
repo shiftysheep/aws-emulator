@@ -711,7 +711,13 @@ const PROJECT_ARN_CONTEXT_KEY: &str = "codebuild:projectArn";
 /// call the build makes, and a statement naming the key is decided against the project the
 /// build really belongs to rather than against a key nothing supplies. A grant that names no
 /// key at all is unaffected: a context nothing reads decides nothing.
-fn build_request_context(project_arn: &str) -> Vec<(String, String)> {
+///
+/// `pub(super)`: the same pairs travel with the calls a build makes to ANOTHER emulated
+/// service, recorded under the credential those calls are signed with so the service serving
+/// them decides a scoped grant against the same project
+/// ([`super::build_role_session`]) — one statement of what a build's call carries, rather than
+/// two.
+pub(super) fn build_request_context(project_arn: &str) -> Vec<(String, String)> {
     vec![(
         PROJECT_ARN_CONTEXT_KEY.to_string(),
         project_arn.to_string(),

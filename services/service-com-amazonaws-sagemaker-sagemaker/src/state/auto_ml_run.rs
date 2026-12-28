@@ -40,7 +40,10 @@
 //! * each candidate's fitted model is written as the gzip-compressed tar `model.tar.gz` under
 //!   the job's output location, and the data-exploration and candidate-definition notebooks
 //!   are written beside them, so every location the describe reports is an object Amazon S3
-//!   itself holds.
+//!   itself holds. The run BUILDS those objects and the stage of the work that writes them
+//!   PUBLISHES them ([`super::auto_ml_artifact`]), because the run is performed inside the
+//!   create that accepted the job: a job whose work is shut down before that stage therefore
+//!   leaves nothing behind in the caller's bucket.
 //!
 //! Every number this run reports is therefore MEASURED over the caller's data. Nothing here
 //! runs Autopilot's own preprocessing pipelines or its ensembling and hyperparameter-tuning
@@ -230,6 +233,15 @@ pub enum AutoMLRunOutcome {
 /// What a FINISHED AutoML run produced.
 #[derive(Debug, Clone)]
 pub struct AutoMLRunResult {
+    /// The objects the run built for the job's output location — each candidate's fitted model
+    /// and the job's two notebooks — waiting for the stage of the work that publishes them.
+    ///
+    /// The run happens inside the create that accepted the job, which is earlier than the
+    /// stage that writes its output, so what it built is carried here and taken off onto the
+    /// job record ([`super::AutoMLJobV2::record_run`]) to be written when that stage falls due
+    /// ([`super::publish_due_auto_ml_output`]). Empty from then on: the objects are claimed
+    /// once.
+    pub output: Vec<PendingArtifact>,
     /// Every candidate the run fitted, in the order it fitted them.
     pub candidates: Vec<AutoMLCandidateRun>,
     /// Which of [`Self::candidates`] the objective metric picked as best.
@@ -269,6 +281,20 @@ impl AutoMLRunOutcome {
         match self {
             Self::Completed(result) => &result.phases,
             Self::Failed { phases, .. } => phases,
+        }
+    }
+
+    /// Take the objects a finished run BUILT for the job's output location, leaving the outcome
+    /// with none.
+    ///
+    /// The bytes belong to the publication rather than to the record a reader replays
+    /// ([`AutoMLRunResult::output`]), so the job takes them off the outcome as it records it
+    /// ([`super::AutoMLJobV2::record_run`]) and nothing holds a second copy. A run that did not
+    /// finish produced none.
+    pub fn take_output(&mut self) -> Vec<PendingArtifact> {
+        match self {
+            Self::Completed(result) => ::std::mem::take(&mut result.output),
+            Self::Failed { .. } => Vec::new(),
         }
     }
 }
@@ -415,6 +441,11 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
         return AutoMLRunOutcome::failed_in(phases, crate::state::INTERNAL_FAILURE_REASON);
     };
 
+    // What the run BUILDS for the job's output location, held here and handed to the job
+    // record: the objects appear in Amazon S3 when the stage of the work that writes them
+    // falls due, not while the create that started the run is still being answered
+    // ([`super::publish_due_auto_ml_output`]).
+    let mut output_objects: Vec<PendingArtifact> = Vec::new();
     let mut candidates: Vec<AutoMLCandidateRun> = Vec::new();
     for (index, (model, epochs, metrics)) in fits.into_iter().enumerate() {
         let name = candidate_name(job_name, index);
@@ -432,24 +463,20 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
                 model_upload_failed(&artifact.uri(), "the model archive could not be built"),
             );
         };
-        if let Err(reason) = put_artifact(
-            ctx,
-            &client,
-            region,
-            &request.role_arn,
-            &partition,
-            &artifact,
-            archive,
-            request.output_data_config.kms_key_id.as_deref(),
-        )
-        .await
+        if let Some(reason) =
+            output_write_withheld(ctx, region, &request.role_arn, &partition, &artifact).await
         {
             return AutoMLRunOutcome::failed_in(phases, reason);
         }
+        let uri = artifact.uri();
+        output_objects.push(PendingArtifact {
+            location: artifact,
+            archive,
+        });
         candidates.push(AutoMLCandidateRun {
             name,
             metrics,
-            model_artifacts: artifact.uri(),
+            model_artifacts: uri,
             inference_image: candidate_inference_image(engine, ctx, region).await,
             epochs,
         });
@@ -457,7 +484,8 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
     let best = best_candidate(&candidates, objective_metric);
 
     // "CandidateDefinitionsGenerated" (`AutoMLJobSecondaryStatus`): the notebooks the job
-    // reports as its own artifacts, written as real objects before the status claims them.
+    // reports as its own artifacts, built here and published with the rest of the job's output
+    // once the stage that writes it is over.
     let notebooks = [
         (
             DATA_EXPLORATION_NOTEBOOK,
@@ -477,21 +505,16 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
                 model_upload_failed(&location.uri(), "the notebook could not be built"),
             );
         };
-        if let Err(reason) = put_artifact(
-            ctx,
-            &client,
-            region,
-            &request.role_arn,
-            &partition,
-            &location,
-            body,
-            request.output_data_config.kms_key_id.as_deref(),
-        )
-        .await
+        if let Some(reason) =
+            output_write_withheld(ctx, region, &request.role_arn, &partition, &location).await
         {
             return AutoMLRunOutcome::failed_in(phases, reason);
         }
         written.push(location.uri());
+        output_objects.push(PendingArtifact {
+            location,
+            archive: body,
+        });
     }
     phases.push(AUTO_ML_SECONDARY_STATUS_CANDIDATE_DEFINITIONS_GENERATED.to_string());
 
@@ -499,6 +522,7 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
     let data_exploration_notebook = written.next().unwrap_or_default();
     let candidate_definition_notebook = written.next().unwrap_or_default();
     AutoMLRunOutcome::Completed(Box::new(AutoMLRunResult {
+        output: output_objects,
         candidates,
         best,
         objective_metric,
@@ -509,23 +533,22 @@ pub async fn run_auto_ml_job_v2<Eng: ::std::marker::Send + ::std::marker::Sync +
     }))
 }
 
-/// Write one object of the run's own output under the execution role's grant, answering the
-/// job's `FailureReason` for a write the role may not make or Amazon S3 would not take.
+/// Whether the execution role may not write one object of the run's own output, as the job's
+/// `FailureReason` for a write it is not granted — and `None` for one the role may make.
 ///
-/// `output_kms_key_id` is the key the job's output configuration declared
-/// (`AutoMLOutputDataConfig$KmsKeyId`), which every object of that output is encrypted with.
-#[allow(clippy::too_many_arguments)]
-async fn put_artifact(
+/// Asked while the run is performed, because the grant in force is what decides whether the
+/// run can produce its output at all: a job whose role may not write where its output goes
+/// has failed on that leg of its own work and holds nothing to publish. The object itself is
+/// written when the stage of the work that publishes it falls due
+/// ([`super::publish_due_auto_ml_output`]).
+async fn output_write_withheld(
     ctx: &smithy_server_runtime::OperationContext<'_>,
-    client: &::aws_sdk_s3::Client,
     region: &str,
     role_arn: &str,
     partition: &str,
     object: &S3Location,
-    body: Vec<u8>,
-    output_kms_key_id: Option<&str>,
-) -> Result<(), String> {
-    if ::service_common::iam_role::role_withholds_action(
+) -> Option<String> {
+    ::service_common::iam_role::role_withholds_action(
         ctx,
         region,
         role_arn,
@@ -533,12 +556,7 @@ async fn put_artifact(
         &object.object_arn(partition),
     )
     .await
-    {
-        return Err(model_upload_failed(&object.uri(), &access_denied_detail()));
-    }
-    write_object(client, object, body, output_kms_key_id)
-        .await
-        .map_err(|detail| model_upload_failed(&object.uri(), &detail))
+    .then(|| model_upload_failed(&object.uri(), &access_denied_detail()))
 }
 
 /// The name a channel's read is recorded under: the `AutoMLChannelType` it declares, which is

@@ -222,9 +222,10 @@ pub const MIN_BATCH_WRITE_REQUESTS: usize = 1;
 ///
 /// The bound 1..25 is declared on the map's VALUE shape (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a value of
-/// `WriteRequests`, itself `@length{min:1,max:25}`), and a list that is EMPTY is reported at
-/// the MAP member carrying the value shape's WHOLE declared set, rather than at the entry
-/// whose own list broke it: `Map value must satisfy constraint: [ … ]`, the sibling of the
+/// `WriteRequests`, itself `@length{min:1,max:25}`), and a list OUTSIDE it — past the maximum
+/// or empty alike — is reported at the MAP member carrying the value shape's WHOLE declared
+/// set, rather than at the entry whose own list broke it, because the bound is a fact of the
+/// map's value shape: `Map value must satisfy constraint: [ … ]`, the sibling of the
 /// `Map keys must satisfy constraint: [ … ]` a key that names no table earns
 /// ([`batch_table_key`]). The sentence around the set is the tree's one rendering of it
 /// (`service_common::validation_message::map_value_set_requirement`) and the requirements
@@ -303,27 +304,23 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`).
 ///
-/// A value the map holds OUTSIDE that bound is reported at the end of the bound it broke. A
-/// list PAST the maximum is a violation of THAT ENTRY's own list: the path down to it — the map
-/// as the model spells it on the wire, the key the caller wrote and the `member` segment the
-/// validator names what a collection holds with ([`request_items_entry_path`]) — the `@length`
-/// maximum that list's shape declares, and NOTHING echoed, which is the form the recorded
-/// refusal of this bound carries and the form the other end of the same bound is stated in
-/// ([`empty_write_request_list_clause`]). One clause per entry that broke it, stated in key
-/// order, so no order of a hash map's entries decides what the envelope counts.
-///
-/// A list carrying NO WRITE at all is reported against the MAP MEMBER instead: the lowerCamel
-/// path the request validator builds ([`REQUEST_ITEMS_MEMBER_PATH`]), the map the
-/// request sent quoted in the object rendering a refused structure value is quoted in
-/// ([`rendered_batch_write_request_items`]), and the value shape's WHOLE declared requirement
-/// set ([`write_requests_requirement_set`]) inside AWS's `Map value must satisfy constraint:
-/// [ … ]` sentence, maximum end first.
+/// A value the map holds OUTSIDE that bound — a list PAST the maximum and a list carrying NO
+/// WRITE at all alike — is a violation of the MAP MEMBER, because the bound is declared on
+/// the map's VALUE SHAPE rather than on any member of the entry that carried it, so it is
+/// reported there: the lowerCamel path the request validator builds
+/// ([`REQUEST_ITEMS_MEMBER_PATH`]), the map the request sent quoted in the object rendering a
+/// refused structure value is quoted in ([`rendered_batch_write_request_items`]), and the
+/// value shape's WHOLE declared requirement set ([`write_requests_requirement_set`]) inside
+/// AWS's `Map value must satisfy constraint: [ … ]` sentence, maximum end first. ONE clause,
+/// however many of the map's entries broke the bound and whichever end each of them left, so
+/// no order of a hash map's entries decides what the envelope counts.
 ///
 /// The clause a constraint on a structure NESTED inside one of those values earns is the other
 /// form — the path down to it, the key included, as the batched READ's own key list is named
 /// ([`write_requests_member_path`]) — which is a different violation of a different shape, and
 /// so is the clause the layer that reads an EMPTY list off the body states for the precedence
-/// it answers for ([`empty_write_request_list_clause`]).
+/// it answers for ([`empty_write_request_list_clause`]), which is the refusal of a request the
+/// validating walk stopped before this bound could be applied at all.
 ///
 /// The ceiling on the OPERATIONS, "up to 25 item put or delete operations" counted across
 /// every table the request grouped them under, is the CALL's own quota rather than a bound
@@ -353,32 +350,12 @@ pub fn batch_write_requests_outside_bound(
     request_items: &HashMap<String, Vec<WriteRequest>>,
     requested: usize,
 ) -> Option<RequestError> {
-    // A list PAST the maximum declared for the map's VALUES is reported against THAT ENTRY:
-    // the path down to the list the entry was given ([`request_items_entry_path`]) and the
-    // `@length` maximum its own shape declares, echoing nothing — the form the recorded
-    // refusal of this bound carries, and the one the other end of the same bound is stated in
-    // ([`empty_write_request_list_clause`]). One clause per entry that broke it, in key order,
-    // so no order of a hash map's entries decides what the envelope counts.
-    let past_the_maximum: Vec<String> = request_items
-        .iter()
-        .collect::<BTreeMap<_, _>>()
-        .into_iter()
-        .filter(|(_, requests)| requests.len() > MAX_BATCH_WRITE_REQUESTS)
-        .map(|(key, _)| {
-            constraint_clause(
-                &request_items_entry_path(key),
-                None,
-                &max_length_requirement(MAX_BATCH_WRITE_REQUESTS),
-            )
-        })
-        .collect();
-    if let Some(message) = validation_message(past_the_maximum) {
-        return Some(RequestError::Validation(message));
-    }
-    // A value the map holds below the minimum — a list carrying no write at all — is a
-    // violation of the MAP MEMBER, so it is reported there: the lowerCamel path the request
-    // validator builds, the map the request sent quoted in the object rendering a refused
-    // structure value is quoted in, and the value shape's WHOLE declared requirement set.
+    // A value the map holds outside the bound its VALUE SHAPE declares — past the maximum or
+    // carrying no write at all — is a violation of the MAP MEMBER, so it is reported there:
+    // the lowerCamel path the request validator builds, the map the request sent quoted in the
+    // object rendering a refused structure value is quoted in, and the value shape's WHOLE
+    // declared requirement set. One clause, whichever end of the bound was left and however
+    // many entries left it.
     if request_items
         .values()
         .any(|requests| !write_requests_inside_the_bound(requests.len()))

@@ -127,9 +127,9 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
             "openid,read_organizations,additional_info.projectedProductContext,\
              additional_info.job_function",
         ),
-        // The catalog records no label of its own for the scopes of the OAuth2 structure, so
-        // the member is published under the label composed from its own name.
-        display_name: Some("Scope"),
+        // The catalog publishes the scopes of the OAuth2 structure under its own label for
+        // what the value is, and not under the label composed from the member's own name.
+        display_name: Some("OAuth Scopes"),
         required: Some(false),
         ..row(
             "the scopes one provider's token is asked for",
@@ -190,7 +190,7 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
     // the product: the CALLER writes which of the two its own account lives on, picked from the
     // published pair.
     DescriptorRow {
-        description: Some("Docusign Monitor auth code URL."),
+        description: Some("Select an authentication code URL to access DocusignMonitor instance."),
         default_value: Some("https://account.docusign.com/oauth/auth"),
         allowed_values: &[
             "https://account.docusign.com/oauth/auth",
@@ -316,10 +316,6 @@ const DESCRIPTOR_ROWS: &[DescriptorRow] = &[
         )
     },
     DescriptorRow {
-        description: Some(
-            "Scopes further define the access this connection's access token is requested with, \
-             as Google Sheets names them.",
-        ),
         default_value: Some("https://www.googleapis.com/auth/spreadsheets.readonly"),
         ..row(
             "the access that same token is asked for",

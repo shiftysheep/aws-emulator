@@ -190,12 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The one member this operation takes: a request that carries it REPLACES the stored
         // collection, one that does not leaves it as it stands — so an update that changed
-        // only the execution role leaves the settings the profile already had. The replacement
-        // is resolved the way the create's is ([`crate::state::resolved_user_settings`]), so the
-        // member SageMaker resolves for a profile is on the record whichever write path wrote
-        // it; every other member replaces the collection exactly as it was sent.
+        // only the execution role leaves the settings the profile already had, and a profile
+        // that was never given settings still carries none. The replacement is stored exactly
+        // as it was sent, as the create's is: no member under `UserSettings` has a modelled
+        // default, so nothing is resolved into it.
         if let Some(settings) = input.user_settings {
-            profile.user_settings = Some(crate::state::resolved_user_settings(settings));
+            profile.user_settings = Some(settings);
         }
         // This call is a mutation, so `LastModifiedTime` moves to now even when the request
         // carried no member that changed a value.

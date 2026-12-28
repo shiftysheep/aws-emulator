@@ -220,16 +220,33 @@ fn refused(member: &str, message: String) -> StartBatchEvaluationErrorModeled {
     })
 }
 
-/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under, naming that
-/// member both in the message and in the `fieldList` a client reads programmatically.
+/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under.
 ///
-/// ONE class for every way the key cannot be used — a key in a state that admits no
-/// cryptographic operation, and a key the authorities in force on it do not let this job's data
-/// be encrypted under: what failed is the `kmsKeyArn` the request carried, which is the member a
-/// caller has to correct, so both are the invalid parameter this operation reports as
-/// `ValidationException` ([`crate::state::KeyUnusable`]).
+/// WHOSE permission is missing is what the answer differs by ([`crate::state::KeyUnusable`]). A
+/// key in a state that admits no cryptographic operation, and one whose own authorities withhold
+/// the encryption from THIS SERVICE, are a `kmsKeyArn` no job could be run under: the invalid
+/// parameter this operation reports as `ValidationException`, naming that member both in the
+/// message and in the `fieldList` a client reads programmatically. A key the CALLER itself may
+/// not have this service use is this request's own authorization failing, which is
+/// `AccessDeniedException` (HTTP 403) and names no member: the parameter is not what has to
+/// change.
 fn key_refusal(unusable: &crate::state::KeyUnusable) -> StartBatchEvaluationError {
-    refused("kmsKeyArn", unusable.message().to_string()).into()
+    match unusable {
+        crate::state::KeyUnusable::NotEnabled { key_arn, key_state } => refused(
+            "kmsKeyArn",
+            crate::state::not_enabled_message(key_arn, key_state),
+        )
+        .into(),
+        crate::state::KeyUnusable::ServiceCannotEncrypt { key_arn } => {
+            refused("kmsKeyArn", crate::state::cannot_encrypt_message(key_arn)).into()
+        }
+        crate::state::KeyUnusable::CallerCannotUse { key_arn } => {
+            StartBatchEvaluationErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(crate::state::key_use_denied_message(key_arn)),
+            })
+            .into()
+        }
+    }
 }
 
 /// Where the results of a job may be written, as the model documents the three limits on an
@@ -599,12 +616,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             // There is no async runtime to carry the run out on, which only a host that drives
             // this operation outside one can arrange. The job is accepted either way, so say
-            // that its results are not coming rather than leaving a client to wait for them.
+            // that its results are not coming rather than leaving a client to wait for them —
+            // and the job is told its run is already over, so its lifecycle still settles on the
+            // clock rather than reporting work in progress that nothing is carrying out
+            // ([`crate::state::BatchEvaluationRecord::finished_at`]).
             ::tracing::warn!(
                 batch_evaluation_id = %started_id,
                 "this batch evaluation was accepted with no runtime to carry its run out on, so \
                  no session will be evaluated and no result written",
             );
+            if let Some(held) = state
+                .lock()
+                .batch_evaluations
+                .get_mut(&started_id)
+            {
+                held.record_run_finished(created_at);
+            }
         }
 
         Ok(output)

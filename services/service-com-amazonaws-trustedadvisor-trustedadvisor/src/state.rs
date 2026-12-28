@@ -2917,8 +2917,13 @@ pub fn support_level_refusal<Eng: Send + Sync + 'static>(
 /// Advisor check), and an AWS-managed resource carries a non-account owner token
 /// there instead — neither names an account, so neither is another account's
 /// resource.
+///
+/// WHICH field that is comes from the workspace's one statement of the ARN
+/// format, as the account FORM does ([`is_account_id`]), so this service and
+/// every other read the same position.
 pub fn arn_account(arn: &str) -> Option<&str> {
-    arn.split(':').nth(4)
+    arn.split(':')
+        .nth(::service_common::arn::ARN_ACCOUNT_FIELD)
 }
 
 /// Whether `segment` is an AWS account id: the one account notion this service

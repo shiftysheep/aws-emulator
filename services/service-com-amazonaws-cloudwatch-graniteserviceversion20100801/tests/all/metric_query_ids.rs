@@ -220,7 +220,9 @@ async fn an_alarms_query_array_is_judged_by_the_same_id_rule() {
                 stat_query("m1", false),
                 {"Id": "m1", "Expression": "m1 * 2"},
             ]),
-            Some("The values for parameter id in Metrics are not unique.\n".to_string()),
+            // An alarm write answers an array whose ids do not identify its queries about the
+            // LIST rather than about either query, where a READ names the member and the array.
+            Some("Invalid metrics list".to_string()),
         ),
         (
             "an array whose ids are a set the member admits",

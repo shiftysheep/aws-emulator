@@ -3,9 +3,12 @@
 //! @op AssociateLicense
 //! Puts a Grafana Enterprise licence on the workspace the request names and reports that
 //! workspace. The licence lives on the stored workspace record in [`crate::state`] — the
-//! `LicenseType` the request path names, the Grafana Labs token that ties the workspace to
-//! a Grafana Labs account, and the instant a free trial ends — so every later read of the
-//! workspace reports it. A workspace holds at most one licence, so an association replaces
+//! `LicenseType` the request path names and the Grafana Labs token that ties the workspace
+//! to a Grafana Labs account — so every later read of the workspace reports it. The other
+//! `LicenseType` the enum admits names a Grafana Enterprise free trial, which workspaces no
+//! longer support, so a request naming it asks for a licence this service cannot put on any
+//! workspace and is refused with the modelled `ValidationException`.
+//! A workspace holds at most one licence, so an association replaces
 //! whatever it held, and associating exactly what it already holds writes nothing. The
 //! upgrade is accepted rather than finished, so a workspace resting in a settled status
 //! reports `UPGRADING` ("Workspace is being upgraded to enterprise") until the clock owes
@@ -175,13 +178,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(AssociateLicenseErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(AssociateLicenseErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the grafana workspace store is unavailable".to_string(),
-                    retry_after_seconds: None,
-                },
+                crate::state::ServerFault::StoreUnavailable.payload(),
             )
             .into());
         };
+
+        // `LicenseType` admits two values, and one of them is a licence this service no
+        // longer grants: the model says so on this very member ("The type of license to
+        // associate with the workspace. Amazon Managed Grafana workspaces no longer support
+        // Grafana Enterprise free trials.") and on every member a read of a workspace would
+        // report such a licence through. A parameter value the service cannot honour is what
+        // the modelled `ValidationException` reports, so the free trial is refused for every
+        // workspace rather than stored on one. The decision is about the REQUEST alone, so
+        // it is taken before any workspace is read.
+        if input.license_type == crate::state::LICENSE_ENTERPRISE_FREE_TRIAL {
+            return Err(AssociateLicenseErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::FREE_TRIAL_UNSUPPORTED.to_string(),
+                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "licenseType".to_string(),
+                        message: crate::state::FREE_TRIAL_UNSUPPORTED.to_string(),
+                    }]),
+                },
+            )
+            .into());
+        }
 
         // The full Grafana Enterprise licence is what ties a workspace to a Grafana Labs
         // account, and this operation documents the requirement: "To upgrade, you must use
@@ -219,40 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A workspace gets ONE free trial of Grafana Enterprise:
-        // `WorkspaceDescription$freeTrialConsumed` reports "whether this workspace has
-        // already fully used its free trial", and a trial that has been used up is not
-        // handed back — by a removal or by a further association. A workspace still IN its
-        // trial is a different matter: the licence it holds is that trial, so naming it
-        // again is the association it already has rather than a second trial, and the
-        // trial it names carries on to the instant it was already due to end
-        // ([`crate::state::Workspace::associate_license`]).
-        if input.license_type == crate::state::LICENSE_ENTERPRISE_FREE_TRIAL
-            && workspace.free_trial_consumed
-        {
-            return Err(AssociateLicenseErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "workspace {} has already fully used its Grafana Enterprise free trial",
-                        workspace.id
-                    ),
-                    reason: "FIELD_VALIDATION_FAILED".to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        name: "licenseType".to_string(),
-                        message: "the free trial of this workspace has already been used up"
-                            .to_string(),
-                    }]),
-                },
-            )
-            .into());
-        }
-
         // The licence the request path NAMES, tied to the Grafana Labs account the header
         // names, replaces whatever licence record the workspace held. A request that names
         // exactly what it already holds leaves the record as it was, so a repeated
         // association neither changes the workspace again nor restarts the work the first
         // one began.
-        if workspace.associate_license(&input.license_type, input.grafana_token, now) {
+        if workspace.associate_license(&input.license_type, input.grafana_token) {
             workspace.modified = now;
             // Associating a licence is ACCEPTED, not finished — the model answers 202 for
             // it — and `WorkspaceStatus` names the work it starts: `UPGRADING`, "Workspace

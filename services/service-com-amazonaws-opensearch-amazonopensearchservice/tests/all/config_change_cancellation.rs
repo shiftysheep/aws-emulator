@@ -26,8 +26,8 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    change_rows, create_baseline, error_code, string_member, Answer, Emulator, CHANGE_LOG_GROUP,
-    PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    change_in_flight, change_rows, create_baseline, error_code, settled_domain, string_member,
+    Answer, Emulator, CHANGE_LOG_GROUP, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
 /// `POST /2021-01-01/opensearch/domain/{DomainName}/config/cancel`.
@@ -134,14 +134,21 @@ async fn a_cancel_puts_back_the_configuration_the_change_was_applied_on_top_of()
     // exist before an option enabling it is accepted.
     emulator.created_log_group(CHANGE_LOG_GROUP).await;
     let rows = change_rows();
-    // One domain per option container the shared change table spans, all created
-    // first so ONE wait settles every one of them: the change a create starts is not
-    // one a cancel can go back from, so each domain has to be settled before the
-    // update under test.
+    // One domain per option container the shared change table spans, all created first and
+    // each then waited for: the change a create starts is not one a cancel can go back from,
+    // so each domain has to be settled before the update under test. The CONDITION is looked
+    // for again until it holds rather than waited out, so no row depends on how fast the host
+    // runs.
     for index in 0..rows.len() {
         create_baseline(&emulator, &format!("cancel-{index}")).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
+    for index in 0..rows.len() {
+        settled_domain(&emulator, &format!("cancel-{index}")).await;
+    }
+
+    // What each row cancelled, so the configuration every one of them left can be read again
+    // once a span as long as the one those changes were owed has passed.
+    let mut cancelled: Vec<(String, &str, Value)> = Vec::new();
 
     for (index, (option, value, _)) in rows.into_iter().enumerate() {
         let name = format!("cancel-{index}");
@@ -156,6 +163,11 @@ async fn a_cancel_puts_back_the_configuration_the_change_was_applied_on_top_of()
             "case {case}: expected UpdateDomainConfig to answer 200, got {} with {:?}",
             updated.status, updated.body
         );
+        // What a cancel GOES BACK FROM is a change in flight, so the change this row started
+        // is held resting in it: most of the table's rows move a setting of the running
+        // cluster, which the service provisions nothing for and therefore has in force from
+        // the call that accepted it ([`change_in_flight`]).
+        change_in_flight(&emulator, &name);
         let change_id = string_member(&progress(&emulator, &name).await, "ChangeId", &case);
 
         let answer = cancel(&emulator, &name, None).await;
@@ -225,12 +237,24 @@ async fn a_cancel_puts_back_the_configuration_the_change_was_applied_on_top_of()
             "case {case}: expected the cancelled change to report it, got {status:?}"
         );
 
-        // Nothing lands later: the configuration is still the one cancelling left.
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // Nothing lands later: that is read back below, once a span as long as the one this
+        // change was owed has passed.
+        cancelled.push((name.clone(), option, before.clone()));
+    }
+
+    // A span as long as the one every cancelled change above was owed is let pass by POLLING
+    // for a record the clock DOES owe one to — a domain created now, whose provisioning is
+    // owed the same span (`crate::state::DOMAIN_PROVISIONING`) — rather than by waiting out a
+    // stretch of time, so this does not depend on how fast the host runs. Every option is
+    // still the one cancelling left.
+    create_baseline(&emulator, "cancel-pacer").await;
+    settled_domain(&emulator, "cancel-pacer").await;
+    for (name, option, before) in cancelled {
         assert_eq!(
             stored_option(&emulator, &name, option).await,
             before,
-            "case {case}: a cancelled change does not land once its span has passed"
+            "case CancelDomainConfigChange({name}, {option}): a cancelled change does not land \
+             once its span has passed"
         );
     }
 }

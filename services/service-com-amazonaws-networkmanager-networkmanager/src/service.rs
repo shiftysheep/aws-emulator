@@ -70,6 +70,11 @@ mod error_detail_member;
 /// module's own docs.
 mod error_shape_locator;
 
+/// Which operation this endpoint places a request on whose request LINE names one of its routes
+/// but which leaves out a query parameter that operation declares `@required`. See that module's
+/// own docs.
+mod required_parameter_routes;
+
 use ::service_common::validation_message::aws_validation_refusal_withholding_violations_with;
 use error_detail_member::ServedAnswers;
 use front_door::FrontDoorDefinition;
@@ -150,6 +155,25 @@ impl EmulatedService<::engine::InMemoryEngine> {
     }
 }
 
+/// The operation this service names for `req`: the one its generated routing table resolves, or
+/// the one the request LINE names for a route whose required query parameter the request left out
+/// ([`required_parameter_routes`]). `None` for a request that names no operation of this service
+/// at all.
+///
+/// The ONE reading of that, taken both where a request is CLAIMED for this service's answer seam
+/// and where it is SERVED through it, so the two cannot resolve different operations.
+pub(crate) fn named_operation<'r>(
+    definition: &dyn ErasedServiceDefinition,
+    req: &'r aws_smithy_runtime_api::http::Request,
+) -> Option<&'r str> {
+    definition
+        .protocol()
+        .routing_key(req)
+        .ok()
+        .filter(|key| definition.routing_table().get(key).is_some())
+        .or_else(|| required_parameter_routes::addressed_route(req))
+}
+
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
@@ -202,9 +226,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // walk raised — is still the framework's own.
         //
         // A request whose routing key names no modelled operation is left alone, so the
-        // framework renders its own routing failure.
-        let routing_key = self.entry.protocol().routing_key(req).ok()?;
-        self.entry.routing_table().get(routing_key)?;
+        // framework renders its own routing failure — EXCEPT one whose request line names a route
+        // of this endpoint and whose only unresolved half is a query parameter the route's
+        // operation requires and the request left out, which is that operation's to refuse about
+        // the member ([`required_parameter_routes`]).
+        named_operation(&self.entry, req)?;
         Some(&self.served_answers)
     }
 

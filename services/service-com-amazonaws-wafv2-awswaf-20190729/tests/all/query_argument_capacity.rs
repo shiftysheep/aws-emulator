@@ -10,14 +10,15 @@
 //! power". Two RULES are asserted here, over every statement kind that carries a
 //! `FieldToMatch`:
 //!
-//! * a component WAF has to EXTRACT out of a container costs a flat surcharge on top
-//!   of the statement's base, and a component it inspects as it arrived costs nothing
-//!   extra. Two kinds of component need that work and are charged alike: a query
-//!   argument, which WAF parses the raw query string into arguments for — one named
-//!   argument does not save that parse — and every value of a multi-valued component
+//! * a component WAF has to parse the raw query string into costs a flat surcharge on
+//!   top of the statement's base, and every other component — one inspected as it
+//!   arrived, and a multi-valued one whose match pattern selects entries out of it —
+//!   costs the base alone. A query argument is the component that needs that parse:
+//!   one named argument does not save it
 //!   (`smithy_query(query="shape",shape="FieldToMatch")`: "inspect a single query
-//!   argument", "inspect all query arguments", "inspect the request headers",
-//!   "inspect the request cookies");
+//!   argument", "inspect all query arguments"), and WAF publishes a statement's cost
+//!   as its base plus that surcharge, the doubled base for a JSON body and ten per
+//!   text transformation, and nothing else;
 //! * a `PreParseTextTransformations` chain is transformation work like any other —
 //!   "pre-parse text transformations normalize the raw query string before WAF parses
 //!   it into individual query arguments. They are applied before the standard text
@@ -35,13 +36,19 @@ use serde_json::{json, Value};
 use crate::web_acl_lifecycle::{base64_of, create_web_acl, ordered, rule, Waf};
 
 /// The namespace these rows are priced in. The cost of a rule list is a function of
-/// the statements in it, so one namespace is enough; the other one is covered by
-/// `wcu_cost_model`.
+/// the statements in it, so one namespace is enough for the rows that vary the
+/// statement; both namespaces are asserted where the recorded corpus prices both
+/// (`a_multi_valued_component_costs_the_statement_base_alone`).
 const SCOPE: &str = "REGIONAL";
 
-/// The WCUs a component WAF has to extract out of a container adds. Written out here
-/// rather than imported, so the table pins the arithmetic and not merely its reuse.
-const EXTRACTED_COMPONENT_WCU: i64 = 10;
+/// Every namespace `Scope` declares
+/// (`smithy_query(query="shape",shape="Scope")`).
+const SCOPES: [&str; 2] = ["REGIONAL", "CLOUDFRONT"];
+
+/// The WCUs a component WAF has to parse the raw query string into adds. Written out
+/// here rather than imported, so the table pins the arithmetic and not merely its
+/// reuse.
+const QUERY_ARGUMENT_COMPONENT_WCU: i64 = 10;
 
 /// The WCUs each transformation a statement applies adds.
 const TRANSFORMATION_WCU: i64 = 10;
@@ -50,7 +57,7 @@ const TRANSFORMATION_WCU: i64 = 10;
 /// own base for a positional constraint that scans, plus the surcharge for a
 /// component parsed out of the query string. This is the figure the recorded corpus
 /// pins for such a statement carrying no transformation that transforms.
-const SCANNING_BYTE_MATCH_OVER_A_QUERY_ARGUMENT_WCU: i64 = 10 + EXTRACTED_COMPONENT_WCU;
+const SCANNING_BYTE_MATCH_OVER_A_QUERY_ARGUMENT_WCU: i64 = 10 + QUERY_ARGUMENT_COMPONENT_WCU;
 
 /// `[{ "Priority": i, "Type": t }, …]` for the transformation types named, in the
 /// order named: `TextTransformation$Priority` and `PreParseTextTransformation$Priority`
@@ -113,10 +120,12 @@ const KINDS: [&str; 5] = [
     "RegexMatchStatement",
 ];
 
-/// The `FieldToMatch` a statement inspects as it arrived, so no extraction is
-/// charged for it (`smithy_query(query="shape",shape="FieldToMatch")`).
-fn components_inspected_as_they_arrived() -> Vec<(&'static str, Value)> {
-    vec![
+/// The `FieldToMatch` a statement inspects without WAF having to parse the raw query
+/// string for it, so no surcharge is charged: the components inspected as they
+/// arrived, and the multi-valued ones whose `MatchPattern` selects entries out of
+/// them (`smithy_query(query="shape",shape="FieldToMatch")`).
+fn components_charged_no_surcharge() -> Vec<(&'static str, Value)> {
+    let mut components = vec![
         ("UriPath", json!({ "UriPath": {} })),
         ("QueryString", json!({ "QueryString": {} })),
         ("Method", json!({ "Method": {} })),
@@ -125,6 +134,79 @@ fn components_inspected_as_they_arrived() -> Vec<(&'static str, Value)> {
         (
             "SingleHeader",
             json!({ "SingleHeader": { "Name": "x-probe" } }),
+        ),
+    ];
+    components.extend(multi_valued_components());
+    components
+}
+
+/// The `FieldToMatch` whose match runs over the entries its `MatchPattern` selects
+/// out of a multi-valued component: "inspect all headers in the web request" and
+/// "inspect the cookies in the web request"
+/// (`smithy_query(query="shape",shape="FieldToMatch")`), across the match patterns,
+/// match scopes and oversize handlings those two shapes declare
+/// (`…shape="Headers"`, `…shape="Cookies"`).
+fn multi_valued_components() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "Headers, every header, ALL",
+            json!({
+                "Headers": {
+                    "MatchPattern": { "All": {} },
+                    "MatchScope": "ALL",
+                    "OversizeHandling": "CONTINUE",
+                }
+            }),
+        ),
+        (
+            "Headers, two named headers, KEY",
+            json!({
+                "Headers": {
+                    "MatchPattern": { "IncludedHeaders": ["x-probe", "user-agent"] },
+                    "MatchScope": "KEY",
+                    "OversizeHandling": "MATCH",
+                }
+            }),
+        ),
+        (
+            "Headers, all but one named header, VALUE",
+            json!({
+                "Headers": {
+                    "MatchPattern": { "ExcludedHeaders": ["authorization"] },
+                    "MatchScope": "VALUE",
+                    "OversizeHandling": "NO_MATCH",
+                }
+            }),
+        ),
+        (
+            "Cookies, every cookie, ALL",
+            json!({
+                "Cookies": {
+                    "MatchPattern": { "All": {} },
+                    "MatchScope": "ALL",
+                    "OversizeHandling": "CONTINUE",
+                }
+            }),
+        ),
+        (
+            "Cookies, one named cookie, KEY",
+            json!({
+                "Cookies": {
+                    "MatchPattern": { "IncludedCookies": ["session"] },
+                    "MatchScope": "KEY",
+                    "OversizeHandling": "MATCH",
+                }
+            }),
+        ),
+        (
+            "Cookies, all but one named cookie, VALUE",
+            json!({
+                "Cookies": {
+                    "MatchPattern": { "ExcludedCookies": ["tracking"] },
+                    "MatchScope": "VALUE",
+                    "OversizeHandling": "NO_MATCH",
+                }
+            }),
         ),
     ]
 }
@@ -143,44 +225,25 @@ fn query_argument_components() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The `FieldToMatch` WAF has to extract out of a container: the two query-argument
-/// components, which the raw query string is parsed into, and the two multi-valued
-/// ones, which the match runs over every value of.
-fn components_extracted_from_a_container() -> Vec<(&'static str, Value)> {
-    let mut components = query_argument_components();
-    components.extend([
-        (
-            "Headers",
-            json!({
-                "Headers": {
-                    "MatchPattern": { "All": {} },
-                    "MatchScope": "ALL",
-                    "OversizeHandling": "CONTINUE",
-                }
-            }),
-        ),
-        (
-            "Cookies",
-            json!({
-                "Cookies": {
-                    "MatchPattern": { "All": {} },
-                    "MatchScope": "ALL",
-                    "OversizeHandling": "CONTINUE",
-                }
-            }),
-        ),
-    ]);
-    components
+/// The `FieldToMatch` WAF has to parse the raw query string into: the two
+/// query-argument components.
+fn components_parsed_out_of_the_query_string() -> Vec<(&'static str, Value)> {
+    query_argument_components()
 }
 
-/// The `Capacity` `CheckCapacity` reports for `rules`.
-async fn priced(waf: &Waf, rules: Value) -> i64 {
+/// The `Capacity` `CheckCapacity` reports for `rules` in `scope`.
+async fn priced_in(waf: &Waf, scope: &str, rules: Value) -> i64 {
     let answered = waf
-        .ok("CheckCapacity", json!({ "Scope": SCOPE, "Rules": rules }))
+        .ok("CheckCapacity", json!({ "Scope": scope, "Rules": rules }))
         .await;
     answered["Capacity"]
         .as_i64()
         .unwrap_or_else(|| panic!("CheckCapacity must report a numeric Capacity, got {answered}"))
+}
+
+/// The `Capacity` `CheckCapacity` reports for `rules`.
+async fn priced(waf: &Waf, rules: Value) -> i64 {
+    priced_in(waf, SCOPE, rules).await
 }
 
 /// The `Capacity` reported for one rule carrying `statement`.
@@ -188,12 +251,12 @@ async fn priced_statement(waf: &Waf, statement: Value) -> i64 {
     priced(waf, json!([rule("prices", statement)])).await
 }
 
-/// A component WAF has to extract out of a container adds the same flat surcharge
-/// whichever statement kind inspects it, and a component inspected as it arrived adds
+/// A component WAF has to parse the raw query string into adds the same flat
+/// surcharge whichever statement kind inspects it, and every other component adds
 /// nothing: one row per (statement kind × component), measured as the difference from
 /// the same statement over the component the kind's own base cost is read on.
 #[tokio::test]
-async fn a_component_extracted_from_a_container_is_surcharged() {
+async fn only_a_component_parsed_out_of_the_query_string_is_surcharged() {
     let waf = Waf::new();
     let no_transformation = chain(&["NONE"]);
     let baseline_component = json!({ "UriPath": {} });
@@ -204,13 +267,15 @@ async fn a_component_extracted_from_a_container_is_surcharged() {
             statement(kind, &baseline_component, &no_transformation, None),
         )
         .await;
-        let rows = components_inspected_as_they_arrived()
+        let rows = components_charged_no_surcharge()
             .into_iter()
             .map(|(component, field)| (component, field, 0))
             .chain(
-                components_extracted_from_a_container()
+                components_parsed_out_of_the_query_string()
                     .into_iter()
-                    .map(|(component, field)| (component, field, EXTRACTED_COMPONENT_WCU)),
+                    .map(|(component, field)| {
+                        (component, field, QUERY_ARGUMENT_COMPONENT_WCU)
+                    }),
             );
         for (component, field_to_match, surcharge) in rows {
             let case = format!("{kind} over {component}");
@@ -223,6 +288,60 @@ async fn a_component_extracted_from_a_container_is_surcharged() {
                 "case {case:?}: expected {}, got {actual:?}",
                 base + surcharge
             );
+        }
+    }
+}
+
+/// Each statement kind's own published base cost, as the figure a statement of that
+/// kind over a multi-valued component prices at.
+///
+/// Written out rather than measured, so the rows pin the arithmetic and not merely
+/// its agreement with another call: a byte match that has to SCAN the component costs
+/// 10, a SQLi match at the `LOW` sensitivity its member documents as the default
+/// costs 20, a cross-site-scripting match 40, a size constraint 1 (one
+/// already-extracted request attribute) and a regex match 3, which is the figure the
+/// recorded corpus prices a regex match over the headers component at.
+fn base_cost_of(kind: &str) -> i64 {
+    match kind {
+        "ByteMatchStatement" => 10,
+        "SqliMatchStatement" => 20,
+        "XssMatchStatement" => 40,
+        "SizeConstraintStatement" => 1,
+        "RegexMatchStatement" => 3,
+        other => panic!("no published base cost for statement kind {other:?}"),
+    }
+}
+
+/// A statement over a multi-valued request component costs the statement's base
+/// alone: one row per (namespace × statement kind × component), over every match
+/// pattern, match scope and oversize handling the two multi-valued components
+/// declare, in both namespaces `Scope` declares — the recorded corpus prices such a
+/// statement in both, and a rule list's cost is a function of its statements and not
+/// of the namespace it is priced in.
+#[tokio::test]
+async fn a_multi_valued_component_costs_the_statement_base_alone() {
+    let waf = Waf::new();
+    let no_transformation = chain(&["NONE"]);
+
+    for scope in SCOPES {
+        for kind in KINDS {
+            let expected = base_cost_of(kind);
+            for (component, field_to_match) in multi_valued_components() {
+                let case = format!("{kind} over {component} in {scope}");
+                let actual = priced_in(
+                    &waf,
+                    scope,
+                    json!([rule(
+                        "prices",
+                        statement(kind, &field_to_match, &no_transformation, None)
+                    )]),
+                )
+                .await;
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected}, got {actual:?}"
+                );
+            }
         }
     }
 }

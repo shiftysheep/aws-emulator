@@ -8,10 +8,8 @@
 //! request without being stored first, and a delete is observable by the next reader.
 
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher as _, Hasher as _};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
 
 use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
@@ -33,6 +31,12 @@ mod tagging_refusal;
 /// an address names.
 mod addressing;
 pub use addressing::*;
+
+/// The one source of unpredictable bytes this crate draws from — the identifiers and the
+/// challenge password minted here, and the nonce and content-encryption key the SCEP plane
+/// builds its answers with.
+mod randomness;
+pub use randomness::*;
 
 pub use tagging_refusal::{TaggingError, TAGGING_NOT_FOUND_STATUS, TAG_LIMIT_EXCEEDED_MESSAGE};
 
@@ -1623,57 +1627,27 @@ pub fn is_region_shaped(value: &str) -> bool {
 /// A fresh identifier in the UUID form every id in this service's ARNs and its challenge
 /// `Password` carry (`[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}`).
 ///
-/// Unpredictable AND unique. Two independent contributions go into the digest: the
-/// per-process root seed ([`id_seed`]) and a value hashed through a `RandomState` built for
-/// THIS call, which `std` seeds from the operating system — it is what makes `HashMap`
-/// resistant to collision attacks — so a caller holding one challenge password cannot derive
-/// the next one. The counter and the clock also go in, so two ids minted in the same
-/// nanosecond, in the same or different threads, still differ.
+/// Unpredictable AND unique: the sixteen bytes a UUID is laid out over are drawn from this
+/// crate's one source of unpredictable bytes ([`fill_random`]) — the host's own cryptographic
+/// generator, which is where the SCEP plane's nonces and content-encryption keys come from as
+/// well. So a caller holding one challenge password can derive neither the next password nor
+/// any id, and two mints coincide only as often as sixteen drawn bytes do.
 ///
-/// Those digest bytes are then handed to the `uuid` crate, which owns both of the remaining
-/// rules: it writes the version and variant nibbles a random-bytes UUID carries, and renders
-/// the canonical hyphenated lowercase form. So the result is a well-formed UUID and not
-/// merely 32 hex characters, and neither rule is restated here to drift from the library's.
+/// Those bytes are then handed to the `uuid` crate, which owns both of the remaining rules: it
+/// writes the version and variant nibbles a random-bytes UUID carries, and renders the
+/// canonical hyphenated lowercase form. So the result is a well-formed UUID and not merely 32
+/// hex characters, and neither rule is restated here to drift from the library's.
+///
+/// A host that hands out no randomness mints nothing here: an identifier this service puts in
+/// an ARN and a password a device authenticates with have no value to stand in for, so the
+/// call fails rather than handing out a guessable one.
 pub fn new_uuid() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_nanos())
-        .unwrap_or_default();
-
-    let mut hasher = ::std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write(&counter.to_le_bytes());
-    hasher.write(&nanos.to_le_bytes());
-    let per_call = hasher.finish();
-
-    let digest = <::sha2::Sha256 as ::sha2::Digest>::digest(format!(
-        "{}:{per_call}:{counter}:{nanos}",
-        id_seed()
-    ));
-
     let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
+    fill_random(&mut bytes).expect("the system random generator fills an identifier");
     ::uuid::Builder::from_random_bytes(bytes)
         .into_uuid()
         .hyphenated()
         .to_string()
-}
-
-/// The per-process root seed [`new_uuid`] mixes into every identifier.
-///
-/// Taken once through an operating-system-seeded `RandomState`, so every identifier in the
-/// process shares one unpredictable root, with no RNG crate and no entropy of this crate's
-/// own invention.
-fn id_seed() -> u64 {
-    static SEED: OnceLock<u64> = OnceLock::new();
-
-    *SEED.get_or_init(|| {
-        let mut hasher = ::std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write(ARN_SERVICE.as_bytes());
-        hasher.finish()
-    })
 }
 
 /// The ARN of a connector: `arn:aws:pca-connector-scep:<region>:<account>:connector/<uuid>`,

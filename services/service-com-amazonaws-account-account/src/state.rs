@@ -349,8 +349,8 @@ pub fn validated_contact_information(
 ///
 /// `reason` is `fieldValidationFailed` and `fieldList` names the member, so the
 /// caller can see which input was rejected — the same shape as
-/// [`unknown_region`], the other member of this service whose admitted values
-/// are data rather than a modelled constraint.
+/// [`region_not_opt_target`], the other member of this service whose admitted
+/// values are data rather than a modelled constraint.
 pub fn unknown_country_code(country_code: &str) -> ValidationException {
     ValidationException {
         message: format!(
@@ -715,10 +715,10 @@ pub fn region_kind(region_name: &str) -> Option<RegionKind> {
 }
 
 /// Whether `region_name` can be the target of a Region-opt call, and the
-/// refusal it earns when it cannot: `Ok(())` for an opt-in Region, the
-/// [`unknown_region`] payload for a value [`REGION_CATALOG`] does not hold, and
-/// the [`region_not_opt_target`] payload for a Region the catalog turns on by
-/// default, which neither opt call can act on.
+/// refusal it earns when it cannot: `Ok(())` for an opt-in Region, and the
+/// [`region_not_opt_target`] payload both for a value [`REGION_CATALOG`] does
+/// not hold and for a Region the catalog turns on by default — neither names a
+/// Region an opt call can act on, which is the one thing the refusal states.
 ///
 /// The ONE statement of that rule. `EnableRegion` and `DisableRegion` both
 /// decide through it — after the account-target rule, which is one decision
@@ -730,9 +730,8 @@ pub fn region_kind(region_name: &str) -> Option<RegionKind> {
 /// the same way in [`Account::start_region_opt`].
 pub fn region_opt_target(region_name: &str) -> Result<(), ValidationException> {
     match region_kind(region_name) {
-        None => Err(unknown_region(region_name)),
-        Some(RegionKind::EnabledByDefault) => Err(region_not_opt_target(region_name)),
         Some(RegionKind::OptIn) => Ok(()),
+        None | Some(RegionKind::EnabledByDefault) => Err(region_not_opt_target(region_name)),
     }
 }
 
@@ -1531,8 +1530,9 @@ impl Account {
     /// one Region its request names and `ListRegions` projects it over the whole
     /// catalog (through [`reported_regions`](Self::reported_regions)), each
     /// keeping only what its own response needs — `GetRegionOptStatus` turning
-    /// the `None` into its unknown-Region refusal ([`unknown_region`]) and
-    /// `ListRegions` dropping the entry — so how a reported status is derived
+    /// the `None` into the Region-opt refusal of that member
+    /// ([`region_not_opt_target`]) and `ListRegions` dropping the entry — so how
+    /// a reported status is derived
     /// changes here alone and cannot drift between the two reads.
     ///
     /// A Region AWS turns on by default is never opted out of, so a stored
@@ -2218,41 +2218,25 @@ pub fn invalid_alternate_contact_type(value: &str) -> ValidationException {
 /// refusal about that code names in its `fieldList`.
 pub const REGION_NAME_MEMBER: &str = "RegionName";
 
-/// The `ValidationException` payload for a `RegionName` that is not a Region
-/// code of this partition.
+/// The `ValidationException` payload for a `RegionName` the Region-opt path
+/// cannot act on, whichever way it fails to name a Region this service can opt
+/// in or out of: no Region of the partition carries that code, or the Region it
+/// names is turned on for every account and so is no opt target either.
 ///
 /// `RegionName` is modelled only `@length(min: 1, max: 50)`, so the boundary
-/// admits any string of that length: WHICH strings name a Region is a rule this
-/// service enforces itself. `reason` is `fieldValidationFailed` and `fieldList`
-/// names the member, so the caller can see which input was rejected.
-pub fn unknown_region(region_name: &str) -> ValidationException {
-    ValidationException {
-        message: format!(
-            "{REGION_NAME_MEMBER} {region_name:?} is not an Amazon Web Services Region code"
-        ),
-        reason: Some(FIELD_VALIDATION_FAILED.to_string()),
-        field_list: Some(vec![ValidationExceptionField {
-            name: REGION_NAME_MEMBER.to_string(),
-            message: format!("{region_name:?} is not an Amazon Web Services Region code"),
-        }]),
-    }
-}
-
-/// The `ValidationException` payload for a Region that cannot be opted into or
-/// out of: it is enabled by default, so it is not a Region-opt target.
-///
-/// The refusal is about the `RegionName` the request named, and says exactly
-/// that: the Region code, then that it is not a valid region for opt-in or
-/// opt-out. The code is taken from the request, so the sentence is the same
-/// statement whichever Region is named.
+/// admits any string of that length: WHICH strings name a Region this service
+/// can opt into is a rule this service enforces itself, and the refusal states
+/// that one fact — the request's Region code, bare and exactly as it was sent,
+/// then that it is not a valid region for opt-in or opt-out. The code is the
+/// only part that varies, so the sentence is one statement whichever value is
+/// named and whichever of the two ways it failed.
 ///
 /// `reason` is [`FIELD_VALIDATION_FAILED`] and `fieldList` names the member the
 /// refusal is ABOUT, which is "the field where the invalid entry was detected":
 /// the value this request carries in `RegionName` is one the member does not
 /// admit, so the request is turned away on that member alone, before anything
-/// else about it is looked at — exactly as the sibling refusal of the same
-/// member is ([`unknown_region`]). The two refusals of one member are told apart
-/// by their sentence, not by the reason they report.
+/// else about it is looked at. The `fieldList` entry carries the SAME sentence
+/// as `message`, so a client reading either member reads one statement.
 pub fn region_not_opt_target(region_name: &str) -> ValidationException {
     let stated = format!("{region_name} is not a valid region for opt-in or opt-out.");
     ValidationException {

@@ -34,7 +34,10 @@
 //! Nothing is waited out: every row's estate is stood up first and each alarm is then looked at
 //! again until it reports the state its own series implies. The deadline below is not a span any
 //! row measures — it is only the point at which a state that is not coming is a failure rather than
-//! a hang.
+//! a hang. A row's events are stamped into a period that has already closed, and the row publishes
+//! its batch again whenever the clock enters a period it has not published into, so the period the
+//! alarm grades is always one this row's own messages decide, however long the host takes to get
+//! here.
 
 use std::time::{Duration, Instant};
 
@@ -332,6 +335,42 @@ async fn stand_up(emulator: &Emulator, index: usize, row: &Row, at_ms: i64) {
     }
     emulator.cloudwatch(case, "PutMetricAlarm", &alarm).await;
 
+    ingest(emulator, index, row, at_ms).await;
+}
+
+/// The timestamp a row's batch is stamped with: one alarm period behind the clock, so the period
+/// those events fall in has ALREADY CLOSED by the time the alarm is evaluated.
+///
+/// An evaluation grades the newest period that has closed — the period the clock is in is still
+/// being published into — so a batch stamped at the current instant is graded by an evaluation
+/// running in the NEXT period and by none after that, one graded period being all this alarm
+/// asks for. Stamping a period back puts the batch in a period that is already closed, so the
+/// first evaluation the write owes grades it: no row waits for a clock boundary, and none of
+/// them has to reach its poll inside one.
+fn graded_stamp_ms() -> i64 {
+    now_ms() - ALARM_PERIOD * 1_000
+}
+
+/// Which period of the alarm's grid `at_ms` falls in, as a count of whole periods — what tells a
+/// batch about to be published from one already published into that same period.
+fn period_of(at_ms: i64) -> i64 {
+    at_ms.div_euclid(ALARM_PERIOD * 1_000)
+}
+
+/// The instant the period `period_index` begins at, in epoch seconds: the time stamp the
+/// datapoint aggregated out of that period carries, in both reads of the series.
+fn window_start_of(period_index: i64) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let period = ALARM_PERIOD as f64;
+    #[allow(clippy::cast_precision_loss)]
+    let start = period_index as f64;
+    start * period
+}
+
+/// Ingest one row's lines as a single batch stamped at `at_ms`: the one publish this suite makes
+/// into the period that stamp falls in, so that period holds exactly this row's own datapoints.
+async fn ingest(emulator: &Emulator, index: usize, row: &Row, at_ms: i64) {
+    let case = row.case;
     let events: Vec<Value> = row
         .messages
         .iter()
@@ -342,7 +381,7 @@ async fn stand_up(emulator: &Emulator, index: usize, row: &Row, at_ms: i64) {
             case,
             "PutLogEvents",
             &json!({
-                "logGroupName": &group,
+                "logGroupName": group_name(index),
                 "logStreamName": "events",
                 "logEvents": events,
             }),
@@ -355,11 +394,27 @@ async fn stand_up(emulator: &Emulator, index: usize, row: &Row, at_ms: i64) {
 }
 
 /// Look at `DescribeAlarms` until the alarm reports `wanted`, returning the entry that does.
-async fn settled_alarm(emulator: &Emulator, case: &str, alarm: &str, wanted: &str) -> Value {
+///
+/// A graded period is a period of the CLOCK, so the period a row published into stops being one
+/// an evaluation grades as soon as the clock has moved past it: a row keeps its series published
+/// while it waits, ingesting its own batch again whenever the clock has entered a period it has
+/// not published into yet, and every period it published into is one the row's own messages
+/// decide. One batch per period, so the window the alarm grades holds exactly the datapoints
+/// this row implies whichever of them it is — which keeps the wait independent of how long the
+/// host takes to reach it.
+async fn settled_alarm(
+    emulator: &Emulator,
+    index: usize,
+    row: &Row,
+    wanted: &str,
+    published: &mut Vec<i64>,
+) -> Value {
+    let case = row.case;
+    let alarm = alarm_name(index);
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let described = emulator
-            .cloudwatch(case, "DescribeAlarms", &json!({"AlarmNames": [alarm]}))
+            .cloudwatch(case, "DescribeAlarms", &json!({"AlarmNames": [&alarm]}))
             .await;
         let reported = described["MetricAlarms"]
             .as_array()
@@ -379,6 +434,11 @@ async fn settled_alarm(emulator: &Emulator, case: &str, alarm: &str, wanted: &st
             "case {case:?}: expected the alarm to reach StateValue {wanted:?}, got {state:?} in \
              {described}"
         );
+        let stamp = graded_stamp_ms();
+        if !published.contains(&period_of(stamp)) {
+            ingest(emulator, index, row, stamp).await;
+            published.push(period_of(stamp));
+        }
         tokio::time::sleep(LOOK_AGAIN).await;
     }
 }
@@ -454,15 +514,16 @@ fn number(case: &str, document: &Value, member: &str) -> f64 {
 #[tokio::test]
 async fn an_alarms_graded_window_is_the_window_the_metric_read_reports() {
     let emulator = Emulator::new();
-    // One instant for every row, inside the period the clock is in when the suite starts: the
-    // period a datapoint belongs to is decided by the event's own stamp, so every row's window is
-    // this one whatever the host's speed.
-    let at_ms = now_ms();
-    #[allow(clippy::cast_precision_loss)]
-    let at_secs = at_ms as f64 / 1_000.0;
+    // One instant for every row, a period behind the clock, so the period those events fall in is
+    // one that has already closed: the period a datapoint belongs to is decided by the event's
+    // own stamp, and a closed period is one the first evaluation already grades.
+    let at_ms = graded_stamp_ms();
     #[allow(clippy::cast_precision_loss)]
     let period = ALARM_PERIOD as f64;
-    let window_start = (at_secs / period).floor() * period;
+    // The periods each row has published its batch into, newest last: the row republishes into a
+    // period it has not published into while it waits, so every one of them holds exactly that
+    // row's own datapoints and the alarm's graded period is one of them.
+    let mut published: Vec<Vec<i64>> = ROWS.iter().map(|_| vec![period_of(at_ms)]).collect();
 
     // Every row's estate is stood up first, so the evaluations the clock owes them all run while
     // this loop is still going.
@@ -473,7 +534,14 @@ async fn an_alarms_graded_window_is_the_window_the_metric_read_reports() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let namespace = namespace(index);
-        let settled = settled_alarm(&emulator, case, &alarm_name(index), row.expected_state).await;
+        let settled = settled_alarm(
+            &emulator,
+            index,
+            row,
+            row.expected_state,
+            &mut published[index],
+        )
+        .await;
 
         // What the alarm says it graded: the record of its own decision.
         let raw = settled["StateReasonData"].as_str().unwrap_or_else(|| {
@@ -524,10 +592,16 @@ async fn an_alarms_graded_window_is_the_window_the_metric_read_reports() {
                 panic!("case {case:?}: a graded period names its own start, got {graded}")
             }),
         );
+        let expected_windows: Vec<f64> = published[index]
+            .iter()
+            .map(|period_index| window_start_of(*period_index))
+            .collect();
         assert!(
-            (graded_at - window_start).abs() < TOLERANCE,
-            "case {case:?}: the graded period is the one the events' own timestamp falls in \
-             ({window_start}), got {graded_at}"
+            expected_windows
+                .iter()
+                .any(|start| (graded_at - start).abs() < TOLERANCE),
+            "case {case:?}: the graded period is one the events' own timestamps fall in \
+             ({expected_windows:?}), got {graded_at}"
         );
         let graded_value = number(case, graded, "value");
         let graded_samples = number(case, graded, RECORD_SAMPLE_COUNT);

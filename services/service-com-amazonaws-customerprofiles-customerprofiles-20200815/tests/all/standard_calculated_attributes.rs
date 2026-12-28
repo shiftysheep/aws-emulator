@@ -25,9 +25,10 @@ use service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::{
 };
 
 use crate::calculated_attribute_definitions::{
-    create, create_domain_with_object_type, definition, get, item_names, list,
+    create, create_domain_with_object_type, definition, exists_message, get, item_names, list,
 };
-use crate::domain_profile_lifecycle::Emulator;
+use crate::domain_profile_lifecycle::{error_code, Emulator};
+use crate::profile_object_types::error_message;
 
 /// The service's own label and sentence for every definition it provides, as the crate's
 /// catalog states them — the text the wire must report for each one. The sentence is
@@ -251,6 +252,26 @@ async fn each_provided_definition_is_readable_by_name() {
         // report the value seen most often.
         ("_frequent_item_id", "{_order.ItemId}", "MAX_OCCURRENCE"),
         ("_frequent_item_title", "{_order.ItemTitle}", "MAX_OCCURRENCE"),
+        // The web entries aggregate the standard object type the service defines for one
+        // browsing event a site reported for the customer.
+        ("_frequent_page", "{_webAnalytics.Page}", "MAX_OCCURRENCE"),
+        // The payment gateway a customer paid through is recorded on the order it paid
+        // for, and "most used" is the value seen most often over the orders covered.
+        (
+            "_frequent_payment_gateway",
+            "{_order.PaymentGateway}",
+            "MAX_OCCURRENCE",
+        ),
+        (
+            "_frequent_search_query",
+            "{_webAnalytics.SearchQuery}",
+            "MAX_OCCURRENCE",
+        ),
+        // The entries naming the LAST of something a customer did on a call read the
+        // contact record's own attribute for it, reported at its most recent occurrence.
+        ("_last_agent_id", "{CTR.AgentId}", "LAST_OCCURRENCE"),
+        ("_last_channel", "{CTR.Channel}", "LAST_OCCURRENCE"),
+        ("_last_error_faced", "{CTR.ErrorFaced}", "LAST_OCCURRENCE"),
     ];
     assert_eq!(
         rows.len(),
@@ -521,6 +542,39 @@ async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
             "Most frequently interacted item title.",
             Some("Returns the customer's most frequently interacted item title."),
         ),
+        (
+            "_frequent_page",
+            "Most frequently visited web page",
+            Some("Returns the most frequently visited web page by the customer."),
+        ),
+        (
+            "_frequent_payment_gateway",
+            "Most used payment gateway",
+            Some("Returns the most used payment gateway by the customer."),
+        ),
+        (
+            "_frequent_search_query",
+            "Most frequent search query",
+            Some("Returns the most frequent search query of the customer."),
+        ),
+        (
+            "_last_agent_id",
+            "Last agent identifier",
+            Some("Returns identifier of the last agent customer connected with."),
+        ),
+        (
+            "_last_channel",
+            "Last channel",
+            Some(
+                "Returns customer's last communication channel. Channels include voice, chat, \
+                 task.",
+            ),
+        ),
+        (
+            "_last_error_faced",
+            "Last error faced",
+            Some("Returns the last error faced by the customer."),
+        ),
     ];
     assert_eq!(
         rows.len(),
@@ -630,5 +684,69 @@ async fn the_provided_set_is_reported_whole_and_in_place_beside_a_created_one() 
                 );
             }
         }
+    }
+}
+
+/// RULE, the consequence of a definition the service PROVIDES existing from the moment the
+/// domain does: its name is already taken in every domain, so a reader serves it at once and
+/// a create of that name is refused as already existing — the same refusal a create of a
+/// name a caller already took gets — without replacing what the service provides.
+///
+/// Driven over one row per object type the catalog aggregates over, so the rule is asserted
+/// across the whole provided set rather than on one family of it: the standard profile
+/// objects (`_asset`, `_case`, `_device`, `_order`, `_webAnalytics`), the communication
+/// record and the contact centre's contact records.
+#[tokio::test]
+async fn a_provided_name_is_taken_in_every_domain() {
+    let emulator = Emulator::new();
+    create_domain_with_object_type(&emulator, "takendom", 30).await;
+
+    for case in [
+        "_assets_price_sum",
+        "_campaign_email_open_count",
+        "_cases_open_status_count",
+        "_devices_count",
+        "_frequent_item_id",
+        "_frequent_page",
+        "_frequent_payment_gateway",
+        "_frequent_search_query",
+        "_last_agent_id",
+        "_last_channel",
+        "_last_error_faced",
+    ] {
+        let (label, sentence) = provided_metadata(case);
+
+        let (status, read) = get(&emulator, "takendom", case).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the provided definition served at once, got {status} \
+             {read:?}"
+        );
+
+        let (status, refused) = create(&emulator, "takendom", case, definition("SUM")).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a create of a provided name refused, got {status} \
+             {refused:?}"
+        );
+        assert_eq!(
+            (error_code(&refused), error_message(&refused)),
+            ("BadRequestException", exists_message(case).as_str()),
+            "case {case:?}: expected the already-exists refusal naming it, got {refused:?}"
+        );
+
+        // The refused create replaced nothing: the service's own definition is still what
+        // the reader serves.
+        let (status, after) = get(&emulator, "takendom", case).await;
+        assert_eq!(
+            (
+                status,
+                after.get("DisplayName").and_then(Value::as_str),
+                after.get("Description").and_then(Value::as_str)
+            ),
+            (200, Some(label), sentence),
+            "case {case:?}: expected the provided definition untouched by the refused create, \
+             got {status} {after:?}"
+        );
     }
 }

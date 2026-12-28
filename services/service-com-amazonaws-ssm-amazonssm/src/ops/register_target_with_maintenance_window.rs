@@ -230,11 +230,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "User-provided idempotency token": a retry of one register reports the target that
         // register already minted, and the same token carrying different members is another
-        // call rather than a retry. Decided before the window is resolved, so a retry is
-        // answered the way the call it retries was.
-        if let Some(token) = record.client_token.clone() {
-            if let Some(held) = store.maintenance_window_target_with_client_token(&region, &token) {
-                if held.registration_fingerprint() != record.registration_fingerprint() {
+        // call rather than a retry. The token is the SERVICE's memory of the call it was
+        // admitted under rather than a property of the target it minted, so a reuse is judged
+        // against it however that call ended and even once that target is deregistered
+        // ([`crate::state::idempotency`]).
+        let client_token = crate::state::non_empty(record.client_token.as_deref())
+            .map(str::to_string);
+        let fingerprint = record.registration_fingerprint();
+        if let Some(token) = client_token.as_deref() {
+            let admitted = store
+                .idempotent_call(&region, Self::NAME, token)
+                .map(|held| (held.fingerprint.clone(), held.resource_id.clone()));
+            match admitted {
+                Some((held, _)) if held != fingerprint => {
                     // The modelled shape's `Message` is optional and this service states
                     // this refusal through its error code alone, the way its sibling create
                     // does.
@@ -245,9 +253,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
-                return Ok(RegisterTargetWithMaintenanceWindowOutput {
-                    window_target_id: Some(held.window_target_id.clone()),
-                });
+                // The call this token ran minted a target, so this one is a retry of it.
+                Some((_, Some(window_target_id))) => {
+                    return Ok(RegisterTargetWithMaintenanceWindowOutput {
+                        window_target_id: Some(window_target_id),
+                    })
+                }
+                // It asked for the same thing and minted nothing, so this call runs the
+                // register the first one did not complete.
+                Some((_, None)) => {}
+                None => store.remember_idempotent_call(
+                    &region,
+                    Self::NAME,
+                    token,
+                    fingerprint.clone(),
+                    None,
+                    now,
+                ),
             }
         }
 
@@ -307,6 +329,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         );
         store.insert_maintenance_window_target(record);
+        // The id this register minted, recorded against the token this call was admitted
+        // under, so a later call carrying it is answered as a retry of THIS register.
+        if let Some(token) = client_token.as_deref() {
+            store.remember_idempotent_call(
+                &region,
+                Self::NAME,
+                token,
+                fingerprint,
+                Some(window_target_id.clone()),
+                now,
+            );
+        }
         (window_target_id, announced)
         };
         // Published with the store's lock released — EventBridge delivers the event to every

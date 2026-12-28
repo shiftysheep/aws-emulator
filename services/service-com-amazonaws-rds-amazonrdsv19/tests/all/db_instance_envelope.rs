@@ -29,7 +29,8 @@ use service_com_amazonaws_rds_amazonrdsv19::state::STATUS_TRANSITION_DELAY;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{
-    call, element_is_empty, emulator, expect_error, expect_ok, optional_text, subtrees, text,
+    call, element_is_empty, emulator, emulator_with_engine, expect_error, expect_ok,
+    hold_directory, optional_text, subtrees, text,
     REGION,
 };
 
@@ -547,8 +548,12 @@ async fn every_db_instance_envelope_projects_the_whole_stored_record() {
 
 #[tokio::test]
 async fn a_supplied_member_is_reported_from_the_store_rather_than_defaulted() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let identifier = "emu-env-supplied";
+    // A `Domain` names a directory the account has to hold — a create naming any other is
+    // refused — so the directory this row joins is recorded first, as the plane that owns
+    // directories records one.
+    hold_directory(&engine, "d-9067d45678");
     // A `DBSubnetGroupName`, a `DBParameterGroupName` and an `OptionGroupName` are RESOLVED
     // against the store rather than echoed, so the groups this row names have to exist
     // before an instance can reference them.

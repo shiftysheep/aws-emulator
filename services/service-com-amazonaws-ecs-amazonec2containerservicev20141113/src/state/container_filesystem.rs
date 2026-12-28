@@ -729,12 +729,12 @@ impl ContainerFilesystem {
     /// A volume mounted over the directory the kernel publishes under shadows what is published
     /// there, exactly as mounting over a directory shadows what it held: the mount is then what
     /// a path under it reads.
-    fn published(&self, path: &str) -> Option<&String> {
+    fn published(&self, path: &str) -> Option<String> {
         let resolved = self.resolve(path)?;
         if self.mounts.iter().any(|mount| mount.holds(&resolved)) {
             return None;
         }
-        self.published.get(&resolved)
+        self.published.get(&resolved).cloned()
     }
 
     /// Whether `path` is a DIRECTORY the kernel publishes those files under, which a program can
@@ -979,7 +979,6 @@ impl ShellFiles for ContainerFilesystem {
         // What the KERNEL publishes to the container is read first: those paths are the
         // kernel's own and no tree of the container holds them ([`super::container_procfs`]).
         if let Some(published) = self.published(path) {
-            let published = published.clone();
             self.accounting.record_storage_read(published.len());
             return Ok(published);
         }

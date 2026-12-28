@@ -20,7 +20,8 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     AfterContactWorkConfigPerChannel, AutoAcceptConfig, PersistentConnectionConfig,
-    PhoneNumberConfig, User, UserIdentityInfo, UserPhoneConfig, VoiceEnhancementConfig,
+    PhoneNumberConfig, User, UserIdentityInfo, UserPhoneConfig, UserSummary,
+    VoiceEnhancementConfig,
 };
 
 use super::{tags_out, to_date_time, InstanceRecord};
@@ -30,6 +31,12 @@ use super::{tags_out, to_date_time, InstanceRecord};
 /// emulator's own bound on the store, for the reason [`super::INSTANCE_QUOTA`] gives; released
 /// by deleting the instance.
 pub const USERS_PER_INSTANCE_QUOTA: usize = 1_000;
+
+/// The page size `ListUsers` cuts when the caller sends no `MaxResults`: the value its own
+/// page-size member documents
+/// (`smithy_query(query="doc",shape="ListUsersRequest",member="MaxResults")` -> "The maximum
+/// number of results to return per page. The default MaxResult size is 100.").
+pub const LIST_USERS_DEFAULT_PAGE_SIZE: usize = 100;
 
 /// The segment a user's ARN adds to its instance's own: AWS publishes a Connect user as
 /// `arn:…:instance/<InstanceId>/agent/<UserId>` — the resource is the AGENT behind the user
@@ -181,6 +188,24 @@ impl UserRecord {
             phone_number_configs: self.phone_number_configs.clone(),
             persistent_connection_configs: self.persistent_connection_configs.clone(),
             voice_enhancement_configs: self.voice_enhancement_configs.clone(),
+            last_modified_time: Some(to_date_time(self.last_modified_time)),
+            last_modified_region: Some(self.last_modified_region.clone()),
+        }
+    }
+
+    /// The modelled `UserSummary` a listing of this instance's users reports for this record.
+    ///
+    /// The summary is the same stored record [`UserRecord::to_user`] projects, cut down to the
+    /// five members the summary shape declares
+    /// (`smithy_query(query="shape",shape="UserSummary")` -> Id, Arn, Username,
+    /// LastModifiedTime, LastModifiedRegion), so a listing and the read behind it can never
+    /// disagree about a user they both report.
+    #[must_use]
+    pub fn to_summary(&self) -> UserSummary {
+        UserSummary {
+            id: Some(self.id.clone()),
+            arn: Some(self.arn.clone()),
+            username: Some(self.username.clone()),
             last_modified_time: Some(to_date_time(self.last_modified_time)),
             last_modified_region: Some(self.last_modified_region.clone()),
         }

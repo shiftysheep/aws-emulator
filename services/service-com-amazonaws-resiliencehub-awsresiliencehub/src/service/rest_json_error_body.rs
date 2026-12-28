@@ -37,7 +37,8 @@
 //!
 //! The whole document a refusal of this service carries — the status, the header's token, the
 //! body's discriminator, that error shape's modelled members and the sentence in `message` —
-//! is pinned end to end by `tests/all/refusal_messages.rs`.
+//! is pinned end to end by `tests/all/refusal_messages.rs`, over every error class this
+//! service answers: the 404 and the 409 that attribute a resource, and the 400 that does not.
 //!
 //! Nothing else about an answer changes: the status, every header including the error-type
 //! header, request deserialization and the whole SUCCESS path are the framework renderer's.

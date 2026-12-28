@@ -6,8 +6,9 @@
 //! where `CreateQueueLimitAssociation` stored them — under each queue of that farm — so a
 //! summary carries what a read of the association's own path reports and nothing a request
 //! carried. `queueId` and `limitId` narrow the listing to the associations a caller asked
-//! about; neither is a second addressing of a resource, so a filter matching nothing is an
-//! empty list rather than a 404.
+//! about, and each one names a resource of the farm: it is resolved against the farm before
+//! anything is listed, so a filter naming a resource the farm does not hold is a missing
+//! resource (404) rather than a filter that matches nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -195,13 +196,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A filter names a resource of the farm, so it is resolved where that resource lives
+        // before any list is built: a `queueId` or `limitId` the farm does not hold names a
+        // resource that does not exist, which this service refuses the same way a read
+        // addressed at that resource does, rather than reporting it as a queue or a limit
+        // that merely happens to have no association. The queue is resolved before the
+        // limit, the order the path of one association spells them in.
+        if let Some(queue_id) = input.queue_id.as_deref() {
+            if store.queue(&input.farm_id, queue_id).is_none() {
+                return Err(
+                    ListQueueLimitAssociationsErrorModeled::ResourceNotFoundException(
+                        crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, queue_id),
+                    )
+                    .into(),
+                );
+            }
+        }
+        if let Some(limit_id) = input.limit_id.as_deref() {
+            if store.limit(&input.farm_id, limit_id).is_none() {
+                return Err(
+                    ListQueueLimitAssociationsErrorModeled::ResourceNotFoundException(
+                        crate::state::not_found(crate::state::RESOURCE_TYPE_LIMIT, limit_id),
+                    )
+                    .into(),
+                );
+            }
+        }
+
         // Each association's clock-owed stop is materialised first, so a listing reports the
         // same status the read of that association's own path does.
         store.settle_queue_limit_associations(&input.farm_id);
-        // `queueId` and `limitId` are query filters over the farm's associations rather than
-        // a second addressing of a queue or a limit: the members' own documentation says the
-        // specified limit is returned "if it exists", so a filter the farm holds no
-        // association for narrows the list to none instead of failing.
+        // With both filters resolved, they narrow the farm's associations to the ones the
+        // caller asked about: a queue and a limit that exist but hold no association between
+        // them are an empty page, as the members' own documentation says the specified limit
+        // is returned "if it exists".
         let ordered = store.ordered_queue_limit_associations(
             &input.farm_id,
             input.queue_id.as_deref(),

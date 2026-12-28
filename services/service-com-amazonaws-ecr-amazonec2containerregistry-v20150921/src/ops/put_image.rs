@@ -221,6 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(denied);
         }
 
+        // A push stores an IMAGE, so the document it carries has to state one: a text that
+        // declares none of the content a registry manifest is made of names no layer, and such
+        // a push is refused as the invalid parameter it is rather than putting an artifact no
+        // pull could resolve in the repository (`crate::state::image_manifest_contract`). The
+        // judgement is about the request alone, so it is taken before the registry is read and
+        // well ahead of the store write.
+        crate::state::check_image_manifest(&input.image_manifest).map_err(fault_error)?;
+
         // The Region this push is published to EventBridge in, and the Region whose
         // registry holds the repository it addresses: the one the request was signed for,
         // read before anything is stored.

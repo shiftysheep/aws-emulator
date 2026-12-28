@@ -4,12 +4,10 @@
 //! resource, across the KINDS of resource WAFv2 asks an owner about, on the emulator as it
 //! is assembled.
 //!
-//! RULE: **which refusal WAFv2 answers for a protected resource that is not there follows
-//! from the KIND of resource the ARN names and not from the request: the association
-//! (`AssociateWebACL`), the call that has to RETRIEVE the resource itself, answers HTTP 400
-//! in the class the catalogue of protected-resource forms carries for that kind — the
-//! terminal `WAFNonexistentItemException` for a kind whose owner answers for the resource
-//! itself, the propagation-aware `WAFUnavailableEntityException` for the others — for every
+//! RULE: **a protected resource that is not there is refused by the association
+//! (`AssociateWebACL`), the call that has to RETRIEVE the resource itself, as a target it
+//! could not retrieve: HTTP 400 `WAFUnavailableEntityException`, the propagation-aware class,
+//! whatever KIND of resource the ARN names — for every
 //! documented resource form whose owning service reports that it holds no such resource,
 //! however that service words the report, while the reads of a binding WAFv2 itself holds
 //! (`GetWebACLForResource`, `DisassociateWebACL`) answer HTTP 400
@@ -36,6 +34,13 @@
 //! The web ACL's own absence is the last row: with the resource really there, a `WebACLArn`
 //! naming no web ACL is still `WAFNonexistentItemException`, so the two classes stay
 //! distinct inside the one handler.
+//!
+//! The WAFv2 call, refusal and web-ACL helpers are the ones
+//! [`crate::wafv2_association_with_a_resource_no_owner_holds`] owns, called rather than
+//! copied: this crate's one integration-test target links every service crate of the
+//! workspace, so a second copy of a helper is compiled code the link budget pays for twice.
+//! Only this suite's OWN router — the four owners the rows above name — and the EC2 query
+//! call its positive control makes are built here.
 
 use std::sync::Arc;
 
@@ -44,25 +49,13 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::query_wire::{element, form_encode};
-
-/// The Region every call below is signed for, and the one each resource ARN carries — so
-/// WAF asks each owner in the Region the resource lives in.
-const REGION: &str = "us-west-2";
+use crate::wafv2_association_with_a_resource_no_owner_holds::{
+    given_web_acl, listed_resources, refused_as, waf_ok, NONEXISTENT_ITEM, REGION,
+    UNAVAILABLE_ENTITY,
+};
 
 /// The ec2Query API version every EC2 call in this crate names.
 const EC2_API_VERSION: &str = "2016-11-15";
-
-/// The error code and the whole message `WAFUnavailableEntityException` carries: a fixed
-/// sentence with no variable part, as recorded from WAF, so the message is the requirement.
-const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
-const UNAVAILABLE_ENTITY_SENTENCE: &str =
-    "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
-
-/// The same, for `WAFNonexistentItemException` — the class the READS of a binding answer,
-/// and the one a `WebACLArn` naming no web ACL answers.
-const NONEXISTENT_ITEM: &str = "WAFNonexistentItemException";
-const NONEXISTENT_ITEM_SENTENCE: &str =
-    "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
 /// One emulator carrying WAFv2 — which holds the web ACL and the bindings — and the four
 /// services that own the protected resources below, all over ONE shared engine, as the
@@ -96,101 +89,6 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// A SigV4 `Authorization` whose credential scope names `signing_name`, which is what routes
-/// the request to that service.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
-         SignedHeaders=host, Signature=0000"
-    )
-}
-
-/// One awsJson1_1 call of the service `signing_name`, answered with its status and body.
-async fn json_rpc(
-    router: &MultiServiceRouter,
-    signing_name: &str,
-    target: &str,
-    body: Value,
-) -> (u16, Value) {
-    let host = format!("{signing_name}.{REGION}.amazonaws.com");
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://{host}/"))
-        .header("host", host)
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", target)
-        .header("authorization", authorization(signing_name))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = response.into_body();
-    let parsed = if payload.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&payload).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// One WAFv2 call, answered with its status and parsed body.
-async fn waf(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
-    json_rpc(
-        router,
-        "wafv2",
-        &format!("AWSWAF_20190729.{operation}"),
-        body,
-    )
-    .await
-}
-
-/// One WAFv2 call that has to succeed.
-async fn waf_ok(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
-    let (status, parsed) = waf(router, operation, body).await;
-    assert_eq!(
-        status, 200,
-        "{operation} must answer 200, got {status} with {parsed}"
-    );
-    parsed
-}
-
-/// One WAFv2 call that has to be refused with HTTP 400, `code` and `sentence`.
-async fn waf_refused(
-    router: &MultiServiceRouter,
-    case: &str,
-    operation: &str,
-    body: Value,
-    code: &str,
-    sentence: &str,
-) {
-    let (status, parsed) = waf(router, operation, body).await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: {operation} must answer 400 {code}, got {status} with {parsed}"
-    );
-    assert_eq!(
-        error_code(&parsed),
-        code,
-        "case {case:?}: {operation} must answer the {code} class, got {parsed}"
-    );
-    assert_eq!(
-        parsed["Message"].as_str(),
-        Some(sentence),
-        "case {case:?}: {operation} must carry the {code} sentence, got {parsed}"
-    );
-}
-
-/// The error code of an awsJson error envelope, with any `shapeId#` prefix dropped.
-fn error_code(body: &Value) -> String {
-    body["__type"]
-        .as_str()
-        .unwrap_or_default()
-        .rsplit('#')
-        .next()
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// One ec2Query action that has to succeed, answered with its XML body.
 async fn ec2_ok(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
@@ -206,7 +104,13 @@ async fn ec2_ok(router: &MultiServiceRouter, action: &str, params: &[(&str, &str
         .uri(format!("https://{host}/"))
         .header("host", host)
         .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("ec2"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/ec2/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        )
         .body(Bytes::from(body))
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
@@ -217,56 +121,6 @@ async fn ec2_ok(router: &MultiServiceRouter, action: &str, params: &[(&str, &str
         "setup: EC2 {action} must answer 200, got {status} with {text}"
     );
     text
-}
-
-/// A REGIONAL web ACL — the scope a resource that serves its traffic in one Region takes
-/// (`CreateWebACLRequest$Scope`) — answered with its ARN.
-async fn given_web_acl(router: &MultiServiceRouter, name: &str) -> String {
-    let created = waf_ok(
-        router,
-        "CreateWebACL",
-        json!({
-            "Name": name,
-            "Scope": "REGIONAL",
-            "DefaultAction": { "Allow": {} },
-            "VisibilityConfig": {
-                "SampledRequestsEnabled": true,
-                "CloudWatchMetricsEnabled": true,
-                "MetricName": name,
-            },
-            "Rules": [],
-        }),
-    )
-    .await;
-    created["Summary"]["ARN"]
-        .as_str()
-        .unwrap_or_else(|| panic!("CreateWebACL must answer the web ACL's ARN, got {created}"))
-        .to_string()
-}
-
-/// The resource ARNs the web ACL `web_acl_arn` is reported as being in front of, of
-/// `resource_type`.
-async fn listed_resources(
-    router: &MultiServiceRouter,
-    web_acl_arn: &str,
-    resource_type: &str,
-) -> Vec<String> {
-    let listed = waf_ok(
-        router,
-        "ListResourcesForWebACL",
-        json!({ "WebACLArn": web_acl_arn, "ResourceType": resource_type }),
-    )
-    .await;
-    listed["ResourceArns"]
-        .as_array()
-        .unwrap_or_else(|| panic!("ListResourcesForWebACL must answer ResourceArns, got {listed}"))
-        .iter()
-        .map(|arn| {
-            arn.as_str()
-                .unwrap_or_else(|| panic!("a listed resource must be an ARN string, got {arn}"))
-                .to_string()
-        })
-        .collect()
 }
 
 /// The web ACL `GetWebACLForResource` reports for `resource_arn`, or `None` when it reports
@@ -294,9 +148,10 @@ struct Row {
     resource_type: &'static str,
     /// An ARN of the documented layout for this kind naming a resource nothing created.
     ghost: String,
-    /// The error code and the whole sentence the ASSOCIATION refuses an unresolvable ARN of
-    /// this kind with, which is the class the kind carries.
-    absent_association: (&'static str, &'static str),
+    /// The error code the ASSOCIATION refuses an unresolvable ARN of this kind with; each
+    /// class carries its own fixed sentence, which
+    /// [`refused_as`] asserts.
+    absent_association: &'static str,
 }
 
 /// Every ARN layout below is the one `AssociateWebACLRequest$ResourceArn` publishes for that
@@ -311,9 +166,9 @@ fn rows(account: &str) -> Vec<Row> {
             resource_type: "API_GATEWAY",
             // `arn:partition:apigateway:region::/restapis/<api-id>/stages/<stage-name>`
             ghost: format!("arn:aws:apigateway:{REGION}::/restapis/a1b2c3d4e5/stages/prod"),
-            // API Gateway answers for the stage itself, so the stage is a resource WAF
-            // reports as not existing rather than as one it could not retrieve.
-            absent_association: (NONEXISTENT_ITEM, NONEXISTENT_ITEM_SENTENCE),
+            // An absent association TARGET is a resource WAF could not retrieve, whatever
+            // kind of resource the ARN names.
+            absent_association: UNAVAILABLE_ENTITY,
         },
         Row {
             case: "an App Runner service nothing created",
@@ -323,7 +178,7 @@ fn rows(account: &str) -> Vec<Row> {
                 "arn:aws:apprunner:{REGION}:{account}:service/never-created/\
                  8fe1e10304f44ed3a03a4b0b1aa7d4a0"
             ),
-            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
+            absent_association: UNAVAILABLE_ENTITY,
         },
         Row {
             case: "a Verified Access instance nothing created",
@@ -332,7 +187,7 @@ fn rows(account: &str) -> Vec<Row> {
             ghost: format!(
                 "arn:aws:ec2:{REGION}:{account}:verified-access-instance/vai-0ce000c0b7643abcd"
             ),
-            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
+            absent_association: UNAVAILABLE_ENTITY,
         },
         Row {
             case: "a Bedrock AgentCore gateway nothing created",
@@ -341,13 +196,13 @@ fn rows(account: &str) -> Vec<Row> {
             ghost: format!(
                 "arn:aws:bedrock-agentcore:{REGION}:{account}:gateway/never-created-abcdef0123"
             ),
-            absent_association: (UNAVAILABLE_ENTITY, UNAVAILABLE_ENTITY_SENTENCE),
+            absent_association: UNAVAILABLE_ENTITY,
         },
     ]
 }
 
-/// The association refuses a resource its owner does not hold in the class that resource's
-/// KIND carries, for EVERY kind WAF can ask an owner about, the binding reads refuse the same
+/// The association refuses a resource its owner does not hold as a target it could not
+/// RETRIEVE, for EVERY kind WAF can ask an owner about, the binding reads refuse the same
 /// ARN with the nonexistent-item class, and the resource its owner DOES hold binds.
 #[tokio::test]
 async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_is() {
@@ -357,24 +212,21 @@ async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_i
 
     for row in rows(account) {
         let case = row.case;
-        let (code, sentence) = row.absent_association;
-        waf_refused(
+        refused_as(
             &router,
             case,
             "AssociateWebACL",
             json!({ "ResourceArn": &row.ghost, "WebACLArn": &web_acl_arn }),
-            code,
-            sentence,
+            row.absent_association,
         )
         .await;
         for read in ["GetWebACLForResource", "DisassociateWebACL"] {
-            waf_refused(
+            refused_as(
                 &router,
                 case,
                 read,
                 json!({ "ResourceArn": &row.ghost }),
                 NONEXISTENT_ITEM,
-                NONEXISTENT_ITEM_SENTENCE,
             )
             .await;
         }
@@ -393,8 +245,7 @@ async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_i
     // is bound by the same call and the binding reads back.
     let created = ec2_ok(&router, "CreateVerifiedAccessInstance", &[]).await;
     let instance_id = element(&created, "verifiedAccessInstanceId");
-    let held =
-        format!("arn:aws:ec2:{REGION}:{account}:verified-access-instance/{instance_id}");
+    let held = format!("arn:aws:ec2:{REGION}:{account}:verified-access-instance/{instance_id}");
     assert!(
         web_acl_for_resource(&router, &held).await.is_none(),
         "an instance nothing was put in front of must report a null web ACL"
@@ -423,13 +274,12 @@ async fn an_absent_protected_resource_is_refused_the_same_way_whatever_kind_it_i
     // WAFv2's OWN missing resource keeps its own class: with the protected resource really
     // there, a `WebACLArn` naming no web ACL is the nonexistent-item refusal.
     let ghost_web_acl = format!("{web_acl_arn}-nothing");
-    waf_refused(
+    refused_as(
         &router,
         "a WebACLArn naming no web ACL",
         "AssociateWebACL",
         json!({ "ResourceArn": &held, "WebACLArn": &ghost_web_acl }),
         NONEXISTENT_ITEM,
-        NONEXISTENT_ITEM_SENTENCE,
     )
     .await;
 

@@ -993,8 +993,20 @@ fn referenced_character(name: &str) -> Option<char> {
 }
 
 /// Whether `ch` belongs to a token — a word or a number — rather than separating two.
+///
+/// A COMBINING MARK belongs to the character it is written on, so a word written with one
+/// is ONE token rather than two: the Devanagari virama and nukta, which a Hindi conjunct
+/// and a dotted consonant are written with, and an accent written apart from its letter,
+/// all sit inside the word they spell. The Unicode general category is what says so, so
+/// it is read from the Unicode database rather than listed here.
 fn is_token_character(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '\'' || ch == '\u{2019}' || ch == '-'
+    use ::unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    ch.is_alphanumeric()
+        || ch.general_category_group() == GeneralCategoryGroup::Mark
+        || ch == '\''
+        || ch == '\u{2019}'
+        || ch == '-'
 }
 
 /// How one character is NAMED when it is spelled out.
@@ -1367,6 +1379,50 @@ mod tests {
             "the number must be spoken, got {:?}",
             spoken_ids(&utterance)
         );
+    }
+
+    /// RULE: a COMBINING MARK is part of the word it is written in, so a word
+    /// carrying one is spoken as ONE word rather than as the pieces the mark
+    /// stands between.
+    ///
+    /// The rows span the marks a word is written with: the Devanagari virama a
+    /// Hindi conjunct is spelled with, the nukta a dotted consonant carries, a
+    /// Latin accent written apart from its letter, and plain words, which keep
+    /// the words they always had.
+    #[test]
+    fn a_word_written_with_a_combining_mark_is_one_spoken_word() {
+        let rows: &[(&str, &str, &[&str])] = &[
+            ("a conjunct, written with the virama", "कुत्ता", &["कुत्ता"]),
+            ("a consonant written with the nukta", "मेज़", &["मेज़"]),
+            (
+                "a phrase of both",
+                "गर्म पुस्तकालय",
+                &["गर्म", "पुस्तकालय"],
+            ),
+            (
+                "a Latin letter written with a combining accent",
+                "le cafe\u{301} est",
+                &["le", "cafe\u{301}", "est"],
+            ),
+            (
+                "words written with no mark at all",
+                "the warm library",
+                &["the", "warm", "library"],
+            ),
+        ];
+        for (case, text, expected) in rows {
+            let utterance = plan(text, "text", &Lexicons::default()).expect("text plans");
+            let spoken: Vec<&str> = utterance
+                .spoken
+                .iter()
+                .map(|word| word.text.as_str())
+                .filter(|text| !text.is_empty())
+                .collect();
+            assert_eq!(
+                spoken, *expected,
+                "case {case:?}: expected {expected:?}, got {spoken:?}"
+            );
+        }
     }
 
     /// RULE: `<break>` pauses for the time it asks for.

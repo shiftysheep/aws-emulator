@@ -338,6 +338,13 @@ impl AutoScalingState {
             return;
         }
 
+        // Every member of the GROUP has been replaced, so the instances of its warm pool are
+        // next: the two pools are replaced in that order and reported apart
+        // ([`warm_pool_refresh`]). `false` says there is no pool, or none of it left.
+        if self.advance_warm_pool_refresh(engine, index, due) {
+            return;
+        }
+
         if rolling_back {
             // Every replacement the refresh had made has been replaced back, so the
             // rollback has restored the group to the configuration it was using

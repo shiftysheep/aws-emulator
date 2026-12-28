@@ -168,19 +168,25 @@ pub struct EngineVersion {
 /// which is the only statement of the membership there is:
 ///
 /// * the recorded report publishes NINE engine-version records;
-/// * the recorded record of the OLDEST release names exactly four upgrade targets — the three
-///   5.0 releases and ONE 8.0 release — and an upgrade target list holds every release of a
-///   line this engine upgrades in place to ([`upgrade_targets`]), so the 5.0 line publishes
-///   three releases and the 8.0 line exactly one;
-/// * that same list names no later release of the oldest row's OWN line, and a later release
-///   of a version's own line is a minor upgrade target of it, so the 3.6 line publishes the
-///   one release;
-/// * what is left — nine records less the one 3.6 record, the three 5.0 records and the one
-///   8.0 record — are releases of a line BELOW [`FIRST_IN_PLACE_UPGRADE_MAJOR`] that no
+/// * the recorded record of the OLDEST release names the three 5.0 releases and the 8.0 line
+///   as its upgrade targets, and an upgrade target list holds every release of a line this
+///   engine upgrades in place to ([`upgrade_targets`]), so the 5.0 line publishes three
+///   releases;
+/// * the 8.0 line publishes `8.0.1` beside `8.0.0` because a published parameter record names
+///   `8.0.1` as the release it applies from
+///   ([`crate::rds_cluster_parameters::DOCDB_CLUSTER_PARAMETERS`], whose
+///   recovery-point-objective entry applies from it): a release a published record of this
+///   engine names is a release the engine runs, whichever report names it, so it is published
+///   with a record of its own rather than left out of the one report that enumerates releases;
+/// * that same target list names no later release of the oldest row's OWN line, and a later
+///   release of a version's own line is a minor upgrade target of it, so the 3.6 line publishes
+///   the one release;
+/// * what is left — nine records less the one 3.6 record, the three 5.0 records and the two
+///   8.0 records — are releases of a line BELOW [`FIRST_IN_PLACE_UPGRADE_MAJOR`] that no
 ///   upgrade-target list of the oldest row can name, and the 4.0 line is the only such line
-///   this engine publishes, so it carries those four releases.
+///   this engine publishes, so it carries those three releases.
 ///
-/// The release NUMBERS of those four are this catalog's own reading of that count: the
+/// The release NUMBERS of those three are this catalog's own reading of that count: the
 /// recording states how many records the 4.0 line holds and names only the first of them, so
 /// the line is published as its successive patch releases from the one the recording names.
 /// Everything else above is read off the recorded report itself.
@@ -198,12 +204,12 @@ pub const ENGINE_VERSIONS: &[EngineVersion] = &[
     version("3.6.0", "3.6", "0", "docdb3.6", VersionDefault::Line),
     version("4.0.0", "4.0", "0", "docdb4.0", VersionDefault::Neither),
     version("4.0.1", "4.0", "1", "docdb4.0", VersionDefault::Neither),
-    version("4.0.2", "4.0", "2", "docdb4.0", VersionDefault::Neither),
-    version("4.0.3", "4.0", "3", "docdb4.0", VersionDefault::Line),
+    version("4.0.2", "4.0", "2", "docdb4.0", VersionDefault::Line),
     version("5.0.0", "5.0", "0", "docdb5.0", VersionDefault::Engine),
     version("5.0.1", "5.0", "1", "docdb5.0", VersionDefault::Neither),
     version("5.0.2", "5.0", "2", "docdb5.0", VersionDefault::Neither),
-    version("8.0.0", "8.0", "0", "docdb8.0", VersionDefault::Line),
+    version("8.0.0", "8.0", "0", "docdb8.0", VersionDefault::Neither),
+    version("8.0.1", "8.0", "1", "docdb8.0", VersionDefault::Line),
 ];
 
 /// One catalog row, so the table above reads as a table. Columns, in order: engine version,
@@ -748,24 +754,24 @@ mod tests {
     #[test]
     fn upgrade_targets_follow_the_published_upgrade_rule() {
         let cases: &[(&str, &[&str])] = &[
-            // The oldest row: the recorded report names exactly the 5.0 and 8.0 releases,
-            // and not the 4.0 ones.
-            ("3.6.0", &["5.0.0", "5.0.1", "5.0.2", "8.0.0"]),
+            // The oldest row: the recorded report names the 5.0 releases and the 8.0 line as
+            // its targets, and not the 4.0 ones.
+            ("3.6.0", &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
             // A row of a line below the first in-place upgrade major still reaches the later
             // releases of its OWN line, which are minor upgrades.
             (
                 "4.0.0",
-                &["4.0.1", "4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+                &["4.0.1", "4.0.2", "5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"],
             ),
             (
                 "4.0.1",
-                &["4.0.2", "4.0.3", "5.0.0", "5.0.1", "5.0.2", "8.0.0"],
+                &["4.0.2", "5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"],
             ),
-            ("4.0.3", &["5.0.0", "5.0.1", "5.0.2", "8.0.0"]),
-            ("5.0.0", &["5.0.1", "5.0.2", "8.0.0"]),
-            ("5.0.2", &["8.0.0"]),
+            ("4.0.2", &["5.0.0", "5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
+            ("5.0.0", &["5.0.1", "5.0.2", "8.0.0", "8.0.1"]),
+            ("5.0.2", &["8.0.0", "8.0.1"]),
             // The newest row has nowhere to go.
-            ("8.0.0", &[]),
+            ("8.0.1", &[]),
             // A version this engine does not publish has no upgrade path at all.
             ("9.9.9", &[]),
         ];
@@ -791,12 +797,12 @@ mod tests {
             ("the only release of its line", "3.6.0", true),
             ("the first release of the 4.0 line", "4.0.0", false),
             ("a middle release of the 4.0 line", "4.0.1", false),
-            ("the release before the designated one", "4.0.2", false),
-            ("the designated release of the 4.0 line", "4.0.3", true),
+            ("the designated release of the 4.0 line", "4.0.2", true),
             ("the designated release of the 5.0 line", "5.0.0", true),
             ("a later patch of the designated line", "5.0.1", false),
             ("the newest patch of the designated line", "5.0.2", false),
-            ("the only release of the newest line", "8.0.0", true),
+            ("the first release of the newest line", "8.0.0", false),
+            ("the designated release of the newest line", "8.0.1", true),
             ("a version the engine does not publish", "9.9.9", false),
         ] {
             assert_eq!(

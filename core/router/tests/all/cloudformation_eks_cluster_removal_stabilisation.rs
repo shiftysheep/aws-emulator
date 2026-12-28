@@ -9,8 +9,8 @@
 //! cluster that is what `DeleteCluster` makes necessary: the call answers with the cluster
 //! `DELETING` and Amazon EKS goes on serving `DescribeCluster` for it in that status until
 //! the control plane has been torn down, so a stack that called it has not yet removed
-//! anything. `crate::cloudformation_elastic_beanstalk_removal_stabilisation` pins the same
-//! rule for AWS Elastic Beanstalk's own asynchronous removal, and
+//! anything. `crate::cloudformation_resource_removal_stabilisation` pins the same
+//! rule over the owners whose delete this emulator answers with the resource still there, and
 //! `crate::cloudformation_firehose_stream_stabilisation` the create side of the relation;
 //! this suite pins it for the
 //! cluster, which needs three crates to agree (CloudFormation makes the calls, Amazon EKS

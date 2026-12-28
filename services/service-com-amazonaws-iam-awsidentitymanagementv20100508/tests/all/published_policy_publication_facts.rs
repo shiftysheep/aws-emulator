@@ -217,6 +217,31 @@ const UNDESCRIBED: &[(&str, &str)] = &[
     ("/service-role/", "AmazonEFSCSIDriverPolicy"),
 ];
 
+/// The description AWS publishes for the Amazon Athena full-access policy — a sentence AWS
+/// opens with a bare verb and sets a list inside, so the row spans prose written differently
+/// from the `Provides …` sentences the table above carries.
+const ATHENA_DESCRIPTION: &str = "Provide full access to Amazon Athena and scoped access to \
+                                  the dependencies needed to enable querying, writing \
+                                  results, and data management.";
+
+/// `(path, name, PolicyId, DefaultVersionId, CreateDate, Description)` for a policy whose id,
+/// published version, publication instant and description have been read from AWS and whose
+/// REVISION instant has not.
+///
+/// SOURCE: a read of the policy itself, which is what settles a catalog datum the model says
+/// nothing about. The rule is the table above's — a read reports the policy's own published
+/// values — and these are the members of it that have been read for this policy; its
+/// `UpdateDate` is asserted only for the invariant every entry holds to (a revision no earlier
+/// than the publication), because an instant that has not been read is not a value to pin.
+const PUBLISHED_WITHOUT_READ_REVISION: &[(&str, &str, &str, &str, &str, &str)] = &[(
+    "/",
+    "AmazonAthenaFullAccess",
+    "ANPAIPJMLMD4C7RYZ6XCK",
+    "v16",
+    "2016-11-30T16:46:01Z",
+    ATHENA_DESCRIPTION,
+)];
+
 /// The ARN AWS publishes a managed policy under: `arn:aws:iam::aws:policy<path><name>`.
 fn published_arn(path: &str, policy_name: &str) -> String {
     format!("arn:aws:iam::aws:policy{path}{policy_name}")
@@ -336,6 +361,81 @@ async fn a_policy_with_no_carried_description_reports_none() {
         assert_eq!(
             reported, None,
             "case {case:?}: expected no Description member, got {reported:?}"
+        );
+    }
+}
+
+/// RULE, for the members of it that have been read: a published policy reports the id, the
+/// default version, the publication instant and the description AWS publishes for that ARN —
+/// and the revision instant it reports, read or not, is no earlier than the publication it
+/// revises.
+#[tokio::test]
+async fn a_published_policy_reports_every_value_read_for_it() {
+    let router = router();
+
+    for (path, policy_name, policy_id, default_version_id, create_date, description) in
+        PUBLISHED_WITHOUT_READ_REVISION
+    {
+        let arn = published_arn(path, policy_name);
+        let case = arn.clone();
+        assert!(
+            state::aws_managed_policy(&arn).is_some(),
+            "case {case:?}: the catalog must publish this policy for the row to say anything \
+             about a read of it"
+        );
+
+        let body = get_policy(&router, &case, &arn).await;
+        let (reported_id, reported_version, reported_created, reported_updated, reported_text) =
+            reported_facts(&body);
+        let actual = (
+            reported_id.as_str(),
+            reported_version.as_str(),
+            reported_created.as_str(),
+            reported_text.as_deref(),
+        );
+        let expected = (
+            *policy_id,
+            *default_version_id,
+            *create_date,
+            Some(*description),
+        );
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the values AWS publishes for this policy, got {actual:?}"
+        );
+        // Both instants are written in the one ISO 8601 form this service reports dates in, so
+        // comparing them as text compares them as instants.
+        assert!(
+            reported_updated >= reported_created,
+            "case {case:?}: a policy is revised no earlier than it is published, got \
+             {reported_created:?} and {reported_updated:?}"
+        );
+
+        // The version it names is the one a reader of its content serves, as for every other
+        // published policy.
+        let (status, version) = call(
+            &router,
+            "GetPolicyVersion",
+            &[("PolicyArn", arn.as_str()), ("VersionId", default_version_id)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetPolicyVersion must serve the version GetPolicy named \
+             ({default_version_id}), got {status}: {version}"
+        );
+        assert_eq!(
+            element(&version, "IsDefaultVersion"),
+            "true",
+            "case {case:?}: the version GetPolicy names is the policy's default, got {version}"
+        );
+
+        // A read changes nothing a later caller sees.
+        let again = get_policy(&router, &case, &arn).await;
+        assert_eq!(
+            reported_facts(&again),
+            reported_facts(&body),
+            "case {case:?}: a read must report what the read before it did"
         );
     }
 }

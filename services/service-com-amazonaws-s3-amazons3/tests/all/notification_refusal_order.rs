@@ -18,8 +18,8 @@
 //! * A destination reference no ARN can be read out of is refused with the fixed
 //!   "could not be parsed" sentence; one that IS written as an ARN and does not satisfy the form
 //!   its member publishes is refused by QUOTING that form.
-//! * An `Id` past the published limit on its length is refused naming that member and echoing
-//!   the identifier as sent.
+//! * An `Id` past the published limit on its length is refused as a document that does not
+//!   validate against the schema that limit is a restriction of, naming no argument.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the wire
 //! behaviour a client sees: status, code, message and the error document's own members.
@@ -195,9 +195,12 @@ async fn a_container_breaking_two_rules_is_refused_for_the_one_s3_reports_first(
                 &[UNPUBLISHED_EVENT],
                 &[],
             )]),
-            code: "InvalidArgument",
-            message: format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
-            argument: pair("Id", Some(long_id.as_str())),
+            // The `Id`'s length is a restriction the published schema declares on that
+            // element, so an identifier past it is a document that did not validate against
+            // the schema — the code whose sentence states exactly that, naming no argument.
+            code: "MalformedXML",
+            message: MALFORMED_XML_MESSAGE.to_string(),
+            argument: (None, None),
         },
         OrderRow {
             case: "a reference outside the member's form beside an unpublished event",
@@ -431,33 +434,66 @@ async fn an_id_at_the_published_limit_is_stored_and_one_past_it_is_refused() {
         String::from_utf8_lossy(&accepted.body)
     );
 
-    // … and one character past it is refused, naming the member and echoing the identifier.
-    let over_long = over_long_id();
-    let refused = put_notification(
-        &router,
-        bucket,
-        &document(&[queue_configuration(
-            Some(&over_long),
-            QUEUE_ARN,
-            &[PUBLISHED_EVENT],
-            &[("prefix", "incoming/")],
-        )]),
-    )
-    .await;
-    assert_refused(
-        "an id one character past the published limit",
-        &refused,
-        "InvalidArgument",
-        &format!("ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"),
-        (Some("Id"), Some(over_long.as_str())),
-    );
+    // … and every identifier past it is refused as a document that does not validate against
+    // the schema the published limit is a restriction of, which names no argument. The rows
+    // differ along what the restriction generalises over: how far past the limit the
+    // identifier is, and whether its characters are one byte each or several — the limit is
+    // stated in CHARACTERS, so a multi-byte identifier is judged by the same count.
+    let widths: [(&str, String); 4] = [
+        (
+            "one character past the published limit",
+            over_long_id(),
+        ),
+        (
+            "far past the published limit",
+            "i".repeat(MAX_NOTIFICATION_ID_CHARS * 2),
+        ),
+        (
+            "one multi-byte character past the published limit",
+            "é".repeat(MAX_NOTIFICATION_ID_CHARS + 1),
+        ),
+        (
+            // The limit counts characters, so an identifier of the admitted COUNT whose
+            // characters are several bytes each is still past no limit — this row is the one
+            // that would pass were the count taken in bytes, and it is asserted as accepted
+            // below rather than here.
+            "the admitted count of multi-byte characters",
+            "é".repeat(MAX_NOTIFICATION_ID_CHARS),
+        ),
+    ];
+    for (case, id) in &widths {
+        let refused = put_notification(
+            &router,
+            bucket,
+            &document(&[queue_configuration(
+                Some(id),
+                QUEUE_ARN,
+                &[PUBLISHED_EVENT],
+                &[("prefix", "incoming/")],
+            )]),
+        )
+        .await;
+        match id.chars().count() > MAX_NOTIFICATION_ID_CHARS {
+            true => assert_refused(case, &refused, "MalformedXML", MALFORMED_XML_MESSAGE, (None, None)),
+            false => assert_eq!(
+                refused.status,
+                200,
+                "case {case:?}: an id of {} characters is within the published limit and must \
+                 be stored, got {} with body {:?}",
+                id.chars().count(),
+                refused.status,
+                String::from_utf8_lossy(&refused.body)
+            ),
+        }
+    }
 
-    // The refused put changed nothing: the configuration the bucket carries is still the one
-    // the accepted put recorded.
+    // The refused puts changed nothing: the configuration the bucket carries is the one the
+    // last accepted put recorded.
     let read = send(&router, "GET", &format!("/{bucket}?notification"), &[], "").await;
     let reported = String::from_utf8_lossy(&read.body).into_owned();
+    let last_accepted = "é".repeat(MAX_NOTIFICATION_ID_CHARS);
     assert!(
-        reported.contains(&format!("<Id>{longest}</Id>")),
-        "the refused put must leave the stored configuration as it was, got {reported:?}"
+        reported.contains(&format!("<Id>{last_accepted}</Id>")),
+        "a refused put must leave the stored configuration as it was, got {reported:?}"
     );
 }

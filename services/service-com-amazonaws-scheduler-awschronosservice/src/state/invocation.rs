@@ -101,7 +101,12 @@
 //! `ActionAfterCompletion` "specifies the action that EventBridge Scheduler applies
 //! to the schedule after the schedule completes invoking the target", so a schedule
 //! stating `DELETE` is removed from the store then ([`apply_action_after_completion`])
-//! and one stating `NONE` is left where it is.
+//! and one stating `NONE` is left where it is. AFTER is the whole of it: the occurrence
+//! is handed to the target first and the action applied only once it has been, so what a
+//! schedule states for its own completion never decides whether that last occurrence is
+//! invoked. An occurrence this clock has TAKEN carries what its invocation is of, and
+//! the action waits for the hand-over ([`Invocations::completed_by`]), so neither this
+//! removal nor a client's own `DeleteSchedule` can withdraw an occurrence already taken.
 //!
 //! ## When an invocation does not reach its target
 //!
@@ -273,6 +278,14 @@ pub struct Invocations {
     /// The invocations this clock has attempted and not finished with, each holding
     /// the instant its next attempt falls due ([`Pending`]).
     pending: Vec<Pending>,
+    /// How many occurrences this clock has TAKEN for a schedule and not yet handed to
+    /// that schedule's target, by the schedule's own ARN.
+    ///
+    /// `ActionAfterCompletion` is applied "after the schedule completes invoking the
+    /// target", so a schedule whose last occurrence is still on its way to that target
+    /// has not completed invoking it yet: the action waits for the hand-over
+    /// ([`Self::completed_by`]), whichever driver of this store performs it.
+    invoking: BTreeMap<String, usize>,
 }
 
 /// One schedule's next occurrence, as the clock holds it.
@@ -304,10 +317,16 @@ struct Armed {
 #[derive(Debug, Clone)]
 struct Schedulable {
     group: String,
-    name: String,
+    /// The schedule's own ARN, which is how the clock addresses it: the schedule's
+    /// NAME is the last label of it, so nothing holds that name twice.
     arn: String,
     definition: String,
     occurrences: Occurrences,
+    /// The TARGET the schedule stated when this reading of it was taken — "the schedule's
+    /// target details" — read under the same guard the occurrence is taken under, so the
+    /// invocation for an occurrence is of the schedule as it stood when that occurrence
+    /// fell due ([`Invocations::take_due`]).
+    target: Target,
     /// "The date, after which the schedule can begin invoking its target"
     /// (`StartDate`), when the schedule states one.
     start: Option<SystemTime>,
@@ -566,6 +585,10 @@ impl Invocations {
                     None => completed(schedule, nominal),
                 },
             );
+            // The occurrence is TAKEN here, under the guard that read the schedule: what
+            // the invocation for it is of travels with it, so nothing the delivery needs
+            // is read again afterwards ([`invoke`]).
+            *self.invoking.entry(schedule.arn.clone()).or_default() += 1;
             firing.push(Firing {
                 schedule: schedule.clone(),
                 nominal,
@@ -575,17 +598,34 @@ impl Invocations {
         firing
     }
 
-    /// Every schedule whose series this clock has run out and whose COMPLETION the
-    /// clock has already made due, by the schedule's own ARN: what
+    /// Every schedule whose series this clock has run out, whose COMPLETION the clock
+    /// has already made due, and whose last occurrence has reached its target: what
     /// [`apply_action_after_completion`] applies the stored action to.
     fn completed_by(&self, now: SystemTime) -> ::std::collections::BTreeSet<String> {
         self.armed
             .iter()
-            .filter(|(_, armed)| {
-                armed.due.is_none() && armed.completed.is_some_and(|at| at <= now)
+            .filter(|(arn, armed)| {
+                armed.due.is_none()
+                    && armed.completed.is_some_and(|at| at <= now)
+                    // Not while the occurrence it completed with is still on its way to
+                    // the target: the action comes after the invocation, never instead
+                    // of it ([`Self::invoking`]).
+                    && !self.invoking.contains_key(*arn)
             })
             .map(|(arn, _)| arn.clone())
             .collect()
+    }
+
+    /// Record that one occurrence taken for `arn` has been handed to its target, so what
+    /// the schedule states for after its completion may be applied ([`Self::invoking`]).
+    fn handed_over(&mut self, arn: &str) {
+        let Some(taken) = self.invoking.get_mut(arn) else {
+            return;
+        };
+        *taken = taken.saturating_sub(1);
+        if *taken == 0 {
+            self.invoking.remove(arn);
+        }
     }
 
     /// The further attempts this clock has already made due, taken OFF it.
@@ -754,10 +794,10 @@ fn schedulable_record(record: &ScheduleRecord) -> Option<Schedulable> {
     )?;
     Some(Schedulable {
         group: record.group_name.clone(),
-        name: record.name.clone(),
         arn: record.arn.clone(),
         definition: definition_of(record),
         occurrences,
+        target: record.target.clone(),
         start: record.start_date.map(wire_instant),
         end: record.end_date.map(wire_instant),
         window: flexible_window(&record.flexible_time_window),
@@ -909,18 +949,23 @@ pub(super) async fn perform_due(
     }
     // A schedule's action is applied only AFTER the occurrences of this pass have been
     // handed to their targets: a schedule completes "after the schedule completes invoking
-    // the target", so its last invocation is made and only then is the action acted on.
+    // the target", so its last invocation is made and only then is the action acted on —
+    // an occurrence ANOTHER pass of this store took and is still handing over included,
+    // because both drivers take this same pass and either may reach a completed schedule
+    // first ([`Invocations::completed_by`]).
     apply_action_after_completion(&mut state.lock(), SystemTime::now());
 }
 
 /// Perform ONE occurrence: hand the schedule's target the rendered input, acting as
 /// the schedule's execution role.
 ///
-/// The record is read HERE, with the store locked only for as long as reading it
-/// takes: an invocation reaches another service's handler, which takes that
-/// service's own lock. What is read is what the invocation is OF — the target, and
-/// the execution id that names this invocation — so every attempt of it afterwards
-/// is of the same invocation ([`attempt`]).
+/// What the invocation is OF — the target the schedule stated — came with the
+/// occurrence, read under the guard that took it due ([`Invocations::take_due`]): the
+/// invocation is of the schedule as it stood when its occurrence fell due, so nothing
+/// that happens to the record between the two withdraws it. The store is taken here only
+/// for the execution id that names this invocation, which every attempt of it afterwards
+/// shares ([`attempt`]), and for recording the hand-over the action a completed schedule
+/// carries waits on ([`apply_action_after_completion`]).
 async fn invoke(
     state: &::engine::ServiceState<ComAmazonawsSchedulerAwschronosserviceState>,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -928,19 +973,14 @@ async fn invoke(
     occurrence: &Firing,
 ) {
     let schedule = &occurrence.schedule;
-    let (target, execution_id) = {
-        let mut store = state.lock();
-        let Some(record) = store
-            .schedules
-            .get(&(schedule.group.clone(), schedule.name.clone()))
-            .filter(|record| record.state != SCHEDULE_STATE_DISABLED)
-            .cloned()
-        else {
-            return;
-        };
-        let execution_id = store.invocations.next_execution_id();
-        (record.target, execution_id)
-    };
+    // What the invocation is OF travelled with the occurrence: the target was read under
+    // the same guard that took the occurrence due ([`Invocations::take_due`]), so a write
+    // that removes the schedule afterwards — a `DeleteSchedule`, or the removal the
+    // schedule's own `ActionAfterCompletion=DELETE` makes once its series has completed —
+    // neither re-points nor withdraws an occurrence the clock has already taken. Only the
+    // execution id that names this invocation is drawn here, from the store's own counter.
+    let target = schedule.target.clone();
+    let execution_id = state.lock().invocations.next_execution_id();
     let region = ::service_common::arn::region_of(&schedule.arn, "scheduler")
         .unwrap_or(FALLBACK_REGION)
         .to_string();
@@ -967,6 +1007,10 @@ async fn invoke(
         },
     )
     .await;
+    // The occurrence has been handed to its target, so the schedule has "completed
+    // invoking" it and what it states for afterwards may be applied
+    // ([`apply_action_after_completion`]).
+    state.lock().invocations.handed_over(&schedule.arn);
 }
 
 /// Make ONE attempt of an invocation, and settle what becomes of it.
@@ -2847,6 +2891,85 @@ mod tests {
             assert!(
                 repeated.is_empty(),
                 "case {case:?}: the occurrence(s) {repeated:?} were performed twice"
+            );
+        }
+    }
+
+    /// What a schedule states for AFTER its completion decides what becomes of the
+    /// schedule once it has invoked its target, never whether that invocation is made.
+    ///
+    /// An occurrence the clock has TAKEN carries what its invocation is of, so nothing
+    /// that happens to the record between the taking and the hand-over withdraws it; and
+    /// the action waits for that hand-over, so a schedule whose last occurrence is still
+    /// on its way to its target is not removed from under it — whichever driver of this
+    /// store reaches the completed schedule first. The rows are every form the member
+    /// takes (`smithy_query(query="shape",
+    /// shape="com.amazonaws.scheduler#ActionAfterCompletion")`: `NONE | DELETE`, plus a
+    /// write stating none).
+    #[test]
+    fn the_action_follows_the_invocation_rather_than_replacing_it() {
+        // 2030-01-01T01:00:00Z, the instant the one-time expression below names.
+        let nominal = epoch(1_893_459_600);
+        // (case, the action the schedule states, whether the record stands afterwards)
+        let rows: [(&str, Option<&str>, bool); 3] = [
+            (
+                "a one-time schedule that deletes itself",
+                Some(ACTION_AFTER_COMPLETION_DELETE),
+                false,
+            ),
+            ("a one-time schedule that keeps itself", Some("NONE"), true),
+            ("a one-time schedule stating no action", None, true),
+        ];
+        for (case, action, stands) in rows {
+            let input = format!("{{\"marker\":{case:?}}}");
+            let mut store = ComAmazonawsSchedulerAwschronosserviceState::default();
+            let mut schedule = record("at(2030-01-01T01:00:00)", Some("UTC"), None, None, None);
+            schedule.action_after_completion = action.map(ToString::to_string);
+            schedule.target = Target {
+                arn: "arn:aws:sqs:eu-west-2:000000000000:nightly-target".to_string(),
+                role_arn: "arn:aws:iam::000000000000:role/nightly".to_string(),
+                input: Some(input.clone()),
+                ..Target::default()
+            };
+            let key = (schedule.group_name.clone(), schedule.name.clone());
+            store.schedules.insert(key.clone(), schedule);
+
+            let schedulable = schedulable(&store);
+            let firing = store.invocations.take_due(&schedulable, nominal);
+            assert_eq!(
+                firing.len(),
+                1,
+                "case {case:?}: expected the one occurrence the expression names to be taken \
+                 as due, got {firing:?}"
+            );
+            // The invocation for it is of the schedule as it stood when the occurrence
+            // fell due: the target travelled with the occurrence, so the delivery needs
+            // nothing read from the store again.
+            assert_eq!(
+                firing[0].schedule.target.input.as_deref(),
+                Some(input.as_str()),
+                "case {case:?}: expected the taken occurrence to carry the schedule's own \
+                 Input {input:?}, got {:?}",
+                firing[0].schedule.target
+            );
+
+            // Nothing has been handed to the target yet, so the schedule has not
+            // completed invoking it and its action is not applied.
+            apply_action_after_completion(&mut store, nominal);
+            assert!(
+                store.schedules.contains_key(&key),
+                "case {case:?}: expected the schedule to stand while the occurrence taken \
+                 for it is still on its way to its target, got {:?}",
+                store.schedules.keys().collect::<Vec<_>>()
+            );
+
+            store.invocations.handed_over(&firing[0].schedule.arn);
+            apply_action_after_completion(&mut store, nominal);
+            assert_eq!(
+                store.schedules.contains_key(&key),
+                stands,
+                "case {case:?}: expected the completed schedule to stand: {stands}, got {:?}",
+                store.schedules.keys().collect::<Vec<_>>()
             );
         }
     }

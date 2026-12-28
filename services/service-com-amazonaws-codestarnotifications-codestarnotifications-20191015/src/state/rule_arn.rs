@@ -30,6 +30,12 @@
 //! earns the same answer whichever operation was called, and whether the value travelled in
 //! the request body or in the request URI.
 
+/// The wire answer every operation that names a rule by ARN gives a refused `Arn`, driven
+/// through this service's own dispatch: the suite that holds the ONE class-to-shape mapping
+/// below ([`RuleArnRefusal::into_error`]) to one answer per class.
+#[cfg(test)]
+mod refusal_wording;
+
 /// The expression `NotificationRuleArn` carries, as the model spells it
 /// (`smithy_query(query="shape",shape="NotificationRuleArn")`).
 ///
@@ -76,9 +82,10 @@ pub fn insufficient_permissions(arn: &str) -> String {
     )
 }
 
-/// Why a submitted `Arn` is refused, as the CLASS of the answer that states it: each
-/// operation maps the class onto the modelled error of its own channel, so the status and
-/// the code a caller branches on are the model's.
+/// Why a submitted `Arn` is refused, as the CLASS of the answer that states it: the class
+/// is worded in the modelled error of the calling operation's own channel — through the one
+/// mapping [`RuleArnRefusal::into_error`] holds — so the status and the code a caller
+/// branches on are the model's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleArnRefusal {
     /// The value names a resource no policy for these actions can grant — a resource of
@@ -88,6 +95,38 @@ pub enum RuleArnRefusal {
     /// The value names no resource to authorize, or names a notification rule in a form
     /// the member's modelled expression excludes. `ValidationException`, HTTP 400.
     OutsideModelledForm(String),
+}
+
+impl RuleArnRefusal {
+    /// The refusal text, which the handler puts in the modelled error of its own class.
+    pub fn into_message(self) -> String {
+        match self {
+            Self::NotAuthorized(message) | Self::OutsideModelledForm(message) => message,
+        }
+    }
+
+    /// Word this refusal in the caller's OWN error type: `not_authorized` builds the
+    /// operation's `AccessDeniedException` and `outside_form` its `ValidationException`, and
+    /// each is handed the text this refusal carries.
+    ///
+    /// The error enums are per-operation generated types, so the two CONSTRUCTORS have to
+    /// come from the handler; which class reaches which of them, and what text it is stated
+    /// with, is the business of this ONE function — so no operation that names a rule by ARN
+    /// re-derives either, and a change to a class's modelled shape or its text reaches every
+    /// one of them at once.
+    pub fn into_error<E>(
+        self,
+        not_authorized: impl FnOnce(String) -> E,
+        outside_form: impl FnOnce(String) -> E,
+    ) -> E {
+        match self {
+            // The CLASS is read off the variant and the TEXT comes from the refusal itself
+            // (through [`Self::into_message`]), never from a second call to the function
+            // that worded it.
+            Self::NotAuthorized(_) => not_authorized(self.into_message()),
+            Self::OutsideModelledForm(_) => outside_form(self.into_message()),
+        }
+    }
 }
 
 /// How this service refuses the `Arn` a request named a notification rule by, and `None`

@@ -361,12 +361,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
         let mut audited = management_events::audited_table(&engine);
         // Every operation that RESOLVES something in the namespace its `Scope` names —
         // the whole set, not a family of it, because the precondition is the same
-        // judgement about the same member whichever operation was called. The two
+        // judgement about the same member whichever operation was called. The
         // operations that take a `Scope` and are NOT here are named in
         // [`scope_gate`]'s own docs: `CreateWebACL`, which mints into a namespace
-        // rather than resolving in one, and `GetEvent` and
-        // `GetTopPathStatisticsByTraffic`, whose targets are ARNs judged against the
-        // scope ahead of this precondition.
+        // rather than resolving in one, and `GetEvent`,
+        // `GetTopPathStatisticsByTraffic` and `ListEventsByWebACL`, whose targets are
+        // ARNs judged against the scope ahead of this precondition.
         //
         // The ones that also address their target by a reference WAF resolves ahead of
         // the request boundary are wired with that judgement beside the scope, below.
@@ -428,8 +428,6 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
             get_sampled_requests::GetSampledRequests => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
-            list_events_by_web_acl::ListEventsByWebACL => reports =>
-                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             put_managed_rule_set_versions::PutManagedRuleSetVersions => mutates =>
                 |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
             update_ip_set::UpdateIPSet => mutates =>
@@ -455,10 +453,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
         );
         // The operations that address a resource with NO namespace to judge beside it:
         // an ARN carries its own namespace, so the reference is the whole precondition.
-        // `GetEvent` and `GetTopPathStatisticsByTraffic` are here although they name a
-        // `Scope`, because each handler judges the ARN against that scope itself and then
-        // the scope against the endpoint — an order this gate leaves untouched by taking
-        // only the ARN's form.
+        // `GetEvent`, `GetTopPathStatisticsByTraffic` and `ListEventsByWebACL` are here
+        // although they name a `Scope`, because each handler judges the ARN against that
+        // scope itself and then the scope against the endpoint — an order this gate leaves
+        // untouched by taking only the ARN's form.
         gate_reference!(
             audited,
             engine,
@@ -488,6 +486,8 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             get_web_acl_for_resource::GetWebACLForResource => reports =>
                 |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
+            list_events_by_web_acl::ListEventsByWebACL => reports =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             list_resources_for_web_acl::ListResourcesForWebACL => reports =>
                 |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
             list_tags_for_resource::ListTagsForResource => reports =>

@@ -8,10 +8,10 @@
 //! other primitive there.
 
 use super::*;
-// The modelled shape each endpoint service permission is held as. Named here because this
-// module reaches the service's shapes through `super::*`, which re-exports only the ones the
-// state module root already names.
-use crate::ops::types::AllowedPrincipal;
+// The modelled shapes an endpoint service permission and a flex cost allocation policy
+// association are held as. Named here because this module reaches the service's shapes through
+// `super::*`, which re-exports only the ones the state module root already names.
+use crate::ops::types::{AllowedPrincipal, FlexCostAllocationPolicyAssociationDescription};
 mod defaults;
 
 /// The account-id segment the ARN of a resource Amazon Web Services itself owns carries.
@@ -3607,6 +3607,21 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// minted, so a repeat of the same request answers with that policy instead of creating a
     /// second one — the policy counterpart of [`Self::image_usage_report_client_tokens`].
     pub flex_cost_allocation_policy_client_tokens: HashMap<String, String>,
+    /// A `ClientToken` an `AssociateNetworkingFlexCostAllocationPolicy` call was made under and
+    /// the REQUEST it was made with ([`FlexCostAllocationPolicyAssociationClaim`]), so a repeat of
+    /// that request answers with the associations it made instead of making a second set, and a
+    /// repeat of any OTHER request under the same token is refused rather than answered.
+    pub flex_cost_allocation_policy_association_client_tokens:
+        HashMap<String, FlexCostAllocationPolicyAssociationClaim>,
+    /// Every Networking Flexible Cost Allocation policy ASSOCIATION the account holds, by
+    /// `FcaPolicyAssociationId`, as the modelled `FlexCostAllocationPolicyAssociationDescription`
+    /// shape `DescribeNetworkingFlexCostAllocationPolicyAssociations` reports — see
+    /// [`networking_flex_cost_allocation_policies`], the submodule that owns this slice.
+    /// `AssociateNetworkingFlexCostAllocationPolicy` is the operation that adds one and
+    /// `DisassociateNetworkingFlexCostAllocationPolicy` the one that removes it. Ordered by id,
+    /// the one stable order a describe reports and pages over.
+    pub flex_cost_allocation_policy_associations:
+        BTreeMap<String, FlexCostAllocationPolicyAssociationDescription>,
     /// Every instance export task the account holds, by `ExportTaskId` — see
     /// [`ExportTaskRecord`]. `CreateInstanceExportTask` is the operation that starts one and
     /// `CancelExportTask` the one that cancels it.

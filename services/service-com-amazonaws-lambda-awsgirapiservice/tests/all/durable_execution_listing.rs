@@ -558,6 +558,10 @@ struct Filtered {
 
 /// The filter table: no filter at all, each filter the operation models, a filter that
 /// matches nothing, two filters together, and both documented directions.
+///
+/// The `DurableExecutionName`-and-`Statuses` pair is no row here: that pair is REFUSED rather
+/// than served (`crate::durable_lifecycle_condition_refusals` drives it, with the qualifier
+/// pair beside it), so it is a case of that suite's refusal table and of no filter table.
 fn filtered_cases(base: SystemTime) -> Vec<Filtered> {
     let at_120 = iso8601(base + Duration::from_secs(120));
     let window_open = iso8601(base + Duration::from_secs(30));
@@ -592,12 +596,6 @@ fn filtered_cases(base: SystemTime) -> Vec<Filtered> {
             reference: "durable".to_string(),
             query: format!("?Statuses={EXECUTION_STATUS_STOPPED}"),
             expected: vec!["delta-2"],
-        },
-        Filtered {
-            case: "a status and a name that name different executions",
-            reference: "durable".to_string(),
-            query: format!("?DurableExecutionName=echo&Statuses={EXECUTION_STATUS_RUNNING}"),
-            expected: Vec::new(),
         },
         Filtered {
             case: "a qualifier naming a published version",

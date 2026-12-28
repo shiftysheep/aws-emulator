@@ -458,6 +458,24 @@ const WALK_SUBJECT: &str = "Member ";
 /// the one thing chosen per validator.
 const ECRS_OWN_SUBJECT: &str = "";
 
+/// The requirement ECR'S OWN validation states for a `repositoryName` outside the expression
+/// it publishes for the class, for the one read that polices part of that expression in its
+/// handler ([`crate::state::check_repository_name_segments`]).
+///
+/// Derived from the same table every other refusal of this class is
+/// ([`ecr_stated_requirement`] over the class's modelled spelling), so a name a handler
+/// refuses and one the boundary walk refuses state the one expression the one way.
+pub(crate) fn ecr_stated_repository_name_expression() -> String {
+    ecr_stated_requirement(&ViolationKind::Pattern(MODELLED_REPOSITORY_NAME.to_string()))
+        // The class is one ECR polices itself, so this arm is always stated; the fallback
+        // keeps the framework's own requirement for a kind that wording does not state.
+        .unwrap_or_else(|| {
+            ::service_common::validation_message::requirement(ViolationKind::Pattern(
+                MODELLED_REPOSITORY_NAME.to_string(),
+            ))
+        })
+}
+
 /// The requirement ECR'S OWN validation states for `kind`, for a validator of this service
 /// that catches a value of a class ECR polices in its own code before the model-driven walk
 /// reaches it ([`crate::state::check_repository_name`]): the one derivation of that

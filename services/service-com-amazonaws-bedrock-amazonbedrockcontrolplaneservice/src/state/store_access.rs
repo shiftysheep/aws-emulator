@@ -397,6 +397,39 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
         records
     }
 
+    /// The versioned `AutomatedReasoningPolicyArn` each rule of the policy `policy_arn` names
+    /// is reported under, keyed by `AutomatedReasoningPolicyDefinitionRuleId`.
+    ///
+    /// `AutomatedReasoningCheckRule$policyVersionArn` is "the ARN of the automated reasoning
+    /// policy version that contains this rule"
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningCheckRule")`), so a rule a
+    /// numbered version of this policy froze is reported under THAT version's ARN. The
+    /// versions are read in ascending order, so a rule several versions hold is reported under
+    /// the latest one that holds it, and a rule no version holds is absent here: it belongs to
+    /// a revision of the policy that was never cut as a version, which is addressed by the
+    /// revision the reader asked about ([`AutomatedReasoningPolicyUnderTest::revision_arn`]).
+    #[must_use]
+    pub fn automated_reasoning_policy_rule_version_arns(
+        &self,
+        policy_arn: &str,
+    ) -> ::std::collections::BTreeMap<String, String> {
+        let mut arns: ::std::collections::BTreeMap<String, String> =
+            ::std::collections::BTreeMap::new();
+        let Some(policy) = self.automated_reasoning_policy(policy_arn) else {
+            return arns;
+        };
+        for version in policy.versions.values() {
+            for rule in version
+                .definition
+                .iter()
+                .flat_map(|definition| definition.rules.iter().flatten())
+            {
+                arns.insert(rule.id.clone(), version.arn.clone());
+            }
+        }
+        arns
+    }
+
     /// Mint a fresh inference profile id: the resource half of an
     /// `application-inference-profile/<id>` ARN, unique within this store.
     ///

@@ -196,8 +196,8 @@ pub fn assessment_names_no_domain(assessment_id: &str) -> String {
 #[must_use]
 pub fn settings_of(assessment: &super::AssessmentRecord) -> HybridSettingsDescription {
     HybridSettingsDescription {
-        self_managed_dns_ip_addrs: super::optional_list(&assessment.customer_dns_ips),
-        self_managed_instance_ids: super::optional_list(&assessment.self_managed_instance_ids),
+        self_managed_dns_ip_addrs: super::reported_list(&assessment.customer_dns_ips),
+        self_managed_instance_ids: super::reported_list(&assessment.self_managed_instance_ids),
     }
 }
 

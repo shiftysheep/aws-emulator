@@ -195,14 +195,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            accepted_run, caller_user_id, generates_metadata_for, metadata_generation_run_types,
-            now_ms, IdempotencyKey, ResourceKind, DOMAIN_STATUS_AVAILABLE,
-            MAX_METADATA_GENERATION_RUNS_PER_DOMAIN,
+            accepted_run, acting_identity_arn, generates_metadata_for,
+            metadata_generation_run_types, now_ms, IdempotencyKey, ResourceKind,
+            DOMAIN_STATUS_AVAILABLE, MAX_METADATA_GENERATION_RUNS_PER_DOMAIN,
             METADATA_GENERATION_RUN_SETTLE_MS,
             METADATA_GENERATION_TARGET_OTHER_PROJECT_MESSAGE,
             UNSUPPORTED_METADATA_GENERATION_TYPE_MESSAGE,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartMetadataGenerationRunErrorModeled::InternalServerException(
@@ -367,13 +370,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this run is attributed to: the profile the domain holds for the
+        // principal starting it, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let run = accepted_run(
             id.clone(),
             input.domain_identifier.clone(),
             input.owning_project_identifier,
             &input.target,
             types,
-            caller_user_id(),
+            created_by,
             input.client_token.clone(),
             now,
             now + METADATA_GENERATION_RUN_SETTLE_MS,

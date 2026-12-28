@@ -5,16 +5,16 @@
 //! through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: a member documented as the ARN of an archive names an archive when
-//! the ARN's resource TYPE is `archive`, and the archive it names is the whole name that
-//! segment carries, whatever text that is. Only a value addressing another resource kind names
-//! no archive of any account, and only that value is refused as the PARAMETER it is — a
-//! `ValidationException` (HTTP 400) stating what the member has to contain. Whether an archive
-//! of that NAME exists is the account's answer, never the ARN's: `ArchiveName`'s grammar,
-//! `@length 1..48` over `^[\.\-_A-Za-z0-9]+$` (`smithy_query(query="shape",
-//! shape="ArchiveName")`, written out below rather than imported so a wrong constant in the
-//! implementation cannot make a row pass), is what a CREATE is held to, so a name outside it
-//! is a name nothing was ever created under — an archive that is not there, which a client
-//! repairs by creating or waiting for it, not an ARN it built wrong. The modelled `@pattern`
+//! the ARN's resource TYPE is `archive` AND the name that segment carries is one an archive can
+//! be called — `ArchiveName`'s grammar, `@length 1..48` over `^[\.\-_A-Za-z0-9]+$`
+//! (`smithy_query(query="shape", shape="ArchiveName")`, written out below rather than imported
+//! so a wrong constant in the implementation cannot make a row pass), the one namespace every
+//! archive of every account is named in. A value addressing another resource kind, and one whose
+//! `archive/` segment holds text no archive could be named, both name no archive of any account,
+//! and both are refused as the PARAMETER they are — a `ValidationException` (HTTP 400) stating
+//! what the member has to contain. Whether an archive of a well-formed NAME exists is the
+//! account's answer, never the ARN's: that is an archive to create or to wait for rather than an
+//! ARN built wrong. The modelled `@pattern`
 //! of the member admits every row
 //! (`^arn:aws([a-z]|\-)*:events:([a-z]|\d|\-)*:([0-9]{12})?:.+\/.+$` constrains neither the
 //! resource type nor the text after it), which is why this is the service's own check.
@@ -179,11 +179,12 @@ async fn start_replay(
     .await
 }
 
-/// An `EventSourceArn` names an archive whenever its resource type is `archive`, and the
-/// archive it names is the whole name that segment carries: the account resolves that name,
-/// so one it holds no archive under is reported as the missing archive it is, while an ARN
-/// of another resource kind is refused as the parameter it is — by the listing that would
-/// have filtered on it and by the replay that would have resolved it.
+/// An `EventSourceArn` names an archive whenever its resource type is `archive` and the name
+/// that segment carries is one an archive can be called: the account resolves such a name, so
+/// one it holds no archive under is reported as the missing archive it is, while an ARN of
+/// another resource kind — or one whose `archive/` segment holds text no archive could be named
+/// — is refused as the parameter it is, by the listing that would have filtered on it and by
+/// the replay that would have resolved it.
 #[tokio::test]
 async fn an_event_source_arn_names_the_archive_its_resource_segment_carries() {
     let emulator = emulator();
@@ -192,8 +193,8 @@ async fn an_event_source_arn_names_the_archive_its_resource_segment_carries() {
     let at_the_bound = "a".repeat(ARCHIVE_NAME_MAX);
     let past_the_bound = "a".repeat(ARCHIVE_NAME_MAX + 1);
     // A name padded until the WHOLE value sits exactly on the member's own length bound, so
-    // the `@length` and the loose `@pattern` are both satisfied and what decides the call is
-    // the resource segment.
+    // the member's `@length` and its loose `@pattern` are both satisfied and what decides the
+    // call is the resource segment and the name it carries.
     let prefix = events_arn("archive/");
     let at_the_member_bound = "p".repeat(EVENT_SOURCE_ARN_MAX - prefix.chars().count());
 
@@ -211,22 +212,22 @@ async fn an_event_source_arn_names_the_archive_its_resource_segment_carries() {
             Some(at_the_bound.as_str()),
         ),
         (
-            "one character past the published maximum, which no create could have minted",
+            "one character past the published maximum, which names no archive at all",
             format!("archive/{past_the_bound}"),
-            Some(past_the_bound.as_str()),
+            None,
         ),
         (
             "a name padded until the whole value sits on the member's length bound",
             format!("archive/{at_the_member_bound}"),
-            Some(at_the_member_bound.as_str()),
+            None,
         ),
         (
             "a space in the name",
             "archive/two words".to_string(),
-            Some("two words"),
+            None,
         ),
-        ("a colon in the name", "archive/a:b".to_string(), Some("a:b")),
-        ("a slash in the name", "archive/a/b".to_string(), Some("a/b")),
+        ("a colon in the name", "archive/a:b".to_string(), None),
+        ("a slash in the name", "archive/a/b".to_string(), None),
         (
             "an event bus ARN, which names no archive resource",
             "event-bus/archive-arn-bus".to_string(),

@@ -45,12 +45,19 @@
 //! `SigningProtocol`, the `SigningBehavior` and the `OriginAccessControlOriginType` its create
 //! submitted.
 //!
-//! The wire harness, the configuration table and the create helper are the crate's own.
+//! The wire harness, the configuration table, the create helper, the alphabet check and the
+//! re-casing a row of another alphabet is built with are the crate's own.
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::distribution_lifecycle::{call, emulator, Answer, API_VERSION};
-use crate::origin_access_control_lifecycle::{create_control, get_control, table, Control};
+// The alphabet check and the re-casing are the crate's: one predicate and one re-casing for
+// every suite that reads the form of an origin access control `Id`, so no two of them can
+// disagree about either, and the re-casing is the one that leaves the alphabet whatever the
+// mint drew.
+use crate::origin_access_control_lifecycle::{
+    create_control, get_control, in_the_identifier_alphabet, mixed_case, table, Control,
+};
 
 /// The one sentence these routes state "the account holds no control under this id" in,
 /// spelled out here rather than taken from the crate, so a reworded refusal fails this suite.
@@ -163,15 +170,6 @@ async fn live(router: &MultiServiceRouter) -> Live {
     }
 }
 
-/// Whether `value` is written in the characters CloudFront writes an entity identifier in:
-/// decimal digits and uppercase ASCII letters, and nothing else.
-fn in_the_identifier_alphabet(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
-}
-
 /// The values that name no origin access control, each a (case, id) pair. `minted` is an
 /// identifier this account really holds, so the rows can vary a real one; `retired` is the
 /// identifier of a control a delete has retired.
@@ -246,22 +244,6 @@ fn names_no_control(minted: &str, retired: &str) -> Vec<(String, String)> {
             retired.to_string(),
         ),
     ]
-}
-
-/// `value` with every other character lower-cased — an alphabet no identifier of this mint is
-/// written in, built from one this account really issued.
-fn mixed_case(value: &str) -> String {
-    value
-        .chars()
-        .enumerate()
-        .map(|(index, character)| {
-            if index % 2 == 0 {
-                character
-            } else {
-                character.to_ascii_lowercase()
-            }
-        })
-        .collect()
 }
 
 /// Assert one refusal: the status, the code, the sentence the rule owes `id` on `route`, and
@@ -381,6 +363,18 @@ async fn an_unresolved_identifier_is_the_absent_control_whatever_form_it_is_writ
         "the table must carry values written inside the identifier alphabet and outside it, \
          got {rows:?}"
     );
+    // Every row names NO control, whatever the mint drew for the one this account holds: a row
+    // built by re-writing that identifier is a value of another alphabet
+    // (`crate::origin_access_control_lifecycle::mixed_case`), never the identifier itself, so
+    // this suite asks for a refusal the service really owes rather than for one it owes only
+    // when the draw went a particular way.
+    for (case, id) in &rows {
+        assert_ne!(
+            id, &live.id,
+            "case {case}: a row must name no control, got the one this account holds ({})",
+            live.id
+        );
+    }
 
     for route in ROUTES {
         for (case, id) in &rows {

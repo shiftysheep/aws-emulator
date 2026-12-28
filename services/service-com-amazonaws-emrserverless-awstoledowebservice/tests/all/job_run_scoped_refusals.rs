@@ -17,13 +17,14 @@
 //!    `x-amzn-errortype` identity a client branches on — whatever the route's other label
 //!    says.
 //! 2. An id that IS of that form names ONE run together with the application label, so the
-//!    pair is resolved AS A WHOLE, and a pair naming no stored run is a run that is NOT
-//!    THERE on every such route — the one that mints an access grant for the run (the
-//!    dashboard URL) included, because minting a grant for a run still addresses that run by
-//!    an id this service could have issued. Each states the JOB RUN's own not-found refusal
-//!    (HTTP 404 `ResourceNotFoundException`, the class's fixed sentence, no terminating
-//!    period) whichever half of the pair failed — an application holding no such run, a run
-//!    owned by ANOTHER application, or an `applicationId` naming no application at all. The
+//!    pair is resolved AS A WHOLE, and the answer for a pair naming no stored run is the same
+//!    whichever half failed — an application holding no such run, a run owned by ANOTHER
+//!    application, or an `applicationId` naming no application at all. The routes that REPORT
+//!    the run or act on it state the JOB RUN's own not-found refusal (HTTP 404
+//!    `ResourceNotFoundException`, the class's fixed sentence, no terminating period); the
+//!    route that MINTS an access grant for the run (the dashboard URL) has no run to mint one
+//!    for, so it refuses the REQUEST (HTTP 400 `ValidationException`, the run class's
+//!    sentence terminated by a period) exactly as it refuses an identifier of no id form. The
 //!    application's own phrase belongs to the operations that address an application ITSELF.
 //! 3. Neither refusal writes anything: the run and the application that DO exist are served
 //!    exactly as before afterwards.
@@ -52,10 +53,11 @@ const APPLICATION_NOT_FOUND: &str = "Application does not exist";
 /// such form with, followed by the identifier exactly as the URI label carried it.
 const INVALID_ID_LEAD: &str = "Invalid ID: ";
 
-/// The sentence the dashboard GRANT path states for a reference of no form this service's ids
-/// take: fixed text for the identifier's class, terminated by a period and echoing nothing of
-/// the request. Source: the recorded refusal of a dashboard read for such an id.
-const GRANT_INVALID_ID: &str = "Job Run with given ID doesn't exist.";
+/// The sentence the dashboard GRANT path states for a job-run reference it cannot resolve:
+/// fixed text for the run's resource class, terminated by a period and echoing nothing of the
+/// request. Source: the recorded refusal of a dashboard read for a well-formed `jobRunId`
+/// that names no run.
+const GRANT_TARGET_MISSING: &str = "Job Run with given ID doesn't exist.";
 
 /// One job-run-scoped route of this API. Source:
 /// `smithy_query(query="operation",operation="GetJobRun,CancelJobRun,GetDashboardForJobRun,ListJobRunAttempts")`
@@ -67,10 +69,10 @@ struct Route {
     /// What the route appends to `/applications/{applicationId}/jobruns/{jobRunId}`.
     suffix: &'static str,
     /// Whether the route MINTS an access grant for the run rather than reporting it or
-    /// acting on it, which is what decides how it refuses an identifier of no form this
-    /// service's ids take: a grant path states the identifier class's own sentence and echoes
-    /// nothing, while a report echoes the malformed id. An id of that form naming no run is
-    /// the run that is not there on every one of these routes alike.
+    /// acting on it. That is what decides how it refuses a run it cannot resolve: a grant
+    /// path has nothing to mint a grant for, so it refuses the request (400) with the run
+    /// class's own sentence and echoes nothing, while a report or a lifecycle call answers
+    /// the run that is not there (404) and echoes an identifier of no id form.
     mints_a_grant: bool,
 }
 
@@ -253,7 +255,7 @@ async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
         );
         for route in ROUTES {
             let expected = if route.mints_a_grant {
-                GRANT_INVALID_ID.to_string()
+                GRANT_TARGET_MISSING.to_string()
             } else {
                 format!("{INVALID_ID_LEAD}{id}")
             };
@@ -284,19 +286,31 @@ async fn a_job_run_route_refuses_an_identifier_of_no_id_form_as_client_input() {
     );
 }
 
-/// Rule 2: an id of this service's form that the route's pair does not name is the job run's
-/// own not-found refusal on every job-run route — the ones that REPORT the run or act on it
-/// and the one that mints a GRANT for it alike — whichever half of the pair failed to
-/// resolve.
+/// Rule 2: an id of this service's form that the route's pair does not name is answered the
+/// same way whichever half of the pair failed to resolve — the job run's own not-found refusal
+/// on the routes that REPORT the run or act on it, and the request's own refusal on the one
+/// that mints a GRANT for it.
 #[tokio::test]
 async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run() {
     let router = emulator();
     let (owner, other, job_run_id) = fixture(&router).await;
 
-    /// Assert the answer for a pair naming no stored run: the run's own not-found class,
-    /// whatever the route does with the run it names.
-    fn assert_unresolved(case: &str, answer: &Answer, submitted: &[&str]) {
-        assert_job_run_not_found(case, answer, submitted);
+    /// Assert the answer for a pair naming no stored run: the run that is not there on a
+    /// route that reports it, and the request refused on the route that mints a grant for
+    /// it — the run class's sentence either way, and no identifier echoed.
+    fn assert_unresolved(case: &str, route: &Route, answer: &Answer, submitted: &[&str]) {
+        if route.mints_a_grant {
+            assert_validation(case, answer, GRANT_TARGET_MISSING);
+            for id in submitted {
+                assert!(
+                    !answer.body.to_string().contains(id),
+                    "case {case:?}: the refusal echoes no identifier, got {id:?} in {:?}",
+                    answer.body
+                );
+            }
+        } else {
+            assert_job_run_not_found(case, answer, submitted);
+        }
     }
 
     for route in ROUTES {
@@ -309,25 +323,25 @@ async fn a_job_run_route_states_the_job_run_class_for_a_pair_that_names_no_run()
             );
             let case = format!("{}(the owner, absent run {absent})", route.operation);
             let answer = call_route(&router, route, &owner, &absent).await;
-            assert_unresolved(&case, &answer, &[absent.as_str()]);
+            assert_unresolved(&case, route, &answer, &[absent.as_str()]);
 
             // The same id under an application that does not exist either: still the run.
             let case = format!("{}(no such application, absent run {absent})", route.operation);
             let answer = call_route(&router, route, &absent, &absent).await;
-            assert_unresolved(&case, &answer, &[absent.as_str()]);
+            assert_unresolved(&case, route, &answer, &[absent.as_str()]);
         }
 
         // A run id that names a REAL run — of another application. Run ids are scoped to
         // the application that owns them, so this pair names no run either.
         let case = format!("{}(another application's run)", route.operation);
         let answer = call_route(&router, route, &other, &job_run_id).await;
-        assert_unresolved(&case, &answer, &[]);
+        assert_unresolved(&case, route, &answer, &[]);
 
         // And an application label that names nothing, with the run id that DOES name a
         // run under its owner.
         let case = format!("{}(no such application, a stored run)", route.operation);
         let answer = call_route(&router, route, "00fakeapplicat00", &job_run_id).await;
-        assert_unresolved(&case, &answer, &[]);
+        assert_unresolved(&case, route, &answer, &[]);
     }
 }
 
@@ -358,9 +372,10 @@ async fn a_refused_job_run_route_leaves_the_stored_run_alone() {
             );
         }
         let cross = call_route(&router, route, &other, &job_run_id).await;
+        let expected_status = if route.mints_a_grant { 400 } else { 404 };
         assert_eq!(
-            cross.status, 404,
-            "case {}(another application's run): expected 404, got {} with {:?}",
+            cross.status, expected_status,
+            "case {}(another application's run): expected {expected_status}, got {} with {:?}",
             route.operation, cross.status, cross.body
         );
     }

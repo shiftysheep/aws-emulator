@@ -565,7 +565,11 @@ async fn a_processing_jobs_input_download_performs_the_keys_decrypt_as_the_execu
         let emulator = Emulator::new();
         emulator.given_bucket(case, bucket).await;
         let role_name = format!("input-decrypt-role-{index}");
-        // The role has to exist before a key policy can name it.
+        // The role has to EXIST before a key policy can name it: KMS resolves every principal
+        // a key policy names against this account's IAM before it stores the document. So the
+        // key is created carrying KMS's own default policy, the role is made, and the row's
+        // document is attached afterwards — which the default policy, delegating to the
+        // account, is what allows.
         let role_arn = format!("arn:aws:iam::{ACCOUNT}:role/{role_name}");
         let policy = match authority {
             Authority::KeyPolicyAllowsTheRole => Some(key_policy(vec![json!({
@@ -582,7 +586,7 @@ async fn a_processing_jobs_input_download_performs_the_keys_decrypt_as_the_execu
             })])),
             _ => None,
         };
-        let key_arn = emulator.created_key(case, policy.as_deref()).await;
+        let key_arn = emulator.created_key(case, None).await;
         // A second key, so the row whose grant names ANOTHER key names a key that really exists.
         let other_key_arn = emulator.created_key(case, None).await;
 
@@ -604,6 +608,16 @@ async fn a_processing_jobs_input_download_performs_the_keys_decrypt_as_the_execu
             "case {case:?}: the role IAM holds must be the one the key policy named, got \
              {held_role:?}"
         );
+        // The row's document, attached now that the role it names is there.
+        if let Some(policy) = &policy {
+            emulator
+                .kms_ok(
+                    case,
+                    "PutKeyPolicy",
+                    &json!({ "KeyId": &key_arn, "Policy": policy }),
+                )
+                .await;
+        }
         if authority == Authority::GrantNamesTheRole {
             emulator
                 .created_grant(case, &key_arn, &role_arn, &["Decrypt"])

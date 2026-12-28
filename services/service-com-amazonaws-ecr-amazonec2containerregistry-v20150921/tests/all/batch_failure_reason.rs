@@ -75,14 +75,15 @@ pub(crate) const IMAGE_TAG_DOES_NOT_MATCH_DIGEST_REASON: &str =
 /// repository holds.
 const MANIFEST_STORED: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":7}]}"#
 );
 
 /// A second stored manifest, so a digest and a tag can name different images.
-const MANIFEST_OTHER: &str = r#"{"schemaVersion":2,"other":"stored"}"#;
+const MANIFEST_OTHER: &str = r#"{"schemaVersion":2,"layers":[{"size":1}],"other":"stored"}"#;
 
 /// A manifest nothing is ever pushed under, so its digest names no stored image.
-const MANIFEST_NEVER_PUSHED: &str = r#"{"schemaVersion":2,"never":"pushed"}"#;
+const MANIFEST_NEVER_PUSHED: &str = r#"{"schemaVersion":2,"layers":[{"size":1}],"never":"pushed"}"#;
 
 /// One row of the layer table: the case name, the digest the request names, and the
 /// `LayerFailureCode` class it can only be answered as.

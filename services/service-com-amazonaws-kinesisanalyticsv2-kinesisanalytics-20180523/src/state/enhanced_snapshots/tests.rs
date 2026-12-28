@@ -21,7 +21,11 @@
 //!    one — and the savepoint really is in the bucket under it, which is what lets an import
 //!    read it back;
 //! 4. an import whose source prefix holds no savepoint metadata is refused HTTP 400
-//!    `InvalidArgumentException` and stores no snapshot at all.
+//!    `InvalidArgumentException` and stores no snapshot at all;
+//! 5. both operations that name an Amazon S3 location RESOLVE that location's bucket where
+//!    Amazon S3 holds it, so a location naming a bucket the object store does not hold, or a
+//!    `BucketARN` that names no bucket at all, is refused HTTP 400 `InvalidArgumentException`
+//!    and leaves nothing stored.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -633,5 +637,159 @@ async fn an_import_needs_a_savepoint_under_the_source_prefix() {
             (400, "ResourceNotFoundException"),
             "case {case:?}: a refused import must store no snapshot, got {status} {described}"
         );
+    }
+}
+
+/// The bucket name this account's object store does NOT hold, so a location naming it is one
+/// Amazon S3 answers for with no such bucket.
+const ABSENT_BUCKET: &str = "kda-no-such-savepoint-bucket";
+
+/// An `ExportSnapshot` body writing `snapshot` to `bucket_arn` under `key_prefix` — the bucket
+/// stated as the ARN the request carries, so a row can name one the object store does not hold.
+fn export_to(snapshot: &str, bucket_arn: &str, key_prefix: &str) -> Value {
+    json!({
+        "SnapshotName": snapshot,
+        "ExportDestinationConfiguration": {
+            "DestinationType": "S3",
+            "ExportRoleArn": SNAPSHOT_ROLE,
+            "DestinationS3PrefixLocation": {
+                "BucketARN": bucket_arn,
+                "KeyPrefix": key_prefix,
+            },
+        },
+    })
+}
+
+/// An `ImportSnapshot` body reading `snapshot` from `bucket_arn` under `key_prefix`, by the same
+/// reading as [`export_to`].
+fn import_from(snapshot: &str, bucket_arn: &str, key_prefix: &str) -> Value {
+    json!({
+        "SnapshotName": snapshot,
+        "ImportSourceConfiguration": {
+            "SourceType": "S3",
+            "ImportRoleArn": SNAPSHOT_ROLE,
+            "SourceS3PrefixLocation": {
+                "BucketARN": bucket_arn,
+                "KeyPrefix": key_prefix,
+            },
+        },
+    })
+}
+
+/// RULE 5: a snapshot location's bucket is resolved where Amazon S3 holds it, so the location
+/// the object store answers for is served and the one it does not is refused, with nothing
+/// stored for the refusal.
+///
+/// The rows span what the rule generalises over: WHICH operation named the location (each of
+/// the two that do), and what the `BucketARN` resolves to in the object store — a bucket it
+/// holds, a bucket it does not, and a value that names no bucket at all, which is a location
+/// that could never be read or written whatever the store holds.
+#[tokio::test]
+async fn a_snapshot_location_is_resolved_where_the_object_store_holds_its_bucket() {
+    let setup = "the application the exported snapshot is taken of";
+    let router = router_with_s3();
+    create_bucket(&router, BUCKET).await;
+    stage_object(&router, BUCKET, "resolved-savepoint/_metadata").await;
+    let application = "snapshot-location";
+    running_enhanced_application(&router, setup, application).await;
+    let snapshot = "snapshot-location-source";
+    hold_the_name(&router, setup, "CreateSnapshot", application, snapshot).await;
+    await_snapshot_status(&router, setup, snapshot, "READY").await;
+
+    // The sentences this service words a location refusal with, as the caller reads them: the
+    // bucket Amazon S3 answered it does not hold, and a value that is not a bucket ARN.
+    let missing = |arn: &str| {
+        format!(
+            "Bucket '{arn}' does not exist. The bucket must be owned by your account and must \
+             be in the same Region as the request."
+        )
+    };
+    let not_a_bucket =
+        |arn: &str| format!("The BucketARN '{arn}' is not the ARN of an Amazon S3 bucket");
+
+    let held = bucket_arn(BUCKET);
+    let absent = bucket_arn(ABSENT_BUCKET);
+    // A well-formed Amazon S3 ARN carrying no bucket at all: the resource part is empty, so the
+    // value names no location.
+    let nameless = "arn:aws:s3:::".to_string();
+
+    // (case, the operation, the BucketARN the request carries, the refusal it earns)
+    let rows: [(&str, &str, &str, Option<String>); 6] = [
+        (
+            "an export to a bucket the object store holds",
+            "ExportSnapshot",
+            held.as_str(),
+            None,
+        ),
+        (
+            "an import from a prefix of that bucket holding a savepoint",
+            "ImportSnapshot",
+            held.as_str(),
+            None,
+        ),
+        (
+            "an export to a bucket the object store does not hold",
+            "ExportSnapshot",
+            absent.as_str(),
+            Some(missing(&absent)),
+        ),
+        (
+            "an import from a bucket the object store does not hold",
+            "ImportSnapshot",
+            absent.as_str(),
+            Some(missing(&absent)),
+        ),
+        (
+            "an export to a BucketARN naming no bucket",
+            "ExportSnapshot",
+            nameless.as_str(),
+            Some(not_a_bucket(&nameless)),
+        ),
+        (
+            "an import from a BucketARN naming no bucket",
+            "ImportSnapshot",
+            nameless.as_str(),
+            Some(not_a_bucket(&nameless)),
+        ),
+    ];
+
+    for (index, (case, operation, bucket, refusal)) in rows.into_iter().enumerate() {
+        let imported = format!("snapshot-location-imported-{index}");
+        let body = match operation {
+            "ExportSnapshot" => export_to(snapshot, bucket, "exports/resolved/"),
+            _ => import_from(&imported, bucket, "resolved-savepoint/"),
+        };
+        let (status, answered) = call(&router, operation, &body).await;
+        let Some(refusal) = refusal else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the location to be served, got {status} {answered}"
+            );
+            continue;
+        };
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "InvalidArgumentException"),
+            "case {case:?}: expected the location to be refused, got {status} {answered}"
+        );
+        assert_eq!(
+            error_message(&answered),
+            refusal,
+            "case {case:?}: expected the refusal to state what the location is, got {answered}"
+        );
+        if operation == "ImportSnapshot" {
+            // A refused import stores no snapshot at all.
+            let (status, described) = call(
+                &router,
+                "DescribeSnapshot",
+                &json!({ "SnapshotName": imported }),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&described).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: a refused import must store no snapshot, got {status} {described}"
+            );
+        }
     }
 }

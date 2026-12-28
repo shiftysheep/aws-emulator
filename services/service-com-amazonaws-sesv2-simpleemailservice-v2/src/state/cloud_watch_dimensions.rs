@@ -10,7 +10,8 @@
 //! `DimensionName` "can only contain ASCII letters (a-z, A-Z), numbers (0-9),
 //! underscores (_), or dashes (-)" and "can contain no more than 255 characters", and
 //! `DefaultDimensionValue` states the same two criteria — and a destination may declare
-//! only so many dimensions at all, so a definition outside any of those is a dimension
+//! only so many dimensions at all, and a dimension read from an email header may only name a
+//! header the SENDER supplies, so a definition outside any of those is a dimension
 //! set no metric could ever be published under.
 //!
 //! Split out of the state module root so this one concern lives in its own file; every
@@ -104,6 +105,37 @@ pub fn invalid_default_dimension_value(name: &str, value: &str) -> String {
     )
 }
 
+/// Whether `dimension` takes its value from a header Amazon SES writes itself, which is no
+/// source a dimension may be read from.
+///
+/// `DimensionValueSource` is where "the Amazon SES API v2 finds the value of a dimension to
+/// publish to Amazon CloudWatch", and its `EMAIL_HEADER` value means "to use your own email
+/// headers": the header the dimension names has to be one the SENDER puts on the message. A
+/// header Amazon SES composes itself is not one of those — a send states those fields through
+/// its own input members and SES writes them, which is why such a header may not even be
+/// listed by a send
+/// ([`crate::state::send_validation::is_reserved_header`]) — so a dimension naming one reads
+/// a value the sender never supplies. The comparison is the one a header name is compared
+/// with, so the catalog is read without regard to case.
+///
+/// A dimension read from any other source names no header at all, so this rule is about
+/// `EMAIL_HEADER` alone.
+fn is_reserved_email_header_source(
+    dimension: &crate::ops::types::CloudWatchDimensionConfiguration,
+) -> bool {
+    dimension.dimension_value_source
+        == super::event_publication::cloudwatch::EMAIL_HEADER_SOURCE
+        && super::send_validation::is_reserved_header(&dimension.dimension_name)
+}
+
+/// How this service words the refusal of a dimension read from a header Amazon SES writes
+/// itself ([`is_reserved_email_header_source`]): the fixed text `Email header <`, `> is not
+/// allowed to be used as a CloudWatch dimension source.`, with the refused header name as the
+/// request spelled it.
+pub fn reserved_email_header_dimension(name: &str) -> String {
+    format!("Email header <{name}> is not allowed to be used as a CloudWatch dimension source.")
+}
+
 /// How this service words the refusal of a dimension's DEFAULT VALUE past its ceiling: the
 /// fixed text `Default value <`, `> for dimension <`, `> exceeds the maximum length <`,
 /// `>.`, with the refused value and the dimension it belongs to as the request spelled them
@@ -119,9 +151,11 @@ pub fn default_dimension_value_too_long(name: &str, value: &str) -> String {
 /// under, and the refusal wording otherwise.
 ///
 /// The count is read first, because it is a fault of the DESTINATION rather than of one
-/// member's value; each configuration is then read for what its own two members have to
-/// hold, in the order the request listed them, so the fault a caller is told about is the
-/// first one the destination carries.
+/// member's value; each configuration is then read for what its own members have to hold —
+/// its name's character set and ceiling, the header it may be read from where it is read
+/// from one at all, and its default value's character set and ceiling — in the order the
+/// request listed them, so the fault a caller is told about is the first one the destination
+/// carries.
 pub fn checked_cloud_watch_dimensions(
     dimensions: &[crate::ops::types::CloudWatchDimensionConfiguration],
 ) -> Result<(), String> {
@@ -135,6 +169,12 @@ pub fn checked_cloud_watch_dimensions(
         }
         if name.chars().count() > MAX_DIMENSION_NAME_LEN {
             return Err(dimension_name_too_long(name));
+        }
+        // Still a rule about the NAME: where the dimension is read from an email header, the
+        // name IS the header it is read from, and a header Amazon SES writes itself is no
+        // such source ([`is_reserved_email_header_source`]).
+        if is_reserved_email_header_source(dimension) {
+            return Err(reserved_email_header_dimension(name));
         }
         let value = &dimension.default_dimension_value;
         if !is_default_dimension_value_text(value) {
@@ -157,6 +197,53 @@ mod tests {
             dimension_name: name.to_string(),
             dimension_value_source: "MESSAGE_TAG".to_string(),
             default_dimension_value: value.to_string(),
+        }
+    }
+
+    /// The same configuration, read from the email header its name states.
+    fn header_dimension(name: &str) -> crate::ops::types::CloudWatchDimensionConfiguration {
+        crate::ops::types::CloudWatchDimensionConfiguration {
+            dimension_value_source:
+                crate::state::event_publication::cloudwatch::EMAIL_HEADER_SOURCE.to_string(),
+            ..dimension(name, "none")
+        }
+    }
+
+    #[test]
+    fn a_dimension_read_from_a_header_ses_writes_itself_is_refused() {
+        // Every header name this service holds a send's own header list to is one Amazon SES
+        // writes, so none of them is a source a dimension may be read from; the comparison
+        // is the case-insensitive one a header name is compared with.
+        for name in ["From", "return-path", "SUBJECT", "Message-ID", "Reply-To"] {
+            let actual = checked_cloud_watch_dimensions(&[header_dimension(name)]);
+            assert_eq!(
+                actual,
+                Err(reserved_email_header_dimension(name)),
+                "case {name:?} as an email-header source: expected the reserved-header \
+                 refusal, got {actual:?}"
+            );
+            // The SAME name is a dimension like any other where the value comes from
+            // somewhere else, so the rule is about the source and not about the name.
+            let elsewhere = checked_cloud_watch_dimensions(&[dimension(name, "none")]);
+            assert_eq!(
+                elsewhere,
+                Ok(()),
+                "case {name:?} read from a message tag: expected it to be admitted, got \
+                 {elsewhere:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dimension_read_from_the_senders_own_header_is_admitted() {
+        for name in ["X-Campaign-Id", "X-SES-MESSAGE-TAGS", "x-cohort", "Fromage"] {
+            let actual = checked_cloud_watch_dimensions(&[header_dimension(name)]);
+            assert_eq!(
+                actual,
+                Ok(()),
+                "case {name:?} as an email-header source: expected it to be admitted, got \
+                 {actual:?}"
+            );
         }
     }
 

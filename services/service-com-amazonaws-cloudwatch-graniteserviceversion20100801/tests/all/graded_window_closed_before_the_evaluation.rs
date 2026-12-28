@@ -6,12 +6,10 @@
 //!
 //! ONE rule, asserted over a table: **the newest window a rolling (sliding) evaluation grades is
 //! the latest span of exactly `Period` seconds, anchored on the granularity the series it grades
-//! has values at, that the series can hold no further value inside — so a window WIDER than that
-//! granularity is graded only once it has ended, the granule the clock is in being still published
-//! into, while a window exactly that wide is graded as soon as the granule's own value is in, the
-//! series holding one value per granule however often its client publishes. Either way the span a
-//! record names is the latest one the alarm could read, and its aggregate is of exactly the
-//! granules inside it.**
+//! has values at, that has CLOSED — the granule the clock is in being still published into, so no
+//! window reaching into it is graded, whatever the width of the period against that granularity.
+//! The span a record names is the latest one the alarm could read, and its aggregate is of exactly
+//! the granules inside it.**
 //!
 //! A period is one datapoint out of every observation stamped inside it — "CloudWatch aggregates
 //! all data points with time stamps that fall within each one-hour period"
@@ -375,16 +373,10 @@ fn assert_window_had_closed(
     period: f64,
     look_back: f64,
 ) -> f64 {
-    let open_minute = minute_start(stamp);
-    // Whether the minute the clock is in can hold a value this alarm's newest window has not read:
-    // it cannot where the window is exactly as wide as the granule the series has values at, so
-    // such a window is graded with that granule's value in it rather than once the minute has
-    // passed.
-    let newest_end = if period <= MINUTE_SECS {
-        open_minute + period
-    } else {
-        open_minute
-    };
+    // The newest window this alarm could read ends where the minute the clock is in BEGAN: that
+    // minute is still being published into, so the series has no value for it that the evaluation
+    // can conclude anything from, whatever the width of the alarm's own period.
+    let newest_end = minute_start(stamp);
     let query_date = instant_of(case, record, "queryDate");
     assert!(
         (query_date - stamp).abs() < DOCUMENT_INSTANT_TOLERANCE_SECS,

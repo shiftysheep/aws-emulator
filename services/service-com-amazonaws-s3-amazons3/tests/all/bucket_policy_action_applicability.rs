@@ -10,9 +10,12 @@
 //! on the account. A statement whose action is performed on no type any resource it names is
 //! of grants nothing, and neither does one naming a value the policy LANGUAGE cannot read as
 //! an action, so `PutBucketPolicy` refuses the whole document — `MalformedPolicy`, HTTP 400 —
-//! rather than storing a grant that cannot work, and the `<Detail>` of that refusal names the
-//! action and the statement the caller has to change. The bucket's own policy is left
-//! exactly as it was.
+//! rather than storing a grant that cannot work. The `<Detail>` of that refusal says what it is
+//! about: for an action performed on no resource the statement names, the action and the
+//! statement that named it — by its `Sid`, or by the `NO_ID-<index>` placeholder S3 mints from
+//! its position for a statement stating none; for a value that is no action the service can
+//! grant, the offending action itself, which is the whole of what the sentence leaves unsaid.
+//! The bucket's own policy is left exactly as it was.
 //!
 //! The two sentences are each error class's own fixed text
 //! (`service_com_amazonaws_s3_amazons3::state::INAPPLICABLE_ACTION_MESSAGE` for an action
@@ -145,9 +148,25 @@ async fn each_row_is_refused(rows: Vec<Refused>) {
     }
 }
 
-/// The `<Detail>` text a refusal of statement `sid` about action `action` carries.
+/// The `<Detail>` text a refusal ABOUT ONE ACTION of statement `sid` carries — the shape the
+/// applicability clause is located by.
+///
+/// A statement that states no `Sid` is named by the placeholder S3 mints from its POSITION in
+/// the document instead, counted from zero ([`no_id`]).
 fn detail(action: &str, sid: &str) -> Option<String> {
     Some(format!("Action \"{action}\" in Statement \"{sid}\""))
+}
+
+/// What a `<Detail>` calls the statement at `index` of a document that states no `Sid`.
+fn no_id(index: usize) -> String {
+    format!("NO_ID-{index}")
+}
+
+/// The `<Detail>` a refusal under the INVALID-ACTION sentence carries: the offending ACTION
+/// itself, taken from the submitted document and nothing else — the sentence names no action, so
+/// the value the caller has to change is the whole of what the member adds.
+fn faulted_action(action: &str) -> Option<String> {
+    Some(action.to_string())
 }
 
 /// The ARN of the bucket itself, and of the objects in it — the two resource types an S3
@@ -266,7 +285,8 @@ async fn an_action_performed_on_no_resource_the_statement_names_refuses_the_docu
         },
         Refused {
             // A statement stating no `Sid` is refused all the same; it has no name to quote,
-            // so the quoted statement name in the `<Detail>` is empty.
+            // A statement stating no `Sid` is refused all the same; it has no name of its own
+            // to quote, so the `<Detail>` names it by its position in the document.
             case: "a statement stating no Sid",
             document: serde_json::json!({
                 "Statement": [{
@@ -278,7 +298,7 @@ async fn an_action_performed_on_no_resource_the_statement_names_refuses_the_docu
             })
             .to_string(),
             message: INAPPLICABLE_ACTION_MESSAGE,
-            detail: detail("s3:DeleteObject", ""),
+            detail: detail("s3:DeleteObject", &no_id(0)),
         },
         Refused {
             // The fault is in the SECOND statement; the first one is a grant that works.
@@ -327,7 +347,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("GetObject", "AllowCloudFrontServicePrincipal"),
+            detail: faulted_action("GetObject"),
         },
         Refused {
             // A namespace with no action after it, which is no pair either. The spelling is
@@ -345,7 +365,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("s3:", "EmptyAction"),
+            detail: faulted_action("s3:"),
         },
         Refused {
             // One element of a list, the others readable.
@@ -361,11 +381,11 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("s3:Get Object", "ReadAndMore"),
+            detail: faulted_action("s3:Get Object"),
         },
         Refused {
-            // A statement stating no `Sid` is refused all the same; the quoted statement
-            // name in the `<Detail>` is then empty.
+            // A statement stating no `Sid` is refused all the same, and the `<Detail>` of this
+            // class names the action alone either way.
             case: "an unreadable action in a statement stating no Sid",
             document: serde_json::json!({
                 "Statement": [{
@@ -377,7 +397,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("s3 GetObject", ""),
+            detail: faulted_action("s3 GetObject"),
         },
         Refused {
             // Readable as an action, and no action this service publishes: a misspelling of
@@ -395,7 +415,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("s3:GetObjects", "Pluralised"),
+            detail: faulted_action("s3:GetObjects"),
         },
         Refused {
             // A name S3 publishes no action under at all.
@@ -411,7 +431,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("s3:Nonsense", "Nonsense"),
+            detail: faulted_action("s3:Nonsense"),
         },
         Refused {
             // A bucket policy grants the actions Amazon S3's own resources are performed
@@ -428,7 +448,7 @@ async fn a_value_the_policy_language_cannot_read_as_an_action_refuses_the_docume
             })
             .to_string(),
             message: POLICY_INVALID_ACTION_MESSAGE,
-            detail: detail("cloudfront:GetDistribution", "AnotherService"),
+            detail: faulted_action("cloudfront:GetDistribution"),
         },
     ];
     each_row_is_refused(rows).await;

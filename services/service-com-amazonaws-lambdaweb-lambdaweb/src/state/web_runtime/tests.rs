@@ -566,6 +566,79 @@ fn a_packages_startup_finishes_before_the_request_reaches_it() {
     );
 }
 
+/// RULE: a run reports WHERE in its output the lines it wrote while SERVING the request
+/// begin. Everything the code wrote while it was being loaded and initialized comes before
+/// that boundary; everything from it on it wrote with the request in hand — which is what the
+/// records of those lines report them as (`super::super::function_logs`). A run the request
+/// never reached, one whose code raised while loading among them, has every line of its
+/// output before the boundary.
+///
+/// The rows span what the rule generalises over: lines written in one phase, in both, in
+/// neither, and a run that never got past loading at all.
+#[test]
+fn a_run_reports_which_of_its_lines_it_wrote_while_serving() {
+    /// A server that logs `serving` for each request it answers.
+    const SERVER: &str = "require('http').createServer((req, res) => {\n\
+                            console.log('serving');\n\
+                            res.writeHead(200, { 'content-type': 'text/plain' });\n\
+                            res.end('ok');\n\
+                          }).listen(8080);\n";
+    // (case, the package's source, the lines the run wrote, where the ones it wrote while
+    // serving begin)
+    let rows: [(&str, String, &[&str], usize); 5] = [
+        (
+            "a line written while loading and one written while serving",
+            format!("console.log('boot');\n{SERVER}"),
+            &["boot", "serving"],
+            1,
+        ),
+        (
+            "two lines written while loading",
+            format!("console.log('boot');\nconsole.log('ready');\n{SERVER}"),
+            &["boot", "ready", "serving"],
+            2,
+        ),
+        (
+            "nothing written while loading",
+            SERVER.to_string(),
+            &["serving"],
+            0,
+        ),
+        (
+            "a server that writes nothing at all",
+            "require('http').createServer((req, res) => { res.writeHead(200); res.end('ok'); })\n\
+             .listen(8080);\n"
+                .to_string(),
+            &[],
+            0,
+        ),
+        (
+            "a run whose code raised while loading",
+            "console.log('boot');\nthrow new Error('refused to start');\n".to_string(),
+            &["boot"],
+            1,
+        ),
+    ];
+    for (case, source, wrote, serving_from) in rows {
+        let report = run_bounded(
+            &package(&[("index.js", &source)]),
+            &BTreeMap::new(),
+            "24.0.0",
+            Bounds::new(Duration::from_secs(5), RUN_ENGINE_CHECKS),
+            &get("/"),
+        );
+        let expected: Vec<String> = wrote.iter().map(|line| (*line).to_string()).collect();
+        assert_eq!(
+            (report.output.clone(), report.serving_from),
+            (expected, serving_from),
+            "case {case:?}: expected the lines the run wrote and where the served ones begin, \
+             got {:?} from {}",
+            report.output,
+            report.serving_from
+        );
+    }
+}
+
 /// RULE: a message the GUEST worded is held and reported at the size ONE entry may carry,
 /// whatever size the guest built it at — the lines it wrote and the message its error carried
 /// are the same output channel, so a run cannot make this process hold, or a log group

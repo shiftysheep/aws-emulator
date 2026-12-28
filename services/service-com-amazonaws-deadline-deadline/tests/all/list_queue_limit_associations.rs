@@ -8,8 +8,9 @@
 //!   farm's, each summary carrying exactly what the read of that association's own path
 //!   reports;
 //! * `queueId` and `limitId` are filters over that farm's associations, so each narrows the
-//!   list to the associations it names and a filter the farm holds no association for
-//!   narrows it to none;
+//!   list to the associations it names; each names a resource of the farm, so a filter
+//!   naming a queue or a limit the farm does not hold is a 404 naming that resource, while a
+//!   queue and a limit the farm does hold but has not associated narrow the list to none;
 //! * paging hands back every association exactly once in at most `maxResults` per page, in
 //!   one stable order, and stops handing back a token at the end; a token this service never
 //!   issued is a 400 `ValidationException`;
@@ -301,16 +302,6 @@ async fn the_queue_and_limit_filters_narrow_the_listing() {
             format!("?queueId={bare_queue}"),
             Vec::new(),
         ),
-        (
-            "a queue id this farm holds nothing for",
-            format!("?queueId={absent_queue}"),
-            Vec::new(),
-        ),
-        (
-            "a limit id this farm holds nothing for",
-            format!("?limitId={absent_limit}"),
-            Vec::new(),
-        ),
     ];
 
     for (case, query, expected) in &cases {
@@ -334,6 +325,90 @@ async fn the_queue_and_limit_filters_narrow_the_listing() {
         pairs_of("after the filters", &body),
         all,
         "after the filtered listings: expected every association to still be held, got {body}"
+    );
+
+    // The rule: a filter names a resource of the farm, so a filter naming one the farm does
+    // not hold is that resource missing rather than a filter matching nothing. The rows are
+    // the ways a filter can name an absent resource: each filter alone, both at once, and a
+    // filter naming a resource of ANOTHER farm, which this farm holds no more than an id it
+    // never minted. The queue is resolved before the limit, so a request getting both wrong is
+    // refused for the queue.
+    let other_farm = emulator.farm("Another farm").await;
+    let other_queue = emulator.queue(&other_farm, "another farm's queue").await;
+    let other_limit = create_limit(
+        &emulator,
+        &other_farm,
+        limit_body("Other", "amount.other"),
+    )
+    .await;
+    let refusals: Vec<(&str, String, &str, &String)> = vec![
+        (
+            "a limit id this farm does not hold",
+            format!("?limitId={absent_limit}"),
+            "limit",
+            &absent_limit,
+        ),
+        (
+            "a queue id this farm does not hold",
+            format!("?queueId={absent_queue}"),
+            "queue",
+            &absent_queue,
+        ),
+        (
+            "both filters naming resources this farm does not hold",
+            format!("?queueId={absent_queue}&limitId={absent_limit}"),
+            "queue",
+            &absent_queue,
+        ),
+        (
+            "a held queue with a limit id this farm does not hold",
+            format!("?queueId={first_queue}&limitId={absent_limit}"),
+            "limit",
+            &absent_limit,
+        ),
+        (
+            "another farm's queue as a filter",
+            format!("?queueId={other_queue}"),
+            "queue",
+            &other_queue,
+        ),
+        (
+            "another farm's limit as a filter",
+            format!("?limitId={other_limit}"),
+            "limit",
+            &other_limit,
+        ),
+    ];
+    for (case, query, resource_type, resource_id) in &refusals {
+        let (status, body) = emulator
+            .get(&format!("{}{query}", associations_path(&farm_id)))
+            .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body),
+                string_at(&body, "message"),
+                string_at(&body, "resourceType"),
+                string_at(&body, "resourceId"),
+            ),
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                format!("Resource of type {resource_type} with id {resource_id} does not exist."),
+                (*resource_type).to_string(),
+                (*resource_id).clone(),
+            ),
+            "case {case:?}: expected a 404 naming the {resource_type} the filter asked about, got \
+             {status} with {body}"
+        );
+    }
+
+    // None of those refusals took an association away either.
+    let body = list(&emulator, "after the refused filters", &farm_id, "").await;
+    assert_eq!(
+        pairs_of("after the refused filters", &body),
+        all,
+        "after the refused filters: expected every association to still be held, got {body}"
     );
 }
 
@@ -529,25 +604,43 @@ async fn an_association_is_listed_only_under_its_own_farm() {
         );
     }
 
-    // Another farm's queue and limit are not this farm's associations, whichever filter names
-    // them: a filter is answered against the farm in the path.
-    for (case, farm_id, query) in [
+    // Another farm's queue and limit are not this farm's resources at all, whichever filter
+    // names them: a filter is resolved against the farm in the path, so it names a resource
+    // that farm does not hold.
+    for (case, farm_id, query, resource_type, resource_id) in [
         (
             "another farm's queue as a filter",
             &left,
             format!("?queueId={right_queue}"),
+            "queue",
+            &right_queue,
         ),
         (
             "another farm's limit as a filter",
             &left,
             format!("?limitId={right_limit}"),
+            "limit",
+            &right_limit,
         ),
     ] {
-        let body = list(&emulator, case, farm_id, &query).await;
+        let (status, body) = emulator
+            .get(&format!("{}{query}", associations_path(farm_id)))
+            .await;
         assert_eq!(
-            pairs_of(case, &body),
-            Vec::<Pair>::new(),
-            "case {case:?}: expected another farm's resources to match nothing, got {body}"
+            (
+                status,
+                error_code(&body),
+                string_at(&body, "resourceType"),
+                string_at(&body, "resourceId"),
+            ),
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                resource_type.to_string(),
+                resource_id.clone(),
+            ),
+            "case {case:?}: expected a 404 naming another farm's {resource_type}, got {status} \
+             with {body}"
         );
     }
 

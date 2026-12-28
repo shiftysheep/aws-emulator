@@ -187,10 +187,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_page = i32::try_from(crate::state::ACCOUNT_SETTINGS_PAGE_SIZE)
             .expect("the documented page cap fits an i32");
         // A `maxResults` of 0 is the modelled default, i.e. "this parameter isn't used", so
-        // only a value the caller really named is bounded.
+        // only a value the caller really named is bounded. The refusal names the bound the
+        // value crossed, under the subject THIS operation names the member by
+        // ([`crate::state::ACCOUNT_SETTINGS_PAGE_SIZE_SUBJECT`]).
         let requested_page = Some(input.max_results).filter(|max_results| *max_results != 0);
         if let Some(message) = requested_page.and_then(|max_results| {
-            crate::state::page_size_bound_violation(
+            crate::state::subject_page_size_bound_violation(
+                crate::state::ACCOUNT_SETTINGS_PAGE_SIZE_SUBJECT,
                 max_results,
                 crate::state::MIN_LIST_PAGE_SIZE,
                 max_page,

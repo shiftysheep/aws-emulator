@@ -147,7 +147,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // each ConnectorRegistration in your Amazon Web Services account", so a label the
         // account holds no registration under names nothing to unregister — one that was never
         // registered and one an earlier unregister already took away being the same absence to
-        // the caller ([`crate::state::no_connector_with_label`]).
+        // the caller ([`crate::state::connector_with_label_does_not_exist`], this operation's
+        // own wording of it).
         if !store
             .registered_connectors
             .contains_key(&input.connector_label)
@@ -155,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UnregisterConnectorErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::no_connector_with_label(
+                        message: Some(crate::state::connector_with_label_does_not_exist(
                             &input.connector_label,
                         )),
                     },

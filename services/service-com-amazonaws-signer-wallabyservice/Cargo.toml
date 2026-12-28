@@ -69,6 +69,16 @@ rcgen = "0.13"
 # start a job seed and read those objects through S3's own front door
 # (`tests/all/code_signing_objects.rs`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# `percent-encoding`: the one encoder the suites that send an awsQuery form body escape a
+# policy document or an ARN with — RFC 3986's unreserved set, byte-wise, which is what an AWS
+# SDK sends. Test-only: nothing in `src/` writes a form body.
+percent-encoding = "2.3"
+# AWS Signer's DATA plane beside this control plane in the test router: it publishes
+# this service's own `signer` action namespace behind its own endpoint, so the
+# authorization suite asks the same call at either endpoint
+# (`tests/all/profile_revocation_and_identity.rs`, module `identity_authorization`).
+# Test-only — nothing in `src/` reaches for the data plane.
+service-com-amazonaws-signerdata-signerdataplane = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

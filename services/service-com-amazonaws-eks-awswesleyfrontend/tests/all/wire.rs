@@ -352,6 +352,38 @@ pub fn hold_access_entry_modified_at(
     entry.modified_at = modified_at;
 }
 
+/// [`call`] addressed AT `host`: the request target carries that `host[:port]` and so does
+/// the `host` header, which is what names the endpoint of this emulator the request reached.
+///
+/// WHICH endpoint a request arrived on decides the address a cluster publishes for itself —
+/// its OIDC issuer among them — so more than one suite has to drive a call at a stated host.
+/// Here rather than in each of them, beside [`call_as`], so both send the same shaped
+/// request.
+pub async fn call_at_host(
+    router: &MultiServiceRouter,
+    host: &str,
+    region: &str,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Answer {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(format!("https://{host}{path}"))
+        .header("host", host)
+        .header("content-type", "application/json")
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={DEFAULT_ACCESS_KEY_ID}/20260101/{region}/eks/\
+                 aws4_request, SignedHeaders=host, Signature=deadbeef"
+            ),
+        )
+        .body(bytes::Bytes::from(body.to_owned()))
+        .expect("a well-formed test request");
+    answered(router.dispatch(request).await)
+}
+
 /// [`call`], signed with `access_key_id` in the SigV4 credential scope — which is where
 /// this emulator reads WHICH principal a request speaks for. One request builder for both,
 /// so a suite that drives a particular caller cannot send a differently shaped request
@@ -379,6 +411,15 @@ pub async fn call_as(
         .expect("a well-formed test request");
 
     let response = router.dispatch(request).await;
+    answered(response)
+}
+
+/// One dispatched response, as the [`Answer`] every suite branches on: the status, the
+/// restJson1 `__type` wherever the envelope carries it, and the parsed body.
+///
+/// The ONE reading of a response in this crate's tests, shared by [`call_as`] and
+/// [`call_at_host`] so the two cannot read one differently.
+fn answered(response: http::Response<bytes::Bytes>) -> Answer {
     let status = response.status().as_u16();
     let error_type = response
         .headers()

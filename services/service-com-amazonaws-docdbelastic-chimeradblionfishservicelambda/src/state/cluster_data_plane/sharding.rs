@@ -335,8 +335,10 @@ fn names_the_same_value(path: &str, field: &str) -> bool {
 ///
 /// The sentence is this endpoint's own and is FIXED text: it carries no part of the request,
 /// and it says what failed — the collection was not created — rather than naming a key that
-/// was not found, which is what the numeric code alone would read as. It carries no `codeName`
-/// either, as this endpoint's own refusals do not.
+/// was not found, which is what the numeric code alone would read as. This refusal carries no
+/// `codeName`, which is a choice made for THIS refusal and not a property of the endpoint:
+/// whether a reply carries one is decided refusal by refusal ([`refusal`]), and this endpoint
+/// raises both kinds.
 #[must_use]
 fn shard_key_is_not_one_field() -> Refusal {
     Refusal {
@@ -373,9 +375,9 @@ fn collection_already_exists(namespace: &str) -> Refusal {
 
 /// A document a write would store in a sharded collection carrying no value at its shard key.
 ///
-/// Fixed text, as every refusal this endpoint words itself is: it carries no part of the
-/// request — not the field the collection is sharded on and nothing of the document — and no
-/// `codeName` beside the code.
+/// Fixed text, as the other shard-key refusals beside it are: it carries no part of the
+/// request — not the field the collection is sharded on and nothing of the document — and, like
+/// them, no `codeName` beside the code.
 #[must_use]
 fn insert_without_the_shard_key() -> Refusal {
     Refusal {
@@ -386,8 +388,8 @@ fn insert_without_the_shard_key() -> Refusal {
 }
 
 /// An upserting statement whose filter pins no shard key, so the document it would insert
-/// belongs to no shard the cluster could send it to. Fixed text, carrying no `codeName`, as
-/// this endpoint's own refusals do not.
+/// belongs to no shard the cluster could send it to. Fixed text, carrying no `codeName`, as the
+/// other shard-key refusals do not.
 #[must_use]
 fn upsert_is_not_targetable() -> Refusal {
     Refusal {

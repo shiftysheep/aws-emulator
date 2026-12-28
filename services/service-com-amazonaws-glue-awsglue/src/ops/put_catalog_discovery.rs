@@ -114,9 +114,10 @@ impl From<PutCatalogDiscoveryErrorModeled> for PutCatalogDiscoveryError {
     }
 }
 
-/// The `Mode` member as the framework spells a violation path (lowerCamel), which is how
-/// this operation's recorded clauses name it.
-const MODE_MEMBER_PATH: &str = "mode";
+/// The `Mode` member as THIS API spells it, which is how Glue's own refusal of a write that
+/// carries no mode at all names it — a requirement sentence names the member of the request
+/// model, not the path the framework's validating walk spells.
+const MODE_MEMBER: &str = "Mode";
 
 /// The `PutCatalogDiscovery` operation.
 ///
@@ -166,19 +167,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // "The catalog discovery mode to set … This field is required"
-        // (`PutCatalogDiscoveryInput$Mode`): the model declares no `@required` trait for it,
-        // so the centralized walk lets a request carrying no mode through and the
-        // requirement is stated here. A value OUTSIDE the enumerated set never reaches this
-        // handler — the walk refuses it ahead of the handler, in this operation's own
-        // `InvalidInputException` (`crate::service`) — so the clause for a mode that is
-        // absent is the same report with the constraint a null member breaks, withholding
-        // the value exactly as this surface's other clauses do.
+        // "The catalog discovery mode to set. Valid values are OPTED_IN and OPTED_OUT. This
+        // field is required" (`PutCatalogDiscoveryInput$Mode`): the model declares no
+        // `@required` trait for it, so the centralized walk lets a request carrying no mode
+        // through and the requirement is this operation's own to state — in its modelled
+        // `InvalidInputException`, worded as Glue words a requirement it makes itself, naming
+        // the member and the values the mode may take. A value OUTSIDE the enumerated set is a
+        // MODELLED constraint the walk refuses ahead of this handler, in that same error
+        // (`crate::service`), carrying the validator's own clause about the value set.
         let Some(mode) = input.mode else {
             return Err(PutCatalogDiscoveryErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::messages::members_must_not_be_null_withholding(
-                        &[MODE_MEMBER_PATH],
+                    message: Some(crate::state::messages::member_must_be_one_of(
+                        MODE_MEMBER,
+                        CATALOG_DISCOVERY_MODE_VALUES,
                     )),
                     from_federation_source: None,
                 },

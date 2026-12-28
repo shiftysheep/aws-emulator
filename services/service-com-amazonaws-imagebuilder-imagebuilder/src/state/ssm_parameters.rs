@@ -217,7 +217,7 @@ pub enum RefusedSsmParameterRequirement {
 impl RefusedSsmParameterOutput {
     /// The sentence this service refuses the output in.
     ///
-    /// Stated in the ONE sentence every refused parameter value of this service is stated in
+    /// Stated in the SENTENCE rendering a requirement of the REQUEST is stated in
     /// (`service_common::validation_message::parameter_value_mismatch`): the path of the member
     /// whose value was refused — the output's own member, at the positions the entry and the
     /// output sit at — and then the requirement that value had to satisfy, which names the

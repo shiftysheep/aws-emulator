@@ -284,7 +284,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The HOST this emulator IS REACHED AT, as this store last recorded it off the requests it
     /// serves ([`crate::state::guest_api_endpoint::record_emulator_endpoint_of`], which every
     /// request goes through before any handler runs) — the host every PUBLIC HOSTNAME of this
-    /// store names ([`public_hostname`], [`held_public_hostname`]).
+    /// store names ([`public_hostname`]).
     ///
     /// The store's own reading of the question [`announced_endpoint_host`] answers for a
     /// handler holding a request: a public hostname is written and read by paths that hold no

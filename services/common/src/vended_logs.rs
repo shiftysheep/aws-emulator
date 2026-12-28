@@ -25,6 +25,15 @@
 //! this process is reachable from it. The ADDRESS each client is built with comes from the
 //! Region alone — no part of a caller's request is a destination.
 //!
+//! WHERE a bucket write is addressed follows from what the destination STATES, as it does for
+//! the mirror read ([`crate::s3_object_read`]): Amazon S3 serves a bucket at the endpoint of the
+//! Region it lives in and refuses a request signed for another Region for its authorization
+//! header, so a destination that states a Region is written at that Region's endpoint
+//! ([`delivered_object`]) and one that states only the bucket's NAME is written at the global
+//! endpoint, which serves a bucket wherever it lives
+//! ([`delivered_object_wherever_it_lives`]). Neither picks a Region the destination does not
+//! carry.
+//!
 //! Delivery is BEST EFFORT, as every vended-logs write is: the caller that produced the record
 //! has already been answered, so a destination the account has since deleted, or a write the
 //! owning service refuses, loses the record and is reported in tracing rather than failing
@@ -78,12 +87,7 @@ pub async fn delivered_object_over(
     key: &str,
     records: &[String],
 ) -> bool {
-    let Some(body) = gzipped(records) else {
-        ::tracing::warn!(
-            bucket = %bucket,
-            key = %key,
-            "these vended-log records could not be framed, so no object was delivered"
-        );
+    let Some(body) = gzipped_or_warn(bucket, key, records) else {
         return false;
     };
     delivered_object_body_over(callback, region, bucket, key, body, Some(GZIP_MEDIA_TYPE)).await
@@ -110,7 +114,75 @@ pub async fn delivered_object_body_over(
     body: Vec<u8>,
     content_type: Option<&str>,
 ) -> bool {
-    let client = crate::s3_client::s3_client(callback, region);
+    put_object(
+        &crate::s3_client::s3_client(callback, region),
+        bucket,
+        key,
+        body,
+        content_type,
+    )
+    .await
+}
+
+/// [`delivered_object`] for a destination whose configuration states the bucket's NAME but not
+/// the Region it lives in — the mirror of
+/// [`crate::s3_object_read::read_object_wherever_it_lives`], which is how such a bucket is READ.
+///
+/// Amazon S3 serves a bucket at the endpoint of the Region it lives in and refuses a request
+/// signed for another Region for its authorization header rather than writing the object, so a
+/// deliverer that would have to GUESS that Region addresses the write at the global endpoint
+/// instead ([`crate::s3_client::s3_global_client`]), which serves a bucket wherever it lives. A
+/// destination carrying no Region is exactly what a bucket named by its region-less address
+/// (`<bucket>.s3.amazonaws.com`) or by an Amazon S3 ARN, whose Region field is empty, is — and a
+/// delivery resolved and granted to at that endpoint is written there too, so the bucket a
+/// service accepted as its log destination is the bucket its log files land in.
+///
+/// `true` once the object is in the bucket, `false` when it could not be written. Call it with NO
+/// state guard held — it awaits.
+pub async fn delivered_object_wherever_it_lives(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    bucket: &str,
+    key: &str,
+    records: &[String],
+) -> bool {
+    let Some(body) = gzipped_or_warn(bucket, key, records) else {
+        return false;
+    };
+    put_object(
+        &crate::s3_client::s3_global_client(ctx.callback()),
+        bucket,
+        key,
+        body,
+        Some(GZIP_MEDIA_TYPE),
+    )
+    .await
+}
+
+/// The ONE framing every delivery of a gzipped log file above makes: the records as the gzip
+/// stream a reader fetches, or `None` once the failure has been reported — no object at all is
+/// more honest than one a reader cannot decompress ([`gzipped`]).
+fn gzipped_or_warn(bucket: &str, key: &str, records: &[String]) -> Option<Vec<u8>> {
+    let body = gzipped(records);
+    if body.is_none() {
+        ::tracing::warn!(
+            bucket = %bucket,
+            key = %key,
+            "these vended-log records could not be framed, so no object was delivered"
+        );
+    }
+    body
+}
+
+/// The ONE write every delivery above makes, whichever endpoint it is addressed to: the object
+/// put with the media type the file declares, best effort — a refusal loses the file and is
+/// reported in tracing rather than failing whatever the deliverer was answering.
+async fn put_object(
+    client: &::aws_sdk_s3::Client,
+    bucket: &str,
+    key: &str,
+    body: Vec<u8>,
+    content_type: Option<&str>,
+) -> bool {
     if let Err(error) = client
         .put_object()
         .bucket(bucket)

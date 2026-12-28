@@ -1911,6 +1911,10 @@ pub struct MicrovmImage {
     pub state: String,
     pub created_at: DateTime,
     pub updated_at: Option<DateTime>,
+    /// "The latest active version of the MicroVM image": the NEWEST version this image
+    /// is serving, recomputed from the version records on every write that can change
+    /// which versions are launchable ([`Self::serving_version`]), and `None` while the
+    /// image serves none.
     pub latest_active_image_version: Option<String>,
     pub latest_failed_image_version: Option<String>,
     pub tags: BTreeMap<String, String>,
@@ -1945,10 +1949,12 @@ impl MicrovmImage {
     /// several launchable versions at once — a pinned generation beside the newest one.
     ///
     /// `latestActiveImageVersion` is "the latest active version of the MicroVM image", so
-    /// publishing ACTIVE makes the addressed version the latest one and moves that
-    /// pointer to it; taking the status off the version the pointer names leaves the image
-    /// with no latest active version, which is the state a launch that pins none is then
-    /// refused from.
+    /// publishing a status changes WHICH versions the image serves and the member is read
+    /// off those records again ([`Self::serving_version`]): publishing ACTIVE adds the
+    /// addressed version to them, and taking the status off one removes it — so an image
+    /// serving a newer version keeps reporting that newer version when an older one is
+    /// published available again, and an image left serving none has no latest active
+    /// version at all, which is the state a launch that pins none is then refused from.
     ///
     /// The STATE of a version is what its build settled on and is NOT touched here: the
     /// status says whether the version may be launched from, which a caller sets
@@ -1963,14 +1969,13 @@ impl MicrovmImage {
         version.status = status.to_string();
         version.updated_at = Some(at);
 
-        if status == VERSION_STATUS_ACTIVE {
-            // The published version is the image's latest active one. No OTHER version's
-            // record is written: a sibling's availability is whatever was published for
-            // that sibling, so an image can serve more than one launchable version.
-            self.latest_active_image_version = Some(image_version.to_string());
-        } else if self.latest_active_image_version.as_deref() == Some(image_version) {
-            self.latest_active_image_version = None;
-        }
+        // No OTHER version's record is written: a sibling's availability is whatever was
+        // published for that sibling, so an image can serve more than one launchable
+        // version. Which version the image is SERVING therefore follows from those
+        // records, so it is read off them again rather than moved to whichever status was
+        // published last.
+        let serving = self.serving_version().map(str::to_string);
+        self.latest_active_image_version = serving;
 
         self.updated_at = Some(at);
         if !is_image_lifecycle_in_flight(&self.state) {
@@ -1990,6 +1995,28 @@ impl MicrovmImage {
         self.versions
             .values()
             .filter(|version| !is_version_deletion_state(&version.state))
+    }
+
+    /// The version this image PUBLISHES right now: the NEWEST version a client may
+    /// launch from it — the highest-ordered ([`version_order`]) of the versions no delete
+    /// has taken ([`Self::live_versions`]) whose availability is
+    /// [`VERSION_STATUS_ACTIVE`] — and `None` while the image serves none at all.
+    ///
+    /// "The latest active version of the MicroVM image" is the LATEST of the versions the
+    /// image serves, which is a question about the version records themselves rather than
+    /// about the order their statuses were published in: an image can serve several
+    /// launchable versions at once ([`Self::publish_version_status`]), so publishing an
+    /// older one as available again adds to what the image serves without making it the
+    /// latest. This is therefore the ONE place that question is answered — what
+    /// `latestActiveImageVersion` reports, what a launch that pins no version runs, and
+    /// the release a build on this image as a BASE image records as its pedigree
+    /// ([`ComAmazonawsLambdamicrovmsLambdamicrovmsState::resolve_base_image_version`]) —
+    /// so those three cannot disagree about which version the image publishes.
+    pub fn serving_version(&self) -> Option<&str> {
+        self.live_versions()
+            .filter(|version| version.status == VERSION_STATUS_ACTIVE)
+            .map(|version| version.image_version.as_str())
+            .max_by_key(|image_version| version_order(image_version))
     }
 
     /// Whether `image_version` is the ONE version of this image no delete has taken yet
@@ -2018,9 +2045,12 @@ impl MicrovmImage {
     /// not-found like every other call addressed at a version that is not there.
     ///
     /// A version on its way out can launch nothing, so it is INACTIVE from the moment the
-    /// delete is recorded and the image stops serving it: the pointers that named it
-    /// ("the latest active version of the MicroVM image", the latest failed one) are
-    /// cleared rather than left naming a version nothing can be run from. The build of a
+    /// delete is recorded and the image stops serving it: "the latest active version of the
+    /// MicroVM image" is read off the records it still serves ([`Self::serving_version`]),
+    /// so an image still serving another launchable version reports that one and an image
+    /// left serving none reports no active version at all, and the latest FAILED version is
+    /// cleared when it was this one rather than left naming a version nothing can be run
+    /// from. The build of a
     /// version being deleted produces nothing anyone can read, so it is abandoned — and
     /// the lifecycle of the IMAGE that build was the work of therefore ends here, on the
     /// FAILED value of that lifecycle: the create or update it was the build of produced
@@ -2054,9 +2084,12 @@ impl MicrovmImage {
         }
         let state_after_deletion = version.state.clone();
 
-        if self.latest_active_image_version.as_deref() == Some(image_version) {
-            self.latest_active_image_version = None;
-        }
+        // The version on its way out serves nothing any more, so what the image serves is
+        // read off its records again: an image still serving another launchable version
+        // keeps reporting that one, and one left serving none reports no latest active
+        // version at all.
+        let serving = self.serving_version().map(str::to_string);
+        self.latest_active_image_version = serving;
         if self.latest_failed_image_version.as_deref() == Some(image_version) {
             self.latest_failed_image_version = None;
         }
@@ -2547,10 +2580,14 @@ impl regions::RegionalStore {
                             build.snapshot_build = None;
                         }
                         image.updated_at = Some(updated_at);
-                        // The failed version is the image's latest FAILED one; the
-                        // version it was serving, if any, stays its active one, because
-                        // a build that produced nothing cannot replace it.
+                        // The failed version is the image's latest FAILED one. What the
+                        // image SERVES is read off its records here as well, so every
+                        // settlement answers that question one way: a build that produced
+                        // nothing serves nothing, which leaves the version the image was
+                        // already serving its latest active one.
                         image.latest_failed_image_version = Some(version.clone());
+                        let serving = image.serving_version().map(str::to_string);
+                        image.latest_active_image_version = serving;
                         if image.state == IMAGE_STATE_CREATING {
                             image.state = IMAGE_STATE_CREATE_FAILED.to_string();
                         } else if image.state == IMAGE_STATE_UPDATING {
@@ -2570,12 +2607,14 @@ impl regions::RegionalStore {
                             build.snapshot_build = snapshot.clone();
                         }
                         image.updated_at = Some(updated_at);
-                        // A newly successful build is the image's LATEST active version,
-                        // so it takes that pointer. The availability of every other
-                        // version is left exactly as it stands: a version is blocked from
-                        // launching only where that was published for it, never because a
-                        // further version was built.
-                        image.latest_active_image_version = Some(version.clone());
+                        // A newly successful build is launchable, so it joins the versions
+                        // the image serves and the latest of those is read off the records
+                        // again ([`MicrovmImage::serving_version`]). The availability of
+                        // every other version is left exactly as it stands: a version is
+                        // blocked from launching only where that was published for it,
+                        // never because a further version was built.
+                        let serving = image.serving_version().map(str::to_string);
+                        image.latest_active_image_version = serving;
                         // The build settling ends the lifecycle that started it: each
                         // progressive `MicrovmImageState` reaches its own settled value,
                         // and a record already in a settled one is left as it is.

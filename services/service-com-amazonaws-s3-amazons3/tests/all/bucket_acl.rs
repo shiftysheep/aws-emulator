@@ -764,7 +764,7 @@ async fn a_refused_acl_changes_nothing() {
                 Some(&foreign_owner),
                 &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
             ),
-            "InvalidArgument",
+            "MalformedACLError",
         ),
     ];
 

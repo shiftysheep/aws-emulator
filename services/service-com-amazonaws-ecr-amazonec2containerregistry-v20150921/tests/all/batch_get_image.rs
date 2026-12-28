@@ -27,21 +27,23 @@ use crate::wire::{at, call, emulator, ok, REGISTRY_ID};
 /// `layer_availability` suite covers.
 const MANIFEST_DOCKER_V2: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":7}]}"#
 );
 
 /// An OCI image manifest, which declares a different media type. See
 /// [`MANIFEST_DOCKER_V2`] on why it references no blob.
 const MANIFEST_OCI: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.oci.image.manifest.v1+json"}"#
+    r#""mediaType":"application/vnd.oci.image.manifest.v1+json","#,
+    r#""layers":[{"size":11}]}"#
 );
 
 /// A manifest that declares no media type at all, so the stored image reports none.
-const MANIFEST_UNTYPED: &str = r#"{"schemaVersion":1,"name":"untyped"}"#;
+const MANIFEST_UNTYPED: &str = r#"{"schemaVersion":1,"name":"untyped","fsLayers":[{}]}"#;
 
 /// A manifest nothing is ever pushed under, so its digest names no stored image.
-const MANIFEST_NEVER_PUSHED: &str = r#"{"schemaVersion":2,"never":"pushed"}"#;
+const MANIFEST_NEVER_PUSHED: &str = r#"{"schemaVersion":2,"layers":[{"size":1}],"never":"pushed"}"#;
 
 /// How a member of a rendered identifier reads when the request carried none. Spelled out
 /// literally rather than imported, so a change in how the service renders it fails this

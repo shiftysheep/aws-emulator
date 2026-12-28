@@ -156,6 +156,33 @@ const LIST_OBJECTS_RESOURCE: &str = "arn:aws:states:::s3:listObjectsV2";
 /// See [`LIST_OBJECTS_RESOURCE`].
 const GET_OBJECT_RESOURCE: &str = "arn:aws:states:::s3:getObject";
 
+/// The `ItemsPointer` the `reader` declares for a dataset the pointer BEARS ON, as the
+/// pointer text the config wrote; `None` for every other reader.
+///
+/// "ItemsPointer ... selects the array to iterate inside the fetched object": the member
+/// names a place inside ONE JSON document, so it bears on a reader whose dataset is that
+/// — the one object a `Resource` of `getObject` names, read under `"InputType": "JSON"`.
+/// A listing's items are its object metadata and a `CSV` or `JSONL` dataset's are its
+/// rows or its lines, none of which is a document to point into, so such a reader
+/// declares no pointer that applies ([`supplied_items`], which reads the member for
+/// exactly that one input type).
+#[must_use]
+pub fn items_pointer_of(reader: &Value) -> Option<&str> {
+    let members = reader.as_object()?;
+    if members.get("Resource").and_then(Value::as_str) != Some(GET_OBJECT_RESOURCE) {
+        return None;
+    }
+    let config = members.get("ReaderConfig").and_then(Value::as_object)?;
+    if config.get("InputType").and_then(Value::as_str) != Some(JSON_INPUT_TYPE) {
+        return None;
+    }
+    config.get(ITEMS_POINTER).and_then(Value::as_str)
+}
+
+/// How `InputType` spells the one dataset an `ItemsPointer` points into
+/// ([`items_pointer_of`]).
+const JSON_INPUT_TYPE: &str = "JSON";
+
 /// The members an `ItemReader` object carries, which is what one written with any
 /// other is refused for.
 const READER_MEMBERS: &[&str] = &["Resource", "ReaderConfig", "Parameters", "Arguments"];
@@ -209,7 +236,7 @@ enum InputType {
 /// The `InputType` values this reads, each as the member spells it.
 const INPUT_TYPES: &[(&str, InputType)] = &[
     ("CSV", InputType::Csv),
-    ("JSON", InputType::Json),
+    (JSON_INPUT_TYPE, InputType::Json),
     ("JSONL", InputType::JsonLines),
 ];
 
@@ -720,6 +747,28 @@ pub fn supplied_items(
     }
 }
 
+/// The array the `ItemsPointer` of `reader` selects inside the document the supplied
+/// `data` is, BEFORE the bound on how many of its items are passed.
+///
+/// "MaxItems — limits the number of data items passed" is a bound on the DELIVERY and not
+/// a part of the pointer's own selection, so what the filter produced is read here and the
+/// delivery is bounded by the caller ([`delivered_limit`]): that is what lets the stage
+/// `TestState` reports for the filter state the array the pointer selected while the
+/// state still iterates at most the items the reader delivers.
+///
+/// Asked only of a reader whose dataset the pointer bears on ([`items_pointer_of`]),
+/// whose items are the elements of the array it selects.
+pub fn pointed_items(subject: &str, reader: &Value, data: &str) -> Result<Vec<Value>, Failed> {
+    elements(subject, data, items_pointer_of(reader), MAX_ITEMS)
+}
+
+/// How many items a reader whose `MaxItems` resolved to `max_items` delivers at most
+/// ([`delivered_limit`]), for a caller that read the dataset's own items first.
+#[must_use]
+pub fn delivered_items(max_items: usize) -> usize {
+    delivered_limit(max_items)
+}
+
 /// One listing entry as the metadata item a `Map` state iterates: the object's `Etag`,
 /// `Key`, `LastModified`, `Size` and `StorageClass`, every value the listing's own and
 /// a member the listing did not carry absent rather than filled in.
@@ -960,17 +1009,22 @@ fn text(document: &Value, member: &str) -> Option<String> {
 
 /// The failure a state whose `ItemReader` could not be READ reports: the ASL error name
 /// for exactly that, and a cause saying what about the dataset stopped it.
-fn failed(state: &str, why: String) -> Failed {
+///
+/// `subject` is how the diagnosis NAMES the state it is about
+/// ([`super::asl::named_state`]): the state's own name where the definition gives it one,
+/// and the subject a state tested by itself carries where it has none — no cause of this
+/// service quotes an empty name.
+fn failed(subject: &str, why: String) -> Failed {
     Failed {
         error: ITEM_READER_ERROR.to_string(),
-        cause: format!("the 'ItemReader' of state '{state}' could not be read: {why}"),
+        cause: format!("the 'ItemReader' of {subject} could not be read: {why}"),
     }
 }
 
 /// The failure a state whose `ItemReader` does not DESCRIBE a dataset reports: the same
 /// error name, because the reader is still what could not be read.
-fn malformed(state: &str, why: String) -> Failed {
-    failed(state, why)
+fn malformed(subject: &str, why: String) -> Failed {
+    failed(subject, why)
 }
 
 /// Why a dataset past this emulator's own ceiling on the bytes of one object was not
@@ -984,11 +1038,11 @@ fn too_many_bytes(bytes: u64) -> String {
 /// The failure a state asking for a dataset this emulator does not read reports: a gap
 /// in this emulator rather than the service refusing anything, which is ASL's own
 /// runtime error with a cause saying what was not read.
-fn not_read(state: &str, what: String) -> Failed {
+fn not_read(subject: &str, what: String) -> Failed {
     Failed {
         error: super::asl::RUNTIME_ERROR.to_string(),
         cause: format!(
-            "the 'ItemReader' of state '{state}' {what}, which this emulator does not read, so \
+            "the 'ItemReader' of {subject} {what}, which this emulator does not read, so \
              nothing was run for it"
         ),
     }

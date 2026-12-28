@@ -692,10 +692,7 @@ async fn a_request_outside_the_evaluators_level_and_an_id_naming_no_evaluator_ar
         (
             400,
             "ValidationException".to_string(),
-            format!(
-                "Lambda function not found: {absent}. Verify the function ARN is correct and \
-                 retry."
-            )
+            format!("Lambda function '{absent}' does not exist. Verify the ARN and try again.")
         ),
         "a code-based evaluator naming a function Lambda does not hold must be refused, got \
          {status} with {refused}"

@@ -138,6 +138,7 @@ const LIFECYCLE_DOCUMENT: DocumentSchema = DocumentSchema {
     required: LIFECYCLE_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: LIFECYCLE_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would not store the lifecycle configuration `document` describes, for a document

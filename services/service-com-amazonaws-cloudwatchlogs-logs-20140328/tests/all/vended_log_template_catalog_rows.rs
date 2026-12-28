@@ -443,15 +443,17 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
             &[
                 "resource_arn",
                 "event_timestamp",
-                "account_id",
                 "request_id",
-                "session_id",
-                "span_id",
                 "trace_id",
-                "service_name",
-                "operation",
-                "request_payload",
-                "response_payload",
+                "span_id",
+                "operation_name",
+                "operation_type",
+                "start_time",
+                "end_time",
+                "duration_ms",
+                "account_id",
+                "request",
+                "response",
                 "resource",
                 "attributes",
                 "timeUnixNano",
@@ -756,6 +758,9 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                         (TRACE_LOG_TYPE, &RECORD_DESTINATION_TYPES),
                     ],
                 ),
+                // The managed-agent PROJECT vends its traces to the X-Ray destination ALONE
+                // ("For Claude Managed Agents for Amazon Bedrock, the valid value is TRACES").
+                ("project", &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)]),
             ],
         ),
         (
@@ -785,6 +790,11 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                 (
                     "publisher",
                     &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
+                ),
+                // The EVENT SOURCE vends the informational logs of the events put on a bus.
+                (
+                    "event-sourcev2",
+                    &[("INFO_LOGS", &RECORD_DESTINATION_TYPES)],
                 ),
             ],
         ),

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The data plane's PARTIAL-DOCUMENT UPDATE: the `doc` object a caller sends instead of the
-//! whole document, merged onto the document the index holds.
+//! The data plane's UPDATE of one document: the `doc` object a caller sends instead of the
+//! whole document, merged onto the document the index holds, or the SCRIPT it sends to rewrite
+//! that document in place.
 //!
 //! Two requests ask for it and one rule answers both — `POST /{index}/_update/{id}`, served
 //! here, and the `update` action of a bulk stream ([`super::bulk`]) — so a field advanced on
@@ -10,12 +11,15 @@
 //!
 //! What the rule is: the members the partial names are written over the stored document and
 //! every member it does not name stays, which is what lets a client advance one field
-//! without re-sending the rest; the result is stored as the document's next revision through
-//! the ONE data-plane write path ([`ingest::index_into`]), so an updated document is mapped
-//! and numbered exactly as a written one. An update of an id the index does not hold is the
-//! engine's missing-document refusal — or, for a request naming an index the cluster does not
-//! hold at all, its missing-index one, since an update READS the document before writing it —
-//! unless the request asks for the partial, or the `upsert` document beside it, to be indexed
+//! without re-sending the rest; a request carrying a `script` instead has that script RUN over
+//! the document's own context ([`super::document_script`]) and what it left in `ctx._source` is
+//! what is stored, while `ctx.op` decides whether there is a write at all. Either way the
+//! result is stored as the document's next revision through the ONE data-plane write path
+//! ([`ingest::index_into`]), so an updated document is mapped and numbered exactly as a written
+//! one. An update of an id the index does not hold is the engine's missing-document refusal —
+//! or, for a request naming an index the cluster does not hold at all, its missing-index one,
+//! since an update READS the document before writing it — unless the request asks for the
+//! partial, the `upsert` document beside it, or the document its script builds, to be indexed
 //! instead. A merge that changes nothing writes nothing (`detect_noop`), and reports the
 //! revision the document is still at.
 //!
@@ -30,10 +34,12 @@ use serde_json::{json, Map, Value};
 
 use crate::state::{fgac, ingest, Domain};
 
+use super::document_script::{self, UpdateScript, OP_DELETE, OP_INDEX, OP_NOOP};
+use super::pipeline::Run;
 use super::{
-    guarded, record_written, rendered, refused, requested_revision, unreadable_write,
-    write_conflict, write_index, write_shards, written_document, wrong_method, Creates, Refusal,
-    Request, Written,
+    guarded, record_written, rendered, refused, request_validation, requested_revision,
+    unreadable_write, write_conflict, write_index, write_shards, written_document, wrong_method,
+    Creates, Refusal, Request, Written,
 };
 
 /// The member a partial update carries the fields to merge in: "doc: the partial document
@@ -54,7 +60,21 @@ const UPSERT: &str = "upsert";
 const DETECT_NOOP: &str = "detect_noop";
 
 /// The member a SCRIPTED update carries.
-const SCRIPT: &str = "script";
+const SCRIPT: &str = document_script::SCRIPT;
+
+/// The member asking for the SCRIPT to be run even where the index holds no document of that
+/// id: "scripted_upsert: … run the script whether or not the document exists", which is what
+/// lets one script both create and advance a document.
+const SCRIPTED_UPSERT: &str = "scripted_upsert";
+
+/// The operation `ctx.op` names for "do nothing at all" in the UPDATE API's own vocabulary —
+/// "ctx.op = 'none'" — beside the `noop` the by-query surface names it by
+/// ([`document_script::OP_NOOP`]). Both are read, as the engine reads both.
+const OP_NONE: &str = "none";
+
+/// The operation a scripted upsert's context starts at, which is the write it will be unless
+/// the script says otherwise: the document is not there, so the write CREATES it.
+const OP_CREATE: &str = "create";
 
 /// What a merge that changed nothing reports as its result.
 const NOOP: &str = "noop";
@@ -74,16 +94,21 @@ const MAX_PARTIAL_DEPTH: usize = 32;
 pub(super) enum Updated {
     /// The source to store, which is what the write path is handed.
     Stored(Value),
-    /// The merge left the document exactly as it was, so nothing is written at all and the
-    /// revision the document is still at is what the answer reports.
+    /// The merge left the document exactly as it was, or the script asked for no write at all,
+    /// so nothing is written and the revision the document is still at is what the answer
+    /// reports.
     Unchanged,
+    /// The script asked for the document to be REMOVED, which is what `ctx.op = 'delete'`
+    /// names.
+    Removed,
 }
 
-/// What the partial update `body` makes of the document `held`, or why it is refused.
+/// What the update `body` makes of the document `held`, or why it is refused.
 ///
-/// The ONE reading of a partial update, so the single-document route and a bulk `update`
-/// item cannot merge, upsert or refuse differently. `index_name`/`id` name what the update
-/// addresses, for the refusals that are about them, and `holds_index` is whether the cluster
+/// The ONE reading of an update, so the single-document route and a bulk `update`
+/// item cannot merge, script, upsert or refuse differently. `index_name`/`id` name what the
+/// update addresses, for the refusals and the script context that are about them, and
+/// `holds_index` is whether the cluster
 /// holds that index at all — an update is a READ of the document followed by a write, so a
 /// request that names no index to read from is refused as a missing index rather than as a
 /// missing document, while one that asks for the partial to be indexed instead names the
@@ -92,17 +117,14 @@ pub(super) fn updated(
     index_name: &str,
     id: &str,
     holds_index: bool,
-    held: Option<&Value>,
+    held: Option<&ingest::IndexedDocument>,
     body: &Value,
+    scripts: &::std::cell::RefCell<Run>,
 ) -> Result<Updated, Refusal> {
-    // "script or doc is missing": this surface updates a document with the partial document
-    // the request carries. A SCRIPTED update runs caller-supplied code, which this cluster
-    // does not run, so such a request is refused rather than reported as applied.
+    // A SCRIPTED update rewrites the document in place: the script is run over the document's
+    // own context and what it left there is what is stored ([`scripted`]).
     if body.get(SCRIPT).is_some() {
-        return Err(Refusal::of_illegal_argument(
-            "scripted updates are not supported by this cluster; send [doc] with the fields \
-             to change",
-        ));
+        return scripted(index_name, id, holds_index, held, body, scripts);
     }
     let Some(doc) = body.get(DOC).filter(|doc| doc.is_object()) else {
         return Err(Refusal::of_illegal_argument(
@@ -113,7 +135,7 @@ pub(super) fn updated(
     // ([`ingest::MAX_DOCUMENT_BYTES`]) before anything is done with it, so neither the merge
     // below nor the upsert materialises work for a partial larger than a document may be.
     within_bounds(doc)?;
-    if let Some(source) = held {
+    if let Some(source) = held.map(|document| &document.source) {
         let mut merged = source.clone();
         merge(&mut merged, doc)?;
         if detects_noop(body) && merged == *source {
@@ -128,6 +150,81 @@ pub(super) fn updated(
     if body.get(DOC_AS_UPSERT).and_then(Value::as_bool) == Some(true) {
         return Ok(Updated::Stored(doc.clone()));
     }
+    missing(index_name, id, holds_index, body)
+}
+
+/// What a SCRIPTED update makes of the document `held`.
+///
+/// The script is run over the document's own context — its index, its id, the revision it is at
+/// and its source — and what the run LEFT in that context is what is stored: the document under
+/// `ctx._source`, and the operation under `ctx.op`, which is `index` unless the script changed
+/// it. An operation the engine registers none of leaves the document alone, as the engine's own
+/// lenient reading of that member does.
+///
+/// Where the index holds no document of that id, the script runs only for a request that asks
+/// for it (`scripted_upsert`) — over the `upsert` document it carries, or over an empty one —
+/// and otherwise the request is the missing-document refusal it would be without a script, or
+/// the `upsert` document indexed as it stands.
+fn scripted(
+    index_name: &str,
+    id: &str,
+    holds_index: bool,
+    held: Option<&ingest::IndexedDocument>,
+    body: &Value,
+    scripts: &::std::cell::RefCell<Run>,
+) -> Result<Updated, Refusal> {
+    let script = UpdateScript::of(body)?.ok_or_else(|| {
+        Refusal::of_illegal_argument("Validation Failed: 1: script or doc is missing;")
+    })?;
+    let (source, version, creating) = match held {
+        Some(document) => (document.source.clone(), document.version, false),
+        None => {
+            // The script runs on a document the index does not hold only where the request
+            // asked for that; without it the `upsert` document is indexed as it stands, and
+            // with neither there is no document to update at all.
+            if body.get(SCRIPTED_UPSERT).and_then(Value::as_bool) != Some(true) {
+                return missing(index_name, id, holds_index, body);
+            }
+            let upsert = body
+                .get(UPSERT)
+                .filter(|upsert| upsert.is_object())
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new()));
+            (upsert, 0, true)
+        }
+    };
+    let mut context = document_script::context(index_name, id, version, &source);
+    // The write a scripted upsert's context stands for CREATES the document, which is the
+    // operation the engine starts such a context at.
+    if let (true, Some(members)) = (creating, context.as_object_mut()) {
+        members.insert(
+            document_script::OP.to_string(),
+            Value::String(OP_CREATE.to_string()),
+        );
+    }
+    let left = script.ran(scripts, &context)?;
+    let written = document_script::left_source(&left)?;
+    match document_script::left_op(&left) {
+        // "ctx.op = 'none'" leaves the document and its revision exactly as they were; the
+        // by-query surface spells the same operation `noop`, and both are read here.
+        OP_NONE | OP_NOOP => Ok(Updated::Unchanged),
+        OP_DELETE => Ok(Updated::Removed),
+        OP_INDEX | OP_CREATE => Ok(Updated::Stored(written.clone())),
+        // An operation the engine registers none of does nothing at all, which is the engine's
+        // own reading of a member it cannot place.
+        _ => Ok(Updated::Unchanged),
+    }
+}
+
+/// What an update of a document the index holds none of comes to where no script built one: the
+/// `upsert` document indexed as it stands, or the refusal the engine answers an update of a
+/// document that is not there.
+fn missing(
+    index_name: &str,
+    id: &str,
+    holds_index: bool,
+    body: &Value,
+) -> Result<Updated, Refusal> {
     if let Some(upsert) = body.get(UPSERT).filter(|upsert| upsert.is_object()) {
         return Ok(Updated::Stored(upsert.clone()));
     }
@@ -174,9 +271,16 @@ pub(super) fn update_request(
     now: SystemTime,
 ) -> RtResponse {
     match request.method {
-        "POST" => guarded(domain, request, fgac::ACTION_UPDATE_DOCUMENT, |domain| {
-            update(domain, request, index_name, id, now)
-        }),
+        "POST" => {
+            // The engine VALIDATES the request before it authorizes it, so an id past the bound
+            // one may run to is refused here ([`super::request_validation`]).
+            if let Some(refusal) = request_validation::id_refusal(id) {
+                return refusal.response();
+            }
+            guarded(domain, request, fgac::ACTION_UPDATE_DOCUMENT, |domain| {
+                update(domain, request, index_name, id, now)
+            })
+        }
         _ => wrong_method(request, "POST"),
     }
 }
@@ -225,13 +329,7 @@ fn update(
         .get(index_name)
         .and_then(|index| index.documents.get(id))
         .cloned();
-    let source = match updated(
-        index_name,
-        id,
-        holds_index,
-        held.as_ref().map(|document| &document.source),
-        &body,
-    ) {
+    let source = match updated(index_name, id, holds_index, held.as_ref(), &body, request.scripts) {
         Ok(Updated::Stored(source)) => source,
         Ok(Updated::Unchanged) => {
             return match &held {
@@ -240,6 +338,22 @@ fn update(
                 // the merge reports that case as the missing document it is.
                 None => Refusal::of_document_missing(id).response(),
             }
+        }
+        // "ctx.op = 'delete'": the script asked for the document to be removed, which is the
+        // delete every route of this surface performs the same way
+        // ([`super::removed_document`]).
+        Ok(Updated::Removed) => {
+            let copies = write_shards(domain, index_name);
+            let Some(index) = domain.indexes.get_mut(index_name) else {
+                return Refusal::of_index_not_found(index_name).response();
+            };
+            // The update already read the document it is removing, so the delete reaches it.
+            let deleted = super::removed_document(index, id, true);
+            super::refreshing::publish(domain, index_name, asked_refresh);
+            return rendered(
+                deleted.status(),
+                &super::delete_answer(index_name, id, &deleted, copies),
+            );
         }
         Err(refusal) => return refusal.response(),
     };

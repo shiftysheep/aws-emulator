@@ -896,16 +896,16 @@ pub fn arn_requirement(value: &str) -> Option<String> {
 /// The refusal for an ARN-typed member shorter than the [`MIN_ARN_CHARS`] an ARN takes:
 /// the one-violation constraint clause naming the member and that minimum, which is what
 /// tooling reading a refusal parses out of it. `None` for a value long enough to be an ARN.
+///
+/// Worded through the ONE statement of how this service refuses a member under a declared
+/// `@length` minimum (`crate::service::declared_minimum_length_refusal`), so this clause and the
+/// clause any other member the boundary walk no longer judges states cannot drift apart.
 pub fn short_arn_message(member: &str, value: &str) -> Option<String> {
-    use ::aws_smithy_schema_server::constraints::ViolationKind;
-    (value.chars().count() < MIN_ARN_CHARS).then(|| {
-        validation_message(
-            member,
-            &::service_common::validation_message::requirement(ViolationKind::MinLength(
-                as_bound(MIN_ARN_CHARS),
-            )),
-        )
-    })
+    crate::service::declared_minimum_length_refusal(
+        member,
+        value.chars().count(),
+        as_bound(MIN_ARN_CHARS),
+    )
 }
 
 /// The refusal for an `Arn`-typed member of the S3-Table-Integration family this service

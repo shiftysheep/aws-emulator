@@ -30,21 +30,10 @@
 //! * the FORM of the bucket name the request addresses (hyphenated, and dotted), which the
 //!   envelope has to carry back as sent;
 //! * the ADDRESS FORM (path style, and virtual-hosted style, where the bucket is the first
-//!   label of the host and the path is the subresource alone).
-//!
-//! The rows differ along what the rule generalises over:
-//!
-//! * WHICH update the request is — the annotation table's, the inventory table's and the
-//!   journal table's, every operation that updates a table of one configuration;
-//! * WHICH rule the document breaks, and WHICH layer owns it: a pair the HANDLER refuses (an
-//!   encryption configuration beside a state that leaves no table behind, the KMS key that
-//!   algorithm needs, a retention outside the published day range), a value outside a closed
-//!   enum of the payload, which the BOUNDARY refuses, and a document that breaks no rule at
-//!   all;
-//! * the FORM of the bucket name the request addresses (hyphenated, and dotted), which the
-//!   envelope has to carry back as sent;
-//! * the ADDRESS FORM (path style, and virtual-hosted style, where the bucket is the first
-//!   label of the host and the path is the subresource alone).
+//!   label of the host and the path is the subresource alone);
+//! * the SHAPE of the document itself: one the published schema cannot admit at all (an element
+//!   it does not declare where it arrived) is a fault of the document too, so it precedes the
+//!   configuration exactly as the pairs the handler refuses do.
 
 use super::bucket_lifecycle::{create_bucket, router, send, send_bytes_to_host, Answer};
 use super::bucket_metadata_configuration::{
@@ -103,6 +92,20 @@ const INVALID_RECORD_EXPIRATION_MESSAGE: &str =
      must be a whole number from 7 to 2147483647. Specify a valid Days value, and then try \
      again.";
 
+/// The other half of that rule's wording: the sentence a DISABLED record expiration that states a
+/// retention anyway earns, naming the member to change and both ways to change it.
+const DISABLED_RECORD_EXPIRATION_DAYS_MESSAGE: &str =
+    "When RecordExpiration is set to DISABLED, the Days value must not be specified. Either set \
+     RecordExpiration to ENABLED, or remove the Days value, and then try again.";
+
+/// The ends of the retention range `RecordExpiration$Days` publishes: "journal table records must
+/// be retained for a minimum of 7 days. To set this value, specify any whole number from 7 to
+/// 2147483647" (`smithy_query(query="doc",shape="RecordExpiration",member="Days")`) — both
+/// admitted, and the day below the floor refused.
+const MIN_PUBLISHED_RETENTION_DAYS: u32 = 7;
+/// See [`MIN_PUBLISHED_RETENTION_DAYS`].
+const MAX_PUBLISHED_RETENTION_DAYS: u32 = 2_147_483_647;
+
 /// The code Amazon S3 answers a request that carried NO body where the operation requires a
 /// document with, and that code's own sentence (Amazon S3 API Reference, *Error responses*).
 const MISSING_REQUEST_BODY_CODE: &str = "MissingRequestBodyError";
@@ -114,6 +117,11 @@ const MISSING_REQUEST_BODY_MESSAGE: &str = "Request Body is empty";
 /// `ExpirationState` each publish [ENABLED, DISABLED]
 /// (`smithy_query(query="shape",shape="TableSseAlgorithm,ExpirationState,AnnotationConfigurationState,InventoryConfigurationState")`).
 const OUTSIDE_EVERY_VOCABULARY: &str = "NOT_A_PUBLISHED_VALUE";
+
+/// A KMS key ARN in the form `MetadataTableEncryptionConfiguration$KmsKeyArn` publishes — "the KMS
+/// key Amazon Resource Name (ARN)" of a customer-managed key — so the row that states it alongside
+/// the KMS algorithm breaks no rule of its own.
+const KMS_KEY_ARN: &str = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
 /// The `MetadataConfiguration` the bucket that DOES carry one is created with: a journal table
 /// with its record expiration off, which is the whole of what a configuration must state
@@ -160,6 +168,20 @@ fn inventory_updates(state: &str, encryption: Option<String>) -> String {
         "<InventoryTableConfiguration xmlns=\"{XMLNS}\">\
          <ConfigurationState>{state}</ConfigurationState>{encryption}\
          </InventoryTableConfiguration>"
+    )
+}
+
+/// An element none of the three `*TableConfigurationUpdates` schemas declares inside the container
+/// of the document it arrived in: `Days` belongs to `RecordExpiration` and `EncryptionConfiguration`
+/// to the create's journal table, neither to the container each is written into below
+/// (`smithy_query(query="shape",shape="AnnotationTableConfigurationUpdates,InventoryTableConfigurationUpdates,JournalTableConfigurationUpdates")`).
+/// A codec reads an element it does not know by ignoring it, so each of these parses to updates
+/// missing nothing else — which is why the document, not its remainder, is what the refusal is
+/// about.
+fn undeclared_element_in(container: &str, element: &str) -> String {
+    format!(
+        "<{container} xmlns=\"{XMLNS}\"><ConfigurationState>DISABLED</ConfigurationState>\
+         {element}</{container}>"
     )
 }
 
@@ -230,11 +252,61 @@ fn handler_rule_rows() -> Vec<Row> {
             )),
         },
         Row {
+            case: "the inventory table, the KMS algorithm with no key ARN beside it",
+            subresource: "metadataInventoryTable",
+            payload: inventory_updates("ENABLED", Some(encryption_of("aws:kms", None))),
+            judged_before_the_configuration: true,
+            once_configured: Some((INVALID_REQUEST_CODE, KMS_KEY_REQUIRED_MESSAGE)),
+        },
+        Row {
             case: "the journal table, a retention below the published floor",
             subresource: "metadataJournalTable",
-            payload: journal_updates("ENABLED", Some(1)),
+            payload: journal_updates("ENABLED", Some(MIN_PUBLISHED_RETENTION_DAYS - 1)),
             judged_before_the_configuration: true,
             once_configured: Some((INVALID_REQUEST_CODE, INVALID_RECORD_EXPIRATION_MESSAGE)),
+        },
+        Row {
+            case: "the journal table, an enabled expiration stating no retention at all",
+            subresource: "metadataJournalTable",
+            payload: journal_updates("ENABLED", None),
+            judged_before_the_configuration: true,
+            once_configured: Some((INVALID_REQUEST_CODE, INVALID_RECORD_EXPIRATION_MESSAGE)),
+        },
+        Row {
+            case: "the journal table, a retention beside a disabled expiration",
+            subresource: "metadataJournalTable",
+            payload: journal_updates("DISABLED", Some(MIN_PUBLISHED_RETENTION_DAYS)),
+            judged_before_the_configuration: true,
+            once_configured: Some((
+                INVALID_REQUEST_CODE,
+                DISABLED_RECORD_EXPIRATION_DAYS_MESSAGE,
+            )),
+        },
+        Row {
+            case: "the annotation table, an element its published schema does not declare",
+            subresource: "metadataAnnotationTable",
+            payload: undeclared_element_in("AnnotationTableConfiguration", "<Days>7</Days>"),
+            judged_before_the_configuration: true,
+            once_configured: Some((INVALID_REQUEST_CODE, TERSE_INVALID_REQUEST_MESSAGE)),
+        },
+        Row {
+            case: "the inventory table, an element its published schema does not declare",
+            subresource: "metadataInventoryTable",
+            payload: undeclared_element_in("InventoryTableConfiguration", "<Role>arn</Role>"),
+            judged_before_the_configuration: true,
+            once_configured: Some((INVALID_REQUEST_CODE, TERSE_INVALID_REQUEST_MESSAGE)),
+        },
+        Row {
+            case: "the journal table, an element its published schema does not declare",
+            subresource: "metadataJournalTable",
+            payload: format!(
+                "<JournalTableConfiguration xmlns=\"{XMLNS}\"><RecordExpiration>\
+                 <Expiration>DISABLED</Expiration></RecordExpiration>{}\
+                 </JournalTableConfiguration>",
+                encryption_of("AES256", None)
+            ),
+            judged_before_the_configuration: true,
+            once_configured: Some((INVALID_REQUEST_CODE, TERSE_INVALID_REQUEST_MESSAGE)),
         },
         Row {
             case: "the annotation table, a document breaking no rule at all",
@@ -253,7 +325,24 @@ fn handler_rule_rows() -> Vec<Row> {
         Row {
             case: "the journal table, a document breaking no rule at all",
             subresource: "metadataJournalTable",
-            payload: journal_updates("ENABLED", Some(7)),
+            payload: journal_updates("ENABLED", Some(MIN_PUBLISHED_RETENTION_DAYS)),
+            judged_before_the_configuration: true,
+            once_configured: None,
+        },
+        Row {
+            case: "the journal table, the retention ceiling its member publishes",
+            subresource: "metadataJournalTable",
+            payload: journal_updates("ENABLED", Some(MAX_PUBLISHED_RETENTION_DAYS)),
+            judged_before_the_configuration: true,
+            once_configured: None,
+        },
+        Row {
+            case: "the inventory table, the KMS algorithm with the key ARN it requires",
+            subresource: "metadataInventoryTable",
+            payload: inventory_updates(
+                "ENABLED",
+                Some(encryption_of("aws:kms", Some(KMS_KEY_ARN))),
+            ),
             judged_before_the_configuration: true,
             once_configured: None,
         },

@@ -318,6 +318,8 @@ async fn the_upload_past_the_cap_is_refused() {
                     part_size: state::REPORTED_LAYER_PART_SIZE,
                     started_at: std::time::SystemTime::now(),
                     received_bytes: Vec::new(),
+                    last_part_bytes: None,
+                    undersized_non_final_part: false,
                 },
             );
         }
@@ -466,9 +468,9 @@ async fn the_registry_bounds_the_caller_bytes_it_retains() {
     }
 
     // A stored manifest is caller bytes too, so pushing one is charged against the same
-    // budget. A manifest naming no layer references no blob, so nothing has to be pushed
-    // for it first.
-    let manifest = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#;
+    // budget. The manifest declares the layer an image has to have with a descriptor naming
+    // no blob, so nothing has to be pushed for it first.
+    let manifest = r#"{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"size":1}]}"#;
     ok(
         &router,
         "a stored manifest",
@@ -522,6 +524,8 @@ async fn the_registry_bounds_the_caller_bytes_it_retains() {
                     part_size: state::REPORTED_LAYER_PART_SIZE,
                     started_at: abandoned_at,
                     received_bytes: Vec::new(),
+                    last_part_bytes: None,
+                    undersized_non_final_part: false,
                 },
             );
         }

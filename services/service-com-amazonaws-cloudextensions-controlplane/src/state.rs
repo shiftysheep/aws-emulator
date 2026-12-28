@@ -19,12 +19,14 @@
 //!
 //! Beside the records, this module owns how a request is JUDGED and how a refusal is
 //! WORDED: the constraints the service applies to the fields of a request it was handed
-//! ([`input_fields`]), the rules its TAGS are held to and the report the tagging layer in
-//! front of it states for one that breaks them ([`tag_rules`]), the refusals it states
+//! ([`input_fields`]), the rules an entry's own configuration is held to and the release it
+//! is judged against ([`entry_rules`]), the rules its TAGS are held to and the report the
+//! tagging layer in front of it states for one that breaks them ([`tag_rules`]), the refusals it states
 //! ([`refusals`]), how a caller-supplied ARN resolves to the resource it names
 //! ([`tagged_resources`]), and where a tag write to that resource lands ([`tags`]).
 
 mod catalog;
+mod entry_rules;
 mod input_fields;
 mod pagination;
 mod profiles;
@@ -36,6 +38,7 @@ mod tags;
 mod views;
 
 pub use catalog::*;
+pub use entry_rules::*;
 pub use input_fields::*;
 pub use pagination::*;
 pub use profiles::*;

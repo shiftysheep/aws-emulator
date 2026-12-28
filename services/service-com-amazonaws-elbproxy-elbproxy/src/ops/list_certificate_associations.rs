@@ -4,8 +4,11 @@
 //! IMPLEMENTED: see the handler at the bottom of this file.
 //! A READ: the certificates the proxy `proxyIdentifier` names presents are read out of that
 //! proxy's record in [`crate::state::ComAmazonawsElbproxyElbproxyState`], so this reports
-//! exactly what `AssociateCertificate` stored — with each association's `status` derived
-//! against the clock, which is the one thing about an association that moves on its own. An
+//! exactly what `AssociateCertificate` stored and `DisassociateCertificate` took away — with
+//! each association's `status` derived against the clock, which is the one thing about an
+//! association that moves on its own. The only thing this call WRITES is a removal the clock
+//! had already made due ([`crate::state::Proxy::prune_disassociated`]), which was owed at the
+//! same instant whether or not anybody listed. An
 //! identifier this account holds no proxy for, including one whose proxy has been deleted,
 //! is a `ResourceNotFoundException`.
 //!
@@ -188,9 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        let mut store = state.lock();
 
-        let Some(proxy) = store.proxy(&input.proxy_identifier) else {
+        let Some(proxy) = store.proxy_mut(&input.proxy_identifier) else {
             return Err(
                 ListCertificateAssociationsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -200,6 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // Every removal the clock has already made due is materialised first: a certificate
+        // the proxy has finished giving up is one it presents no more, and it was owed that
+        // at the same instant whether or not anybody listed. Nothing else is written here.
+        proxy.prune_disassociated(now);
         // Rendered from the records the proxy HOLDS, in certificate-ARN order — the order
         // the store keys them by, which is what lets an opaque `nextToken` resume a page.
         let page = crate::state::page(

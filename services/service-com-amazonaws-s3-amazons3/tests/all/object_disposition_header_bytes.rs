@@ -14,12 +14,13 @@
 //! stating a name outside ASCII sends bytes that no TEXT copy of the request holds. Such a write
 //! must still STORE what it was given.
 //!
-//! RULE: a write stores the disposition its header carried, whichever way the request could state
-//! it, and every read of the object reports it as the object holds it — the value is the caller's
-//! own, so nothing on the way out re-spells text a response field value can carry. Text such a
-//! field value CANNOT carry — a byte outside the visible US-ASCII, which no response of this
-//! emulator can state as itself — is reported as the RFC 2047 encoded word of that same text, the
-//! one ASCII form a field value can state it in (the same reading this service reports the
+//! RULE: a write stores the OCTETS its header carried, whichever way the request could state
+//! them, and every read of the object reports them as the object holds them — the value is the
+//! caller's own, so nothing on the way out re-spells text a response field value can carry. Octets
+//! such a field value CANNOT carry — a byte outside the visible US-ASCII, which no response of
+//! this emulator can state as itself — are read as the ISO-8859-1 text they spell (one byte, one
+//! character, so they are recoverable) and reported as the RFC 2047 encoded word of THAT text,
+//! the one ASCII form a field value can state them in (the same reading this service reports the
 //! sibling `x-amz-meta-` value by, [`super::object_user_metadata_reported_spelling`]).
 //!
 //! The rows differ along what the rule generalises over: the bytes the value carries (plain
@@ -89,6 +90,13 @@ fn iso_8859_1(text: &str) -> Vec<u8> {
     text.chars().map(|held| held as u32 as u8).collect()
 }
 
+/// `bytes` as the ISO-8859-1 TEXT they spell — the reverse of [`iso_8859_1`], and the reading a
+/// field value's own octets get when they must be held as text at all (RFC 2616, *Message
+/// Headers*): one byte, one character, so no octet is lost.
+fn latin1_text(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
 #[tokio::test]
 async fn a_read_reports_the_disposition_the_write_carried() {
     let router = super::bucket_lifecycle::router();
@@ -111,9 +119,12 @@ async fn a_read_reports_the_disposition_the_write_carried() {
             reported_word(accented),
         ),
         (
+            // The same name spelled in UTF-8 carries OTHER octets, so it is another value: each
+            // of its bytes is one character of the stored text, and the word reported for it
+            // re-states those very bytes.
             "the UTF-8 spelling of that same filename",
             accented.as_bytes().to_vec(),
-            reported_word(accented),
+            reported_word(&latin1_text(accented.as_bytes())),
         ),
         (
             "a disposition carrying the tab a field value admits",

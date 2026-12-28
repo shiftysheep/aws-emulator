@@ -283,18 +283,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } as usize;
 
         // What a recorder that is recording owes for a resource of this TYPE is the
-        // configuration item of the state it is in, so the type this listing is about is
+        // configuration item of the state it is in, so what this listing is about is
         // observed before it answers: what it reports is what the account held at the
         // instant it was asked. Nothing is observed for a type the account does not
         // record.
+        //
+        // The observation covers exactly what the request ASKS ABOUT. A listing narrowed to
+        // resource ids ("the IDs of only those resources that you want Config to list in the
+        // response") is a read about those resources, so they alone are observed — the same
+        // narrowed observation the reads about a named resource perform
+        // (`crate::ops::get_resource_config_history`,
+        // `crate::ops::batch_get_resource_config`) — and what this read costs, and whether
+        // it finishes inside the bound such an observation is given
+        // (`crate::state::materialise_recorded_resources`), therefore do not depend on how
+        // many other resources of the type the account holds. A listing that narrows by
+        // nothing, or by a resource NAME, is a read about the whole type and observes it
+        // whole: a name is not an id, and which resource carries it is the question the
+        // observation answers.
         let region = crate::state::request_region(ctx);
-        crate::state::materialise_recorded_types(
-            ctx.callback(),
-            &*self.engine,
-            &region,
-            &[input.resource_type.as_str()],
-        )
-        .await;
+        if requested_ids.is_empty() {
+            crate::state::materialise_recorded_types(
+                ctx.callback(),
+                &*self.engine,
+                &region,
+                &[input.resource_type.as_str()],
+            )
+            .await;
+        } else {
+            let keys: Vec<(String, String)> = requested_ids
+                .iter()
+                .map(|resource_id| (input.resource_type.clone(), resource_id.clone()))
+                .collect();
+            crate::state::materialise_recorded_resources(
+                ctx.callback(),
+                &*self.engine,
+                &region,
+                &keys,
+            )
+            .await;
+        }
         // A configuration item that observation recorded owes the rules whose scope covers
         // the resource an invocation, so the pump that performs them is started — the same
         // way the operations that make a pass due start it.

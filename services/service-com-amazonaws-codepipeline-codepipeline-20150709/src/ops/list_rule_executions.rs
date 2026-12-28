@@ -243,7 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `PipelineExecutionNotFoundException` is documented for exactly this: an
         // execution that "cannot be found, or an execution ID does not belong to the
-        // specified pipeline".
+        // specified pipeline". As in `ListActionExecutions`, the id arrives in a FILTER
+        // that is resolved before the sentence is formatted, so the id slot carries
+        // `crate::state::UNRESOLVED_EXECUTION_ID` for a filter that resolved to no
+        // execution.
         let selected = filtered_execution_ids(input.filter.as_ref());
         for execution_id in &selected {
             let belongs = state
@@ -258,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::pipeline_execution_not_found_message(
                                     crate::state::PipelineExecutionNotFoundWording::Named,
                                     &input.pipeline_name,
-                                    execution_id,
+                                    crate::state::UNRESOLVED_EXECUTION_ID,
                                 ),
                             ),
                         },

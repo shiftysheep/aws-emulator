@@ -15,7 +15,9 @@
 //! the interface, which is an INTERMEDIATE address of the connection: the end's own `ip` is the
 //! packet-level address of the original source or final destination, a field the default record
 //! format does not carry, so the conversion states the record's address under
-//! `intermediate_ips` and leaves `ip` null.
+//! `intermediate_ips` and leaves `ip` null. The INTERFACE the record names is the one the flow
+//! was captured on, which belongs to the end it was observed at, so the source endpoint carries
+//! it and the far end's `interface_uid` is null.
 //!
 //! The table spans what the rule generalises over: the action the record states (accepted,
 //! rejected, and a record that computed none), both IP versions, records whose ports, counts
@@ -42,8 +44,12 @@ const OCSF_V1_5: &str = "V1.5";
 struct Row {
     case: &'static str,
     record: &'static str,
-    /// The `action` / `action_id` pair the record's own action converts to.
+    /// The `action` / `action_id` pair the record's own action converts to, and the
+    /// `disposition` the control's outcome is stated as beside it.
     action: (&'static str, i64),
+    disposition: &'static str,
+    /// The network interface the record names, which is the one the flow was captured on.
+    interface: &'static str,
     /// The addresses and ports of the two endpoints, and the traffic counts, as the record
     /// states them — `None` for a field the record reports no value for.
     source: (Option<&'static str>, Option<i64>),
@@ -63,6 +69,8 @@ fn rows() -> Vec<Row> {
             record: "2 000000000000 eni-0a1b2c3d4e5f60718 192.0.2.10 198.51.100.20 49152 443 6 \
                      10 840 1795470000 1795470060 ACCEPT OK",
             action: ("Allowed", 1),
+            disposition: "Allowed",
+            interface: "eni-0a1b2c3d4e5f60718",
             source: (Some("192.0.2.10"), Some(49_152)),
             destination: (Some("198.51.100.20"), Some(443)),
             traffic: (Some(10), Some(840)),
@@ -73,6 +81,8 @@ fn rows() -> Vec<Row> {
             record: "2 000000000000 eni-1 203.0.113.5 192.0.2.77 1024 22 6 1 40 1700000000 \
                      1700000600 REJECT OK",
             action: ("Denied", 2),
+            disposition: "Blocked",
+            interface: "eni-1",
             source: (Some("203.0.113.5"), Some(1_024)),
             destination: (Some("192.0.2.77"), Some(22)),
             traffic: (Some(1), Some(40)),
@@ -83,6 +93,8 @@ fn rows() -> Vec<Row> {
             record: "2 000000000000 eni-2 2001:db8::1 2001:db8::2 51000 80 17 7 512 1700000100 \
                      1700000160 ACCEPT OK",
             action: ("Allowed", 1),
+            disposition: "Allowed",
+            interface: "eni-2",
             source: (Some("2001:db8::1"), Some(51_000)),
             destination: (Some("2001:db8::2"), Some(80)),
             traffic: (Some(7), Some(512)),
@@ -92,6 +104,8 @@ fn rows() -> Vec<Row> {
             case: "a record that computed no connection at all",
             record: "2 000000000000 eni-3 - - - - - - - 1700000200 1700000260 - NODATA",
             action: ("Unknown", 0),
+            disposition: "Unknown",
+            interface: "eni-3",
             source: (None, None),
             destination: (None, None),
             traffic: (None, None),
@@ -270,15 +284,16 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
         }
 
         // The addresses the connection ran between are the event's observables, named by the
-        // member that carries them.
+        // member that carries them — the intermediate address LIST of each end, so the name ends
+        // in the `[]` OCSF writes after a list member.
         let observed: Vec<Value> = event
             .get("observables")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         for (name, address) in [
-            ("src_endpoint.intermediate_ips", row.source.0),
-            ("dst_endpoint.intermediate_ips", row.destination.0),
+            ("src_endpoint.intermediate_ips[]", row.source.0),
+            ("dst_endpoint.intermediate_ips[]", row.destination.0),
         ] {
             let found = observed
                 .iter()
@@ -288,6 +303,135 @@ async fn a_vpc_flow_record_converts_to_an_ocsf_network_activity_event() {
             assert_eq!(
                 found, address,
                 "case {case}: {name} is observed as the record's own address, got {event}"
+            );
+        }
+
+        // The interface the record names is the one the flow was CAPTURED on, which belongs to
+        // the end it was observed at: the source end carries it and the far end carries none, so
+        // the remote address is never attributed to an interface of this account.
+        assert_eq!(
+            event.pointer("/src_endpoint/interface_uid"),
+            Some(&json!(row.interface)),
+            "case {case}: the source end is on the record's own interface, got {event}"
+        );
+        assert_eq!(
+            event.pointer("/dst_endpoint/interface_uid"),
+            Some(&Value::Null),
+            "case {case}: the far end is on no interface the record names, got {event}"
+        );
+
+        // What the control did with the connection, under the schema's own disposition
+        // vocabulary.
+        assert_eq!(
+            event.get("disposition"),
+            Some(&json!(row.disposition)),
+            "case {case}: the disposition is the outcome the record states, got {event}"
+        );
+    }
+}
+
+/// The members of the event, and of each endpoint, stand in the order the mapping writes them,
+/// and the event carries exactly that set — the document a consumer reads is the text the
+/// transformed message is, so what it states and where are both part of it.
+#[tokio::test]
+async fn the_event_states_the_mappings_member_set_in_the_order_it_writes_them() {
+    let logs = Logs::new();
+    for row in rows() {
+        let case = row.case;
+        let event = converted(&logs, case, row.record, OCSF_V1_1).await;
+        let members: Vec<&str> = event
+            .as_object()
+            .unwrap_or_else(|| panic!("case {case}: the event is an object, got {event}"))
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            members,
+            vec![
+                "metadata",
+                "class_name",
+                "class_uid",
+                "category_name",
+                "category_uid",
+                "severity_id",
+                "severity",
+                "cloud",
+                "observables",
+                "src_endpoint",
+                "dst_endpoint",
+                "connection_info",
+                "status_code",
+                "traffic",
+                "time",
+                "time_dt",
+                "start_time",
+                "start_time_dt",
+                "end_time_dt",
+                "end_time",
+                "activity_name",
+                "activity_id",
+                "action",
+                "action_id",
+                "disposition",
+                "type_name",
+                "type_uid",
+                "unmapped",
+            ],
+            "case {case}: expected the mapping's own member set and order, got {event}"
+        );
+        for end in ["src_endpoint", "dst_endpoint"] {
+            let members: Vec<&str> = event
+                .get(end)
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("case {case}: {end} is an object, got {event}"))
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                members,
+                vec![
+                    "port",
+                    "svc_name",
+                    "ip",
+                    "intermediate_ips",
+                    "interface_uid",
+                ],
+                "case {case}: expected {end} written in the mapping's order, got {event}"
+            );
+        }
+        // Each observable states what it observed before how it is typed, and the far end's
+        // address is observed before the near one's.
+        let observed = event
+            .get("observables")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let names: Vec<&str> = observed
+            .iter()
+            .filter_map(|observable| observable.get("name").and_then(Value::as_str))
+            .collect();
+        let expected: Vec<&str> = [
+            ("dst_endpoint.intermediate_ips[]", row.destination.0),
+            ("src_endpoint.intermediate_ips[]", row.source.0),
+        ]
+        .into_iter()
+        .filter_map(|(name, address)| address.map(|_| name))
+        .collect();
+        assert_eq!(
+            names, expected,
+            "case {case}: expected the observables in the mapping's order, got {event}"
+        );
+        for observable in &observed {
+            let members: Vec<&str> = observable
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case}: an observable is an object, got {event}"))
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                members,
+                vec!["name", "value", "type", "type_id"],
+                "case {case}: expected an observable written in the mapping's order, got {event}"
             );
         }
     }

@@ -13,8 +13,8 @@
 //! and URL form for every name shape and signed region; the create/describe round trip
 //! for every optional member the model declares; the documented default for every
 //! member a create may omit; the `Pending` -> `InService` transition the clock owes; and
-//! the refusals (unknown name, name already in use, `Disabled` internet access without a
-//! subnet, and each modelled bound).
+//! the refusals (unknown name, name already in use, `Disabled` internet access without the
+//! whole VPC placement, and each modelled bound).
 
 use std::time::Duration;
 
@@ -504,57 +504,114 @@ async fn creating_a_name_already_in_use_is_refused_and_keeps_the_stored_instance
     }
 }
 
-/// RULE: `DirectInternetAccess` may be `Disabled` only alongside a `SubnetId` (the
-/// member's own documentation), so the pairing decides the outcome and nothing else does.
+/// RULE: a notebook instance that sets `DirectInternetAccess` to `Disabled` reaches the
+/// network through its VPC placement instead, so BOTH halves of that placement — the subnet
+/// it sits in and the security groups its interface is attached with — are required, and a
+/// request missing either is refused HTTP 400 `ValidationException` with the fixed sentence
+/// naming both. A request that keeps direct internet access is not held to the pair: its
+/// placement is judged by its own completeness rule instead.
 #[tokio::test]
-async fn direct_internet_access_disabled_is_refused_without_a_subnet() {
-    // Rows: every combination of the two members the rule relates. A row that names a
-    // subnet carries a security group too, which a VPC placement is refused without.
-    let cases = [
-        ("disabled-without-subnet", json!({ "DirectInternetAccess": "Disabled" }), false),
+async fn direct_internet_access_disabled_requires_the_whole_vpc_placement() {
+    /// What SageMaker answers a request that gives up direct internet access without the
+    /// placement it would then reach the network through: fixed text, nothing of the request.
+    const PLACEMENT_REQUIRED: &str =
+        "Subnet id and security groups are required when Internet access is not enabled";
+    /// What a placement in a subnet that names no security group is answered instead, where
+    /// direct internet access is NOT given up (`state::SECURITY_GROUPS_NOT_SPECIFIED`).
+    const GROUPS_NOT_SPECIFIED: &str = "Check if the security groups are specified";
+
+    let subnet = "subnet-0abc1234";
+    // Rows: every combination of the three members the rule relates — which half of the
+    // placement is absent, whether a present half is empty, and what `DirectInternetAccess`
+    // itself says — with the sentence each must answer (`None` where it is accepted).
+    let cases: Vec<(&str, Value, Option<&str>)> = vec![
         (
-            "disabled-with-subnet",
+            "disabled-with-neither",
+            json!({ "DirectInternetAccess": "Disabled" }),
+            Some(PLACEMENT_REQUIRED),
+        ),
+        (
+            "disabled-with-a-subnet-only",
+            json!({ "DirectInternetAccess": "Disabled", "SubnetId": subnet }),
+            Some(PLACEMENT_REQUIRED),
+        ),
+        (
+            "disabled-with-a-subnet-and-an-empty-group-list",
             json!({
                 "DirectInternetAccess": "Disabled",
-                "SubnetId": "subnet-0abc1234",
+                "SubnetId": subnet,
+                "SecurityGroupIds": [],
+            }),
+            Some(PLACEMENT_REQUIRED),
+        ),
+        (
+            "disabled-with-groups-only",
+            json!({ "DirectInternetAccess": "Disabled", "SecurityGroupIds": ["sg-00000001"] }),
+            Some(PLACEMENT_REQUIRED),
+        ),
+        (
+            "disabled-with-both",
+            json!({
+                "DirectInternetAccess": "Disabled",
+                "SubnetId": subnet,
                 "SecurityGroupIds": ["sg-00000001"],
             }),
-            true,
+            None,
         ),
-        ("enabled-without-subnet", json!({ "DirectInternetAccess": "Enabled" }), true),
         (
-            "enabled-with-subnet",
+            // `SecurityGroupIds` is `len 0..5` (smithy_query
+            // operation=CreateNotebookInstance), so this row sits on its upper bound.
+            "disabled-with-a-subnet-and-the-five-groups-the-model-allows",
+            json!({
+                "DirectInternetAccess": "Disabled",
+                "SubnetId": subnet,
+                "SecurityGroupIds": [
+                    "sg-00000001", "sg-00000002", "sg-00000003", "sg-00000004", "sg-00000005",
+                ],
+            }),
+            None,
+        ),
+        ("enabled-without-a-placement", json!({ "DirectInternetAccess": "Enabled" }), None),
+        (
+            "enabled-with-both",
             json!({
                 "DirectInternetAccess": "Enabled",
-                "SubnetId": "subnet-0abc1234",
+                "SubnetId": subnet,
                 "SecurityGroupIds": ["sg-00000001"],
             }),
-            true,
+            None,
         ),
-        ("absent-without-subnet", json!({}), true),
+        (
+            // Internet access is not given up here, so the placement answers its own
+            // completeness rule rather than the sentence above.
+            "enabled-with-a-subnet-only",
+            json!({ "DirectInternetAccess": "Enabled", "SubnetId": subnet }),
+            Some(GROUPS_NOT_SPECIFIED),
+        ),
+        ("absent-without-a-placement", json!({}), None),
     ];
 
-    for (case, extra, accepted) in cases {
+    for (case, extra, expected) in cases {
         let emulator = Emulator::new();
         let (status, parsed) = emulator
             .call("CreateNotebookInstance", &create_body(case, &extra))
             .await;
-        if accepted {
+        let Some(expected) = expected else {
             assert_eq!(
                 status, 200,
                 "case {case}: expected HTTP 200, got {status} {parsed}"
             );
             continue;
-        }
+        };
         assert_eq!(
-            status, 400,
-            "case {case}: Disabled internet access without a subnet must be refused, got \
-             {status} {parsed}"
+            (status, error_code(&parsed).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected 400 ValidationException, got {status} {parsed}"
         );
+        let answered = message(&parsed);
         assert_eq!(
-            error_code(&parsed),
-            "ValidationException",
-            "case {case}: error code, got {parsed:?}"
+            answered, expected,
+            "case {case}: expected {expected:?}, got {answered:?}"
         );
         // Nothing was written: the reader still refuses the name.
         let (status, parsed) = emulator

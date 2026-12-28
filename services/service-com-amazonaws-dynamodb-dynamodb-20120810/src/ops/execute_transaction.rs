@@ -428,11 +428,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The items a write transaction took stay held for the rest of its commit window
         // with this store FREE, so a request that reaches one of them while the transaction
         // is still in flight observes it ([`crate::state::TRANSACTION_COMMIT_WINDOW`]); they
-        // are given back before this call answers.
-        if let Some(lease) = lease {
+        // are given back before this call answers. The lease travels as a guard, so the
+        // items also go back when this future is DROPPED at the await below — a client that
+        // disconnected, an outer timeout, an aborted task — rather than staying held until
+        // the lease expires on the clock
+        // ([`crate::state::HeldTransactionItems`]).
+        let held = lease.map(|lease| crate::state::HeldTransactionItems::new(&state, lease));
+        if held.is_some() {
             ::tokio::time::sleep(crate::state::TRANSACTION_COMMIT_WINDOW).await;
-            state.lock().transaction_locks.release(&lease);
         }
+        drop(held);
         answered
     }
 }
@@ -1315,8 +1320,8 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             return Err(
                 ExecuteTransactionErrorModeled::ProvisionedThroughputExceededException(
                     crate::state::throughput_exceeded(
-                        &crate::state::table_arn(region, table_name),
-                        throttle,
+                        &crate::state::write_throttled_resource(region, table_name, &throttle),
+                        &throttle,
                     ),
                 )
                 .into(),
@@ -1344,8 +1349,8 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             return Err(
                 ExecuteTransactionErrorModeled::ProvisionedThroughputExceededException(
                     crate::state::throughput_exceeded(
-                        &crate::state::table_arn(region, &table_name),
-                        throttle,
+                        &crate::state::write_throttled_resource(region, &table_name, &throttle),
+                        &throttle,
                     ),
                 )
                 .into(),

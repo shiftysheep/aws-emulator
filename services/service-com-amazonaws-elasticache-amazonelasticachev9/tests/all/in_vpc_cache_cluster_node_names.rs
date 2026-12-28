@@ -99,17 +99,6 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// Whether the cluster `row` stands up publishes a NAME per node: its nodes are each reached at an
-/// endpoint of their own, which is what a Memcached cluster's nodes are (they replicate nothing),
-/// and it was placed in a VPC of the account where this emulator answers those names.
-fn names_its_nodes(row: &Row) -> bool {
-    row.placed
-        && row
-            .extra
-            .iter()
-            .any(|(member, value)| *member == "Engine" && *value == "memcached")
-}
-
 /// What one node of a cluster reports, as this suite reads it off the control plane's answer.
 #[derive(Debug, Clone)]
 struct Node {
@@ -385,29 +374,35 @@ async fn a_clusters_node_endpoints_are_named_by_the_resolver_of_the_vpc_it_sits_
                         row.case, node.cache_node_id
                     )
                 });
-            // What the control plane PUBLISHED: for a cluster whose nodes are each reached at an
-            // endpoint of their own — a Memcached cluster's — the node's own NAME inside this
-            // VPC, which is the value the resolver below is asked about; a Valkey or Redis OSS
-            // cluster is one socket whose pair every client of the cache is handed.
-            match names_its_nodes(row) {
+            // What the control plane PUBLISHED. A node with a SOCKET of its own — a Memcached
+            // cluster's, which replicate nothing — carries the NAME this VPC resolves for it
+            // ("the DNS hostname of the cache node", `Endpoint$Address`), which this emulator
+            // serves as an address that node's own plane answers at; a cluster served at ONE
+            // socket publishes that socket's own pair for every node, with the name below standing
+            // beside it. A client dials exactly what it was handed either way.
+            let own_socket = row
+                .extra
+                .iter()
+                .any(|(name, value)| *name == "Engine" && *value == "memcached");
+            match own_socket {
                 true => assert_eq!(
                     node.published, name,
-                    "case {:?}: a cluster whose nodes have endpoints of their own publishes the \
-                     name its VPC resolves for each, got {:?}",
+                    "case {:?}: a node with a socket of its own publishes the name its VPC \
+                     resolves for it, got {:?}",
                     row.case, node.published
                 ),
                 false => {
                     let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
                         panic!(
-                            "case {:?}: a cluster served at one socket publishes the pair that \
-                             socket answers at, got the name {:?}",
+                            "case {:?}: a cluster served at one socket publishes an address a \
+                             client dials, got the name {:?}",
                             row.case, node.published
                         )
                     });
                     assert!(
                         parsed.is_loopback(),
-                        "case {:?}: that pair is on the interface this emulator's listeners are \
-                         bound on, got {:?}",
+                        "case {:?}: that address is on the interface this emulator's listeners \
+                         are bound on, got {:?}",
                         row.case,
                         node.published
                     );

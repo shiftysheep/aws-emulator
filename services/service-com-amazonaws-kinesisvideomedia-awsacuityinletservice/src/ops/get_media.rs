@@ -1128,8 +1128,6 @@ struct ResolvedSession {
     stream_arn: String,
     /// The log's id, which its continuation tokens are minted from.
     stream_id: u64,
-    /// The content type the stream's media is reported with.
-    content_type: String,
     /// The greatest server timestamp any fragment on the stream carries, in epoch
     /// milliseconds — the instant the chunk received most recently reached the service:
     /// what every emitted chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from.
@@ -1301,7 +1299,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stream_name,
             stream_arn,
             stream_id,
-            content_type,
             newest_server_millis,
             start,
             chunks,
@@ -1487,7 +1484,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stream_name: stream.name.clone(),
                 stream_arn: stream.arn.clone(),
                 stream_id: stream.id,
-                content_type: stream.content_type.clone(),
                 newest_server_millis,
                 start,
                 chunks,
@@ -1544,7 +1540,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "stopped a media session"
                 );
                 return Ok(GetMediaOutput {
-                    content_type: Some(content_type),
+                    content_type: Some(crate::state::MEDIA_CONTENT_TYPE.to_string()),
                     payload: kvs_error_tags_document(stop),
                 });
             }
@@ -1650,8 +1646,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "served a media session"
         );
 
+        // `ContentType` describes the media this response carries, which is the Matroska
+        // chunk stream every read of every stream hands back
+        // ([`crate::state::MEDIA_CONTENT_TYPE`]) — not the stream's configured `MediaType`,
+        // which names the codecs inside those chunks and is reported by the control plane's
+        // own read.
         Ok(GetMediaOutput {
-            content_type: Some(content_type),
+            content_type: Some(crate::state::MEDIA_CONTENT_TYPE.to_string()),
             payload,
         })
     }

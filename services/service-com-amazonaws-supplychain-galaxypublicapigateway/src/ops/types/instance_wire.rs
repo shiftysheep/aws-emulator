@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The schema and the codec for [`Instance`], the one structure of this service whose WIRE
-//! form carries members the on-disk model does not declare.
+//! The `Instance` shape as the instance reads answer it, with the members the WIRE carries
+//! and the on-disk model does not declare.
 //!
 //! WHY THIS MODULE EXISTS. `#[smithy_macros::smithy(shape = ...)]` derives a structure's
 //! `Schema`, its serializer and its deserializer from the model's member list, and it admits
@@ -14,7 +14,8 @@
 //! `M_<MEMBER>` member schema per member (index = that member's position in the member
 //! list), the `SCHEMA` naming them in that order, the `INSTANCE_SCHEMA` static and the
 //! `SerializableStruct`/`DeserializableStruct` pair — written out so the member list can be
-//! two entries longer than the model's.
+//! two entries longer than the model's. The same module as `types/flow_wire.rs` and
+//! `types/flow_execution_wire.rs` are for their shapes.
 //!
 //! The model's own members keep the indices and the order the model gives them (the order
 //! `smithy_query(query="shape", shape="com.amazonaws.supplychain#Instance")` lists them in),

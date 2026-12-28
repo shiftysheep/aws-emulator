@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PostLineageEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PostLineageEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PostLineageEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Publishing a lineage event is a REPORT about one run or one dataset, and processing it is
+//! what turns that report into the graph `GetLineageNode` serves: the handler reads the
+//! posted document as an OpenLineage event and records the nodes and edges it states
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::record_lineage_event`]), where a thing an
+//! earlier event already named keeps its node and is moved on rather than duplicated. A
+//! payload that is no OpenLineage run or dataset event is refused with the modelled
+//! `InvalidInputException` and contributes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +144,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PostLineageEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PostLineageEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PostLineageEvent"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(PostLineageEventErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue lineage store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // "The lineage event that you want to post, in OpenLineage format. Supported event
+        // types are run events and dataset events" (`PostLineageEventRequest$Event`): a
+        // payload that is neither is an input this operation cannot read, which is what its
+        // modelled `InvalidInputException` answers.
+        let posted = crate::state::posted_lineage_event(&input.event).map_err(|message| {
+            PostLineageEventErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+                from_federation_source: None,
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // The graph is resident memory and this write is reachable by any caller, so the
+        // number of nodes one process will hold is bounded. Past the ceiling the post is
+        // refused with the numerical-limit error the operation models rather than recording
+        // part of the graph the event states.
+        let wanted = store.unheld_lineage_node_count(&posted);
+        if !store.can_store_lineage_nodes(wanted) {
+            return Err(
+                PostLineageEventErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "This account already holds the maximum of {} lineage nodes",
+                            crate::state::MAX_LINEAGE_NODES
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        store.record_lineage_event(&posted);
+        ::tracing::info!(
+            operation = "PostLineageEvent",
+            nodes = store.lineage_nodes.len(),
+            "recorded a Glue lineage event"
+        );
+
+        // "The response of the PostLineageEvent operation. The operation returns no data"
+        // (`PostLineageEventResponse`).
+        Ok(PostLineageEventOutput {})
     }
 }

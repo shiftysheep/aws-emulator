@@ -63,9 +63,14 @@ const DECODING_DESCRIBES: [&str; 3] = [
 /// instance is this surface's `InvalidInstanceID.NotFound` sentence — "does not exist or has
 /// been terminated" — for a long-form id as much as for the retired short one, which is the
 /// reading the modify beside it takes of the same ids.
-const LOOKUP_DESCRIBES: [&str; 3] = [
+///
+/// `DescribeApplicationStatus` is NOT one of them, although it reads the same member: it NARROWS
+/// by the ids it is given rather than resolving them, so an id in a published form that names
+/// nothing selects nothing there instead of earning a refusal
+/// (`tests/all/application_status.rs`, which pins that reading). Only the unreadable half of the
+/// rule holds for it, and this suite's other half would contradict it.
+const LOOKUP_DESCRIBES: [&str; 2] = [
     "DescribeClassicLinkInstances",
-    "DescribeApplicationStatus",
     "DescribeInstanceCreditSpecifications",
 ];
 

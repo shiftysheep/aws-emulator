@@ -332,6 +332,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // "Adds or overwrites one or more tags for a State Manager association … Each tag
+        // consists of a key and an optional value, both of which you define" (`Tags`): the keys
+        // a caller DEFINES are the ones outside the namespace the system writes its own tags
+        // in, so a create naming one of those is refused rather than minting an association
+        // carrying a system tag ([`crate::state::tagging::system_tag_refusal`]). Read first: it
+        // is a property of the request, settled before anything resolves against the store.
+        if let Some(why) = crate::state::tagging::system_tag_refusal(
+            input.tags.iter().flatten().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(CreateAssociationErrorModeled::InvalidTag(InvalidTag {
+                message: Some(why.to_string()),
+            })
+            .into());
+        }
         // State Manager applies an association to its targets as soon as it is created, so
         // the nodes it is dispatched to are resolved below — which means the registrations
         // the clock already owed are materialised first, with no guard of the store held.

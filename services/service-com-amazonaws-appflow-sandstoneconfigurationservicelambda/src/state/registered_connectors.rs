@@ -126,8 +126,27 @@ pub fn connector_label_already_exists(connector_label: &str) -> String {
 /// lookup that misses — a label nothing was ever registered under, one whose registration was
 /// refused, and one an `UnregisterConnector` took away — is this one absence. Fixed text plus
 /// the label, taken verbatim from the request, and the sentence closes with a period.
+///
+/// This operation's own sentence, not a formatter the other label-addressed operations share:
+/// AppFlow words one absent registration differently per operation, so an
+/// `UnregisterConnector` states [`connector_with_label_does_not_exist`] and an
+/// `UpdateConnectorRegistration` the label-free [`super::DESIRED_RESOURCE_ABSENT`].
 pub fn no_connector_with_label(connector_label: &str) -> String {
     format!("Connector with label {connector_label} not found.")
+}
+
+/// The message of the `ResourceNotFoundException` an `UnregisterConnector` naming a
+/// `connectorLabel` this account holds no registration under is refused with.
+///
+/// Fixed text around the one variable part: the opening `Connector with Label ` — with the
+/// capital on `Label` that only this operation's sentence carries — and the closing
+/// ` does not exist`, with NO terminating period. The label between them is taken verbatim
+/// from the request.
+///
+/// A label nothing was ever registered under and one an earlier unregister already took away
+/// are the same absence to the caller, so both are this sentence.
+pub fn connector_with_label_does_not_exist(connector_label: &str) -> String {
+    format!("Connector with Label {connector_label} does not exist")
 }
 
 /// The message of the `ValidationException` a `RegisterConnector` that names no Lambda is

@@ -887,8 +887,9 @@ async fn a_deleted_recordset_can_be_created_again() {
     );
     let second_id = after[0]["id"].as_str().unwrap_or_default();
     assert!(
-        is_uuid_shaped(second_id),
-        "case recreating a deleted recordset: expected a uuid-shaped id, got {second_id:?}"
+        second_id.chars().all(|character| character.is_ascii_digit()) && !second_id.is_empty(),
+        "case recreating a deleted recordset: expected the service's own handle on the \
+         recordset, got {second_id:?}"
     );
     assert_ne!(
         second_id, first_id,

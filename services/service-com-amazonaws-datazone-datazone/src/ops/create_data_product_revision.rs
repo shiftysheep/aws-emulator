@@ -202,12 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            absent_data_product_item, caller_user_id, name_conflict_message, now_ms,
+            absent_data_product_item, acting_identity_arn, name_conflict_message, now_ms,
             stored_data_product_items, stored_forms, DataProductRevisionRecord, ResourceKind,
             API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_STATUS_CREATED, DOMAIN_STATUS_AVAILABLE,
             MAX_DATA_PRODUCT_REVISIONS,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         // The forms the new revision carries, read by the rule `crate::state::stored_forms`
         // states — including the refusal of one `formName` named twice. A rule about the
@@ -331,22 +334,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The number this revision takes and the DataZone user it is attributed to, both read
+        // before the attribution below takes the store mutably.
+        let number = product.next_revision_number();
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // A revision describes the product's metadata AS OF that revision — the input
         // carries the whole of it, not a patch — so every member is taken from the request,
         // and one the request left out is absent at this revision.
         let revision = DataProductRevisionRecord {
-            revision: product.next_revision_number(),
+            revision: number,
             name: input.name,
             description: input.description,
             glossary_terms: input.glossary_terms.unwrap_or_default(),
             forms,
             items,
             status: DATA_PRODUCT_STATUS_CREATED.to_string(),
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             client_token: input.client_token,
         };
-        let number = revision.revision;
 
         // The product was proved present above, but the lookup is answered rather than
         // assumed: the response is built from the record that was actually stored, so a 201

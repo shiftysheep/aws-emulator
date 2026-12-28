@@ -1754,7 +1754,8 @@ pub const LEGACY_CLOUD_TRAIL_EVENT_NAME: &str = "AWSAPICallViaCloudTrail";
 ///
 /// CloudTrail records more than API calls, and EventBridge delivers each KIND of record
 /// under its own `detail-type`: a console action, a console sign-in, an Insights event,
-/// a network-activity event and a service event beside the API call itself. The
+/// a model-context-protocol event, a network-activity event and a service event beside
+/// the API call itself. The
 /// catalogue holds one schema per kind for a source it publishes these for, so such a
 /// source's entries are this whole family, not the API call alone; WHICH sources those
 /// are is [`AWS_EVENT_SOURCES`].
@@ -1782,6 +1783,12 @@ pub const CLOUD_TRAIL_EVENT_FAMILY: &[(&str, &str)] = &[
         "AWSConsoleSignInviaCloudTrail",
     ),
     ("AWS Insight via CloudTrail", "AWSInsightviaCloudTrail"),
+    // The record of a model-context-protocol call: CloudTrail records these alongside
+    // the other kinds and EventBridge delivers them under their own detail-type, so the
+    // catalogue publishes one entry per source for this kind exactly as it does for the
+    // kinds around it. Its name collates between the Insights and the network-activity
+    // entries.
+    ("AWS Mcp Event via CloudTrail", "AWSMcpEventviaCloudTrail"),
     (
         "AWS Network Activity Event via CloudTrail",
         "AWSNetworkActivityEventviaCloudTrail",

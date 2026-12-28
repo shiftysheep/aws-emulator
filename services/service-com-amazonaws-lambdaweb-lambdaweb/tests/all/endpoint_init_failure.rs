@@ -15,9 +15,10 @@
 //! `logGroup` is "the name of the Amazon CloudWatch Logs log group the web function sends
 //! logs to", so a run reports itself there: the lines its own code wrote, an `ERROR` record
 //! naming that class and carrying the message the code threw, and a `platform.initReport`
-//! for the revision stating what the phase came to — `failure` under that class for a run
-//! whose code raised while loading, `success` for one that got past loading. Both the group
-//! the configuration names and its `.local` twin receive them.
+//! whose own `record` names the revision, the request whose environment it was and what the
+//! phase came to — `failure` under that class for a run whose code raised while loading,
+//! `success` for one that got past loading. Both the group the configuration names and its
+//! `.local` twin receive them.
 //!
 //! Driven over the same router the emulator boots, with Amazon S3 (which holds the
 //! deployment packages) and Amazon CloudWatch Logs (which holds the log groups) mounted
@@ -381,8 +382,8 @@ fn init_reports(held: &[String]) -> Vec<Value> {
 
 /// RULE: both the log group the revision's configuration names and its `.local` twin receive
 /// what the run produced — the code's own output, the `ERROR` record naming the class of a
-/// load failure and the message the code threw, and the `platform.initReport` stating what
-/// the phase came to for that revision.
+/// load failure and the message the code threw, and the `platform.initReport` whose `record`
+/// names the revision and states what the phase came to.
 #[tokio::test]
 async fn both_log_groups_hold_the_runs_output_and_what_its_initialization_came_to() {
     let emulator = Emulator::with_object_store_and_log_groups();
@@ -463,18 +464,36 @@ async fn both_log_groups_hold_the_runs_output_and_what_its_initialization_came_t
                 );
             };
             assert_eq!(
-                report.get("revisionId").and_then(Value::as_str),
+                report
+                    .get("record")
+                    .and_then(|stated| stated.get("revisionId"))
+                    .and_then(Value::as_str),
                 Some(revision_id.as_str()),
                 "case {case:?}, group {group:?}: expected the event to name the revision it is \
                  of, got {report:?}"
             );
+            let stated = report.get("record").cloned().unwrap_or(Value::Null);
+            let requested = stated
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                !requested.is_empty(),
+                "case {case:?}, group {group:?}: expected the event to name the request whose \
+                 environment it is of, got {report:?}"
+            );
+            let mut expected = if *raises {
+                json!({ "status": "failure", "errorType": INIT_CODE_ERROR })
+            } else {
+                json!({ "status": "success" })
+            };
+            if let Some(members) = expected.as_object_mut() {
+                members.insert("revisionId".to_string(), json!(revision_id));
+                members.insert("requestId".to_string(), json!(requested));
+            }
             assert_eq!(
-                report.get("record").cloned().unwrap_or(Value::Null),
-                if *raises {
-                    json!({ "status": "failure", "errorType": INIT_CODE_ERROR })
-                } else {
-                    json!({ "status": "success" })
-                },
+                stated, expected,
                 "case {case:?}, group {group:?}: expected what the phase came to, got {report:?}"
             );
         }

@@ -4,9 +4,8 @@
 //! TEMPLATES an api renders it from.
 //!
 //! RULE under test: **the body a deployed REST stage serves for a refusal it rendered ITSELF
-//! is that document followed by whatever terminates the response type's own default body — one
-//! line feed for the class a request the deployment can place no route or no credential for is
-//! answered through, and no byte at all for every other — whatever the request that earned the
+//! ENDS AT that document — the endpoint appends no byte of its own past it, for every response
+//! type alike — whatever the request that earned the
 //! refusal looked like — and a body an api's own template rendered is sent as written: a
 //! template whose own text ends in a line terminator keeps it and no other, because the
 //! serializer neither appends one to a developer's template nor strips
@@ -47,12 +46,12 @@ const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
 /// The default body of that response type as the endpoint sends it: the compact document its
-/// own template renders and the single line feed that terminates this one type's default body.
-const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// own template renders, which is the whole of the body.
+const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What terminates that body, stated apart so the rows below can assert where the document
-/// ends and that nothing BUT that one byte follows it.
-const REFUSED_TERMINATOR: &str = "\n";
+/// What the endpoint sends PAST that document, stated apart so the rows below can assert where
+/// the document ends and that nothing at all follows it.
+const REFUSED_TERMINATOR: &str = "";
 
 /// An api with one `MOCK` `GET` route under its root, released to [`STAGE`].
 async fn deployed_api(gateway: &Gateway, name: &str) -> (String, String) {
@@ -99,9 +98,8 @@ fn assert_framed(case: &str, answered: &Invoked, status: u16, expected: &str) {
     );
 }
 
-/// RULE: a refusal's default body is the rendered document and the terminator its response
-/// type's own default body carries and nothing more, whatever about the request earned the
-/// refusal, and the answer announces exactly those bytes.
+/// RULE: a refusal's default body is the rendered document and nothing more, whatever about
+/// the request earned the refusal, and the answer announces exactly those bytes.
 #[tokio::test]
 async fn a_refusal_carries_the_ending_of_its_class_whatever_earned_it() {
     let gateway = Gateway::new();
@@ -135,7 +133,7 @@ async fn a_refusal_carries_the_ending_of_its_class_whatever_earned_it() {
     for (case, verb, path) in rows {
         let answered = invoke(&gateway, &api, verb, path, &[]).await;
         assert_framed(case, &answered, 403, REFUSED_BODY);
-        // The document and that one terminator: a second line feed, a space or a carriage
+        // The document and nothing past it: a line feed, a space or a carriage
         // return would be whitespace this endpoint never sends.
         assert_eq!(
             &answered.body[answered.body.trim_end().len()..],

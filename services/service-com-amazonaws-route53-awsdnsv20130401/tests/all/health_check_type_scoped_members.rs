@@ -144,6 +144,17 @@ const FOREIGN_MEMBERS: &[ForeignMemberRow] = &[
                   health state specified.",
     },
     ForeignMemberRow {
+        // The same member on the other family of check that has no insufficient-data
+        // behaviour: Route 53 words the member by the family the sentence is about, so a
+        // check whose health is derived from other checks is told about a health STATUS
+        // where one its own checkers observe is told about a health STATE.
+        case: "a CALCULATED check carrying an InsufficientDataHealthStatus",
+        config: "<Type>CALCULATED</Type><HealthThreshold>0</HealthThreshold>\
+                 <InsufficientDataHealthStatus>LastKnownStatus</InsufficientDataHealthStatus>",
+        message: "Invalid parameter : Calculated health checks must not have an insufficient \
+                  data health status specified.",
+    },
+    ForeignMemberRow {
         case: "an HTTP check asking for SNI",
         config: "<Type>HTTP</Type><IPAddress>192.0.2.17</IPAddress><Port>80</Port>\
                  <EnableSNI>true</EnableSNI>",

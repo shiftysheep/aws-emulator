@@ -1386,6 +1386,42 @@ pub(super) enum Provisioner {
     /// SNS before it holds one, so a declaration naming an ARN that service holds no topic
     /// under is that service's own refusal on this resource.
     RedshiftEventSubscription,
+    /// `AWS::Redshift::SnapshotSchedule`: the "regular interval for creating snapshots of a
+    /// cluster" that `CreateSnapshotSchedule` creates under the identifier the declaration
+    /// states — the identifier this type's `Ref` returns — `DescribeSnapshotSchedules`
+    /// reports, `ModifySnapshotSchedule` changes and `DeleteSnapshotSchedule` removes
+    /// ([`redshift_snapshot_schedules`]).
+    ///
+    /// Each `ScheduleDefinitions` entry is read by Amazon Redshift itself, so a definition
+    /// that states no schedule is that service's own refusal on this resource.
+    RedshiftSnapshotSchedule,
+    /// `AWS::Redshift::UsageLimit`: the limit on one feature of one cluster that
+    /// `CreateUsageLimit` creates under an identifier Amazon Redshift MINTS — the identifier
+    /// this type's `Ref` returns — `DescribeUsageLimits` reports, `ModifyUsageLimit` changes
+    /// and `DeleteUsageLimit` removes ([`redshift_usage_limits`]).
+    ///
+    /// The cluster the limit is on is resolved by Amazon Redshift before it holds one, so a
+    /// declaration naming a cluster that service does not hold is its own refusal on this
+    /// resource.
+    RedshiftUsageLimit,
+    /// `AWS::Redshift::ScheduledAction`: the registration that triggers one Amazon Redshift
+    /// API operation on a schedule, which `CreateScheduledAction` creates under the name the
+    /// declaration states — the name this type's `Ref` returns — `DescribeScheduledActions`
+    /// reports, `ModifyScheduledAction` changes and `DeleteScheduledAction` removes
+    /// ([`redshift_scheduled_actions`]).
+    ///
+    /// The IAM role the action assumes is resolved by Amazon Redshift against IAM before it
+    /// holds one, so a declaration naming a role that service cannot assume is its own refusal
+    /// on this resource.
+    RedshiftScheduledAction,
+    /// `AWS::Redshift::Snapshot`: the manual snapshot of a cluster that `CreateClusterSnapshot`
+    /// takes under the identifier the declaration states — the identifier this type's `Ref`
+    /// returns — `DescribeClusterSnapshots` reports, `ModifyClusterSnapshot` re-dates and
+    /// `DeleteClusterSnapshot` removes ([`redshift_cluster_snapshots`]).
+    ///
+    /// That create answers the snapshot `creating`, in which nothing can be restored from it,
+    /// so the resource's creation is held open until Amazon Redshift reports it `available`.
+    RedshiftSnapshot,
     EventsRule,
     /// `AWS::Pipes::Pipe`: a pipe of Amazon EventBridge Pipes, which `CreatePipe` creates
     /// under the name the template states, `UpdatePipe` changes and `DeletePipe` deletes.
@@ -1972,6 +2008,14 @@ pub(super) enum Provisioner {
     /// naming rules compute and the ARN the create ANSWERED is read back for it
     /// ([`supportauthz_support_permits`]).
     SupportAuthZSupportPermit,
+    /// `AWS::DataBrew::*`: the dataset, the recipe, the ruleset, the schedule, the project and
+    /// the job of AWS Glue DataBrew, each created by that service's own `Create…` under the
+    /// NAME the declaration states, changed by its own `Update…` and removed by its own delete.
+    /// That service mints nothing: every resource of it is stored under its name, which is what
+    /// each type's `Ref` returns, so the identity is the one the naming rules compute. The one
+    /// variant carries which of the six the declaration is
+    /// ([`databrew_resources`]).
+    DataBrewResource(databrew_resources::Resource),
     /// `AWS::ServerlessRepo::Application`: the application the AWS Serverless Application
     /// Repository publishes, which `CreateApplication` publishes under the name the
     /// declaration states, `UpdateApplication` changes and `DeleteApplication` removes. That
@@ -2146,6 +2190,17 @@ pub(super) enum Provisioner {
     /// records. Each value names which of the four the declaration is, so the one set of arms
     /// serves them all ([`appstream_resources`]).
     AppStreamResource(appstream_resources::Resource),
+    /// One of the seven further `AWS::AppStream::*` types a template declares in that same
+    /// control plane: the APP BLOCK a virtual hard disk is stored as, the APPLICATION an
+    /// Elastic fleet streams, the DIRECTORY CONFIG a streaming resource joins a domain
+    /// through, the ENTITLEMENT that decides which applications a federated identity reaches,
+    /// the USER of the account's own pool, and the two BINDINGS — an application entitled to
+    /// an entitlement, and a user entitled to a stack. An app block and an application are
+    /// addressed by the ARN that service builds around their name; the other five declare no
+    /// identifier at all and are the values their declaration states. Each value names which
+    /// of the seven the declaration is, so the one set of arms serves them all
+    /// ([`appstream_estate`]).
+    AppStreamEstate(appstream_estate::Resource),
     /// One of the five `AWS::ImageBuilder::*` types a template declares in the EC2 Image
     /// Builder control plane: the COMPONENT a recipe installs, the CONTAINER RECIPE that
     /// describes the image, the INFRASTRUCTURE CONFIGURATION the build runs on, the
@@ -2392,6 +2447,16 @@ pub(super) enum Provisioner {
     /// is read off the create's own answer
     /// ([`codeguruprofiler_profiling_groups`]).
     CodeGuruProfilerProfilingGroup,
+    /// `AWS::InternetMonitor::Monitor`: the monitor Amazon CloudWatch Internet Monitor's own
+    /// `CreateMonitor` makes under the name the declaration states, `UpdateMonitor` changes and
+    /// `DeleteMonitor` removes. "Ref returns the monitor name" — the `MonitorName` every later
+    /// call of that service on a monitor binds as its URI label — so the name is the physical id
+    /// the naming rules already compute for the type, and the ARN that service holds the monitor
+    /// under, the two instants of its clock and the state of its measurement pipeline are read off
+    /// its own report of the monitor. A created monitor is answered `PENDING`, so the resource is
+    /// held open until that service reports it settled
+    /// ([`internetmonitor_monitors`]).
+    InternetMonitorMonitor,
     /// The three `AWS::SecurityHub::*V2` types: the subscription the V2 service is enabled
     /// through, the account's cross-Region aggregator and one automation rule of that
     /// subscription. Each is created in Security Hub itself and identified by the ARN that
@@ -2862,6 +2927,14 @@ pub(super) enum Provisioner {
     /// four the declaration is travels with the variant, the four sharing one set of arms
     /// ([`transcribe_resources::Resource`]).
     TranscribeResource(transcribe_resources::Resource),
+    /// One of the two Amazon Translate types [`translate_resources`] creates in that service:
+    /// the parallel data resource and the custom terminology. Each is made by that service's
+    /// own create — `CreateParallelData` and `ImportTerminology` — read back by its own `Get…`
+    /// and removed by its own `Delete…`, and both take the NAME the declaration states rather
+    /// than minting an identifier, so what the stack publishes for one is the ARN that service
+    /// reports for it. Which of the two the declaration is travels with the variant, the two
+    /// sharing one set of arms ([`translate_resources::Resource`]).
+    TranslateResource(translate_resources::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -3026,6 +3099,12 @@ mod detective_graphs;
 /// state because the model-validation stage and the replacement catalogue each key an entry for
 /// a property of the type this arm provisions.
 pub(in crate::state) mod codeguruprofiler_profiling_groups;
+/// The AMAZON CLOUDWATCH INTERNET MONITOR arms: the monitor an `AWS::InternetMonitor::Monitor`
+/// declares, created in the service that owns it so a client's own `GetMonitor`, `ListMonitors`
+/// and `ListTagsForResource` resolve the name and the ARN the stack publishes. Visible to the
+/// rest of this service's state because the catalogue of declarable types, the return-value
+/// catalogue and the pre-deployment stage each key an entry for the type this arm provisions.
+pub(in crate::state) mod internetmonitor_monitors;
 /// The SECURITY HUB V2 arms: the subscription an `AWS::SecurityHub::HubV2` declares, the
 /// aggregator an `AWS::SecurityHub::AggregatorV2` declares and the automation rule an
 /// `AWS::SecurityHub::AutomationRuleV2` declares, each created in the service that owns it so
@@ -3507,6 +3586,27 @@ pub(super) mod redshift_snapshot_copy_grants;
 /// that provision it, and the catalogue of declarable types and the naming rules key their
 /// entries for it by that name.
 pub(in crate::state) mod redshift_event_subscriptions;
+/// The Amazon Redshift SNAPSHOT SCHEDULE arm: the schedule an
+/// `AWS::Redshift::SnapshotSchedule` declares, created in the service that owns it so a
+/// client's own `DescribeSnapshotSchedules` resolves the identifier the stack publishes.
+/// Visible to the rest of this service's state because the type's own NAME lives here, beside
+/// the arms that provision it, and the catalogue of declarable types and the naming rules key
+/// their entries for it by that name.
+pub(in crate::state) mod redshift_snapshot_schedules;
+/// The Amazon Redshift USAGE LIMIT arm: the limit an `AWS::Redshift::UsageLimit` declares on
+/// one feature of one cluster, created in the service that owns it so a client's own
+/// `DescribeUsageLimits` resolves the identifier the stack publishes. Visible for the reason
+/// the schedule's module is.
+pub(in crate::state) mod redshift_usage_limits;
+/// The Amazon Redshift SCHEDULED ACTION arm: the action an `AWS::Redshift::ScheduledAction`
+/// declares, created in the service that owns it so a client's own `DescribeScheduledActions`
+/// resolves the name the stack publishes. Visible for the reason the schedule's module is.
+pub(in crate::state) mod redshift_scheduled_actions;
+/// The Amazon Redshift manual CLUSTER SNAPSHOT arm: the snapshot an `AWS::Redshift::Snapshot`
+/// declares of a cluster, taken in the service that owns it so a client's own
+/// `DescribeClusterSnapshots` resolves the identifier the stack publishes. Visible for the
+/// reason the schedule's module is.
+pub(in crate::state) mod redshift_cluster_snapshots;
 /// The Amazon MemoryDB group arms: the parameter group and the subnet group a cluster's
 /// configuration is declared with, created in the service that owns them so a client's own
 /// read of that service resolves the names and ARNs the stack publishes.
@@ -3595,6 +3695,10 @@ use rds_tags::*;
 use redshift_parameter_groups::*;
 use redshift_snapshot_copy_grants::*;
 use redshift_event_subscriptions::*;
+use redshift_snapshot_schedules::*;
+use redshift_usage_limits::*;
+use redshift_scheduled_actions::*;
+use redshift_cluster_snapshots::*;
 use ssm_associations::*;
 use ssm_maintenance_windows::*;
 use ssm_documents::*;
@@ -3694,6 +3798,12 @@ use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
 use codeguruprofiler_profiling_groups::*;
+use internetmonitor_monitors::{
+    create_internetmonitor_monitor, delete_internetmonitor_monitor,
+    describe_internetmonitor_monitor, internetmonitor_monitor_readiness,
+    internetmonitor_monitor_ready_attributes, retag_internetmonitor_monitor,
+    update_internetmonitor_monitor,
+};
 use securityhub_v2::{
     create_securityhub_v2_resource, delete_securityhub_v2_resource,
     describe_securityhub_v2_resource,
@@ -3764,6 +3874,18 @@ pub(in crate::state) mod appstream_resources;
 use appstream_resources::{
     appstream_readiness, create_appstream_resource, delete_appstream_resource,
     describe_appstream_resource,
+};
+/// The further Amazon AppStream 2.0 arms: the app block, the application, the directory
+/// config, the entitlement, the user and the two bindings a template declares, each created in
+/// the service that owns it so a client's own `DescribeAppBlocks`, `DescribeApplications`,
+/// `DescribeDirectoryConfigs`, `DescribeEntitlements`, `DescribeUsers`,
+/// `ListEntitledApplications` and `DescribeUserStackAssociations` resolve the identities the
+/// stack published. Visible to the rest of this service's state for the reason the family
+/// above it is.
+pub(in crate::state) mod appstream_estate;
+use appstream_estate::{
+    create_appstream_estate_resource, delete_appstream_estate_resource,
+    describe_appstream_estate_resource, update_appstream_estate_resource,
 };
 /// The EC2 Image Builder arms: the component, the container recipe, the infrastructure
 /// configuration, the distribution configuration and the image pipeline a template declares,
@@ -3981,6 +4103,17 @@ pub(in crate::state) mod transcribe_resources;
 use transcribe_resources::{
     create_transcribe_resource, delete_transcribe_resource, describe_transcribe_resource,
     transcribe_ready_attributes, transcribe_resource_readiness, update_transcribe_resource,
+};
+
+/// The Amazon Translate family — the parallel data resource and the custom terminology a
+/// template declares — whose arms are [`translate_resources`]'s. Visible to the rest of this
+/// service's state because both types' own NAMES live there, beside the arms that provision
+/// them, and the catalogue of declarable types, the return-value catalogue and the naming rules
+/// key their entries for them by those names.
+pub(in crate::state) mod translate_resources;
+use translate_resources::{
+    create_translate_resource, delete_translate_resource, describe_translate_resource,
+    translate_ready_attributes, translate_resource_readiness,
 };
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out
@@ -4247,4 +4380,15 @@ pub(in crate::state) use data_and_storage::{s3_bucket_address_attributes, s3_buc
 pub(in crate::state) use data_and_storage::{
     declared_accelerate_configuration, declared_logging_status, ACCELERATE_CONFIGURATION,
     DESTINATION_BUCKET_NAME, LOGGING_CONFIGURATION, LOG_FILE_PREFIX, TARGET_OBJECT_KEY_FORMAT,
+};
+
+/// The AWS Glue DataBrew family — the dataset, the recipe, the ruleset, the schedule, the
+/// project and the job a template declares — whose arms are [`databrew_resources`]'s. Visible
+/// to the rest of this service's state because all six types' own NAMES live there, beside the
+/// arms that provision them, and the replacement rules key their entries for them by those
+/// names.
+pub(in crate::state) mod databrew_resources;
+use databrew_resources::{
+    create_databrew_resource, delete_databrew_resource, describe_databrew_resource,
+    retag_databrew_resource, update_databrew_resource,
 };

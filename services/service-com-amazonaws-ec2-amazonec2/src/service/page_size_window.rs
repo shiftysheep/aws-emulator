@@ -23,6 +23,11 @@
 //! more than the published window admits, and never refused for naming a page size outside it
 //! that the read serves.
 //!
+//! The widening itself can be BOUNDED: a read whose own refusal states the limit the service
+//! behind it holds a page size to serves every page size up to that limit and refuses one past it
+//! ([`ServedPageSize::served_to`]), so such a read's real window is wider than the model publishes
+//! and still a window.
+//!
 //! ## Where it falls in the sequence
 //!
 //! In front of dispatch, with the other gates that decide a fact of the REQUEST rather than of
@@ -60,6 +65,15 @@ pub struct ServedPageSize {
     /// The bound the member's own `@range` publishes at that end, which is also the nearest
     /// page size the read pages with — what a request outside it is served as.
     pub published: i32,
+    /// The FARTHEST page size the read serves beyond that published bound, or `None` where every
+    /// page size beyond it is served.
+    ///
+    /// A read whose own refusal states the limit the service behind it holds a page size to
+    /// serves the page sizes between its published bound and that limit, and REFUSES one past the
+    /// limit — the window it really pages with is wider than the model publishes but still
+    /// bounded, so a request past the limit is refused rather than served a page the read does not
+    /// serve.
+    pub served_to: Option<i32>,
 }
 
 impl ServedPageSize {
@@ -69,10 +83,15 @@ impl ServedPageSize {
     /// what is recorded is a page SMALLER than the published floor (zero included, which asks
     /// for the smallest page there is) and a page LARGER than the published ceiling.
     fn serves(self, asked: i32) -> bool {
-        match self.bound {
+        let outside_the_published_bound = match self.bound {
             PageSizeBound::Smallest => (0..self.published).contains(&asked),
             PageSizeBound::Largest => asked > self.published,
-        }
+        };
+        outside_the_published_bound
+            && self.served_to.is_none_or(|farthest| match self.bound {
+                PageSizeBound::Smallest => asked >= farthest,
+                PageSizeBound::Largest => asked <= farthest,
+            })
     }
 }
 
@@ -89,6 +108,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeInstanceEventWindows",
         bound: PageSizeBound::Smallest,
         published: 20,
+        served_to: None,
     },
     // `RouteServerMaxResults` publishes 5..1000
     // (`smithy_query(query="operation",operation="DescribeRouteServerEndpoints")`); a page of 4
@@ -97,6 +117,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeRouteServerEndpoints",
         bound: PageSizeBound::Smallest,
         published: 5,
+        served_to: None,
     },
     // `ServiceLinkMaxResults` publishes 5..1000
     // (`smithy_query(query="operation",operation="DescribeServiceLinkVirtualInterfaces")`); a
@@ -105,6 +126,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeServiceLinkVirtualInterfaces",
         bound: PageSizeBound::Smallest,
         published: 5,
+        served_to: None,
     },
     // `DescribeAddressTransfersMaxResults` publishes 5..1000
     // (`smithy_query(query="operation",operation="DescribeAddressTransfers")`); a page of 4 is
@@ -114,6 +136,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeAddressTransfers",
         bound: PageSizeBound::Smallest,
         published: 5,
+        served_to: None,
     },
     // `DescribeReplaceRootVolumeTasksMaxResults` publishes 1..50
     // (`smithy_query(query="operation",operation="DescribeReplaceRootVolumeTasks")`); a page of
@@ -122,6 +145,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeReplaceRootVolumeTasks",
         bound: PageSizeBound::Smallest,
         published: 1,
+        served_to: None,
     },
     // `TransitGatewayMaxResults` publishes 5..1000
     // (`smithy_query(query="operation",operation="DescribeTransitGatewayAttachments")`); a page
@@ -130,6 +154,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeTransitGatewayAttachments",
         bound: PageSizeBound::Smallest,
         published: 5,
+        served_to: None,
     },
     // `DescribeStoreImageTasksRequestMaxResults` publishes 1..200
     // (`smithy_query(query="operation",operation="DescribeStoreImageTasks")`); a page of 0 is
@@ -138,6 +163,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeStoreImageTasks",
         bound: PageSizeBound::Smallest,
         published: 1,
+        served_to: None,
     },
     // `MaxResults2` publishes 1..100
     // (`smithy_query(query="operation",operation="DescribeVpcEndpointAssociations")`); a page of
@@ -146,6 +172,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeVpcEndpointAssociations",
         bound: PageSizeBound::Largest,
         published: 100,
+        served_to: None,
     },
     // `DescribeFlexCostAllocationPoliciesMaxResults` publishes 5..1000
     // (`smithy_query(query="operation",operation="DescribeNetworkingFlexCostAllocationPolicies")`);
@@ -154,6 +181,7 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeNetworkingFlexCostAllocationPolicies",
         bound: PageSizeBound::Largest,
         published: 1000,
+        served_to: None,
     },
     // `DescribeCapacityManagerDataExportsRequestMaxResults` publishes 1..1000
     // (`smithy_query(query="operation",operation="DescribeCapacityManagerDataExports")`); a page
@@ -162,6 +190,40 @@ pub const PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE: &[ServedPageSize] = &[
         operation: "DescribeCapacityManagerDataExports",
         bound: PageSizeBound::Largest,
         published: 1000,
+        served_to: None,
+    },
+    // `DeclarativePoliciesMaxResults` publishes 1..1000
+    // (`smithy_query(query="operation",operation="DescribeDeclarativePoliciesReports")`); a page
+    // above 1000 is served. Its FLOOR is enforced, and the only sentence recorded for this read
+    // is the one it answers BELOW that floor, naming the parameter, the value and the smallest
+    // page it serves (`crate::state::RECORDED_PAGE_SIZE_WORDINGS`).
+    ServedPageSize {
+        operation: "DescribeDeclarativePoliciesReports",
+        bound: PageSizeBound::Largest,
+        published: 1000,
+        served_to: None,
+    },
+    // `GetImageFindingsMaxResults` publishes 1..1000
+    // (`smithy_query(query="operation",operation="GetImageFindings")`); a page above 1000 is
+    // served. Its FLOOR is enforced, and the only sentence recorded for this read is the one it
+    // answers BELOW that floor, which states the smallest page it serves and names no ceiling
+    // (`crate::state::RECORDED_PAGE_SIZE_WORDINGS`).
+    ServedPageSize {
+        operation: "GetImageFindings",
+        bound: PageSizeBound::Largest,
+        published: 1000,
+        served_to: None,
+    },
+    // `PrefixListMaxResults` publishes 1..100
+    // (`smithy_query(query="operation",operation="GetManagedPrefixListEntries")`) while this
+    // read's own refusal states the limit the service behind it holds a page size to
+    // ([`crate::state::MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT`]): every page size up to
+    // that limit is served, and one past it is refused in that sentence.
+    ServedPageSize {
+        operation: "GetManagedPrefixListEntries",
+        bound: PageSizeBound::Largest,
+        published: 100,
+        served_to: Some(crate::state::MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT),
     },
 ];
 

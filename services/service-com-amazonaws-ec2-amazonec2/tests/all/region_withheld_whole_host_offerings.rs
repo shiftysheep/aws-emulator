@@ -60,10 +60,11 @@ async fn a_whole_host_size_no_region_is_published_with_is_offered_nowhere() {
 
     // (the type, whether any location of a Region offers it)
     let rows: [(&str, bool); 15] = [
-        // The newest network optimized Graviton compute family: its whole-host sizes are
-        // named by no Region, its virtualized ones by every Region.
-        ("c8gn.metal-24xl", false),
-        ("c8gn.metal-48xl", false),
+        // The newest network optimized Graviton compute family: every Region's published
+        // offering set names its whole-host sizes as well as its virtualized ones, so the
+        // withholding below follows the TYPE rather than the `metal-NNxl` form of a name.
+        ("c8gn.metal-24xl", true),
+        ("c8gn.metal-48xl", true),
         ("c8gn.24xlarge", true),
         // The bandwidth optimized Intel families, whose whole-host sizes are the `metal-48xl`
         // and the wider `metal-96xl`.

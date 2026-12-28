@@ -20,7 +20,8 @@
 //!
 //! Each case asserts that over a TABLE of inputs: the rows differ along which operation
 //! answered the projection, which members an update of the threat named, how many threats one
-//! job holds, and which agent space holds the threat.
+//! job holds, which page of a listing reports the summary, whether the threat has been
+//! rewritten since it was created, and which agent space holds the threat.
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_securityagent_securityagent::state::THREAT_ID_PREFIX;
@@ -297,6 +298,149 @@ async fn every_threat_projection_carries_the_handle_and_the_agent_space_linkage(
                 "case {case:?}: expected the threat id to keep its class prefix, got \
                  {threat_id:?}"
             );
+        }
+    }
+}
+
+/// Every summary a full walk of the listing of `threat_job_id` reports, following `nextToken`
+/// until an answer carries none — so a case reaches the rows a RESUMED page reports and not
+/// only the first page's.
+///
+/// The walk is bounded by the number of threats the job holds, since a page carries at least
+/// one summary while a cursor remains: a listing whose cursor never retires fails the case
+/// instead of spinning, and each page is required to hold at most the size asked for.
+async fn walk_summaries(
+    router: &MultiServiceRouter,
+    agent_space_id: &str,
+    threat_job_id: &str,
+    page_size: Option<i32>,
+    held: usize,
+    case: &str,
+) -> Vec<Value> {
+    let mut collected = Vec::new();
+    let mut next_token: Option<String> = None;
+    for _ in 0..=held {
+        let mut body = Map::new();
+        body.insert("agentSpaceId".to_string(), json!(agent_space_id));
+        body.insert("threatJobId".to_string(), json!(threat_job_id));
+        if let Some(size) = page_size {
+            body.insert("maxResults".to_string(), json!(size));
+        }
+        if let Some(token) = next_token.as_deref() {
+            body.insert("nextToken".to_string(), json!(token));
+        }
+        let payload = ok(router, "ListThreats", &Value::Object(body), case).await;
+        let page = array(&payload, "threats", case);
+        if let Some(size) = page_size {
+            assert!(
+                i32::try_from(page.len()).is_ok_and(|held| held <= size),
+                "case {case:?}: expected at most {size} summaries on a page, got {}: {payload}",
+                page.len()
+            );
+        }
+        collected.extend(page);
+        next_token = member(&payload, "nextToken");
+        if next_token.is_none() {
+            return collected;
+        }
+    }
+    panic!("case {case:?}: paging ListThreats did not terminate")
+}
+
+/// RULE: the handle is part of the summary projection itself, so EVERY threat a listing
+/// reports carries its own — whichever row of whichever page it lands on, and at whatever
+/// point in the threat's lifecycle the job is listed, since a write of a threat never moves
+/// its handle.
+#[tokio::test]
+async fn every_page_of_a_listing_reports_each_threats_own_handle() {
+    let router = emulator();
+    let agent_space_id = create_agent_space(&router, "listed-handles", "setup").await;
+
+    // The rows differ along how many threats the listed job holds, so a handle is asserted on
+    // a one-row page, on the later rows of a multi-row page, and — through the page sizes
+    // below — on rows only a resumed page reports.
+    for (held, exact) in [(1_usize, 1_i32), (2, 2), (5, 5)] {
+        let threat_job_id =
+            start_job(&router, &agent_space_id, &format!("held-{held}"), "setup").await;
+        let mut minted: Vec<(String, String)> = Vec::new();
+        for index in 0..held {
+            let created = create_threat(
+                &router,
+                &agent_space_id,
+                &threat_job_id,
+                &format!("threat {index} of {held}"),
+                "setup",
+            )
+            .await;
+            let threat_id = member(&created, "threatId")
+                .unwrap_or_else(|| panic!("case \"setup\": the create returned no threatId"));
+            minted.push((threat_id, handle(&created, "setup")));
+        }
+        minted.sort();
+
+        // Listed as created, and listed again after one of the job's threats was rewritten:
+        // the second row is the one a projection that only served a freshly created threat
+        // would miss.
+        for lifecycle in ["as created", "after an update of one threat"] {
+            if lifecycle == "after an update of one threat" {
+                let (threat_id, _) = &minted[0];
+                ok(
+                    &router,
+                    "UpdateThreat",
+                    &json!({
+                        "agentSpaceId": agent_space_id,
+                        "threatId": threat_id,
+                        "status": "DISMISSED",
+                        "severity": "LOW",
+                    }),
+                    lifecycle,
+                )
+                .await;
+            }
+
+            // One summary per page, several per page, the job's exact count, and the page
+            // size the service picks when the caller names none — each distinct size once,
+            // since a row whose count is 1 or 2 already asks for its exact count above.
+            let mut sizes: Vec<Option<i32>> = Vec::new();
+            for size in [Some(1), Some(2), Some(exact), None] {
+                if !sizes.contains(&size) {
+                    sizes.push(size);
+                }
+            }
+            for page_size in sizes {
+                let case = format!("{held} threats, maxResults {page_size:?}, {lifecycle}");
+                let case = case.as_str();
+                let summaries = walk_summaries(
+                    &router,
+                    &agent_space_id,
+                    &threat_job_id,
+                    page_size,
+                    held,
+                    case,
+                )
+                .await;
+                assert_eq!(
+                    summaries.len(),
+                    held,
+                    "case {case:?}: expected the walk to report every threat of the job once, \
+                     got {summaries:?}"
+                );
+                let mut reported: Vec<(String, String)> = summaries
+                    .iter()
+                    .map(|summary| {
+                        let threat_id = member(summary, "threatId").unwrap_or_else(|| {
+                            panic!("case {case:?}: a summary carries no threatId: {summary}")
+                        });
+                        (threat_id, handle(summary, case))
+                    })
+                    .collect();
+                reported.sort();
+                assert_eq!(
+                    reported, minted,
+                    "case {case:?}: expected every listed summary to carry the handle its \
+                     threat was minted with, got {reported:?}"
+                );
+            }
         }
     }
 }

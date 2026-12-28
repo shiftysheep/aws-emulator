@@ -216,6 +216,10 @@ pub mod export_worker;
 /// results that query answers from then on.
 pub mod query_worker;
 
+/// Waiting out the run a started Insights query still owes, which is what lets the operation a
+/// client polls for its outcome answer FROM that run.
+pub mod query_settlement;
+
 /// Whether the KMS key a request names may be used to encrypt the resource it names, which
 /// is what the key's own key policy decides.
 pub mod kms_key_grant;

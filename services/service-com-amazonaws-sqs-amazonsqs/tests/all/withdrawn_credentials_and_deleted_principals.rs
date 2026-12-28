@@ -42,7 +42,7 @@
 
 use serde_json::{json, Value};
 
-use super::queue_policy_authorization::{Emulator, OWNER_KEY};
+use super::queue_policy_authorization::{principal_values, trust_policy, Emulator, OWNER_KEY};
 use super::support::{
     account, error_code, expected_arn, message_of, xml_element, QUERY_API_VERSION,
 };
@@ -70,18 +70,6 @@ fn allow_everything() -> Value {
     json!({
         "Version": POLICY_VERSION,
         "Statement": [{"Effect": "Allow", "Action": ["sqs:*", "sts:*"], "Resource": "*"}],
-    })
-}
-
-/// A trust policy letting the account assume the role.
-fn trust_policy() -> Value {
-    json!({
-        "Version": POLICY_VERSION,
-        "Statement": [{
-            "Effect": "Allow",
-            "Principal": {"AWS": format!("arn:aws:iam::{}:root", account())},
-            "Action": "sts:AssumeRole",
-        }],
     })
 }
 
@@ -699,35 +687,6 @@ struct PrincipalRow {
 struct Held {
     user_id: String,
     role_id: String,
-}
-
-/// Every `AWS` principal value `document` names, in the order it names them.
-fn principal_values(document: &str) -> Vec<String> {
-    let parsed: Value = serde_json::from_str(document).unwrap_or(Value::Null);
-    let mut named = Vec::new();
-    let statements = parsed
-        .get("Statement")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for statement in statements {
-        for element in ["Principal", "NotPrincipal"] {
-            let Some(aws) = statement.get(element).and_then(|value| value.get("AWS")) else {
-                continue;
-            };
-            match aws {
-                Value::String(value) => named.push(value.clone()),
-                Value::Array(values) => named.extend(
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string),
-                ),
-                _ => {}
-            }
-        }
-    }
-    named
 }
 
 /// RULE 2: a stored `Principal` naming an IAM entity of this account reads back as that

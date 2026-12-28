@@ -112,29 +112,33 @@ fn request_rate_with_invocation_clause(
 ///
 /// It states five further bindings this catalog had bound to a per-API rate or to another of
 /// this service's codes, and each is published below under the code it names: the REPOSITORY
-/// plane of the account (`L-CFEB8E8D`, with the usage metric and the sentence it states for
-/// it), the unique DESTINATIONS all rules of a replication configuration replicate to
+/// plane of the account (`L-CFEB8E8D`, with the usage metric, the limit and the sentence it
+/// states for
+/// it), the IMAGE plane of ONE repository (`L-03A36CE1`, at the limit and with the
+/// adjustability it states for it), the layer-PART plane (`L-EF8F6F4E`, under the name and at
+/// the limit it states for it), the unique DESTINATIONS all rules of a replication
+/// configuration replicate to
 /// (`L-24725E9A`, at the limit it states), the MINIMUM layer-part size (`L-1165B4AE`, at the
 /// limit it states) and the RULE plane of one lifecycle policy (`L-8BE1781E`, at the limit it
-/// states). The repository plane the first binding takes to its own code is the one
-/// `L-03A36CE1` had carried, so that code now carries the layer-PART plane the second binding
-/// displaced; the lifecycle-policy rule plane the third displaced is published under its own
-/// code by the fourth; and the repository-policy length plane and the `BatchDeleteImage` rate
-/// the others displaced name no code any source available here states, so both are left to
+/// states). The lifecycle-policy rule plane the lifecycle binding displaced is published
+/// under its own
+/// code by the fourth; and the repository-policy length plane and the `BatchDeleteImage` and
+/// `DeleteRepository` rates
+/// the others displaced name no code any source available here states, so all of them are
+/// left to
 /// the default-quota-set gap.
 pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
     let rate = ecr_request_rate;
     vec![
-        // A code whose own published quota no source available here states, so the row
-        // carries the plane the sourced `L-24725E9A` binding below displaced: the layer PARTS
-        // one image layer may be uploaded in, at the limit and with the adjustability that
-        // plane was published with. It is not a claim that AWS publishes that plane under
-        // this code — see the module header — and it is replaced the moment this code's own
-        // quota can be sourced.
-        quota("Layer parts per image layer", 10_000.0)
+        // The IMAGE plane of one repository, published under the code, under the name, at the
+        // limit and with the adjustability the recorded listing states for it: the images a
+        // single repository may hold. Its sentence is not among the data available here, so it
+        // is worded in the voice this service words a counted plane with rather than cited.
+        // The layer-PART plane this code had carried is published under `L-EF8F6F4E` below,
+        // the code that listing states for it.
+        quota("Images per repository", 100_000.0)
             .code("L-03A36CE1")
-            .fixed()
-            .describe("The maximum number of parts that one image layer can be uploaded in."),
+            .describe("The maximum number of images per repository."),
         // The BASIC image scans of the account in a rolling day, published under the code,
         // at the limit and with the SENTENCE the recorded listing states for it, with that
         // code's published adjustability. The image plane of a repository this catalog had
@@ -182,8 +186,8 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
         // with that code's published adjustability. Its sentence is not among the data
         // available here, so it is worded in the voice this service words a counted plane
         // with rather than cited. The repository-policy LENGTH plane this catalog had served
-        // here is carried by `L-CFEB8E8D` below, a code that listing states in this catalog
-        // whose own quota no source available here names.
+        // here names no code any source available here states, so it is left to the
+        // default-quota-set gap.
         quota("Filters per rule in a replication configuration", 100.0)
             .code("L-241DEEBA")
             .fixed()
@@ -196,8 +200,7 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
         // different quota from the rules themselves (`L-9B60BFFB` below). Its sentence is the
         // form this service words a counted plane of a replication configuration in, with
         // this plane named in it. The layer-PART plane this catalog had served here is
-        // carried by `L-03A36CE1` above, a code whose own quota no source available here
-        // names.
+        // published under `L-EF8F6F4E` below, the code the recorded listing states for it.
         quota(
             "Unique destinations across all rules in a replication configuration",
             25.0,
@@ -350,21 +353,20 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
             .period(1, "SECOND")
             .describe("The maximum number of image scans per image, per 24 hours."),
         // The REPOSITORY plane of the account, published under the code, with the name, the
-        // adjustability, the usage metric and the sentence the recorded listing states for
+        // adjustability, the limit, the usage metric and the sentence the recorded listing
+        // states for
         // it: a count of RESOURCES, so CloudWatch publishes it as that plane's `AWS/Usage`
-        // resource count — under the series that listing states, which is the quota's own
-        // name with the spaces taken out — and the row carries the window those counts are
-        // published over. That listing states no limit for the row, so it carries the one
-        // this catalog published the plane at under `L-03A36CE1`, the code this binding takes
-        // the plane from. The repository-policy LENGTH plane this code had carried names no
+        // resource count — under the series that listing states for the row — and the row
+        // carries the window those counts are
+        // published over. The repository-policy LENGTH plane this code had carried names no
         // code any source available here states, so it is left to the default-quota-set gap.
-        quota("Registered repositories", 10_000.0)
+        quota("Registered repositories", 100_000.0)
             .code("L-CFEB8E8D")
             .metric(usage_metric(
                 ECR_USAGE_SERVICE,
                 &[
                     ("Class", "None"),
-                    ("Resource", "RegisteredRepositories"),
+                    ("Resource", "RepositoryCount"),
                     ("Type", "Resource"),
                 ],
             ))
@@ -382,8 +384,14 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
             .code("L-C0B33BA1")
             .fixed()
             .describe("The maximum number of characters in a lifecycle policy."),
-        // The same, for the `DeleteRepository` rate the layer-part binding above displaced,
-        // at the adjustability the recorded listing reports for this code.
-        rate("L-EF8F6F4E", "DeleteRepository", 10.0).fixed(),
+        // The layer-PART plane, published under the code, under the name and at the limit the
+        // recorded listing states for it, with that code's published adjustability: the parts
+        // one image layer may be uploaded in. The `DeleteRepository` rate this code had
+        // carried names no code any source available here states, so it is left to the
+        // default-quota-set gap.
+        quota("Layer parts", 4200.0)
+            .code("L-EF8F6F4E")
+            .fixed()
+            .describe("The maximum number of layer parts."),
     ]
 }

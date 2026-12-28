@@ -899,6 +899,11 @@ fn export_document(
             document.insert(GATEWAY_RESPONSES_EXTENSION.to_string(), responses);
         }
     }
+    // The documentation the stage serves, written onto the nodes of the definition that
+    // describe the API's entities — the definition's own half of the documentation, which a
+    // reader of the document reads as OpenAPI rather than as an extension; see
+    // [`publish_served_documentation`].
+    publish_served_documentation(&mut document, api, stage);
     if extensions.documentation {
         if let Some(documentation) = documentation_extension(api, stage) {
             document.insert(DOCUMENTATION_EXTENSION.to_string(), documentation);
@@ -1757,6 +1762,160 @@ fn string_map(values: &HashMap<String, String>) -> Value {
             .collect(),
     )
 }
+
+/// Write the documentation the exported stage SERVES into the definition's OWN nodes: each
+/// documentation part's content map onto the node that describes the API entity its location
+/// names.
+///
+/// A documentation part's `properties` is "a content map of API-specific key-value pairs
+/// describing the targeted API entity" (`DocumentationPart$properties`), and an exported
+/// definition describes each entity in the node OpenAPI has for it — the document's `info` for
+/// the API, a path item for a resource, an operation for a method, and so on: that is why an
+/// imported definition's own `summary` and `description` are read back OUT of those same nodes
+/// as documentation parts ([`super::import_documentation_parts`]). So publishing the
+/// documentation is writing each content map onto its entity's node, which is what makes the
+/// documentation part of the definition rather than only of the extension beside it.
+///
+/// The set published is the one the extension carries — the `DocumentationVersion` snapshot
+/// the stage pins ([`documentation_extension`]) — so a stage serves one documentation set,
+/// whichever half of the document a reader takes it from. A part whose entity the definition
+/// has no node for (an entity of a resource this deployment does not carry, a `MODEL` the
+/// document declares no schema for) publishes nothing: there is nothing in the document to
+/// describe.
+fn publish_served_documentation(
+    document: &mut Map<String, Value>,
+    api: &RestApiEntry,
+    stage: &StageEntry,
+) {
+    let Some(snapshot) = stage
+        .documentation_version
+        .as_deref()
+        .and_then(|version| api.documentation_versions.get(version))
+    else {
+        return;
+    };
+    for part in &snapshot.documentation_parts {
+        let Some(content) = ::serde_json::from_str::<Value>(&part.properties)
+            .ok()
+            .and_then(|read| match read {
+                Value::Object(content) => Some(content),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        // The API entity is described by the document's own `info`, so a part of that type
+        // carries its fields under that member — the spelling the import side reads one back
+        // under; every other entity's content map is the node's own fields.
+        let content = match (part.location.r#type.as_str(), content.get("info")) {
+            (API_ENTITY, Some(Value::Object(nested))) => nested.clone(),
+            _ => content,
+        };
+        let Some(node) = documented_node_mut(document, &part.location) else {
+            continue;
+        };
+        for (field, value) in content {
+            node.insert(field, value);
+        }
+    }
+}
+
+/// The entity type whose documentation the document's own `info` carries.
+const API_ENTITY: &str = "API";
+
+/// The node of the exported definition that describes the API entity `location` names, for
+/// [`publish_served_documentation`] to write that entity's documentation onto.
+///
+/// Each arm is the node the IMPORT side reads the same entity's documentation out of
+/// (`crate::ops::import_documentation_parts`), so one entity is described in one place
+/// whichever direction a definition crosses. `None` where this document has no such node.
+fn documented_node_mut<'doc>(
+    document: &'doc mut Map<String, Value>,
+    location: &DocumentationPartLocation,
+) -> Option<&'doc mut Map<String, Value>> {
+    let entity = location.r#type.as_str();
+    if entity == API_ENTITY {
+        return document.get_mut("info")?.as_object_mut();
+    }
+    // The models and the authorizers of a definition, under either dialect's spelling of the
+    // set they are declared in.
+    if let Some(set) = match entity {
+        "MODEL" => Some(["definitions", "schemas"]),
+        "AUTHORIZER" => Some(["securityDefinitions", "securitySchemes"]),
+        _ => None,
+    } {
+        let name = location.name.as_deref()?;
+        let declared = if document.contains_key(set[0]) {
+            document.get_mut(set[0])?
+        } else {
+            document
+                .get_mut("components")?
+                .as_object_mut()?
+                .get_mut(set[1])?
+        };
+        return declared.as_object_mut()?.get_mut(name)?.as_object_mut();
+    }
+    // Everything else is an entity of ONE resource of the API, addressed under the path it is
+    // served at.
+    let item = document
+        .get_mut("paths")?
+        .as_object_mut()?
+        .get_mut(location.path.as_deref()?)?
+        .as_object_mut()?;
+    if entity == "RESOURCE" {
+        return Some(item);
+    }
+    let operation = item
+        .get_mut(&operation_key(location.method.as_deref()?))?
+        .as_object_mut()?;
+    match entity {
+        "METHOD" => Some(operation),
+        "REQUEST_BODY" => operation.get_mut("requestBody")?.as_object_mut(),
+        "PATH_PARAMETER" | "QUERY_PARAMETER" | "REQUEST_HEADER" => {
+            let place = PARAMETER_PLACES
+                .iter()
+                .find(|(documented, _)| *documented == entity)
+                .map(|(_, place)| *place)?;
+            let name = location.name.as_deref()?;
+            operation
+                .get_mut("parameters")?
+                .as_array_mut()?
+                .iter_mut()
+                .filter_map(Value::as_object_mut)
+                .find(|parameter| {
+                    parameter.get("in").and_then(Value::as_str) == Some(place)
+                        && parameter.get("name").and_then(Value::as_str) == Some(name)
+                })
+        }
+        "RESPONSE" | "RESPONSE_HEADER" => {
+            let response = operation
+                .get_mut("responses")?
+                .as_object_mut()?
+                .get_mut(location.status_code.as_deref()?)?
+                .as_object_mut()?;
+            if entity == "RESPONSE" {
+                return Some(response);
+            }
+            response
+                .get_mut("headers")?
+                .as_object_mut()?
+                .get_mut(location.name.as_deref()?)?
+                .as_object_mut()
+        }
+        _ => None,
+    }
+}
+
+/// Where a parameter the definition declares is declared to travel, by the entity type a
+/// documentation part targets it under — the same pairing the import side reads a parameter's
+/// documentation with (`PARAMETER_ENTITY_TYPES` there), from
+/// `DocumentationPartLocation$name`.
+const PARAMETER_PLACES: &[(&str, &str)] = &[
+    ("PATH_PARAMETER", PATH_LOCATION),
+    ("QUERY_PARAMETER", "query"),
+    ("REQUEST_HEADER", HEADER_LOCATION),
+];
+
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the status filtered on here is the one `BatchGetBuildBatches` reports for the
         // same batch build.
         crate::state::settle_due_builds(
-            ctx.callback(),
+            ctx,
             &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),

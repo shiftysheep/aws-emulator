@@ -341,7 +341,12 @@ fn served(case: &str, call: &Call) -> Served {
     Served {
         stdout,
         stderr,
-        exit_code: stop.get("exitCode").and_then(Value::as_i64).unwrap_or(-1),
+        // `ContentStopEvent$exitCode` is `@required`, so it is read rather than defaulted: a
+        // default would read a MISSING member as the platform's own `-1`.
+        exit_code: stop
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| panic!("case {case:?}: contentStop carries an exitCode: {stop:?}")),
         status: stop
             .get("status")
             .and_then(Value::as_str)
@@ -494,9 +499,9 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
             timeout: Some(1),
             stdout: "before\n",
             wrote_errors: false,
-            // A command the runtime ENDED carries the status of a process stopped by its
-            // runtime rather than one of its own.
-            exit_code: 143,
+            // A command the RUNTIME ended chose no status of its own, which the documented
+            // platform-error code is what says (`ContentStopEvent$exitCode`).
+            exit_code: i64::from(agentcore::state::PLATFORM_ENDED_EXIT_CODE),
             status: agentcore::state::COMMAND_TIMED_OUT,
         },
         Row {
@@ -559,6 +564,143 @@ async fn a_command_is_answered_from_what_performing_it_produced() {
             "case {case:?}: expected the answer to name the session the command ran in, got {:?}",
             answered.session
         );
+    }
+}
+
+/// One row of the timeout table below.
+struct Ended {
+    case: &'static str,
+    /// The command line the invocation sends.
+    command: &'static str,
+    /// How long it allows it, and `None` for an invocation that names no allowance at all,
+    /// which is allowed the published default.
+    timeout: Option<i32>,
+    /// The `CommandExecutionStatus` the answer closes with.
+    status: &'static str,
+    /// The exit code it closes with.
+    exit_code: i32,
+    /// Text the command would have written only AFTER the point it was cut short at, which an
+    /// answer of a command the runtime ended therefore never carries.
+    never_written: Option<&'static str>,
+}
+
+/// RULE: a command the RUNTIME ended for passing the time the invocation allowed it reports no
+/// status of the program's own — the stream closes with the platform's own exit code together
+/// with `TIMED_OUT` — while a command that reached its own end closes with the status that
+/// program chose.
+///
+/// `ContentStopEvent$exitCode` is documented as "an exit code of 0 indicates successful
+/// execution, -1 indicates a platform error, and values greater than 0 indicate
+/// command-specific errors" (source: smithy_query query="shape" shape="ContentStopEvent"), so
+/// the value a command the platform cut short closes with is the model's own.
+///
+/// The rows span what the rule generalises over: how long the invocation allowed the command
+/// (the published minimum, a few seconds, and the published DEFAULT for an invocation that
+/// named none), the FORM of the wait that passed it (one wait, two that sum past it, a wait
+/// after a write to each stream), the status the program WOULD have chosen had it reached its
+/// own end, and — the rows that keep the rule from being "always -1" — commands that did reach
+/// their own end, with and without a wait inside the allowance.
+#[tokio::test]
+async fn a_command_the_runtime_ended_for_time_closes_on_the_platforms_own_exit_code() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "timeoutProbe", code_artifact()).await;
+    let platform = agentcore::state::PLATFORM_ENDED_EXIT_CODE;
+
+    let rows = [
+        Ended {
+            case: "one wait past the published minimum allowance",
+            command: "/bin/sh -c 'sleep 8; echo late'",
+            timeout: Some(1),
+            status: agentcore::state::COMMAND_TIMED_OUT,
+            exit_code: platform,
+            never_written: Some("late"),
+        },
+        Ended {
+            case: "two waits summing past the allowance",
+            command: "/bin/sh -c 'echo first; sleep 1; echo second; sleep 9; echo late'",
+            timeout: Some(2),
+            status: agentcore::state::COMMAND_TIMED_OUT,
+            exit_code: platform,
+            never_written: Some("late"),
+        },
+        Ended {
+            case: "a wait after a write to each stream",
+            command: "/bin/sh -c 'echo out; echo err >&2; sleep 9; echo late'",
+            timeout: Some(1),
+            status: agentcore::state::COMMAND_TIMED_OUT,
+            exit_code: platform,
+            never_written: Some("late"),
+        },
+        Ended {
+            case: "a command whose own last word is a non-zero status",
+            command: "/bin/sh -c 'sleep 9; exit 7'",
+            timeout: Some(1),
+            status: agentcore::state::COMMAND_TIMED_OUT,
+            exit_code: platform,
+            never_written: None,
+        },
+        Ended {
+            case: "an invocation naming no allowance, whose command waits past the default",
+            command: "/bin/sh -c 'sleep 3000; echo late'",
+            timeout: None,
+            status: agentcore::state::COMMAND_TIMED_OUT,
+            exit_code: platform,
+            never_written: Some("late"),
+        },
+        Ended {
+            case: "a command that reached its own end after a wait inside the allowance",
+            command: "/bin/sh -c 'sleep 1; echo done; exit 7'",
+            timeout: Some(60),
+            status: agentcore::state::COMMAND_COMPLETED,
+            exit_code: 7,
+            never_written: None,
+        },
+        Ended {
+            case: "a command that reached its own end with no wait at all",
+            command: "/bin/sh -c 'echo done'",
+            timeout: Some(60),
+            status: agentcore::state::COMMAND_COMPLETED,
+            exit_code: 0,
+            never_written: None,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let Ended {
+            case,
+            command,
+            timeout,
+            status,
+            exit_code,
+            never_written,
+        } = row;
+        // One session per row, so what a row is answered is its own command's doing.
+        // `SessionType` is 33..256 characters.
+        let session = format!("command-timeout-session-{index:0>12}");
+        let mut body = json!({"command": command});
+        if let Some(timeout) = timeout {
+            body["timeout"] = json!(timeout);
+        }
+        let call = invoke_command(&router, &runtime, None, Some(&session), body).await;
+        let answered = served(case, &call);
+        assert_eq!(
+            (answered.exit_code, answered.status.as_str()),
+            (i64::from(exit_code), status),
+            "case {case:?}: expected the stream to close on exit {exit_code} and {status:?}, got \
+             exit {} and {:?} with {:?} / {:?}",
+            answered.exit_code,
+            answered.status,
+            answered.stdout,
+            answered.stderr
+        );
+        if let Some(never_written) = never_written {
+            assert!(
+                !answered.stdout.contains(never_written),
+                "case {case:?}: what the command would have written after it was cut short must \
+                 not arrive, got {:?}",
+                answered.stdout
+            );
+        }
     }
 }
 

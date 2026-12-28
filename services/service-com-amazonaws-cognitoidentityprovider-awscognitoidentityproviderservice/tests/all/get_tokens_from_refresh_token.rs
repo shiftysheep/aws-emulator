@@ -738,6 +738,8 @@ async fn only_a_live_refresh_token_of_the_app_client_refreshes() {
                 // Planted for a sign-in that names no device.
                 device_key: None,
                 rotated_out_at: None,
+                // Planted by no served request, so it observed no device or address.
+                activity: state::SessionActivity::unobserved(),
             },
         );
     }

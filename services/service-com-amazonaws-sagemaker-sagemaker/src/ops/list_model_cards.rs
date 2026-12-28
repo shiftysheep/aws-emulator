@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListModelCards
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListModelCards`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: filters, sorts and pages the model cards `CreateModelCard` stored in
+//! `crate::state`, reporting for each one the approval status, creation time and last
+//! modification the card's own reader reports at the same instant. A model card is a
+//! VERSIONED resource and this listing is per CARD, so each summary reads the card's
+//! CURRENT state — its latest version — while its `CreationTime` stays the instant the
+//! card itself came into being. Reads only: a card has no transition the clock owes, so
+//! this listing writes nothing. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListModelCards::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The SCAFFOLDED marker line this file used to carry is gone, because the stub census
+//! (the grep over those lines) must not count this operation as unwritten any more.
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +82,33 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// `ModelCardSortBy`'s member that orders the listing by name rather than by the
+/// service's shared default of creation time
+/// (`smithy_query(query="shape",shape="ModelCardSortBy")`: `Name | CreationTime`). Named
+/// here so the sort does not decide a key by comparing a bare string literal.
+const SORT_BY_NAME: &str = "Name";
+
+/// One stored card as the summary this listing reports for it, and `None` for a card
+/// holding no version at all (unreachable: a card exists only once its first version
+/// does, so there is always a current state to report).
+///
+/// A card is VERSIONED while this listing is per CARD, so the summary reads the card's
+/// CURRENT state — the status its latest version carries and the instant that version was
+/// last modified, which is the latest change the card has seen — while `CreationTime` is
+/// the instant the CARD came into being, i.e. the creation of its first version, so it
+/// does not move as the card gains versions.
+fn card_summary(card: &crate::state::ModelCard) -> Option<ModelCardSummary> {
+    let first = card.versions.first()?;
+    let latest = card.latest_version()?;
+    Some(ModelCardSummary {
+        model_card_name: card.name.clone(),
+        model_card_arn: card.arn.clone(),
+        model_card_status: latest.status.clone(),
+        creation_time: crate::state::timestamp(first.creation_time),
+        last_modified_time: Some(crate::state::timestamp(latest.last_modified_time)),
+    })
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -146,20 +174,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListModelCards` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListModelCardsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListModelCards"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` "sorts by creation time by default" (its model doc), which is this
+        // service's shared default; `SortOrder` documents none for this operation, so it
+        // takes the one the service's other listings apply. Both accepted value sets are
+        // the generated `*_VALUES` slices, so a refusal stays in step with the model
+        // rather than with a transcription of it.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !MODEL_CARD_SORT_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                MODEL_CARD_SORT_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !MODEL_CARD_SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                MODEL_CARD_SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+        if let Some(status) = input.model_card_status.as_deref() {
+            // `ModelCardStatus` selects on exactly one member of the modelled enum;
+            // anything else is refused rather than quietly matching nothing.
+            if !MODEL_CARD_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "ModelCardStatus must be one of {}; got \"{status}\".",
+                    MODEL_CARD_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+
+        let store = state.lock();
+
+        // The result set is every card this service holds, each one read through the
+        // summary it reports — so every filter below selects on exactly the values the
+        // response carries, and the listing never contradicts a read of the same card at
+        // the same instant.
+        let mut matching: Vec<ModelCardSummary> = store
+            .model_cards
+            .values()
+            .filter_map(card_summary)
+            .filter(|summary| {
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| summary.model_card_name.contains(needle))
+            })
+            .filter(|summary| {
+                // "Only list model cards with the specified approval status": the status a
+                // card HAS is the one its latest version carries, which is both what this
+                // listing reports and what the card's reader answers with, so the filter
+                // and the reader never disagree.
+                input
+                    .model_card_status
+                    .as_deref()
+                    .is_none_or(|status| summary.model_card_status == status)
+            })
+            .filter(|summary| {
+                // Both bounds are inclusive, as the service's other listings apply them,
+                // so a bound copied straight out of a prior response's `CreationTime`
+                // still selects the card carrying it.
+                let created = crate::state::timestamp_key(summary.creation_time);
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .collect();
+        drop(store);
+
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays the card's name
+        // ascending in both directions, so two cards sharing a sort key keep one order
+        // whichever way the page is sorted — and a `NextToken` resolved against a freshly
+        // computed result set lands on the same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.model_card_name.cmp(&right.model_card_name),
+                _ => crate::state::timestamp_key(left.creation_time)
+                    .cmp(&crate::state::timestamp_key(right.creation_time)),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.model_card_name.cmp(&right.model_card_name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| {
+                        matching
+                            .iter()
+                            .position(|summary| summary.model_card_name == name)
+                    })
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` documents no default for this operation, so an absent one takes the
+        // service's own page ceiling and an explicit one is capped by it: no single call
+        // can serialise the whole store. The token below is emitted whenever anything is
+        // left, so a paginating client walks the full result set exactly once either way.
+        let total = matching.len();
+        let start = start.min(total);
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(total);
+        matching.truncate(end);
+        let page: Vec<ModelCardSummary> = matching.split_off(start);
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < total => {
+                Some(crate::state::encode_page_token(&last.model_card_name))
+            }
+            _ => None,
+        };
+
+        Ok(ListModelCardsOutput {
+            model_card_summaries: page,
+            next_token,
+        })
     }
 }

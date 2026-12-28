@@ -355,57 +355,75 @@ impl MaintenanceWindowTaskRecord {
         values.contains(&held)
     }
 
-    /// The members a register SUPPLIED, rendered as one canonical string.
-    ///
-    /// This is what "the parameters don't match the original call to the API with the same
-    /// idempotency token" (`IdempotentParameterMismatch`) is decided on: two registers
-    /// carrying one idempotency token are the same call when their supplied members render the
-    /// same way. The minted id, the Region and the token itself are not supplied members, so
-    /// they are not in it.
-    #[must_use]
-    pub fn registration_fingerprint(&self) -> String {
-        let targets: Vec<String> = self
-            .targets
-            .iter()
-            .map(|target| {
-                format!(
-                    "{}={}",
-                    target.key.as_deref().unwrap_or_default(),
-                    target.values.clone().unwrap_or_default().join(",")
-                )
-            })
-            .collect();
-        let parameters: Vec<String> = self
-            .task_parameters
-            .iter()
-            .map(|(name, expression)| {
-                format!(
-                    "{name}={}",
-                    expression.values.clone().unwrap_or_default().join(",")
-                )
-            })
-            .collect();
-        format!(
-            "window={}\narn={}\ntype={}\ntargets=[{}]\nparameters=[{}]\ninvocation={:?}\n\
-             priority={}\nconcurrency={}\nerrors={}\nlogging={:?}\nrole={}\nname={}\n\
-             description={}\ncutoff={}\nalarms={:?}\n",
-            self.window_id,
-            self.task_arn,
-            self.task_type,
-            targets.join("|"),
-            parameters.join("|"),
-            self.task_invocation_parameters,
-            self.priority,
-            self.max_concurrency.as_deref().unwrap_or_default(),
-            self.max_errors.as_deref().unwrap_or_default(),
-            self.logging_info,
-            self.service_role_arn,
-            self.name.as_deref().unwrap_or_default(),
-            self.description.as_deref().unwrap_or_default(),
-            self.cutoff_behavior.as_deref().unwrap_or_default(),
-            self.alarm_configuration,
-        )
-    }
+}
+
+/// The members a REGISTER stated, rendered as one canonical string.
+///
+/// This is what "the parameters don't match the original call to the API with the same
+/// idempotency token" (`IdempotentParameterMismatch`) is decided on: two registers carrying one
+/// idempotency token are the same call when the members they STATED render the same way, and
+/// two calls when they do not.
+///
+/// The REQUEST is fingerprinted rather than the task it would mint, because the service supplies
+/// a value for a member the register left out — the priority of a task that stated none is
+/// [`DEFAULT_PRIORITY`], the concurrency bounds of one that named no target are the placeholder
+/// ([`held_bound`]) and the role a task that named none runs as is the service-linked one
+/// ([`held_service_role_arn`]) — so a register that STATED such a value and one that left the
+/// service to supply it mint the same task from two different calls. The token itself is not a
+/// stated member of the call it identifies, so it is not in it, and neither is the id the
+/// register mints.
+#[must_use]
+pub fn registration_fingerprint(
+    input: &crate::ops::types::RegisterTaskWithMaintenanceWindowInput,
+) -> String {
+    let targets: Vec<String> = input
+        .targets
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(|target| {
+            format!(
+                "{}={}",
+                target.key.as_deref().unwrap_or_default(),
+                target.values.clone().unwrap_or_default().join(",")
+            )
+        })
+        .collect();
+    // The parameters reach the register as a map, so they are rendered in KEY order: the order
+    // two calls wrote one set of parameters in is no part of what they asked for.
+    let parameters: Vec<String> = input
+        .task_parameters
+        .iter()
+        .flatten()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .map(|(name, expression)| {
+            format!(
+                "{name}={}",
+                expression.values.clone().unwrap_or_default().join(",")
+            )
+        })
+        .collect();
+    format!(
+        "window={}\narn={}\ntype={}\ntargets=[{}]\nparameters=[{}]\ninvocation={:?}\n\
+         priority={:?}\nconcurrency={:?}\nerrors={:?}\nlogging={:?}\nrole={:?}\nname={:?}\n\
+         description={:?}\ncutoff={:?}\nalarms={:?}\n",
+        input.window_id,
+        input.task_arn,
+        input.task_type,
+        targets.join("|"),
+        parameters.join("|"),
+        input.task_invocation_parameters,
+        input.priority,
+        input.max_concurrency,
+        input.max_errors,
+        input.logging_info,
+        input.service_role_arn,
+        input.name,
+        input.description,
+        input.cutoff_behavior,
+        input.alarm_configuration,
+    )
 }
 
 impl ComAmazonawsSsmAmazonssmState {
@@ -498,19 +516,5 @@ impl ComAmazonawsSsmAmazonssmState {
         self.maintenance_window_tasks_of(region, window_id)
             .into_iter()
             .find(|task| task.references_target(window_target_id))
-    }
-
-    /// The task `region` holds under the idempotency token `client_token`, or `None` when no
-    /// register carrying that token has run there.
-    pub fn maintenance_window_task_with_client_token(
-        &self,
-        region: &str,
-        client_token: &str,
-    ) -> Option<&MaintenanceWindowTaskRecord> {
-        self.maintenance_window_tasks
-            .iter()
-            .filter(|((held, _), _)| held == region)
-            .map(|(_, record)| record)
-            .find(|record| record.client_token.as_deref() == Some(client_token))
     }
 }

@@ -4,9 +4,13 @@
 //!
 //! IMPLEMENTED: clears exactly the preference fields `recommendationPreferenceNames`
 //! names from the record stored for the requested (resourceType, scope) key, and drops
-//! the record once it holds no preference at all. An organization-level `scope` is
-//! admitted only from a caller that manages an organization, as the sibling writer
-//! admits it.
+//! the record once it holds no preference at all. A request addressing a key this service
+//! holds no record under clears nothing and is still served: this operation stores nothing,
+//! so the restrictions on which (resourceType, scope, preference) combinations may be
+//! CREATED are the sibling writer's alone and do not gate it. What it does judge is its own
+//! request: a well-formed `scope`, names drawn from `RecommendationPreferenceName`, and an
+//! organization-level `scope` only from a caller that manages an organization, as the
+//! model's own `scope` documentation states.
 //!
 //! ## Shape of an operation
 //!
@@ -207,6 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // A deletion names preferences to CLEAR from the record the request addresses, so the
+        // rules that bound which combinations may be CREATED are not its rules: nothing is
+        // stored by this call, and a request addressing a (resourceType, scope) key this store
+        // holds nothing under simply clears nothing. The creation-only restrictions therefore
+        // do NOT gate it — neither the scope levels an Auto Scaling group preference may be
+        // created at nor the resource types a preference may be set for — and the deletion
+        // answers 200 with an empty body instead of advising a caller that is not creating
+        // anything to re-send with another scope name or resource type.
 
         // Whether the caller manages an organization is AWS Organizations' own record, read
         // before this service's store is locked (`crate::state::organization_membership`).

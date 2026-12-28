@@ -32,8 +32,8 @@
 //! both), and the form of a `TransformId` that addresses no transform.
 //!
 //! The due instant a run's owed status turns on is moved THROUGH THE STORE rather than
-//! slept for, so the transient window is deterministic; one test sleeps, to pin that the
-//! transition is owed by the wall clock and not by a reader. One run of the sort table is
+//! slept for, so the transient window is deterministic; one test polls the wall clock, to pin
+//! that the transitions are owed by it and not by a reader. One run of the sort table is
 //! settled on purpose, so the `STATUS` column discriminates rather than tying; the
 //! `TASK_RUN_TYPE` column ties for now, because the one start operation implemented today
 //! records one kind of task, and a tie falls back on the ordering key's own tie-break.
@@ -43,13 +43,13 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    ComAmazonawsGlueAwsglueState, ML_TASK_RUN_SETTLES_AFTER, ML_TASK_RUN_STATUS_STARTING,
-    ML_TASK_RUN_STATUS_TIMEOUT, ML_TASK_RUN_TIMED_OUT_MESSAGE,
+    ComAmazonawsGlueAwsglueState, ML_TASK_RUN_SETTLES_AFTER, ML_TASK_RUN_STATUS_RUNNING,
+    ML_TASK_RUN_STATUS_STARTING, ML_TASK_RUN_STATUS_TIMEOUT, ML_TASK_RUN_TIMED_OUT_MESSAGE,
     ML_TASK_TYPE_LABELING_SET_GENERATION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::job_runs::{already_past, emulator_with_engine, far_future};
+use crate::job_runs::{emulator_with_engine, far_future};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
@@ -212,7 +212,8 @@ async fn walk_pages(
 
 /// Move the due instant of every unsettled task run to `at`, so a test can hold the
 /// transient window open or make the owed transition due without sleeping. The instants
-/// themselves come from [`crate::job_runs`], which every run suite of this crate shares.
+/// themselves come from [`crate::job_runs`], which every run suite of this crate shares, and
+/// from [`walk_already_past`] for the whole of a task run's walk.
 pub(crate) fn set_due_instant(engine: &Arc<engine::InMemoryEngine>, at: SystemTime) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
@@ -223,6 +224,17 @@ pub(crate) fn set_due_instant(engine: &Arc<engine::InMemoryEngine>, at: SystemTi
             }
         }
     }
+}
+
+/// An instant far enough past that EVERY status the clock still owes a task run is due.
+///
+/// A run walks the modelled statuses in order — the status its start recorded, then the
+/// status of a task under way, then its end, one [`ML_TASK_RUN_SETTLES_AFTER`] apart — so a
+/// due instant one span back makes only the NEXT step due, which is why a row that wants the
+/// run at rest moves the clock back past the whole walk. Shared by every machine learning
+/// task run suite, so they all make a walk due the same way.
+pub(crate) fn walk_already_past() -> SystemTime {
+    SystemTime::now() - 4 * ML_TASK_RUN_SETTLES_AFTER
 }
 
 /// The same for ONE run, so a test can hold two runs of a transform in different statuses
@@ -515,7 +527,7 @@ async fn a_sort_criteria_orders_the_listing_and_its_pages() {
     // The owed status of ONE run is then made due, so the `STATUS` column really
     // discriminates: that run comes to rest in the failure status while the other two are
     // still starting. The listing that follows is what materialises it.
-    set_run_due_instant(&engine, &started[1], already_past());
+    set_run_due_instant(&engine, &started[1], walk_already_past());
 
     // Absent a sort, the listing reports the run history newest started first.
     let unsorted = ids(&listed(&list_runs(&router, &transform, json!({})).await));
@@ -651,7 +663,7 @@ async fn the_status_the_listing_reports_is_the_one_the_clock_owes() {
 
     // Due: the status the clock owed it, carrying the reason nothing ran it to completion,
     // and the instant it completed.
-    set_due_instant(&engine, already_past());
+    set_due_instant(&engine, walk_already_past());
     let settled = listed(&list_runs(&router, &transform, json!({})).await)
         .first()
         .cloned()
@@ -699,26 +711,61 @@ async fn the_status_the_listing_reports_is_the_one_the_clock_owes() {
     }
 }
 
-/// The clock owes the transition, not the reader: a run left alone for longer than the
-/// span is finished on the first listing afterwards.
+/// The clock owes the transitions, not the reader: a run left alone walks from the status its
+/// start recorded to its end on its own, and a listing taken afterwards reports where it got
+/// to.
+///
+/// The condition is POLLED rather than slept for, so the test waits for the walk to finish
+/// instead of for a fixed time, and every status it observes on the way is one of the three
+/// the walk passes through.
 #[tokio::test]
 async fn the_wall_clock_settles_a_run_nobody_listed() {
     let router = emulator();
     let transform = given_transform(&router, "unwatched", Value::Null).await;
     let run_id = start_labeling_run(&router, &transform, "s3://labels/unwatched/").await;
 
-    tokio::time::sleep(ML_TASK_RUN_SETTLES_AFTER + Duration::from_millis(150)).await;
+    // Generous: the walk is two spans long, and this only has to outlast a slow host.
+    let deadline = SystemTime::now() + 40 * ML_TASK_RUN_SETTLES_AFTER;
+    let mut observed: Vec<String> = Vec::new();
+    let status = loop {
+        let run = listed(&list_runs(&router, &transform, json!({})).await)
+            .first()
+            .cloned()
+            .unwrap_or_else(|| panic!("run {run_id} must be listed"));
+        let status = run["Status"]
+            .as_str()
+            .unwrap_or_else(|| panic!("run {run_id} must report a Status, got {run}"))
+            .to_string();
+        if observed.last() != Some(&status) {
+            observed.push(status.clone());
+        }
+        if status == ML_TASK_RUN_STATUS_TIMEOUT {
+            break status;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "the wall clock alone must finish the run, got {observed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
 
-    let run = listed(&list_runs(&router, &transform, json!({})).await)
-        .first()
-        .cloned()
-        .unwrap_or_else(|| panic!("run {run_id} must be listed"));
     assert_eq!(
-        run["Status"].as_str(),
-        Some(ML_TASK_RUN_STATUS_TIMEOUT),
-        "case {:?}: the wall clock alone makes the owed status due, got {run}",
-        "slept past the span"
+        status, ML_TASK_RUN_STATUS_TIMEOUT,
+        "case {:?}: the wall clock alone makes the owed statuses due, got {observed:?}",
+        "polled past the walk"
     );
+    for (index, seen) in observed.iter().enumerate() {
+        assert!(
+            [
+                ML_TASK_RUN_STATUS_STARTING,
+                ML_TASK_RUN_STATUS_RUNNING,
+                ML_TASK_RUN_STATUS_TIMEOUT,
+            ]
+            .contains(&seen.as_str()),
+            "observation {index}: a run nobody touched passes through the statuses of the walk \
+             alone, got {observed:?}"
+        );
+    }
 }
 
 #[tokio::test]

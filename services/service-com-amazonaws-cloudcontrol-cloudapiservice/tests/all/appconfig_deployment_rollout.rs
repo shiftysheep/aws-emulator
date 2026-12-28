@@ -705,3 +705,218 @@ async fn a_configuration_profile_is_held_to_the_owning_services_own_precondition
         );
     }
 }
+
+/// The states AWS AppConfig reports a rollout it is still carrying out in. Catalog source: the
+/// `DeploymentState` enum of that service's own model
+/// (`smithy_query(query="shape",shape="DeploymentState")`), whose values are BAKING, VALIDATING,
+/// DEPLOYING, COMPLETE, ROLLING_BACK, ROLLED_BACK and REVERTED.
+const IN_FLIGHT_STATES: &[&str] = &["VALIDATING", "DEPLOYING", "BAKING"];
+
+/// The state of that catalogue a rollout that carried its configuration all the way out settles
+/// in.
+const COMPLETE: &str = "COMPLETE";
+
+/// And the one a rollout a stop unwound settles in.
+const ROLLED_BACK: &str = "ROLLED_BACK";
+
+/// The `Identifier` this service names the rollout one of AWS AppConfig's own answers describes
+/// by: the triple its schema points `primaryIdentifier` at.
+fn rollout_identifier(deployment: &Value) -> String {
+    format!(
+        "{}{DELIMITER}{}{DELIMITER}{}",
+        text(deployment, "ApplicationId"),
+        text(deployment, "EnvironmentId"),
+        deployment["DeploymentNumber"]
+    )
+}
+
+/// RULE 3: a property a resource type's registry schema declares READ-ONLY is one the OWNING
+/// service computes, so it is part of the resource model every read of this API reports and no
+/// desired state may ask for it. A rollout has two of them: the number AWS AppConfig allocated
+/// for it, and the state that service reports the rollout in.
+///
+/// The rows differ along what the rule generalises over: where the owning record has got the
+/// rollout to — one it settled, one it is still carrying out, and one a stop unwound — and so
+/// along the state a read reports.
+#[tokio::test]
+async fn a_rollout_reports_the_properties_the_owning_service_computes() {
+    let emulator = Emulator::with_appconfig();
+    let estate = Estate::provisioned(&emulator, "cc-rollout-state").await;
+    let version = emulator
+        .provision(
+            HOSTED_VERSION,
+            &json!({
+                "ApplicationId": estate.application_id,
+                "ConfigurationProfileId": estate.profile_id,
+                "Content": json!({ "flag": true }).to_string(),
+                "ContentType": CONTENT_TYPE,
+            }),
+        )
+        .await;
+    let configuration_version = segments(&version)
+        .last()
+        .copied()
+        .expect("the version answers to at least one segment")
+        .to_string();
+
+    // A schedule that paces the rollout over a window of its own, so a rollout it paces is one
+    // that service is still carrying out while this case reads it: the window the caller asked
+    // for keeps the value they asked for.
+    let paced = emulator
+        .appconfig_ok(
+            "POST",
+            "/deploymentstrategies",
+            Some(&json!({
+                "Name": "cc-rollout-state-paced",
+                "DeploymentDurationInMinutes": 30,
+                "GrowthFactor": 10,
+                "FinalBakeTimeInMinutes": 10,
+                "ReplicateTo": "NONE",
+            })),
+        )
+        .await;
+    let paced_strategy = text(&paced, "Id");
+
+    // One rollout per environment, each left where the owning record holds it. A rollout that
+    // service is still carrying out holds its environment, so each row has an environment of its
+    // own.
+    let settled_environment = estate.environment(&emulator, "cc-state-settled").await;
+    let settled = emulator
+        .provision(
+            DEPLOYMENT,
+            &json!({
+                "ApplicationId": estate.application_id,
+                "EnvironmentId": settled_environment,
+                "ConfigurationProfileId": estate.profile_id,
+                "ConfigurationVersion": configuration_version,
+                "DeploymentStrategyId": estate.strategy_id,
+            }),
+        )
+        .await;
+
+    // The two rollouts of the paced schedule are started through AWS AppConfig's OWN API, so
+    // this case reads a record no call of this service wrote.
+    let started = json!({
+        "ConfigurationProfileId": estate.profile_id,
+        "ConfigurationVersion": configuration_version,
+        "DeploymentStrategyId": paced_strategy,
+    });
+    let in_flight_environment = estate.environment(&emulator, "cc-state-inflight").await;
+    let in_flight = rollout_identifier(
+        &emulator
+            .appconfig_ok(
+                "POST",
+                &format!(
+                    "/applications/{}/environments/{in_flight_environment}/deployments",
+                    estate.application_id
+                ),
+                Some(&started),
+            )
+            .await,
+    );
+    let stopped_environment = estate.environment(&emulator, "cc-state-stopped").await;
+    let stopped = rollout_identifier(
+        &emulator
+            .appconfig_ok(
+                "POST",
+                &format!(
+                    "/applications/{}/environments/{stopped_environment}/deployments",
+                    estate.application_id
+                ),
+                Some(&started),
+            )
+            .await,
+    );
+    let unwound = emulator
+        .appconfig_ok(
+            "DELETE",
+            &format!(
+                "/applications/{}/environments/{stopped_environment}/deployments/{}",
+                estate.application_id,
+                segments(&stopped).last().copied().unwrap_or_default()
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        text(&unwound, "State"),
+        ROLLED_BACK,
+        "expected the stop to leave the rollout unwound, got {unwound:?}"
+    );
+
+    // (case, the rollout, the states the owning record may hold it in)
+    let rows: [(&str, &str, &[&str]); 3] = [
+        (
+            "a rollout the owning service settled",
+            settled.as_str(),
+            &[COMPLETE],
+        ),
+        (
+            "a rollout the owning service is still carrying out",
+            in_flight.as_str(),
+            IN_FLIGHT_STATES,
+        ),
+        (
+            "a rollout a stop unwound",
+            stopped.as_str(),
+            &[ROLLED_BACK],
+        ),
+    ];
+
+    let listed = emulator.walk(DEPLOYMENT, None).await;
+    for (case, identifier, expected) in rows {
+        let number = segments(identifier).last().copied().unwrap_or_default();
+        let model = emulator.properties(DEPLOYMENT, identifier).await;
+        let state = model.get("State").and_then(Value::as_str);
+        assert!(
+            state.is_some_and(|state| expected.contains(&state)),
+            "case {case:?}: expected the model to report one of {expected:?} as its State, got \
+             {state:?} in {model:?}"
+        );
+        assert_eq!(
+            model.get("DeploymentNumber").map(ToString::to_string),
+            Some(number.to_string()),
+            "case {case:?}: expected the model to carry the number AWS AppConfig allocated, got \
+             {model:?}"
+        );
+
+        // The listing resolves the same rollout, so the model above is the record of a resource
+        // this API enumerates rather than one only a direct read knows of.
+        assert!(
+            listed.iter().any(|held| held == identifier),
+            "case {case:?}: expected the listing to report {identifier:?}, got {listed:?}"
+        );
+    }
+
+    // And neither computed property may be ASKED for: a desired state naming one is refused as
+    // the read-only property it is, naming it.
+    for property in ["State", "DeploymentNumber"] {
+        let case = format!("a desired state naming {property}");
+        let mut desired = json!({
+            "ApplicationId": estate.application_id,
+            "EnvironmentId": settled_environment,
+            "ConfigurationProfileId": estate.profile_id,
+            "ConfigurationVersion": configuration_version,
+            "DeploymentStrategyId": estate.strategy_id,
+        });
+        desired[property] = match property {
+            "DeploymentNumber" => json!(1),
+            _ => json!(COMPLETE),
+        };
+        let accepted = emulator.create_ok(DEPLOYMENT, &desired, None).await;
+        let failed = emulator.terminal(&text(&accepted, "RequestToken")).await;
+        assert_eq!(
+            (
+                text(&failed, "OperationStatus"),
+                text(&failed, "ErrorCode")
+            ),
+            (STATUS_FAILED.to_string(), INVALID_REQUEST.to_string()),
+            "case {case:?}: expected the create to be refused as invalid input, got {failed:?}"
+        );
+        let detail = format!("{property} is a read-only property of {DEPLOYMENT}");
+        assert!(
+            text(&failed, "StatusMessage").contains(&detail),
+            "case {case:?}: expected the refusal to state {detail:?}, got {failed:?}"
+        );
+    }
+}

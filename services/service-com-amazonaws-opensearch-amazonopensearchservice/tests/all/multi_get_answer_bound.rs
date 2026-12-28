@@ -40,7 +40,7 @@ const DOCUMENT_ID: &str = "large-1";
 const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 
 /// How large the stored document's one field is: within the bytes one document may run to
-/// (`state::ingest::MAX_DOCUMENT_BYTES`, 1 MiB) and within the bytes one request body may
+/// (`state::ingest::MAX_DOCUMENT_BYTES`) and within the bytes one request body may
 /// carry, so the write itself is served.
 const FIELD_BYTES: usize = 768 * 1024;
 

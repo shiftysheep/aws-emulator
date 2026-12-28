@@ -18,6 +18,11 @@
 //! the business catalog projects as an asset are that entity's own members, written through
 //! that entity's own surface.
 //!
+//! The `Identifier` is RESOLVED and not constraint-checked (`skip_validation`, see
+//! [`super::types::update_asset_types`]), and a `ClientToken` names ONE request: a retry of it
+//! is answered with the answer that request was served with and writes nothing, and a different
+//! request under it is refused ([`crate::state::IdempotentWrites`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -188,9 +193,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved to nothing as its variable part. Judged before anything is written, so a
         // refused update leaves the store as it was.
         //
-        // Modelled constraints - the required `Identifier` with its length and pattern, and
-        // the `ClientToken` length and pattern - are refused before this handler runs, so
-        // the only thing left is to write the members the request named.
+        // The identifier is RESOLVED and not constraint-checked: the member carries
+        // `skip_validation` (see `super::types::update_asset_types`), so an identifier of any
+        // shape reaches this lookup and one this catalog holds nothing under is the miss
+        // above. The `ClientToken` length and pattern are still refused before this handler
+        // runs.
+        if store.asset(&input.identifier).is_none() {
+            return Err(UpdateAssetErrorModeled::EntityNotFoundException(
+                EntityNotFoundException {
+                    message: Some(crate::state::asset_not_found_message(&input.identifier)),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // "A unique, case-sensitive identifier that you provide to ensure the idempotency of
+        // the request" (`ClientToken`): the token names ONE request. A RETRY of that request
+        // — the same identifier naming the same members — is answered with the answer the
+        // first one was served with and writes nothing at all, so the instant the asset was
+        // last updated at does not move, even where another write has landed on it since. A
+        // DIFFERENT request under that token asks for a second change under one idempotency
+        // identifier, so what it sent is refused with this operation's modelled client-input
+        // error and the stored asset is left exactly as it is. Both are decided against the
+        // ledger of served tokens (`crate::state::IdempotentWrites`), as the asset's own put
+        // decides them (`src/ops/put_asset.rs`).
+        let fingerprint = input
+            .client_token
+            .as_deref()
+            .map(|_| crate::state::update_asset_fingerprint(&input));
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), &fingerprint) {
+            if let Some(served) = store.client_tokens.served(token) {
+                match (&served.answer, served.request == *fingerprint) {
+                    (crate::state::IdempotentAnswer::Asset(asset), true) => {
+                        let replayed = asset.as_ref().clone();
+                        ::tracing::info!(
+                            operation = "UpdateAsset",
+                            asset = %replayed.id,
+                            "a replayed UpdateAsset token submitted the request it was served \
+                             for, so nothing was written"
+                        );
+                        return Ok(asset_response(replayed));
+                    }
+                    _ => {
+                        return Err(UpdateAssetErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::NOT_FULLY_IDENTICAL_REQUEST.to_string(),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into());
+                    }
+                }
+            }
+        }
+
+        // The record every refusal above was decided against is the record this update writes
+        // to: it is resolved once, mutably, under the lock the whole write runs under.
         let Some(asset) = store.asset_mut(&input.identifier) else {
             return Err(UpdateAssetErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
@@ -208,16 +269,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             forms = stored.forms.len(),
             "updated a Glue asset"
         );
+        // What this token stands for, for the retry of this very request.
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), fingerprint) {
+            store.client_tokens.record(
+                token,
+                fingerprint,
+                crate::state::IdempotentAnswer::Asset(Box::new(stored.clone())),
+            );
+        }
 
         // Every member comes from the record just written, so the update reports what a
         // later `GetAsset` of this identifier reports for the members both answer: the
         // identifier that addressed the asset, the name and description it now carries and
         // the instant it was last changed at.
-        Ok(UpdateAssetOutput {
-            id: stored.id,
-            name: Some(stored.name),
-            description: stored.description,
-            updated_at: Some(crate::state::to_date_time(stored.updated_at)),
-        })
+        Ok(asset_response(stored))
+    }
+}
+
+/// The modelled response for the asset an update addressed: every member read off the record
+/// the store holds, so an update that wrote and the retry of that update report one answer.
+fn asset_response(stored: crate::state::AssetEntry) -> UpdateAssetOutput {
+    UpdateAssetOutput {
+        id: stored.id,
+        name: Some(stored.name),
+        description: stored.description,
+        updated_at: Some(crate::state::to_date_time(stored.updated_at)),
     }
 }

@@ -154,14 +154,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A build whose environment is still being provisioned is one this report WAITS for:
-        // the span is the emulator's own compression of the bring-up every build walks before
-        // its first command runs, and a client has only the calls it makes to spend on it, so
-        // the remainder of the instant the minting call recorded is waited out HERE rather
-        // than by the caller (`crate::state::build_provisioning`). Nothing is written by the
-        // wait, and the run below is then one the clock has genuinely reached.
-        crate::state::await_provisioned_builds(&state, &input.ids).await;
-
         let now = crate::state::now_millis();
         // The runs the clock owes are performed BEFORE this read reports anything: a
         // build whose source, cache or artifacts live in the account's object store is
@@ -169,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock can reach it (`crate::state::build_run::settle_due_builds`). Like the
         // settle below it was owed at its due instant whether or not anybody called.
         crate::state::settle_due_builds(
-            ctx.callback(),
+            ctx,
             &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),

@@ -89,11 +89,16 @@ fn template_interface(position: usize, member: &str, value: &str) -> (String, St
 }
 
 /// The launch's own members beside the interfaces it names.
+///
+/// It names a CURRENT-generation instance type: one row places the instance in the Region's
+/// newest zone, which offers only those (the rule the `instance_type_offerings` suite
+/// asserts), while the type EC2 defaults to is a previous generation.
 fn launch(dry_run: bool) -> Vec<(String, String)> {
     let mut params = vec![
         param("ImageId", IMAGE_ID),
         param("MinCount", "1"),
         param("MaxCount", "1"),
+        param("InstanceType", "t3.micro"),
     ];
     if dry_run {
         params.push(param("DryRun", "true"));

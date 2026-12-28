@@ -64,7 +64,7 @@ pub const METRIC_NAMESPACE: &str = "AWS/SES";
 const MESSAGE_TAG_SOURCE: &str = "MESSAGE_TAG";
 
 /// `DimensionValueSource`'s `EMAIL_HEADER`: "to use your own email headers".
-const EMAIL_HEADER_SOURCE: &str = "EMAIL_HEADER";
+pub const EMAIL_HEADER_SOURCE: &str = "EMAIL_HEADER";
 
 /// The unit one email event's observation carries: an event is one email counted once, and
 /// `Count` is the unit CloudWatch declares for a count of things (`StandardUnit`).

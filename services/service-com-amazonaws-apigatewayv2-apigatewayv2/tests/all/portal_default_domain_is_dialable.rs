@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The default domain a portal announces is the NAME generated for that portal, and a consumer
-//! that writes it as the host it dials the portal's site at is served the site only while the
+//! The default domain a portal announces is the address this emulator serves that portal's site
+//! at, and a consumer that dials it is served the site only while the
 //! portal is published.
 //!
 //! The rule, one level above the recorded cases (a `CreatePortal` whose
@@ -11,12 +11,11 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): a domain NAME, so
-//! > it carries no port — the `host:port` of the socket the core opened for the portal is what
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): the `host:port` of
+//! > the socket the core opened for the portal, which is also what
 //! > the portal's URL-typed members are built over (`Preview$PreviewUrl`), with the scheme and
-//! > path a URL needs. The name is generated from the portal's own id, in the zone this emulator
-//! > may announce a name of its own in, and this service's portal plane ANSWERS for it, so a
-//! > consumer that writes it as the host of a request to the portal's site reaches
+//! > path a URL needs. This service's portal plane ANSWERS there, so a
+//! > consumer that dials the published address reaches
 //! > the portal's own site: refused while nothing is live, served once `PublishPortal` has
 //! > settled in
 //! > `PUBLISHED`, and refused again, on every later probe, once `DisablePortal` has driven the
@@ -336,8 +335,8 @@ fn assert_refused(case: &str, answer: &Answer) {
     );
 }
 
-/// RULE: the announced default domain is the NAME this emulator answers the portal's site for,
-/// and a consumer that writes it as the host of a request to the address it stands for reaches
+/// RULE: the announced default domain is the ADDRESS this emulator answers the portal's site
+/// at, and a consumer that dials it and states it as its host reaches
 /// the portal's own site — refused while nothing is
 /// live, served once the publish has settled, and
 /// refused again, on every later probe, once `DisablePortal` has driven the portal to

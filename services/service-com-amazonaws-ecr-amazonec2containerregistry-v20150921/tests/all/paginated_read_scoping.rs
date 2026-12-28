@@ -116,7 +116,7 @@ fn given_push_instant(
 /// Push one image carrying `tag` into `repository`, and answer the digest it is stored
 /// under.
 async fn given_image(router: &MultiServiceRouter, repository: &str, tag: &str) -> String {
-    let manifest = format!("{{\"schemaVersion\":2,\"image\":\"{tag}\"}}");
+    let manifest = format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"{tag}\"}}");
     ok(
         router,
         tag,

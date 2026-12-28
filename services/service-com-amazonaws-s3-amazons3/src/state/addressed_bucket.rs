@@ -54,6 +54,8 @@ thread_local! {
     static ADDRESSED_OBJECT: RefCell<Option<AddressedObject>> = const { RefCell::new(None) };
     /// The multipart UPLOAD that same request addresses, for the length of that one request.
     static ADDRESSED_UPLOAD: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The PART of that upload the same request addresses, for the length of that one request.
+    static ADDRESSED_PART: RefCell<Option<i32>> = const { RefCell::new(None) };
 }
 
 /// The object a request addresses: the key, and the version id the request named.
@@ -96,6 +98,24 @@ pub(crate) fn remember_upload(upload_id: Option<&str>) {
 /// [`addressed`].
 pub(crate) fn addressed_upload() -> Option<String> {
     ADDRESSED_UPLOAD.with(|note| note.borrow_mut().take())
+}
+
+/// Record the PART of that upload the request this thread is serving addresses — the
+/// `partNumber` it named — `None` for a request that addresses no part, and for one whose value
+/// names no part of any upload (text that is no part number at all), which is refused for the
+/// value itself.
+///
+/// Called for EVERY request, under the same discipline as [`remember`].
+pub(crate) fn remember_part(part_number: Option<i32>) {
+    ADDRESSED_PART.with(|note| {
+        *note.borrow_mut() = part_number;
+    });
+}
+
+/// The part recorded for the request now being answered, TAKEN rather than read — see
+/// [`addressed`].
+pub(crate) fn addressed_part() -> Option<i32> {
+    ADDRESSED_PART.with(|note| note.borrow_mut().take())
 }
 
 /// Record `bucket` as the bucket the request this thread is serving addresses, `None` for a

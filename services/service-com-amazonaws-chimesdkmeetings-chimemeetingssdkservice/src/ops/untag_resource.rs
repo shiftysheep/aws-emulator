@@ -183,6 +183,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The reserved tag-key namespace is the platform's own for REMOVAL as much as for a
+        // write: a key in it names a tag the platform set itself, which is not a caller's to
+        // take off a resource, so a request naming one is refused as a WHOLE before the
+        // directory is touched and an ordinary key sent in the same list is not removed
+        // either. One statement of that rule for every route of this service that writes or
+        // removes a caller's pairs, the two creates included
+        // (`crate::state::system_tag_mutation_refusal`); this handler only lifts the payload
+        // into the variant THIS operation's model declares for it.
+        if let Some(refusal) =
+            crate::state::system_tag_mutation_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagResourceErrorModeled::BadRequestException(refusal).into());
+        }
+
         // Untagging is stated by what the resource carries AFTERWARDS: as this
         // operation's own documentation puts it, no error is raised when a key the
         // resource does not carry is named, so repeating the call answers the same as

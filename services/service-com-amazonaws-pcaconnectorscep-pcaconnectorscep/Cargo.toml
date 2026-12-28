@@ -21,13 +21,15 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Mixes the per-identifier counter and the clock into the UUID-format connector/challenge
-# ids and the challenge passwords the ARN patterns and the `Password` member's doc require.
+# The digests the SCEP data plane's messages are built around (RFC 8894 / RFC 5652): the
+# `messageDigest` attribute a signed `pkiMessage` carries, and the digest the authority's
+# signature over that message is taken of.
 sha2 = { workspace = true }
-# Lays those digest bytes out as a UUID: the version and variant nibbles, and the canonical
+# Lays sixteen drawn bytes out as a UUID: the version and variant nibbles, and the canonical
 # hyphenated rendering (see `state::new_uuid`). No feature is named because
-# `Builder::from_random_bytes` needs none — the bytes come from the digest above, not from
-# `uuid`'s own generators, so the `v4` feature other crates here enable is deliberately off.
+# `Builder::from_random_bytes` needs none — the bytes come from the randomness provider below,
+# not from `uuid`'s own generators, so the `v4` feature other crates here enable is
+# deliberately off.
 uuid = "1"
 # Hex: the opaque `NextToken` both listings page with.
 hex = { workspace = true }
@@ -50,7 +52,9 @@ cms = { version = "0.2", features = ["std"] }
 x509-cert = "0.2"
 # The cryptography the enrolment itself needs, from the same in-process provider the private
 # CA signs with: the content-encryption key a device transports to the CA, the AES-CBC
-# content encryption of both halves of the exchange, and the randomness they are minted from.
+# content encryption of both halves of the exchange, and the randomness they are minted from —
+# which is this crate's one source of unpredictable bytes (`state::fill_random`), so the
+# connector and challenge ids and the challenge password are drawn from it as well.
 aws-lc-rs = "1.19"
 # Decodes the base64 a device sends a pkiMessage as on the GET form of `PKIOperation`
 # (RFC 8894 section 4.1).

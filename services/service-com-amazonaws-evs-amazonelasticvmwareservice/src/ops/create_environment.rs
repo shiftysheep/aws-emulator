@@ -1032,7 +1032,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             service_access_subnet_id: input.service_access_subnet_id,
             vcf_version: input.vcf_version,
             terms_accepted: input.terms_accepted,
-            kms_key_id: input.kms_key_id,
+            // "By default, Amazon EVS use the Amazon Web Services Secrets Manager managed
+            // key `aws/secretsmanager`" (`Environment$kmsKeyId`): a request that names no
+            // key leaves the VCF credential secrets encrypted under that managed key,
+            // resolved ONCE here so every `Environment` projection of the record below
+            // reports the key the service actually used
+            // ([`crate::state::secret_resources::resolved_kms_key_id`]).
+            kms_key_id: crate::state::secret_resources::resolved_kms_key_id(input.kms_key_id),
             site_id: input.site_id,
             license_info: input.license_info.unwrap_or_default(),
             connectivity_info: input.connectivity_info,

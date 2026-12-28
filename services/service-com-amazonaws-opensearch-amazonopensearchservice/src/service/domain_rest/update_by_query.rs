@@ -46,59 +46,16 @@ use std::time::Duration;
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use serde_json::{json, Value};
 
-use crate::state::scripting::{Budget, Program, Ran, BINDINGS};
 use crate::state::{
     self, by_query_tasks::ByQueryReport, fgac, ingest, Copied, Domain, SubmittedByQuery,
     TASK_QUOTA,
 };
 
+use super::document_script::{self, UpdateScript, OP_DELETE, OP_INDEX, OP_NOOP};
 use super::{
     delete_by_query, error, guarded, ok, reindex, wrong_method, Answering, CrossCluster,
     Request, MAX_RESULT_WINDOW,
 };
-
-/// The member the request carries the script to run over each selected document in.
-const SCRIPT: &str = "script";
-
-/// The members a script names its source, its language, its parameters and the stored script
-/// it is instead.
-const SOURCE: &str = "source";
-const LANG: &str = "lang";
-const PARAMS: &str = "params";
-const ID: &str = "id";
-
-/// The language this cluster's script engine registers, which is also the one a script that
-/// names no language is read as: "Painless is the default language for scripts". The one
-/// spelling of it this crate holds, so the surfaces that run a script cannot disagree about
-/// which language they register.
-const PAINLESS_LANG: &str = crate::state::alerting::PAINLESS_LANG;
-
-/// The name the document is in scope under inside the script: the update's own context, with
-/// the document's source under [`SOURCE_MEMBER`].
-const CTX: &str = "ctx";
-
-/// The members the context carries, which are the ones the engine puts in it.
-const INDEX_MEMBER: &str = "_index";
-const ID_MEMBER: &str = "_id";
-const VERSION_MEMBER: &str = "_version";
-const SOURCE_MEMBER: &str = "_source";
-
-/// The member of the context that says what the write WILL be, and the three operations it
-/// takes: "ctx.op … the operation to perform, one of index, noop or delete".
-const OP: &str = "op";
-const OP_INDEX: &str = "index";
-const OP_NOOP: &str = "noop";
-const OP_DELETE: &str = "delete";
-
-/// What a stop of this request's script budget calls the scripts it stopped.
-const SUBJECT: &str = "the script of this update by query";
-
-/// The engine's error type for a script that could not be compiled or raised while running,
-/// and the two reasons it carries for the two — the same pair every surface of this crate
-/// that runs a caller's script reports.
-const SCRIPT_EXCEPTION: &str = "script_exception";
-const COMPILE_ERROR: &str = "compile error";
-const RUNTIME_ERROR: &str = "runtime error";
 
 /// `POST /{index}/_update_by_query`.
 ///
@@ -184,10 +141,19 @@ fn update_by_query(
     // The script is COMPILED before anything is selected, because that is where the engine
     // compiles it: a source this cluster cannot compile refuses the request rather than
     // leaving part of the index rewritten.
-    let script = match Script::of(&body) {
+    let script = match UpdateScript::of(&body) {
         Ok(script) => script,
-        Err(refusal) => return *refusal,
+        Err(refusal) => return refusal.response(),
     };
+    // It is COMPILED before anything is selected, because that is where the engine compiles it:
+    // a source this cluster cannot compile refuses the request rather than leaving part of the
+    // index rewritten. The engine is the REQUEST's, so every script of this request shares one
+    // budget ([`super::pipeline::Run`]).
+    if let Some(script) = &script {
+        if let Err(refusal) = script.compiled(request.scripts) {
+            return refusal.response();
+        }
+    }
     let selected = match selected(domain, request, index_name, files, limit) {
         Ok(selected) => selected,
         Err(refusal) => return *refusal,
@@ -328,7 +294,7 @@ fn applied(
     domain: &mut Domain,
     request: &Request<'_>,
     selected: Vec<Selection>,
-    script: Option<&Script>,
+    script: Option<&UpdateScript>,
 ) -> Applied {
     let domain_arn = domain.arn.clone();
     let mut done = Applied {
@@ -338,39 +304,29 @@ fn applied(
         failures: Vec::new(),
     };
     for (index_of_hit, id, version, source) in selected {
-        let context = json!({
-            INDEX_MEMBER: index_of_hit,
-            ID_MEMBER: id,
-            VERSION_MEMBER: version,
-            SOURCE_MEMBER: source,
-            OP: OP_INDEX,
-        });
+        let context = document_script::context(&index_of_hit, &id, version, &source);
         // A request carrying no script leaves the context as the engine built it, which is the
         // document written back as it stands.
         let left = match script {
-            Some(script) => match script.ran(&context) {
+            Some(script) => match script.ran(request.scripts, &context) {
                 Ok(left) => left,
                 Err(refusal) => {
-                    done.failures.push(failed(&index_of_hit, &id, &refusal));
+                    done.failures
+                        .push(failed(&index_of_hit, &id, &Refused::of_write(&refusal)));
                     continue;
                 }
             },
             None => context,
         };
-        let Some(written) = left.get(SOURCE_MEMBER).filter(|source| source.is_object()) else {
-            done.failures.push(failed(
-                &index_of_hit,
-                &id,
-                &Refused::of(
-                    ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-                    format!(
-                        "field [{CTX}.{SOURCE_MEMBER}] must hold the document the script leaves"
-                    ),
-                ),
-            ));
-            continue;
+        let written = match document_script::left_source(&left) {
+            Ok(written) => written,
+            Err(refusal) => {
+                done.failures
+                    .push(failed(&index_of_hit, &id, &Refused::of_write(&refusal)));
+                continue;
+            }
         };
-        match left.get(OP).and_then(Value::as_str).unwrap_or(OP_INDEX) {
+        match document_script::left_op(&left) {
             // "noop: … do nothing", which leaves the document and its revision exactly as the
             // query found them.
             OP_NOOP => done.noops = done.noops.saturating_add(1),
@@ -460,143 +416,4 @@ impl Refused {
     }
 }
 
-/// The script this request runs over each selected document: the program it compiled to, the
-/// parameters it declared, and the engine and budget they are bounded by.
-///
-/// ONE budget, and so one engine, one memory ceiling and one step budget, for the whole
-/// request: a request whose script is run over many documents cannot add the engine's ceilings
-/// up ([`crate::state::scripting`]).
-struct Script {
-    program: Program,
-    params: Value,
-    budget: Budget,
-}
 
-impl Script {
-    /// The script `body` carries, COMPILED — or the refusal the engine answers a script it
-    /// cannot read or cannot compile with. `None` for a request carrying none, which writes
-    /// each selected document back as it stands.
-    fn of(body: &Value) -> Result<Option<Self>, Box<RtResponse>> {
-        let Some(script) = body.get(SCRIPT) else {
-            return Ok(None);
-        };
-        // A script is written either as its source alone or as an object naming that source.
-        let (source, lang, params) = match script {
-            Value::String(source) => (source.clone(), PAINLESS_LANG.to_string(), Value::Null),
-            Value::Object(members) => {
-                // "id: the ID of a stored script": this cluster stores no script, so a request
-                // naming one names a script its cluster state does not hold.
-                if let Some(id) = members.get(ID).and_then(Value::as_str) {
-                    let lang = members
-                        .get(LANG)
-                        .and_then(Value::as_str)
-                        .unwrap_or(PAINLESS_LANG);
-                    return Err(Box::new(error(
-                        400,
-                        ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-                        &format!(
-                            "unable to find script [{id}] using lang [{lang}] in cluster state"
-                        ),
-                    )));
-                }
-                let Some(source) = members
-                    .get(SOURCE)
-                    .and_then(Value::as_str)
-                    .filter(|source| !source.is_empty())
-                else {
-                    return Err(Box::new(no_source()));
-                };
-                (
-                    source.to_string(),
-                    members
-                        .get(LANG)
-                        .and_then(Value::as_str)
-                        .unwrap_or(PAINLESS_LANG)
-                        .to_string(),
-                    members.get(PARAMS).cloned().unwrap_or(Value::Null),
-                )
-            }
-            _ => return Err(Box::new(no_source())),
-        };
-        // The engine compiles a script with the engine its language names, and it registers
-        // one: a script naming another language is one no engine of this cluster can compile.
-        if lang != PAINLESS_LANG {
-            return Err(Box::new(error(
-                400,
-                ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-                &format!("script_lang not supported [{lang}]"),
-            )));
-        }
-        let budget = Budget::for_one_request(SUBJECT);
-        // Compiling RUNS the caller's own source through the engine's parser, so it happens
-        // off the async worker serving the request, as every other step that performs caller
-        // source does.
-        let compiled = super::monitor_run::off_the_async_worker(|| {
-            Program::compiled(&budget, &prelude(), &answering_the_context(&source))
-        });
-        match compiled {
-            Ok(program) => Ok(Some(Self {
-                program,
-                params,
-                budget,
-            })),
-            Err(Ran::Stopped(reason)) => Err(Box::new(error(
-                400,
-                ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-                &reason,
-            ))),
-            // A compile that raised is the caller's own source failing to compile, which is
-            // what the engine's compile error states; a compile answers no value, so the
-            // remaining arm cannot be reached and is reported the same way.
-            Err(_) => Err(Box::new(error(400, SCRIPT_EXCEPTION, COMPILE_ERROR))),
-        }
-    }
-
-    /// Run the script over `context` and answer the CONTEXT it left, or why this document's
-    /// run is a failure of its own.
-    fn ran(&self, context: &Value) -> Result<Value, Refused> {
-        let bindings = json!({ CTX: context, PARAMS: self.params });
-        let ran =
-            super::monitor_run::off_the_async_worker(|| self.program.ran(&self.budget, &bindings));
-        match ran {
-            // The value the run produced IS the context the script left, since that is what
-            // the host asks it for ([`answering_the_context`]).
-            Ran::Produced(left) if left.is_object() => Ok(left),
-            // A script that replaced `ctx` with something that is not an object left no
-            // context to read a document out of, which is the argument failure it is.
-            Ran::Produced(_) => Err(Refused::of(
-                ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-                format!("field [{CTX}] must hold the context the script leaves"),
-            )),
-            Ran::Raised(_) => Err(Refused::of(SCRIPT_EXCEPTION, RUNTIME_ERROR.to_string())),
-            Ran::Stopped(reason) => {
-                Err(Refused::of(ingest::ILLEGAL_ARGUMENT_EXCEPTION, reason))
-            }
-        }
-    }
-}
-
-/// The engine's refusal of a script carrying no source at all.
-fn no_source() -> RtResponse {
-    error(
-        400,
-        ingest::ILLEGAL_ARGUMENT_EXCEPTION,
-        &format!("must provide [{SOURCE}] for an inline script"),
-    )
-}
-
-/// The host's own JS the script is compiled with in front of it: what `ctx` and `params` ARE
-/// inside the script, read out of the bindings object the engine hands each run.
-fn prelude() -> String {
-    format!("const {CTX} = {BINDINGS}.{CTX}; const {PARAMS} = {BINDINGS}.{PARAMS};")
-}
-
-/// The caller's own source as an expression that answers the context it left.
-///
-/// An update script changes the context in `ctx` rather than producing a value, so the host
-/// runs the source and then asks for `ctx`: the caller's source is handed to the engine
-/// unchanged, inside a function of no arguments that closes over the same `ctx`, and the value
-/// the run produces is the context that source left behind.
-fn answering_the_context(script: &str) -> String {
-    format!("(function () {{\n{script}\n}})(), {CTX}")
-}

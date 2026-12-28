@@ -735,3 +735,142 @@ async fn an_update_the_store_refuses_is_refused_as_modelled_and_changes_nothing(
         "a refused update must change nothing, got {unchanged:?}"
     );
 }
+
+/// One row of the cross-domain table: the domain the request addresses the profile under,
+/// and the domain that actually holds the addressed profile id.
+struct ScopeCase {
+    label: &'static str,
+    /// Index, into the table's domains, of the domain the URI names.
+    addressed: usize,
+    /// Index of the domain whose profile id the URI names.
+    owner: usize,
+    status: u16,
+    /// The modelled error the refusal carries, or the empty string on an admitted update.
+    error: &'static str,
+}
+
+/// RULE: a project profile is a resource OF the domain it was created in, so an update is
+/// addressed by the PAIR (domain, profile id) — a profile id some other domain holds names
+/// nothing under this one, and an update admitted under one domain touches no other
+/// domain's record. The profile id travels in the URI, so the pairing is the only thing
+/// that distinguishes these rows.
+#[tokio::test]
+async fn an_update_is_addressed_by_the_domain_that_holds_the_profile() {
+    let dz = Emulator::new();
+    // Two served domains, each holding a profile under the SAME name — admitted, because a
+    // profile name identifies one profile inside its own domain, not across the store.
+    let domains = [
+        dz.available_v2_domain("profile-scope-first").await,
+        dz.available_v2_domain("profile-scope-second").await,
+    ];
+    let created = [
+        create_profile(&dz, &domains[0], "cross-domain scope", baseline("shared name")).await,
+        create_profile(&dz, &domains[1], "cross-domain scope", baseline("shared name")).await,
+    ];
+    let ids = [
+        created[0]["id"].as_str().unwrap_or_default().to_string(),
+        created[1]["id"].as_str().unwrap_or_default().to_string(),
+    ];
+    assert_ne!(
+        ids[0], ids[1],
+        "two profiles must carry ids of their own, got {ids:?}"
+    );
+
+    // The rows differ along WHICH domain the profile is addressed under: its own, which
+    // serves it, and the other, which holds no profile under that id at all.
+    let cases = [
+        ScopeCase {
+            label: "the first domain's profile under its own domain",
+            addressed: 0,
+            owner: 0,
+            status: 200,
+            error: "",
+        },
+        ScopeCase {
+            label: "the second domain's profile under its own domain",
+            addressed: 1,
+            owner: 1,
+            status: 200,
+            error: "",
+        },
+        ScopeCase {
+            label: "the first domain's profile under the second domain",
+            addressed: 1,
+            owner: 0,
+            status: 404,
+            error: "ResourceNotFoundException",
+        },
+        ScopeCase {
+            label: "the second domain's profile under the first domain",
+            addressed: 0,
+            owner: 1,
+            status: 404,
+            error: "ResourceNotFoundException",
+        },
+    ];
+
+    for case in &cases {
+        // An admitted row describes the domain it is stored under; a refused row describes
+        // a value that must never reach any stored record.
+        let description = if case.status == 200 {
+            format!("stored under domain {}", case.owner)
+        } else {
+            "must never be stored".to_string()
+        };
+        let answer = dz
+            .call(
+                "PATCH",
+                &format!(
+                    "/v2/domains/{}/project-profiles/{}",
+                    domains[case.addressed], ids[case.owner]
+                ),
+                Some(json!({ "description": description })),
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code.as_str()),
+            (case.status, case.error),
+            "case {:?}: expected {} {:?}, got {} {:?}",
+            case.label,
+            case.status,
+            case.error,
+            answer.status,
+            answer.body
+        );
+        if case.status != 200 {
+            assert_eq!(
+                answer.s("message"),
+                "Project Profile not found".to_string(),
+                "case {:?}: expected the modelled miss message, got {:?}",
+                case.label,
+                answer.body
+            );
+        }
+    }
+
+    // Each domain still reports its OWN record: the description the update admitted under
+    // that domain stored, under that domain's id, and nothing a cross-domain update
+    // described.
+    for (index, domain) in domains.iter().enumerate() {
+        let got = read_profile(&dz, domain, &ids[index], "cross-domain reads").await;
+        let expected = format!("stored under domain {index}");
+        assert_eq!(
+            got.get("description").and_then(Value::as_str),
+            Some(expected.as_str()),
+            "case {domain:?}: expected description {expected:?}, got {:?}",
+            got.get("description")
+        );
+        assert_eq!(
+            got.get("domainId").and_then(Value::as_str),
+            Some(domain.as_str()),
+            "case {domain:?}: expected the profile to report its own domain, got {:?}",
+            got.get("domainId")
+        );
+        assert_eq!(
+            got.get("id").and_then(Value::as_str),
+            Some(ids[index].as_str()),
+            "case {domain:?}: expected the addressed profile, got {:?}",
+            got.get("id")
+        );
+    }
+}

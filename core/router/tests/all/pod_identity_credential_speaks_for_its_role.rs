@@ -25,11 +25,7 @@
 //! id withdraws nothing.
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use service_com_amazonaws_eksauth_eksauthfrontend::state as eks_auth_store;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -218,52 +214,18 @@ fn authenticating_emulator() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter
 /// signer — so what the emulator verifies is a real SigV4 signature rather than one written
 /// here. A temporary credential's security token travels with it, as an SDK sends one.
 fn signed(
-    mut request: http::Request<Vec<u8>>,
+    request: http::Request<Vec<u8>>,
     signing_name: &str,
     credential: &Presented,
 ) -> http::Request<Vec<u8>> {
-    let identity = Credentials::new(
+    crate::sigv4_request_signing::signed_session_request(
+        request,
+        signing_name,
+        REGION,
         &credential.access_key_id,
         &credential.secret_access_key,
         credential.session_token.clone(),
-        None,
-        "test",
     )
-    .into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let headers: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
-    request
 }
 
 /// Dispatch one built request through the emulator, signed with `credential`, and read its

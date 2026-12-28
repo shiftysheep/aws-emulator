@@ -40,7 +40,6 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -58,13 +57,6 @@ type Meetings =
     service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::EmulatedService<
         engine::InMemoryEngine,
     >;
-
-/// A SigV4 `Authorization` header whose credential scope names the signing name all six
-/// Amazon Chime services share, which is what routes a request to the family. The signature
-/// itself is never checked here.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDTESTCHIME/20260101/us-east-1/chime/aws4_request, \
-     SignedHeaders=host;x-amz-date, Signature=0000";
 
 /// Every member of `MediaPlacement` that carries a whole URL, from the model's own member
 /// list (`smithy_query(query="shape",shape="MediaPlacement")`). `AudioHostUrl` is not here:
@@ -116,6 +108,10 @@ fn emulator_at(base: &str) -> MultiServiceRouter {
 
 /// Send one signed request addressed to `authority` — the host a client has, which is all a
 /// client holding a published address has — and read its status and JSON body.
+///
+/// The request itself is this target's one Chime-family request
+/// ([`crate::chime_family_wire::call`]), whose signed `Authorization` carries the signing name
+/// all six members share; what a row judges is the status and the body it answers.
 async fn call(
     router: &MultiServiceRouter,
     method: &str,
@@ -123,26 +119,9 @@ async fn call(
     path_and_query: &str,
     body: Option<&Value>,
 ) -> (u16, Value) {
-    let payload = body.map_or_else(Vec::new, |value| {
-        serde_json::to_vec(value).expect("a request body serializes")
-    });
-    let request = http::Request::builder()
-        .method(method)
-        .uri(format!("https://{authority}{path_and_query}"))
-        .header("host", authority)
-        .header("authorization", AUTHORIZATION)
-        .header("content-type", "application/json")
-        .body(Bytes::from(payload))
-        .expect("the test request is well formed");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let parsed = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-    };
-    (status, parsed)
+    let answer =
+        crate::chime_family_wire::call(router, method, authority, path_and_query, body).await;
+    (answer.status, answer.body)
 }
 
 /// A string member of a JSON record, naming what was read when it is not there.

@@ -187,7 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The two members are individually optional in the model, so this is the one rule
 /// the framework cannot have checked before the handler runs: "specify exactly one
 /// member … if you specify both or neither, the request fails with
-/// `ValidationException`".
+/// `ValidationException`". The `FinancialRecordKey` union a batch's keys are read into
+/// states the same rule, which is answered in front of the operation for the same reason
+/// — the union's arity is decided while the request is read
+/// ([`crate::service::union_arity`]) — so the two halves of the rule state one refusal.
 fn requested_key(input: &GetFinancialRecordInput) -> Result<RecordKey<'_>, GetFinancialRecordError> {
     match (input.identifier.as_deref(), input.invoice_identifier.as_deref()) {
         (Some(id), None) => Ok(RecordKey::Id(id)),
@@ -210,17 +213,13 @@ fn store_unreachable() -> GetFinancialRecordError {
 /// or neither. Both members are named in `fieldList`, because the rule is about the
 /// two of them together and a caller correcting the request has to look at both.
 fn not_exactly_one_identifier() -> GetFinancialRecordError {
+    let members = [
+        refusals::IDENTIFIER_MEMBER,
+        refusals::INVOICE_IDENTIFIER_MEMBER,
+    ];
+    let requirement = refusals::exactly_one_of(&members);
     GetFinancialRecordErrorModeled::ValidationException(refusals::field_validation_failed(
-        &[
-            refusals::IDENTIFIER_MEMBER,
-            refusals::INVOICE_IDENTIFIER_MEMBER,
-        ]
-        .map(|member| {
-            (
-                member.to_string(),
-                refusals::EXACTLY_ONE_IDENTIFIER.to_string(),
-            )
-        }),
+        &members.map(|member| (member.to_string(), requirement.clone())),
     ))
     .into()
 }

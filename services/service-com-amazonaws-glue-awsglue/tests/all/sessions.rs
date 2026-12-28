@@ -941,24 +941,51 @@ async fn the_dashboard_url_of_a_stored_session_names_it() {
             "case {id}: the URL must be scoped to the Region it was served in, got {url}"
         );
 
-        // Two calls for one session answer one URL: it is read off the request and the
-        // Region, not minted per call.
+        // Two calls for one session address ONE dashboard: everything about the address is
+        // read off the request and the Region rather than minted per call — the location, the
+        // algorithm, the credential scope, how long it stays valid and which headers it is
+        // signed over. The only parts a second call may differ in are the INSTANT it signed at
+        // (`X-Amz-Date`, stated to the second) and the signature over that instant, so a
+        // comparison that kept them would be decided by which side of a second the two calls
+        // fell on.
         let again = ok(
             &router,
             "GetDashboardUrl",
             &json!({ "ResourceId": id, "ResourceType": "SESSION", "RequestOrigin": "console" }),
         )
         .await;
+        let location = |url: &str| url.split('?').next().unwrap_or_default().to_string();
+        let addressed = |url: &str| -> Vec<String> {
+            let (location, query) = url.split_once('?').unwrap_or((url, ""));
+            let mut parts = vec![location.to_string()];
+            parts.extend(
+                query
+                    .split('&')
+                    .filter(|part| {
+                        !part.starts_with("X-Amz-Date=") && !part.starts_with("X-Amz-Signature=")
+                    })
+                    .map(str::to_string),
+            );
+            parts
+        };
         assert_eq!(
-            again["Url"].as_str(),
-            Some(url.as_str()),
-            "case {id}: two calls must answer one URL, got {again}"
+            again["Url"].as_str().map(addressed),
+            Some(addressed(&url)),
+            "case {id}: two calls must address one dashboard, on one scope and one span, got \
+             {again}"
         );
-        urls.push(url);
+        for written in ["X-Amz-Algorithm=", "X-Amz-Date=", "X-Amz-Signature="] {
+            assert!(
+                again["Url"].as_str().is_some_and(|url| url.contains(written)),
+                "case {id}: the address must carry {written} — it is signed, and the signature \
+                 is over the instant it was signed at — got {again}"
+            );
+        }
+        urls.push(location(&url));
     }
     assert_ne!(
         urls[0], urls[1],
-        "two sessions must not share one dashboard URL, got {urls:?}"
+        "two sessions must not share one dashboard location, got {urls:?}"
     );
 
     // An id this endpoint holds no session under is still a miss, whether or not it holds

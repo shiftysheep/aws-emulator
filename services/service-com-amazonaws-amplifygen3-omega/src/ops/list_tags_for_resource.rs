@@ -151,8 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A READ: it reports the tags the addressed resource carries as they stand and
         // writes nothing. `Tags` is `@required`, so a resource carrying none is reported
         // with an EMPTY map rather than with the member omitted.
+        let now = crate::state::now();
         let store = state.lock();
-        let Some(tags) = store.resource_tags(&input.resource_arn) else {
+        let Some(tags) = store.resource_tags(&input.resource_arn, now) else {
             return Err(not_found(crate::state::resource_not_found_message(
                 &input.resource_arn,
             )));

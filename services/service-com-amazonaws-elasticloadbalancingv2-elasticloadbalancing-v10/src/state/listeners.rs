@@ -36,6 +36,12 @@ pub struct ListenerRecord {
     /// listener has one, it carries the listener's default actions, and it is what
     /// `DescribeRules` reports for a listener nothing else has added a rule to.
     pub default_rule_id: String,
+    /// The TAGS on that default rule. A listener's default rule is a rule resource of this
+    /// service like any other — `DescribeTags` "can describe the tags for … listeners, or
+    /// rules" and takes its ARN — so it has a tag collection of its own, kept here because
+    /// the rule itself has no record beside the listener's ([`Self::default_rule`]). Empty
+    /// for a default rule nothing has tagged, which is what a read of it reports.
+    pub default_rule_tags: HashMap<String, String>,
     /// The rules a caller added to this listener with `CreateRule`, in the order they
     /// were added; a read orders them by priority
     /// ([`ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State::rules_of`]).
@@ -231,6 +237,12 @@ impl ListenerRecord {
     /// The ARN of this listener's default rule.
     pub fn default_rule_arn(&self) -> String {
         self.rule_arn(&self.default_rule_id)
+    }
+
+    /// Whether `arn` names THIS listener's default rule — the rule that has no record of its
+    /// own beside the listener's ([`Self::default_rule`]).
+    pub fn is_default_rule(&self, arn: &str) -> bool {
+        !self.default_rule_id.is_empty() && self.default_rule_arn() == arn
     }
 
     /// This listener's default rule: the rule that forwards everything the listener's

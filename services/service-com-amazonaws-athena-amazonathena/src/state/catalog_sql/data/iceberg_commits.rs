@@ -29,6 +29,9 @@ use super::iceberg_tables::{self, DataFile};
 use super::{Budget, Failure, Relation};
 use crate::state::catalog_sql::iceberg_partition_transforms;
 
+/// One value a data file's partition tuple holds, as the workspace states one.
+pub use ::service_common::iceberg_partitioning::Value as PartitionValue;
+
 /// The directory, under an Iceberg table's own location, that its metadata objects live in:
 /// the metadata documents, the manifest lists and the manifests, as Iceberg lays a table out.
 const METADATA_DIRECTORY: &str = "metadata";
@@ -174,8 +177,8 @@ fn declare_partition_spec(
     }
 }
 
-/// The DATA FILE one commit adds to a table: the object it is written as, and how many records
-/// it holds.
+/// The DATA FILE one commit adds to a table: the object it is written as, how many records it
+/// holds and WHICH PARTITION of the table those records belong to.
 #[derive(Debug, Clone)]
 pub struct DataObject {
     /// The object itself, written where a data file of the table lives
@@ -183,6 +186,10 @@ pub struct DataObject {
     pub object: WrittenObject,
     /// How many records its bytes hold, which is what the manifest entry naming it records.
     pub records: usize,
+    /// The partition every record it holds belongs to, as the fields of the table's partition
+    /// spec ([`::service_common::iceberg_partitioning`]). EMPTY for a table that partitions
+    /// nothing, whose one data file per commit holds every row of that write.
+    pub partition: Vec<(String, PartitionValue)>,
 }
 
 /// What one write to an Iceberg table does to the data files its current snapshot holds.
@@ -233,8 +240,9 @@ pub struct Committed {
 /// COMMIT a snapshot to the Iceberg table `relation`, whose metadata lives at
 /// `metadata_location` and whose data lives under `location`.
 ///
-/// `added` is the data file this write produced, and `None` for a write that produced no
-/// record at all; `change` says what becomes of the files the current snapshot holds.
+/// `added` are the data files this write produced — one per partition of the table the write
+/// placed rows in, and none for a write that produced no record at all; `change` says what
+/// becomes of the files the current snapshot holds.
 ///
 /// The objects are written in the order an Iceberg commit writes them — the data file, the
 /// manifest naming it, the manifest list naming that manifest, and the metadata document last
@@ -247,7 +255,7 @@ pub fn committed<Eng: Send + Sync + 'static>(
     relation: &Relation,
     location: &str,
     metadata_location: &str,
-    added: Option<DataObject>,
+    added: Vec<DataObject>,
     change: Change,
     now: SystemTime,
     encryption: &ResultEncryption,
@@ -278,11 +286,20 @@ pub fn committed<Eng: Send + Sync + 'static>(
         )?;
         (document, held)
     };
-    let adding = added.as_ref().is_some_and(|file| file.records > 0);
+    let added: Vec<DataObject> = added.into_iter().filter(|file| file.records > 0).collect();
+    let adding = !added.is_empty();
     let removing = change == Change::Replaced && !held.is_empty();
     if !adding && !removing {
         return Ok(None);
     }
+    // WHAT THE TABLE IS PARTITIONED BY, as its own metadata document states it: the manifest
+    // this commit writes declares those fields inside each entry's partition record, so a
+    // reader of the container reads a file's partition out of the schema it was written under.
+    let spec = ::service_common::iceberg_partitioning::fields_of(&document);
+    let partition_fields: Vec<(String, ::service_common::iceberg_partitioning::Kind)> = spec
+        .iter()
+        .map(|field| (field.name.clone(), field.kind()))
+        .collect();
     let members = document.as_object_mut().ok_or_else(|| {
         Failure::emulator(format!(
             "the Iceberg metadata of {}.{} at {metadata_location} is not a metadata document, \
@@ -313,17 +330,19 @@ pub fn committed<Eng: Send + Sync + 'static>(
 
     // ONE manifest per commit, holding an entry for every data file the new snapshot reaches:
     // the files carried over from the parent snapshot with the status this change gives them,
-    // and the file this commit added. A carried entry keeps the snapshot and sequence number
-    // of the commit that ADDED the file, which is what those members of such an entry state.
-    // The parent's own manifests are left where they are, so the snapshot that named them
-    // still resolves its own files.
-    let mut entries: Vec<::apache_avro::types::Value> = Vec::with_capacity(held.len() + 1);
+    // and the files this commit added — one per partition it placed rows in. A carried entry
+    // keeps the snapshot and sequence number of the commit that ADDED the file, and the
+    // PARTITION that file holds, which is what those members of such an entry state. The
+    // parent's own manifests are left where they are, so the snapshot that named them still
+    // resolves its own files.
+    let mut entries: Vec<::apache_avro::types::Value> =
+        Vec::with_capacity(held.len().saturating_add(added.len()));
     let mut existing_files = 0i32;
     let mut existing_rows = 0i64;
     let mut deleted_files = 0i32;
     let mut deleted_rows = 0i64;
     for file in &held {
-        entries.push(manifest_entry(change.carried_status(), file));
+        entries.push(manifest_entry(change.carried_status(), file, &spec));
         match change {
             Change::Appended => {
                 existing_files = existing_files.saturating_add(1);
@@ -337,24 +356,29 @@ pub fn committed<Eng: Send + Sync + 'static>(
     }
     let mut added_files = 0i32;
     let mut added_rows = 0i64;
-    if let Some(file) = added.as_ref().filter(|file| file.records > 0) {
-        added_files = 1;
-        added_rows = counted(file.records);
+    for file in &added {
+        added_files = added_files.saturating_add(1);
+        added_rows = added_rows.saturating_add(counted(file.records));
         entries.push(manifest_entry(
             glue_state::ICEBERG_STATUS_ADDED,
             &DataFile {
                 path: file.object.uri.clone(),
                 format: DATA_FILE_FORMAT.to_string(),
-                records: added_rows,
+                records: counted(file.records),
                 bytes: counted(file.object.body.len()),
                 snapshot: Some(snapshot_id),
                 sequence: Some(sequence),
+                partition: file.partition.clone(),
             },
+            &spec,
         ));
     }
     let manifest_path = format!("{base}/{METADATA_DIRECTORY}/{commit}-m0.avro");
-    let manifest =
-        avro_container(glue_state::ICEBERG_MANIFEST_ENTRY_SCHEMA, entries, &manifest_path)?;
+    let manifest = avro_container(
+        &::service_common::iceberg_manifest::manifest_entry_schema(&partition_fields),
+        entries,
+        &manifest_path,
+    )?;
 
     let manifest_list_path =
         format!("{base}/{METADATA_DIRECTORY}/snap-{snapshot_id}-1-{commit}.avro");
@@ -436,9 +460,9 @@ pub fn committed<Eng: Send + Sync + 'static>(
     let committed_metadata =
         format!("{base}/{METADATA_DIRECTORY}/{version:05}-{commit}.metadata.json");
 
-    let mut objects: Vec<WrittenObject> = Vec::with_capacity(4);
+    let mut objects: Vec<WrittenObject> = Vec::with_capacity(added.len().saturating_add(3));
     let mut data_files: Vec<String> = Vec::new();
-    if let Some(file) = added.filter(|file| file.records > 0) {
+    for file in added {
         data_files.push(file.object.uri.clone());
         objects.push(file.object);
     }
@@ -463,13 +487,44 @@ pub fn committed<Eng: Send + Sync + 'static>(
 /// Where one DATA FILE a write of the table at `location` produces lives: under the table's
 /// own `data` directory, named after the execution that wrote it — so a second write adds a
 /// second file and replaces none.
+///
+/// A file holding the rows of ONE PARTITION of the table lives under that partition's own
+/// directory of it, named `<field>=<value>` per field of the spec, which is how Iceberg lays a
+/// partitioned table's data out; a table that partitions nothing writes straight into the data
+/// directory.
 #[must_use]
 pub fn data_file_directory(location: &str) -> String {
     format!("{}/{DATA_DIRECTORY}", location.trim_end_matches('/'))
 }
 
+/// See [`data_file_directory`]: the directory a data file of the partition `partition` lives
+/// in, under the table's own data directory, as the workspace lays a partitioned table's data
+/// out.
+#[must_use]
+pub fn partition_directory(
+    location: &str,
+    spec: &[::service_common::iceberg_partitioning::Field],
+    partition: &[(String, PartitionValue)],
+) -> String {
+    let directory = data_file_directory(location);
+    let path = ::service_common::iceberg_partitioning::partition_path(spec, partition);
+    if path.is_empty() {
+        directory
+    } else {
+        format!("{directory}/{path}")
+    }
+}
+
 /// One MANIFEST ENTRY: the status the commit gives the file, and the file's own members.
-fn manifest_entry(status: i32, file: &DataFile) -> ::apache_avro::types::Value {
+///
+/// `spec` is what the table is partitioned by: the entry's partition record carries one field
+/// per field of that spec, in its order, so the record matches the schema the manifest declares
+/// — a field the file states no value for carries none.
+fn manifest_entry(
+    status: i32,
+    file: &DataFile,
+    spec: &[::service_common::iceberg_partitioning::Field],
+) -> ::apache_avro::types::Value {
     use ::apache_avro::types::Value;
     let data_file = Value::Record(vec![
         (
@@ -478,7 +533,7 @@ fn manifest_entry(status: i32, file: &DataFile) -> ::apache_avro::types::Value {
         ),
         ("file_path".to_string(), Value::String(file.path.clone())),
         ("file_format".to_string(), Value::String(file.format.clone())),
-        ("partition".to_string(), Value::Record(Vec::new())),
+        ("partition".to_string(), partition_of(file, spec)),
         ("record_count".to_string(), Value::Long(file.records)),
         ("file_size_in_bytes".to_string(), Value::Long(file.bytes)),
     ]);
@@ -492,6 +547,31 @@ fn manifest_entry(status: i32, file: &DataFile) -> ::apache_avro::types::Value {
         ),
         ("data_file".to_string(), data_file),
     ])
+}
+
+/// The `partition` record one manifest entry carries: one field per field of the table's own
+/// spec, in its order, holding what `file` states for that field.
+///
+/// The record has to match the schema the manifest declares ([`manifest_entry`]), so the FIELDS
+/// are the spec's and not the file's: a file that states nothing for one of them — a file an
+/// earlier commit wrote before the table was partitioned that way — carries no value for it
+/// rather than a field the schema does not declare.
+fn partition_of(
+    file: &DataFile,
+    spec: &[::service_common::iceberg_partitioning::Field],
+) -> ::apache_avro::types::Value {
+    let values: Vec<(String, PartitionValue)> = spec
+        .iter()
+        .map(|field| {
+            let held = file
+                .partition
+                .iter()
+                .find(|(name, _)| *name == field.name)
+                .map_or(PartitionValue::Null, |(_, value)| value.clone());
+            (field.name.clone(), held)
+        })
+        .collect();
+    ::service_common::iceberg_manifest::partition_record(&values)
 }
 
 /// One entry of a MANIFEST LIST: the manifest the snapshot names, how long it is, and the

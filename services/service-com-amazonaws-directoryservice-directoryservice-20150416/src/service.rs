@@ -56,6 +56,11 @@
 //! operation and the request would be served without the wrapper's header or the refusals
 //! below.
 //!
+//! The same wrapper states the one member of an answered SUCCESS document the framework's
+//! renderer cannot write: the request id an event-topic answer carries in its own body (see
+//! [`event_topic_request_id`]), stated before the header above is written so the two report
+//! one value.
+//!
 //! A second seam is taken for the three things this service words differently from the
 //! framework when it refuses a request at its boundary: see the `override_refusal` body
 //! below, [`stated_enum_values`] (the value set an enum clause lists, and its order),
@@ -74,6 +79,7 @@
 //! this file because it reads the IAM and STS stores rather than this service's own.
 
 pub mod authorization;
+pub mod event_topic_request_id;
 pub mod list_element_refusals;
 pub mod model_pattern_refusals;
 pub mod published_patterns;

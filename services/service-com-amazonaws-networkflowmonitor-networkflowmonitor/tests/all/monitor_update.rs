@@ -368,7 +368,7 @@ async fn modified_at_moves_exactly_when_the_record_changed() {
             row.case,
         )
         .await;
-        let before = settled.number("modifiedAt");
+        let before = settled.instant("modifiedAt");
 
         let updated = emulator.update_monitor(&name, row.update.clone()).await;
         assert_eq!(
@@ -376,7 +376,7 @@ async fn modified_at_moves_exactly_when_the_record_changed() {
             "case {:?}: expected 200 from UpdateMonitor, got {} with body {}",
             row.case, updated.status, updated.body
         );
-        let after = updated.number("modifiedAt");
+        let after = updated.instant("modifiedAt");
         if row.changes_record {
             assert!(
                 after > before,
@@ -391,12 +391,12 @@ async fn modified_at_moves_exactly_when_the_record_changed() {
             );
         }
         assert_eq!(
-            updated.number("createdAt"),
-            created.number("createdAt"),
+            updated.instant("createdAt"),
+            created.instant("createdAt"),
             "case {:?}: createdAt never moves, got {} after {}",
             row.case,
-            updated.number("createdAt"),
-            created.number("createdAt")
+            updated.instant("createdAt"),
+            created.instant("createdAt")
         );
         // The lifecycle status is the clock's, not the update's: a monitor the clock
         // already owes ACTIVE stays ACTIVE across an update.

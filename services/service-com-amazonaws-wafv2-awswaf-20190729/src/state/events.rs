@@ -580,29 +580,61 @@ pub fn event_page_size(limit: Option<i32>) -> Result<usize, WAFInvalidParameterE
 }
 
 /// A `TimeWindow` as the pair of epoch-millisecond instants this module compares
-/// against, with the end never preceding the start.
+/// against, exactly as the request wrote them: a window whose end precedes its start is
+/// a window the listing REFUSES ([`reported_window`]), so nothing here reorders one.
 pub fn window_millis(window: &TimeWindow) -> (i64, i64) {
-    let from = date_time_millis(&window.start_time);
-    let to = date_time_millis(&window.end_time);
-    (from, to.max(from))
+    (
+        date_time_millis(&window.start_time),
+        date_time_millis(&window.end_time),
+    )
 }
 
-/// How a refusal names the `TimeWindow` the request wrote, as the value a caller
-/// corrects: the shape's name and its two instants, the way a `MonetizeAction` is named
-/// in the same member ([`monetize_action_parameter`]).
-pub fn time_window_parameter(window: &TimeWindow) -> String {
-    let (from, to) = window_millis(window);
-    format!("TimeWindow(startTime={from},endTime={to})")
+/// What an events query is refused with for a value whose own rule the sentence states.
+///
+/// The structured `Field`/`Parameter`/`Reason` triple of
+/// [`invalid_parameter_exception`] describes a member against WAF's general parameter
+/// vocabulary; these queries answer a member whose rule is specific — the window's
+/// ordering and span, and the one event category they serve — with that rule as the
+/// whole message, carrying none of the three, so a caller reads the rule it broke rather
+/// than a generic unsupported-value reason.
+pub fn event_query_rule_exception(message: &str) -> WAFInvalidParameterException {
+    WAFInvalidParameterException {
+        message: Some(message.to_string()),
+        field: None,
+        parameter: None,
+        reason: None,
+    }
 }
+
+/// The sentence a `TimeWindow` whose `EndTime` precedes its `StartTime` is refused with.
+///
+/// `TimeWindow` is "the time range for the events to return": a range runs from its start
+/// to its end, so one whose end comes first names no range at all, and WAF states that
+/// rule rather than reporting an empty page over it.
+pub const WINDOW_END_BEFORE_START_MESSAGE: &str =
+    "TimeWindow EndTime must not be before StartTime.";
+
+/// The sentence a `TimeWindow` longer than [`MAX_EVENT_WINDOW_MILLIS`] is refused with:
+/// "the time window can't be longer than one year" (`ListEvents$TimeWindow`), stated as
+/// the rule the caller broke.
+pub const WINDOW_TOO_LONG_MESSAGE: &str = "TimeWindow must not span more than 1 year.";
+
+/// The sentence a request filtering on an event category WAF does not serve is refused
+/// with: `EVENT_CATEGORY` "- Filter by event category. The only supported filter value is
+/// API_SECURITY" (`EventFilter$Name`), which is also the one value `EventCategory`
+/// declares.
+pub const EVENT_CATEGORY_UNSUPPORTED_MESSAGE: &str = "EVENT_CATEGORY supports only API_SECURITY.";
 
 /// The window a listing reports over, or the refusal an unusable one earns.
 ///
-/// Two readings, both documented on the member: a request that names no window reports
+/// Three readings, all documented on the member: a request that names no window reports
 /// over [`DEFAULT_EVENT_WINDOW_MILLIS`] ending at the call instant ("if you don't specify
-/// a time window, WAF returns events from the past year"), and a window longer than
+/// a time window, WAF returns events from the past year"); a window whose `EndTime`
+/// precedes its `StartTime` names no range and is refused
+/// ([`WINDOW_END_BEFORE_START_MESSAGE`]); and a window longer than
 /// [`MAX_EVENT_WINDOW_MILLIS`] is refused ("the time window can't be longer than one
-/// year") rather than narrowed — the request asked about a range WAF does not keep, which
-/// is a parameter the caller corrects.
+/// year", [`WINDOW_TOO_LONG_MESSAGE`]) rather than narrowed — the request asked about a
+/// range WAF does not keep, which is a parameter the caller corrects.
 pub fn reported_window(
     window: Option<&TimeWindow>,
     now: i64,
@@ -611,14 +643,49 @@ pub fn reported_window(
         return Ok((now.saturating_sub(DEFAULT_EVENT_WINDOW_MILLIS), now));
     };
     let (from, to) = window_millis(window);
+    if to < from {
+        return Err(event_query_rule_exception(WINDOW_END_BEFORE_START_MESSAGE));
+    }
     if to.saturating_sub(from) > MAX_EVENT_WINDOW_MILLIS {
-        return Err(invalid_parameter_exception_without_field(
-            &time_window_parameter(window),
-            PARAMETER_VALUE_NOT_SUPPORTED_REASON,
-        ));
+        return Err(event_query_rule_exception(WINDOW_TOO_LONG_MESSAGE));
     }
     Ok((from, to))
 }
+
+/// `Ok(())` when every `EventFilter` the request carries names a value this query serves,
+/// else the refusal WAF answers.
+///
+/// One rule, on the one filter key whose values are a closed set: `EVENT_CATEGORY` "-
+/// Filter by event category. The only supported filter value is API_SECURITY"
+/// (`EventFilter$Name`, and `EventCategory` declares that single value), so a request
+/// asking for any other category asks for events WAF does not serve through these queries
+/// and is told so rather than answered with the silence of an empty page. `RESOURCE_ARN`
+/// carries no such set — "the filter values are the ARNs of the protected resources", any
+/// of which may simply have no events — so it narrows rather than refuses.
+pub fn judge_event_filters(filters: &[EventFilter]) -> Result<(), WAFInvalidParameterException> {
+    for filter in filters {
+        if filter.name != EVENT_FILTER_EVENT_CATEGORY {
+            continue;
+        }
+        if filter
+            .values
+            .iter()
+            .any(|value| value != EVENT_CATEGORY_API_SECURITY)
+        {
+            return Err(event_query_rule_exception(
+                EVENT_CATEGORY_UNSUPPORTED_MESSAGE,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The sentence a `NextMarker` that names no position of the sequence a request asks
+/// about is refused with: "the marker is valid only for a request with the same
+/// `TimeWindow`, `Filters`, `SortBy`, and `SortOrder` settings as the request that
+/// returned it" (`ListEvents$NextMarker`), so the marker is not valid for THIS request —
+/// which is the rule, and the whole message ([`event_query_rule_exception`]).
+pub const MARKER_NOT_VALID_MESSAGE: &str = "NextMarker is not valid for this request.";
 
 /// Where in `ordered` the page a request's `NextMarker` names begins.
 ///
@@ -626,8 +693,8 @@ pub fn reported_window(
 /// starts at the entry after it — and "the marker is valid only for a request with the
 /// same `TimeWindow`, `Filters`, `SortBy`, and `SortOrder` settings as the request that
 /// returned it" (`ListEvents$NextMarker`): a marker naming no entry of THIS sequence was
-/// produced by other settings, so it is refused as the parameter it is rather than
-/// silently answering the first page again.
+/// produced by other settings, so it is refused as the parameter it is
+/// ([`MARKER_NOT_VALID_MESSAGE`]) rather than silently answering the first page again.
 pub fn page_start(
     ordered: &[String],
     marker: Option<&str>,
@@ -637,7 +704,7 @@ pub fn page_start(
     };
     match ordered.iter().position(|id| id == marker) {
         Some(position) => Ok(position + 1),
-        None => Err(unissued_marker_exception(marker)),
+        None => Err(event_query_rule_exception(MARKER_NOT_VALID_MESSAGE)),
     }
 }
 
@@ -813,8 +880,10 @@ impl ComAmazonawsWafv2Awswaf20190729State {
     ///
     /// What a well-formed ARN naming no web ACL of THIS scope resolves to is nothing:
     /// an ARN that resolves to another resource kind is not a web ACL ARN, and a web
-    /// ACL of the other scope is a different resource. The two operations that address
-    /// an events report by web ACL ARN both ask it, so the resolution is one reading.
+    /// ACL of the other scope is a different resource. Asked by the operation that
+    /// RESOLVES one event of a web ACL (`crate::ops::get_event`); the listing reports
+    /// what was recorded under the ARN it is given and resolves no web ACL
+    /// (`crate::ops::list_events_by_web_acl`).
     pub fn holds_web_acl_arn(&self, scope: &str, arn: &str) -> bool {
         match self.arn_index.get(arn) {
             Some(ResourceRef::WebAcl {
@@ -953,7 +1022,8 @@ impl ComAmazonawsWafv2Awswaf20190729State {
     ///
     /// The ONE reading both listings share ([`EventsQuery`]), in the order the members
     /// are documented in: the window the report covers ([`reported_window`]), the
-    /// filters that narrow it, the order WAF sorts it in ([`sorted_event_ids`]), and the
+    /// filters, judged for the values they name ([`judge_event_filters`]) and then
+    /// applied, the order WAF sorts the result in ([`sorted_event_ids`]), and the
     /// page the `Limit` and the `NextMarker` name. Every refusal is the modelled
     /// `WAFInvalidParameterException`, which is what each of these members is corrected
     /// by.
@@ -967,6 +1037,9 @@ impl ComAmazonawsWafv2Awswaf20190729State {
         now: i64,
     ) -> Result<(Vec<EventDetailSummary>, Option<String>), WAFInvalidParameterException> {
         let (from, to) = reported_window(query.window, now)?;
+        if let Some(filters) = query.filters {
+            judge_event_filters(filters)?;
+        }
         let page_size = event_page_size(query.limit)?;
         let selected: Vec<&ApiSecurityEventRecord> = self
             .api_security_events_in(query.scope)

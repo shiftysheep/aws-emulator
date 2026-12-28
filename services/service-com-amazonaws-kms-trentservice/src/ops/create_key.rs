@@ -499,6 +499,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &caller,
                     &key_arn,
                     input.bypass_policy_lockout_safety_check,
+                    // What IAM answers about the principals the document names, asked
+                    // before this service's store is locked — the ask travels to IAM
+                    // (`crate::state::resolve_key_policy_principals`).
+                    crate::state::resolve_key_policy_principals(ctx, &region, &caller, policy)
+                        .await,
                 ) {
                     return Err(CreateKeyErrorModeled::MalformedPolicyDocumentException(
                         MalformedPolicyDocumentException {

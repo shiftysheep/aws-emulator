@@ -194,6 +194,82 @@ async fn the_window_bounds_are_the_requested_ones_aligned_outward() {
     }
 }
 
+/// The sub-second remainders a requested `EndTime` carries: none, the finest a
+/// microsecond-precision client sends, a remainder in the middle of a second, and
+/// all but a microsecond of one.
+const REMAINDERS: &[(&str, f64)] = &[
+    ("no remainder", 0.0),
+    ("a microsecond", 0.000_001),
+    ("half a second", 0.508_235),
+    ("all but a microsecond", 0.999_999),
+];
+
+/// RULE: the end bound is read off the REQUEST — an `EndTime` the caller never
+/// aligned is raised to the boundary of the period its own remainder falls in, so
+/// the published bound is at or after the requested end and within one period of
+/// it, rather than a boundary derived from the service's clock (which, for a
+/// requested end minutes or hours back, lies many periods away from it).
+#[tokio::test]
+async fn an_unaligned_end_is_raised_to_the_boundary_of_its_own_period() {
+    let emulator = emulator();
+
+    for &period in DOCUMENTED_PERIODS {
+        for (remainder_case, remainder) in REMAINDERS {
+            // Two placements of the whole-second part: one the caller already
+            // aligned to the period (where a dropped remainder would be visible,
+            // because the bound then has to move a whole period) and one left
+            // unaligned, the shape of an end read off a client's clock.
+            let before = unix_now();
+            for (placement, end_secs) in [
+                ("an end already on a boundary", floor_to(before - 23, period)),
+                ("an end the caller never aligned", before - 23),
+            ] {
+                let case = format!("{placement} / {remainder_case} / period={period}");
+                let requested_end = end_secs as f64 + remainder;
+                let start = end_secs - period * 10;
+                let answer = call(
+                    &emulator,
+                    "GetResourceMetrics",
+                    json!({
+                        "ServiceType": "RDS",
+                        "Identifier": IDENTIFIER,
+                        "MetricQueries": [{"Metric": "db.load.avg"}],
+                        "StartTime": start,
+                        "EndTime": requested_end,
+                        "PeriodInSeconds": period,
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: expected 200, got {} {:?}",
+                    answer.status, answer.body
+                );
+
+                let aligned_end = answer.member("AlignedEndTime").as_f64().unwrap_or(-1.0);
+                // A remainder belongs to the period holding it, so a whole second
+                // of it rounds the bound up with that second.
+                let expected = ceil_to(end_secs + i64::from(*remainder > 0.0), period) as f64;
+                assert_eq!(
+                    aligned_end, expected,
+                    "case {case}: expected AlignedEndTime at {expected}, the {period}s boundary at \
+                     or after the requested end {requested_end}, got {aligned_end}"
+                );
+                assert!(
+                    aligned_end >= requested_end,
+                    "case {case}: expected an end bound at or after the requested EndTime \
+                     {requested_end}, got {aligned_end}"
+                );
+                assert!(
+                    aligned_end <= (end_secs + period) as f64,
+                    "case {case}: expected an end bound within one period of the requested EndTime \
+                     {requested_end}, got {aligned_end}"
+                );
+            }
+        }
+    }
+}
+
 /// RULE: the same bound is the same claim in `DescribeDimensionKeys`, which
 /// reports the aligned window of the same Active Session History data.
 #[tokio::test]

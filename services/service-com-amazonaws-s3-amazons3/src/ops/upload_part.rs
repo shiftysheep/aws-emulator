@@ -480,8 +480,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::verify_declared_integrity`]), the same ones `PutObject` answers
         // the same headers with. A part whose digest does not describe its bytes is
         // therefore never recorded: the slot that part number addresses is left as it was.
+        //
+        // The two halves are asked at the two moments they belong to, which is the order
+        // `CompleteMultipartUpload` judges the same values in: a value that cannot be a digest
+        // of ANY bytes is a property of the request alone
+        // ([`crate::state::declared_integrity_shape`], here), while the comparison against the
+        // bytes ([`crate::state::declared_integrity_digests`]) is a statement about the part and
+        // is made below — after everything this part states about the UPLOAD it belongs to,
+        // the customer-provided key it is sealed under and the ALGORITHM the upload composes
+        // its checksum in, each of which says the value describes the wrong thing rather than
+        // that the bytes differ.
         let declared = declared_checksums(&input);
-        crate::state::verify_declared_integrity(input.content_md5.as_deref(), &declared, &input.body)
+        crate::state::declared_integrity_shape(input.content_md5.as_deref(), &declared)
             .map_err(|rejection| {
                 crate::scaffolded::Scaffolded::integrity("UploadPart", &rejection)
             })?;
@@ -565,6 +575,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::mismatched_checksum_algorithm_message(Some(created_with), named),
             ));
         }
+
+        // And now the comparison against the BYTES, the half of the integrity statement that is
+        // about this part's payload ([`crate::state::declared_integrity_digests`]; the shape of
+        // every value was read above): a declared digest that is not the digest of the bytes
+        // received describes other bytes, which is the `BadDigest` every declared checksum of
+        // this service that does not describe its payload earns. Asked AFTER what the part
+        // states about the upload — the key it is sealed under and the algorithm the upload
+        // composes its checksum in — because those say the value describes the wrong THING,
+        // where this says the bytes differ, and a part that gets both wrong is told about the
+        // kind first (recorded behaviour). Nothing is recorded either way: the slot that part
+        // number addresses is left exactly as it was.
+        crate::state::declared_integrity_digests(
+            input.content_md5.as_deref(),
+            &declared,
+            &input.body,
+        )
+        .map_err(|rejection| crate::scaffolded::Scaffolded::integrity("UploadPart", &rejection))?;
 
         // The algorithm this part's digest is computed under: the one the part declared, else
         // the algorithm the INITIATION settled, because "this checksum algorithm must be the

@@ -108,7 +108,9 @@ pub(crate) enum GaveUp {
     /// Every attempt the mapping's `MaximumRetryAttempts` allows the batch has been made.
     AttemptsExhausted,
     /// The batch's records passed the age the mapping's `MaximumRecordAgeInSeconds` allows
-    /// them, while the mapping was still attempting the batch.
+    /// them — while the mapping was still attempting the batch, or before any invocation was
+    /// made with them at all, which is the shape a mapping meets a backlog older than that age
+    /// in: the records were skipped either way, so the batch is recorded either way.
     RecordsExpired,
 }
 
@@ -148,12 +150,13 @@ pub(super) struct FailedBatch<'batch> {
     pub(super) shard: &'batch str,
     /// The records the batch held, in the order the shard holds them.
     pub(super) records: &'batch [ShardRecord],
-    /// How many attempts the batch had.
+    /// How many attempts the batch had — none for a batch the mapping skipped for its records'
+    /// age before any invocation was made with it.
     pub(super) attempts: u32,
     /// WHY the mapping gave the batch up ([`GaveUp`]).
     pub(super) gave_up: GaveUp,
     /// What the LAST attempt's invocation answered, and `None` when that attempt could not
-    /// invoke the function at all.
+    /// invoke the function at all — or when the batch was never attempted.
     pub(super) answered: Option<&'batch Answered>,
     /// The EVENT the function was invoked with for this batch — "Lambda reads items from the
     /// event source and invokes the function" — which a BUCKET destination's object carries

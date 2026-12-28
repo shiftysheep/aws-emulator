@@ -8,7 +8,8 @@
 //! and a stop takes none of it away — so the action that had already finished its work
 //! reports its input (the action type it ran, the configuration its declaration carries and
 //! that configuration resolved, and the Region it ran in) together with everything its work
-//! produced (the artifact it wrote into the pipeline's artifact store, the provider's own id
+//! produced (the artifact it wrote into the pipeline's artifact store, at a key that store
+//! really holds the object under, the provider's own id
 //! and summary for the external run, and the variables it published), while the action the
 //! stop abandoned reports the members ITS run holds and no others: an approval produced no
 //! artifact, so its output lists are empty rather than absent. Neither names a service role,
@@ -316,5 +317,19 @@ async fn a_stopped_executions_history_reports_what_each_of_its_runs_holds() {
             .as_str()
             .is_some_and(|key| key.starts_with(&format!("{PIPELINE}/{ARTIFACT}/"))),
         "the produced artifact is reported under the artifact store's layout, got {source}"
+    );
+    // ... and that location is backed by the object the run WROTE: the key a client reads
+    // out of a stopped run's history is the one the artifact store holds the artifact
+    // under, rather than a location nothing was written to.
+    let key = location["key"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the location names a key, got {source}"))
+        .to_string();
+    let (status, _) = emulator.head_object(&artifact_bucket(PIPELINE), &key).await;
+    assert_eq!(
+        status, 200,
+        "the reported key {key:?} names the object the run wrote into \
+         {:?}, got HTTP {status}",
+        artifact_bucket(PIPELINE)
     );
 }

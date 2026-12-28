@@ -112,6 +112,13 @@ enum Scope {
 
 /// A key policy allowing the account every KMS action, but only for a call whose encryption
 /// context binds `aws:s3:arn` to the resource `scope` names.
+///
+/// Beside it the document grants the account `kms:PutKeyPolicy` UNCONDITIONALLY, because the
+/// legs below replace this very document: replacing a key policy is a permission the key
+/// policy grants ("Required permissions: kms:PutKeyPolicy (key policy)") and a `PutKeyPolicy`
+/// call carries no encryption context, so the conditioned statement alone would leave the key
+/// with no document it could ever take again. It decides no row — the rows are about the
+/// DECRYPT a read makes, whose context is exactly what the condition is written against.
 fn context_scoped_policy(scope: Scope, bucket: &str, key: &str) -> String {
     let arn = match scope {
         Scope::Bucket => bucket_arn(bucket),
@@ -121,11 +128,10 @@ fn context_scoped_policy(scope: Scope, bucket: &str, key: &str) -> String {
     equals.insert(format!("kms:EncryptionContext:{ARN_CONTEXT_ENTRY}"), json!(arn));
     let mut condition = Map::new();
     condition.insert("StringEquals".to_string(), Value::Object(equals));
-    policy(vec![account_statement(
-        "Allow",
-        json!("kms:*"),
-        Value::Object(condition),
-    )])
+    policy(vec![
+        account_statement("Allow", json!("kms:*"), Value::Object(condition)),
+        account_statement("Allow", json!("kms:PutKeyPolicy"), Value::Null),
+    ])
 }
 
 /// The headers one write sends for its encryption, for a row whose Bucket Key setting arrives

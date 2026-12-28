@@ -31,10 +31,11 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// Only the selections that say what a review is FOR appear here: the business value the
 /// profile is built around, which is what its workloads are worth to the organization and so
-/// what a review of them has to protect first. The remaining selections describe the
-/// organization, the industries its workloads serve and the phase those workloads are at —
-/// they say who is reviewing, not which best practices the review raises first — so they
-/// prioritize no pillar of their own.
+/// what a review of them has to protect first. The remaining selections say something else
+/// about the review and the organization around it — the kind of organization, the phase the
+/// workloads are at, and which improvements the next review is asked to look at, which names
+/// an intention rather than the pillar a best practice belongs to — so they prioritize no
+/// pillar of their own.
 ///
 /// A test pins that every `ChoiceId` here is one the published template offers and every
 /// `PillarId` one the framework publishes, so a revision of either catalog cannot leave a

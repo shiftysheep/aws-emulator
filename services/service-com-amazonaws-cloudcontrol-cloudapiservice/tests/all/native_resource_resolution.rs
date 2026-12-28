@@ -47,12 +47,12 @@ const DESTINATION: &str = "AWS::Logs::Destination";
 const STREAM: &str = "AWS::KinesisVideo::Stream";
 
 /// The model a read must report for the log group `name` under `retention`: its identity,
-/// the class every group carries, the read-only ARN the type's schema declares, the
+/// the class every group carries, the two read-only ARNs the type's schema declares, the
 /// retention where the group is under one, and the properties the type's read handler
 /// reports whatever has been set — no data protection policy, no field index policy and
 /// both of the group's switches off.
 ///
-/// The ARN is built by the OWNING service's own builder, so a case pins the group Cloud
+/// Each ARN is built by the OWNING service's own builder, so a case pins the group Cloud
 /// Control API resolved to the one CloudWatch Logs holds rather than to a string this
 /// suite spells.
 fn expected_model(name: &str, retention: Option<i64>) -> Value {
@@ -63,6 +63,11 @@ fn expected_model(name: &str, retention: Option<i64>) -> Value {
             "logs",
             super::emulator::SIGNING_REGION,
             &format!("log-group:{name}:*"),
+        ),
+        "LogGroupArn": engine::emulator_arn(
+            "logs",
+            super::emulator::SIGNING_REGION,
+            &format!("log-group:{name}"),
         ),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],

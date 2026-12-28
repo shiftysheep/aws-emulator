@@ -36,9 +36,13 @@
 //! the caller is the organization's delegated administrator for the inventory — whatever
 //! AWS Organizations records of the account's membership, because confirming that standing
 //! is the step that fails: the account the confirmation would be made for is the caller's
-//! own, and an account in no organization has no such standing to confirm either
-//! ([`NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE`], the sentence this service's
-//! recorded wire carries for a caller it cannot place in the scope).
+//! own, and an account in no organization has no such standing to confirm either. WHICH
+//! sentence states it is the refused SURFACE's own ([`InventorySurface`]): the configuration
+//! surface states the confirmation that could not be made
+//! ([`NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE`]) and a read of the collected
+//! inventory states which principals may perform the operation
+//! ([`NOT_IN_THE_INVENTORY_MANAGEMENT_SCOPE_MESSAGE`]), each the sentence that surface's
+//! recorded wire carries for a caller it cannot place in the scope.
 
 use ::aws_smithy_schema::serde::SerializableStruct;
 use ::aws_smithy_schema::Schema;
@@ -63,6 +67,51 @@ pub const NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE: &str =
     "The caller could not be confirmed as the organization's delegated administrator for \
      the inventory. Try again later.";
 
+/// What a caller outside the scope is told by a read of the COLLECTED inventory — the
+/// certificates the inventory holds and what was observed about them: the condition it does
+/// not meet is stated as the standing the operation is served to at all.
+///
+/// Entirely FIXED text, as the other sentence is: it names the unmet condition and carries
+/// nothing of the request, of the certificate asked about or of the organization, so there
+/// is no value to substitute into it.
+///
+/// A surface states the condition the caller does not meet IN ITS OWN WORDS — the recorded
+/// refusal of a read of the collected inventory states which principals may perform the
+/// operation, where the configuration surface's states the confirmation that could not be
+/// made ([`NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE`]) — so the sentence travels
+/// with the surface being refused ([`InventorySurface`]) and not with the standing, which
+/// both surfaces read the same way.
+pub const NOT_IN_THE_INVENTORY_MANAGEMENT_SCOPE_MESSAGE: &str =
+    "Only the organization's management account or its delegated administrator for \
+     Certificate Inventory can perform this operation.";
+
+/// WHICH organization-scoped surface is being refused, which is what decides the sentence
+/// the refusal states.
+///
+/// The standing is read the same way for both ([`caller_scope`]) and the refusal is the same
+/// modelled shape at the same status; only the sentence naming the unmet condition differs,
+/// because each surface states that condition in the words its own recorded refusal carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InventorySurface {
+    /// The organization's inventory CONFIGURATION: what `PutInventoryConfiguration` saves
+    /// and `GetInventoryConfiguration` reports.
+    Configuration,
+    /// The COLLECTED inventory: the certificates observed in the organization's accounts,
+    /// and the usages, related resources, findings and insights read over them.
+    CollectedInventory,
+}
+
+impl InventorySurface {
+    /// The sentence this surface states the unmet condition in.
+    #[must_use]
+    pub fn unmet_condition(self) -> &'static str {
+        match self {
+            Self::Configuration => NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE,
+            Self::CollectedInventory => NOT_IN_THE_INVENTORY_MANAGEMENT_SCOPE_MESSAGE,
+        }
+    }
+}
+
 /// Where the account this service answers for stands for the organization's Certificate
 /// inventory: the three standings AWS Organizations' own reading of its roster has,
 /// mirrored here so every inventory surface of this crate judges ONE value rather than
@@ -84,23 +133,29 @@ impl InventoryScope {
     /// The refusal an organization-scoped inventory surface owes this caller, or `None`
     /// when it stands in the scope and the surface may answer from the store.
     ///
+    /// `surface` is the surface being refused, which decides the words the unmet condition
+    /// is stated in ([`InventorySurface`]); WHETHER there is a refusal at all is decided
+    /// from the standing alone, so every surface refuses the same callers.
+    ///
     /// `organization_has_a_configuration` is whether the organization has a Certificate
     /// inventory configuration at all — what the first `PutInventoryConfiguration` call
     /// creates, and what a delegated administrator's standing is confirmed against (see
     /// the module docs).
     #[must_use]
-    pub fn refusal(self, organization_has_a_configuration: bool) -> Option<AccessDeniedException> {
-        let unmet_condition = match self {
+    pub fn refusal(
+        self,
+        surface: InventorySurface,
+        organization_has_a_configuration: bool,
+    ) -> Option<AccessDeniedException> {
+        match self {
             Self::ManagesTheOrganization => return None,
             Self::MemberOfAnOrganization if organization_has_a_configuration => return None,
             // Both standings are a caller whose delegated-administrator standing could not
             // be confirmed, which is the one unmet condition this refusal names.
-            Self::MemberOfAnOrganization | Self::NoOrganization => {
-                NOT_CONFIRMED_AS_DELEGATED_ADMINISTRATOR_MESSAGE
-            }
-        };
+            Self::MemberOfAnOrganization | Self::NoOrganization => {}
+        }
         Some(AccessDeniedException {
-            message: Some(unmet_condition.to_string()),
+            message: Some(surface.unmet_condition().to_string()),
         })
     }
 }
@@ -264,9 +319,9 @@ mod tests {
     }
 
     /// RULE: a caller the service cannot place in the inventory's management scope is
-    /// refused, with the sentence naming the condition IT does not meet; a caller inside
-    /// the scope is refused nothing, and whether the organization has a configuration is
-    /// then left to the surface to answer.
+    /// refused, with the sentence the refused SURFACE states the condition IT does not meet
+    /// in; a caller inside the scope is refused nothing, and whether the organization has a
+    /// configuration is then left to the surface to answer.
     #[test]
     fn a_caller_outside_the_scope_is_refused_with_the_condition_it_does_not_meet() {
         // (case, the standing, whether the organization has a configuration, the sentence
@@ -311,25 +366,37 @@ mod tests {
         ];
 
         for (case, scope, configured, expected) in rows {
-            let refusal = scope.refusal(*configured);
+            let refusal = scope.refusal(InventorySurface::Configuration, *configured);
             let stated = refusal.as_ref().and_then(|refused| refused.message.as_deref());
             assert_eq!(
                 stated, *expected,
                 "case {case:?}: expected the refusal {expected:?}, got {stated:?}"
             );
+            // WHO is refused is decided from the standing alone, so the other surface
+            // refuses the same callers — in its own words.
+            let collected = scope.refusal(InventorySurface::CollectedInventory, *configured);
+            let stated = collected
+                .as_ref()
+                .and_then(|refused| refused.message.as_deref());
+            let owed = expected.map(|_| NOT_IN_THE_INVENTORY_MANAGEMENT_SCOPE_MESSAGE);
+            assert_eq!(
+                stated, owed,
+                "case {case:?} on the collected inventory: expected the refusal {owed:?}, got \
+                 {stated:?}"
+            );
         }
     }
 
     /// RULE: the sentence names the condition the service could not confirm, so every
-    /// caller it cannot place in the scope — a member account and an account in no
+    /// caller one surface cannot place in the scope — a member account and an account in no
     /// organization alike — reads the same unmet condition.
     #[test]
     fn every_caller_outside_the_scope_reads_one_unmet_condition() {
         let member = InventoryScope::MemberOfAnOrganization
-            .refusal(false)
+            .refusal(InventorySurface::Configuration, false)
             .and_then(|refused| refused.message);
         let standalone = InventoryScope::NoOrganization
-            .refusal(false)
+            .refusal(InventorySurface::Configuration, false)
             .and_then(|refused| refused.message);
         assert_eq!(
             member, standalone,

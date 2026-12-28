@@ -30,6 +30,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::control_catalog::{at_path, by_arn, catalog_kind_arn, drain, Emulator};
+use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
 use crate::published_catalog_identity::{PublishedEntry, DOMAIN, PUBLISHED_ENTRIES};
 
 /// Rows of the ontology the Control Catalog publishes — `domain -> objective ->
@@ -308,9 +309,11 @@ async fn no_published_domain_or_objective_answers_with_an_empty_slice() {
             )
             .await;
             assert!(
-                !common_controls.is_empty(),
+                common_controls.is_empty() == serves_no_common_control_set(objective_arn),
                 "case objective {objective_name} (domain {domain_name}): a published \
-                 objective carries the common controls that meet it"
+                 objective carries the common controls that meet it, except the one \
+                 `controlcatalog_published_asset_library`'s census names, got {} rows",
+                common_controls.len()
             );
             for common_control in &common_controls {
                 let case = format!("{objective_name} / {}", common_control["Arn"]);

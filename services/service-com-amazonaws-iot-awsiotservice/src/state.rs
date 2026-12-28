@@ -547,9 +547,9 @@ impl From<PropagatingAttribute> for PropagatingAttributeRecord {
 /// made with the same thing type name but different configuration a
 /// `ResourceAlreadyExistsException` is thrown."
 ///
-/// The lists are plain `Vec`s because `ThingTypeProperties` reports them in the
-/// order they were given, and ORDER is part of the configuration: a type whose
-/// searchable attributes were given in a different order was configured differently.
+/// The searchable attributes are kept in the canonical order the service reports
+/// them in ([`canonical_searchable_attributes`]), so two creates listing the same
+/// names in different orders are the same configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThingTypeConfiguration {
     /// `ThingTypeProperties$thingTypeDescription` — "The description of the thing
@@ -567,7 +567,9 @@ impl From<ThingTypeProperties> for ThingTypeConfiguration {
     fn from(properties: ThingTypeProperties) -> Self {
         Self {
             description: properties.thing_type_description,
-            searchable_attributes: properties.searchable_attributes.unwrap_or_default(),
+            searchable_attributes: canonical_searchable_attributes(
+                properties.searchable_attributes.unwrap_or_default(),
+            ),
             propagating_attributes: properties
                 .mqtt5_configuration
                 .and_then(|configuration| configuration.propagating_attributes)
@@ -3770,8 +3772,9 @@ pub use thing_type_deletion::{
 // `state/thing_type_properties.rs`.
 pub mod thing_type_properties;
 pub use thing_type_properties::{
-    over_long_thing_type_property_list, unupdatable_thing_type_properties, ThingTypeUpdate,
-    ThingTypeUpdateRefusal, UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE,
+    canonical_searchable_attributes, over_long_thing_type_property_list,
+    unupdatable_thing_type_properties, ThingTypeUpdate, ThingTypeUpdateRefusal,
+    UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE,
 };
 
 // What a DOMAIN CONFIGURATION is — the record one holds, the server certificate it

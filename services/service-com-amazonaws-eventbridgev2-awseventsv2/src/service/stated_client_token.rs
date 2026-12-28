@@ -1,64 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether a request STATES the idempotency token, and what the absence of that member decides.
+//! What a request that STATES no idempotency token does, and does not, cost the call it is.
 //!
 //! The member is `ClientToken` (`@idempotencyToken`, `@length` 1..64,
 //! `@pattern ^[\u{0021}-\u{007E}]+$`), declared on the input of the three creates — of an event
 //! bus, of an EventSource and of a subscriber — and of the rotation of a webhook credential
-//! (`smithy_query(query="operation", operation="CreateEventBus")`). The model does not mark it
-//! `@required`, and neither does the service: a request stating the member not at all is SERVED,
-//! and the only thing its absence costs the caller is replay — a call carrying no token is
-//! idempotent on nothing, so a retry of it is a fresh call.
+//! (`smithy_query(query="operation", operation="CreateEventBus")`). The model marks it
+//! `@required` on none of them, so what a request stating the member not at all earns is not the
+//! model's to say. Recorded behaviour is, and it splits by the resource the call is about:
 //!
-//! A value the member DOES state is held to the member's own constraints first: one outside its
+//! * a create of a resource ON an event bus — an EventSource, a subscriber — is REFUSED for the
+//!   member: `InvalidInputException` (`@httpError` 400) stating the member's own name, decided
+//!   from the request alone and therefore ahead of the bus the request names, so such a create
+//!   naming a bus that is not there is refused for the member rather than for the bus;
+//! * a create of the event bus ITSELF is SERVED without one, and mints the bus it would have
+//!   minted with a token.
+//!
+//! Both readings live in one place, `crate::state::absent_idempotency_token_fault` beside
+//! `crate::state::idempotency_token_of`, so no two handlers can disagree about either.
+//!
+//! What the absence costs a call that IS served is REPLAY, and nothing else. A resource minted
+//! under no token carries no token to be matched against, so no later call replays it: a repeat of
+//! a tokenless create is the name collision the model declares (`ResourceAlreadyExistsException`)
+//! rather than the earlier resource handed back again.
+//!
+//! A value the member DOES state is held to the member's own constraints: one outside its
 //! `@length` or its `@pattern` — the empty string among them — is refused by those constraints at
-//! the input-validation front door, in the constraint envelope every other bad value is stated in.
-//! What a stated token then decides is REPLAY, which is `crate::state::idempotency_token_of`.
-
-/// The member a call that is idempotent on a token takes it in, spelled as this service's model
-/// declares it.
-pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
-
-/// Whether a request states NO idempotency token: the member absent.
-///
-/// The ONE reading of that question for this service. It decides nothing about whether the call is
-/// SERVED — such a call is — only that it is idempotent on no token, so nothing replays it.
-#[must_use]
-pub fn states_no_idempotency_token(client_token: Option<&str>) -> bool {
-    client_token.is_none()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// RULE: the request stating the member not at all is the only one that states no token; a
-    /// request stating any value states the member, and what that value may be is the member's own
-    /// constraints' business.
-    #[test]
-    fn only_the_absent_member_states_no_token() {
-        let longest = "t".repeat(64);
-        for (case, stated, states_none) in [
-            ("the member absent", None, true),
-            (
-                "a token",
-                Some("f81d4fae-7dec-11d0-a765-00a0c91e6bf6"),
-                false,
-            ),
-            ("the shortest the member admits", Some("t"), false),
-            (
-                "the longest the member admits",
-                Some(longest.as_str()),
-                false,
-            ),
-            ("the empty string", Some(""), false),
-            ("one space", Some(" "), false),
-        ] {
-            let actual = states_no_idempotency_token(stated);
-            assert_eq!(
-                actual, states_none,
-                "case {case:?}: expected a request stating no token: {states_none}, got {actual}"
-            );
-        }
-    }
-}
+//! the input-validation front door, in the constraint envelope every other bad value is stated in
+//! ([`super::validation`]), which is the refusal a STATED value earns.

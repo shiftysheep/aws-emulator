@@ -11,7 +11,9 @@
 //! documented rule on an item's `ExternalUserId`, a documented rule on the meeting's own
 //! `ExternalMeetingId`, a `MediaRegion` outside the documented list of Regions a meeting
 //! is available in, a top `MeetingFeatures` maximum resolution asked for without the
-//! request's own `Attendee.MaxCount`, a list naming one attendee twice, more
+//! request's own `Attendee.MaxCount`, a `Tags` list naming a key in the namespace the
+//! platform reserves for its own tags
+//! ([`crate::state::system_tag_mutation_refusal`]), a list naming one attendee twice, more
 //! attendees than the meeting it creates would admit) refuses the whole call and stores
 //! neither the meeting nor an attendee. The response is projected from the STORED record,
 //! so `GetMeeting` / `ListAttendees` read back exactly what it returned. A replayed `ClientRequestToken` of THIS operation
@@ -225,9 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything this create reads about its own REQUEST's meeting members, from the one
         // place that SEQUENCE is stated for both creates
         // (`crate::state::meeting_create_refusal`): the documented rules on
-        // `ExternalMeetingId`, the closed list of Regions documented on `MediaRegion`, and
+        // `ExternalMeetingId`, the closed list of Regions documented on `MediaRegion`,
         // the co-requirement documented on the top value of each maximum-resolution axis of
-        // `MeetingFeatures`, in that order. Which three facts a create reads and in which
+        // `MeetingFeatures`, and the reserved tag-key namespace closed to the `Tags` this
+        // create would write, in that order. Which facts a create reads and in which
         // order is therefore one statement rather than a promise each create makes about the
         // other, and this handler states only what is ITS own: which of its modelled errors
         // the one returned payload is lifted into. Read before anything is resolved, minted
@@ -238,6 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.external_meeting_id,
             &input.media_region,
             input.meeting_features.as_ref(),
+            input.tags.as_deref(),
         ) {
             return Err(
                 CreateMeetingWithAttendeesErrorModeled::BadRequestException(refusal).into(),

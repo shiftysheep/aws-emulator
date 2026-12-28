@@ -690,7 +690,7 @@ fn invalid_value(filter_name: &str, value: &str) -> String {
 /// The sentence a filter of a dimension a record has ONE value in is refused with when it
 /// carries any other number of values: fixed text plus the filter name, as the request
 /// carried it.
-fn exactly_one_value(filter_name: &str) -> String {
+pub(crate) fn exactly_one_value(filter_name: &str) -> String {
     format!("Filter {filter_name} must specify exactly one value.")
 }
 

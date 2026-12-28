@@ -25,11 +25,13 @@
 //! > happens on a connection under exactly `[EventAPIId]`.
 //!
 //! The rows span what the rule generalises over: the namespace's handler (absent, a
-//! filter, a transform, one that raises, one that returns nothing), the number of events
+//! filter, a transform, one that returns nothing), the number of events
 //! one publish carries, the channel a subscription names (the published channel, a
 //! trailing wildcard, another channel of the same namespace), which endpoint the publish
 //! was made on, and the material a call presents (a live API key, no material, an unknown
-//! key).
+//! key). A handler that REFUSES the whole publish through `util.error` is the subject of its
+//! own suite ([`crate::event_api_publish_handler_veto`]), because such a publish is not
+//! answered 200 at all.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -625,8 +627,6 @@ pub(crate) const FILTER_HANDLER: &str =
 const TRANSFORM_HANDLER: &str = "export function onPublish(ctx) {\n  \
      return ctx.events.map((e) => ({id: e.id, payload: {seen: e.payload.m, \
      channel: ctx.info.channel.path}}))\n}";
-const RAISING_HANDLER: &str = "import { util } from '@aws-appsync/utils';\n\
-     export function onPublish(ctx) { util.error('this namespace refuses', 'Refused') }";
 const SILENT_HANDLER: &str = "export function onPublish(ctx) { }";
 
 fn publish_rows() -> Vec<PublishRow> {
@@ -685,18 +685,6 @@ fn publish_rows() -> Vec<PublishRow> {
             expected: vec![json!({"seen": "a", "channel": "/mapped/room7"})],
             expected_successful: 1,
             expected_failed: 0,
-        },
-        PublishRow {
-            case: "a handler that raises accepts nothing and delivers nothing",
-            namespace: "refusing",
-            code_handlers: Some(RAISING_HANDLER),
-            subscribed: "/refusing/room1",
-            channel: "/refusing/room1",
-            events: vec![json!({"m": "a"}), json!({"m": "b"})],
-            over_socket: false,
-            expected: Vec::new(),
-            expected_successful: 0,
-            expected_failed: 2,
         },
         PublishRow {
             case: "a handler that returns nothing publishes nothing, and the publish succeeds",

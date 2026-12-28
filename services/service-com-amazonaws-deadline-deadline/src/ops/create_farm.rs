@@ -178,22 +178,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whichever way this call then goes.
         let region = crate::state::request_region(ctx.parts());
 
-        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one. What this token
-        // identifies is that farm, so every later call under it is answered with the farm
-        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
-        let token = input
-            .client_token
-            .as_deref()
-            .map(|token| crate::state::idempotency_key(Self::NAME, "", token));
-        if let Some(key) = token.as_deref() {
-            if let Some(farm_id) = store.remembered_resource(key).map(str::to_string) {
-                if store.farms.contains_key(&farm_id) {
-                    return Ok(CreateFarmOutput {
-                        arn: crate::state::farm_arn(&region, &farm_id),
-                        farm_id,
-                    });
-                }
+        // `clientToken` is `@idempotencyToken`: "the unique token which the server uses to
+        // recognize retries of the same request", so it identifies ONE request. A call
+        // presenting it with exactly these parameters is that retry and is answered with the
+        // farm the first call made; the same token carrying any other parameter is a retry of
+        // nothing and is refused (`crate::state::CreateToken`).
+        let token = crate::state::CreateToken::read(
+            &store,
+            Self::NAME,
+            "",
+            input.client_token.as_deref(),
+            &(
+                CreateFarmInput {
+                    client_token: None,
+                    tags: None,
+                    ..input.clone()
+                },
+                crate::state::ordered_entries(input.tags.as_ref()),
+            ),
+        );
+        if token.spent_on_another_request() {
+            return Err(CreateFarmErrorModeled::ValidationException(
+                crate::state::client_token_reused(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ),
+            )
+            .into());
+        }
+        if let Some(farm_id) = token.retried_resource().map(str::to_string) {
+            if store.farms.contains_key(&farm_id) {
+                return Ok(CreateFarmOutput {
+                    arn: crate::state::farm_arn(&region, &farm_id),
+                    farm_id,
+                });
             }
         }
 
@@ -261,9 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             members: ::std::collections::BTreeMap::new(),
         };
         store.farms.insert(farm_id.clone(), farm);
-        if let Some(key) = token {
-            store.remember_resource(key, &farm_id);
-        }
+        token.remember(&mut store, &farm_id);
 
         // The answer names the farm that was created and the ARN that addresses it, built
         // from the id it was stored under (`crate::state::farm_arn`), so a caller can tag

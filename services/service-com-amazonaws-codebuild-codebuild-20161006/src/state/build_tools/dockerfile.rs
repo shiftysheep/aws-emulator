@@ -304,7 +304,7 @@ pub fn declared(document: &str, build_arguments: &BTreeMap<String, String>) -> D
     // off as well as the text it allocates.
     let mut environment_entries: BTreeMap<String, usize> = BTreeMap::new();
     let mut exposed_ports: BTreeSet<String> = BTreeSet::new();
-    for instruction in instructions(document) {
+    'instructions: for instruction in instructions(document) {
         let (name, arguments) = match instruction.split_once(char::is_whitespace) {
             Some((name, arguments)) => (name.to_string(), arguments.trim().to_string()),
             None => (instruction.clone(), String::new()),
@@ -351,7 +351,18 @@ pub fn declared(document: &str, build_arguments: &BTreeMap<String, String>) -> D
             .push(format!("{upper} {resolved}").trim_end().to_string());
         match upper.as_str() {
             "ENV" => {
-                for (key, value) in key_values(&resolved) {
+                // WHERE one variable's value ends is decided by the DOCUMENT's own text: the
+                // instruction's words are split off the line as it is written, and a variable
+                // written in one of them is substituted INTO that word — "the environment
+                // variables set using `ENV` will persist", with the value the reference
+                // resolved to. So a value that carries whitespace stays one value rather than
+                // becoming a first word and some words after it, which is what the
+                // `KEY=value` form of a reference to a build argument is
+                // ([`key_values`], read off `arguments` rather than off the resolved line).
+                for (key, written) in key_values(&arguments) {
+                    let Some(value) = substituted(&written, &in_force, budget.left()) else {
+                        break 'instructions;
+                    };
                     in_force.insert(key.clone(), value.clone());
                     // One entry per variable: a later `ENV` of the same key replaces the
                     // value the image carries rather than adding a second entry. WHERE that
@@ -866,6 +877,86 @@ mod tests {
                 declaration.history, expected,
                 "case {case:?}: expected the history {expected:?}, got {:?}",
                 declaration.history
+            );
+        }
+    }
+
+    /// RULE: WHERE one `ENV` variable's value ends is decided by the DOCUMENT's own text — the
+    /// instruction's words are split off the line as written and a reference is substituted INTO
+    /// the word it sits in — so a value that resolves to several words is ONE value, and the
+    /// variable the image carries is the whole of it.
+    ///
+    /// The rows span what the rule generalises over: how many words the value resolves to, which
+    /// form of the instruction carries it (`KEY=value`, several pairs on one line, the
+    /// `KEY value` form), whether the reference is braced, and whether the value's own text
+    /// carries whitespace or an `=`.
+    #[test]
+    fn an_env_value_resolved_from_a_build_argument_is_one_value() {
+        // (case, the document, the build arguments passed, the `Env` the configuration carries)
+        /// One row of the table below, whose shape the lint on a written-out tuple asks for a
+        /// name: the case, the document, the arguments passed and the environment expected.
+        type EnvRow = (
+            &'static str,
+            &'static str,
+            Vec<(&'static str, &'static str)>,
+            Vec<&'static str>,
+        );
+        let rows: [EnvRow; 8] = [
+            (
+                "a value of several words, which is one variable",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY=$BODY",
+                vec![("BODY", "a b c")],
+                vec!["SERVED_BODY=a b c"],
+            ),
+            (
+                "the same written as a braced reference",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY=${BODY}",
+                vec![("BODY", "a b c")],
+                vec!["SERVED_BODY=a b c"],
+            ),
+            (
+                "a value of one word, which is unchanged by the rule",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY=$BODY",
+                vec![("BODY", "alone")],
+                vec!["SERVED_BODY=alone"],
+            ),
+            (
+                "a value carrying an = of its own",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY=$BODY",
+                vec![("BODY", "key=value and more")],
+                vec!["SERVED_BODY=key=value and more"],
+            ),
+            (
+                "a reference beside text of the instruction's own",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY=before-$BODY",
+                vec![("BODY", "a b")],
+                vec!["SERVED_BODY=before-a b"],
+            ),
+            (
+                "two pairs on one line, each resolved into its own word",
+                "FROM scratch\nARG BODY\nARG TAG\nENV SERVED_BODY=$BODY TAG=$TAG",
+                vec![("BODY", "a b"), ("TAG", "v1")],
+                vec!["SERVED_BODY=a b", "TAG=v1"],
+            ),
+            (
+                "the KEY value form, which takes the rest of the line as the value",
+                "FROM scratch\nARG BODY\nENV SERVED_BODY $BODY",
+                vec![("BODY", "a b c")],
+                vec!["SERVED_BODY=a b c"],
+            ),
+            (
+                "a quoted value of the document's own, which keeps its whitespace",
+                "FROM scratch\nENV SERVED_BODY=\"a b c\"",
+                vec![],
+                vec!["SERVED_BODY=a b c"],
+            ),
+        ];
+        for (case, document, arguments, expected) in rows {
+            let declaration = declared(document, &passed(&arguments));
+            assert_eq!(
+                declaration.environment, expected,
+                "case {case:?}: expected the environment {expected:?}, got {:?}",
+                declaration.environment
             );
         }
     }

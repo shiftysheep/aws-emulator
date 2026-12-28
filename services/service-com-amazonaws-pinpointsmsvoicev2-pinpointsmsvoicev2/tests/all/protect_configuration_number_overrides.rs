@@ -583,8 +583,8 @@ async fn a_rule_for_an_unheld_configuration_is_refused_as_not_found() {
 struct FilterRow {
     case: &'static str,
     name: &'static str,
-    /// The filter's values; `{created}` and `{expires}` stand for the stored instants, which
-    /// a bound is read against ([`filter_values`]).
+    /// The filter's values; `{earliest}`, `{latest}` and `{expires}` stand for the stored
+    /// instants a bound is read against ([`filter_values`]).
     values: &'static [&'static str],
     expected: &'static [&'static str],
 }
@@ -601,8 +601,8 @@ const ALLOWED_DE: &str = "+4915112345678";
 /// Every row is one filter, spanning every value of the model's
 /// `ProtectConfigurationRuleSetNumberOverrideFilterName`
 /// (`crate::ops::types::PROTECT_CONFIGURATION_RULE_SET_NUMBER_OVERRIDE_FILTER_NAME_VALUES`):
-/// the two value filters, the prefix filter in both spellings, and each time bound on the
-/// instant itself and one second to either side of it.
+/// the two value filters, the prefix filter in both spellings, and each time bound on a stored
+/// instant itself and one second past the side of it that must select nothing.
 const FILTER_ROWS: &[FilterRow] = &[
     FilterRow {
         case: "action BLOCK",
@@ -653,27 +653,27 @@ const FILTER_ROWS: &[FilterRow] = &[
         expected: &[BLOCKED_US, ALLOWED_US],
     },
     FilterRow {
-        case: "created-after the instant the rules were created at, which is inclusive",
+        case: "created-after the earliest instant a rule was created at, which is inclusive",
         name: "created-after",
-        values: &["{created}"],
+        values: &["{earliest}"],
         expected: &[BLOCKED_US, ALLOWED_US, ALLOWED_DE],
     },
     FilterRow {
-        case: "created-after one second past that instant",
+        case: "created-after one second past the latest of those instants",
         name: "created-after",
-        values: &["{created+1}"],
+        values: &["{latest+1}"],
         expected: &[],
     },
     FilterRow {
-        case: "created-before that instant, which is inclusive",
+        case: "created-before the latest of those instants, which is inclusive",
         name: "created-before",
-        values: &["{created}"],
+        values: &["{latest}"],
         expected: &[BLOCKED_US, ALLOWED_US, ALLOWED_DE],
     },
     FilterRow {
-        case: "created-before one second earlier",
+        case: "created-before one second earlier than the earliest",
         name: "created-before",
-        values: &["{created-1}"],
+        values: &["{earliest-1}"],
         expected: &[],
     },
     FilterRow {
@@ -703,13 +703,20 @@ const FILTER_ROWS: &[FilterRow] = &[
 ];
 
 /// One row's filter values, with the stored instants put in for the placeholders.
-fn filter_values(row: &FilterRow, created: i64) -> Vec<String> {
+///
+/// The two creation bounds are weighed against the EARLIEST and the LATEST instant the
+/// configuration's rules were created at, which are one instant only where the three writes
+/// landed inside one second: the instant each rule carries is its own, and nothing here decides
+/// how fast a host serves three writes — so a bound that must select every rule is weighed
+/// against the earliest, and one that must select none against the latest.
+fn filter_values(row: &FilterRow, earliest: i64, latest: i64) -> Vec<String> {
     row.values
         .iter()
         .map(|value| match *value {
-            "{created}" => created.to_string(),
-            "{created+1}" => (created + 1).to_string(),
-            "{created-1}" => (created - 1).to_string(),
+            "{earliest}" => earliest.to_string(),
+            "{earliest-1}" => (earliest - 1).to_string(),
+            "{latest}" => latest.to_string(),
+            "{latest+1}" => (latest + 1).to_string(),
             "{expires}" => EXPIRES_AT.to_string(),
             "{expires+1}" => (EXPIRES_AT + 1).to_string(),
             "{expires-1}" => (EXPIRES_AT - 1).to_string(),
@@ -726,7 +733,7 @@ async fn filters_narrow_the_rules_a_list_reports() {
     let blocked = emulator
         .put(put_request(&configuration, BLOCKED_US, "BLOCK", None, None))
         .await;
-    emulator
+    let allowed_us = emulator
         .put(put_request(
             &configuration,
             ALLOWED_US,
@@ -735,7 +742,7 @@ async fn filters_narrow_the_rules_a_list_reports() {
             None,
         ))
         .await;
-    emulator
+    let allowed_de = emulator
         .put(put_request(
             &configuration,
             ALLOWED_DE,
@@ -744,9 +751,16 @@ async fn filters_narrow_the_rules_a_list_reports() {
             None,
         ))
         .await;
-    // The instant the rules were stored at, read off the stored record rather than off the
-    // host clock, which is what a bound on it is weighed against.
-    let created = instant(&blocked, "CreatedTimestamp").expect("a stored rule carries one");
+    // The instants the rules were stored at, read off the stored records rather than off the
+    // host clock, which is what a bound on them is weighed against. Three writes need not land
+    // inside one second, so what the bounds are read against is the earliest and the latest of
+    // them rather than one rule's own ([`filter_values`]).
+    let instants: Vec<i64> = [&blocked, &allowed_us, &allowed_de]
+        .iter()
+        .map(|answer| instant(answer, "CreatedTimestamp").expect("a stored rule carries one"))
+        .collect();
+    let earliest = *instants.iter().min().expect("three rules were stored");
+    let latest = *instants.iter().max().expect("three rules were stored");
 
     for row in FILTER_ROWS {
         let case = row.case;
@@ -755,7 +769,9 @@ async fn filters_narrow_the_rules_a_list_reports() {
                 "ListProtectConfigurationRuleSetNumberOverrides",
                 serde_json::json!({
                     "ProtectConfigurationId": configuration,
-                    "Filters": [{"Name": row.name, "Values": filter_values(row, created)}],
+                    "Filters": [
+                        {"Name": row.name, "Values": filter_values(row, earliest, latest)}
+                    ],
                 }),
             )
             .await;

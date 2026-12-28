@@ -220,11 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `Sort$SortBy` names the attribute to order by and `Sort$SortOrder`
-        // the direction, whose default is DESCENDING. The attribute is the one
-        // `Sort$SortBy` decision `crate::state::sort_attribute` makes for every
-        // list of this service — an absent member takes the first attribute
-        // this list publishes, one outside them is refused — over the
-        // attributes this list publishes.
+        // the direction. The attribute is the one `Sort$SortBy` decision
+        // `crate::state::sort_attribute` makes for every list of this service —
+        // an absent member takes the first attribute this list publishes, one
+        // outside them is refused — over the attributes this list publishes.
         let sort = input.sort.unwrap_or_default();
         let sort_by =
             match crate::state::sort_attribute(crate::state::CHANGE_SET_SORT_BY, sort.sort_by) {
@@ -233,11 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(ListChangeSetsErrorModeled::ValidationException(fault).into())
                 }
             };
-        // `Sort$SortOrder` is a modelled enum, already refused at the boundary
-        // if it carried anything else; its documented default is DESCENDING.
-        let sort_order = sort
-            .sort_order
-            .unwrap_or_else(|| crate::state::DEFAULT_SORT_ORDER.to_string());
+        // The direction is the one `Sort$SortOrder` decision
+        // `crate::state::sorts_descending` makes for every list of this service,
+        // from the member as the request carried it: an absent member reads the
+        // documented default, and the member is a modelled enum the boundary
+        // already refused anything else for.
+        let descending = crate::state::sorts_descending(sort.sort_order.as_deref());
 
         // The token is the offset the next page resumes at; one this service
         // never issued names no page, and neither does one outside the modelled
@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .sort_key(&sort_by)
                 .cmp(right.sort_key(&sort_by))
                 .then_with(|| left.id.cmp(&right.id));
-            if crate::state::sorts_descending(&sort_order) {
+            if descending {
                 ordering.reverse()
             } else {
                 ordering

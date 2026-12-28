@@ -108,13 +108,13 @@
 //! qualifier, and `GetFunctionScalingConfig` reports exactly that record. The bounds the
 //! call asked for are the REQUESTED configuration at once, and become the APPLIED one —
 //! "the actual scaling settings in effect" — when the CLOCK makes that due (see
-//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports the
-//! requested bounds while they are OUTSTANDING and not once they are in effect, and reports
-//! the bounds in effect at every instant (see
-//! [`FunctionScalingConfigRecord::reported`]). A
+//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports
+//! BOTH configurations at every instant — the bounds most recently asked for and the bounds
+//! in effect — so the two agree once a request has landed and differ while one is
+//! outstanding (see [`FunctionScalingConfigRecord::reported`]). A
 //! qualifier nobody has configured already has the bounds the SERVICE scales it by in
 //! effect, because a Managed Instances function is scaled from the moment it exists, and
-//! has nothing outstanding to report as requested (see
+//! reports those same bounds as the requested configuration (see
 //! [`FunctionRecord::reported_function_scaling_config`]), and a qualifier that runs on no
 //! capacity provider is outside the surface both operations serve, so the call is refused
 //! rather than answered for (see
@@ -2262,16 +2262,17 @@ impl FunctionScalingConfigRecord {
     /// What a reader of one configuration reports, built entirely out of what is stored;
     /// `function_arn` is the ARN of the qualifier the configuration was set on.
     ///
-    /// "The scaling configuration that was requested for the function" is an OUTSTANDING
-    /// request: it is reported while the bounds a call asked for are not yet in effect, and
-    /// no longer once they are — an applied request has nothing left outstanding, so the
-    /// member's disappearance is what tells a caller its request landed. "The scaling
-    /// configuration that is currently applied to the function", which "represents the actual
-    /// scaling settings in effect", is reported at every instant: the service-managed bounds
-    /// until the clock has applied a request, the requested ones from then on.
+    /// BOTH configurations are reported at every instant. "The scaling configuration that was
+    /// requested for the function" is the bounds the most recent call asked for, and it stays
+    /// reported once they are in force — a request does not stop having been made by taking
+    /// effect — so a client reconciling the two sees them AGREE once its request has landed
+    /// and differ only while one is outstanding. "The scaling configuration that is currently
+    /// applied to the function", which "represents the actual scaling settings in effect", is
+    /// the service-managed bounds until the clock has applied a request, the requested ones
+    /// from then on.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
-    /// are not reported as still only requested.
+    /// are reported as in effect and not only as asked for.
     #[must_use]
     pub fn reported(&self, function_arn: String) -> GetFunctionScalingConfigOutput {
         GetFunctionScalingConfigOutput {
@@ -2281,10 +2282,7 @@ impl FunctionScalingConfigRecord {
                     .clone()
                     .unwrap_or_else(service_managed_function_scaling_config),
             ),
-            requested_function_scaling_config: self
-                .applied_due
-                .is_some()
-                .then(|| self.requested.clone()),
+            requested_function_scaling_config: Some(self.requested.clone()),
         }
     }
 }
@@ -2802,6 +2800,10 @@ pub struct CapacityProviderRecord {
     pub propagate_tags: Option<PropagateTags>,
     /// `TelemetryConfig`, when the request stated one.
     pub telemetry_config: Option<CapacityProviderTelemetryConfig>,
+    /// The Amazon EC2 instances this provider's compute IS, as that service minted them —
+    /// launched into the account's own inventory when the provider was created and released
+    /// when it is deleted (see [`capacity_provider::instances`]).
+    pub managed_instance_ids: Vec<String>,
     /// The provider's `State`, one of the model's `CapacityProviderState` values.
     pub state: String,
     /// When the move from `Pending` to `Active` becomes due; see

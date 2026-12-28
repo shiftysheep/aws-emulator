@@ -1325,7 +1325,7 @@
         "LastCommitId": { "target": "com.amazonaws.glue#Generic512CharString" },
         "AuthStrategy": { "target": "com.amazonaws.glue#SourceControlAuthStrategy" },
         "AuthToken": { "target": "com.amazonaws.glue#Generic512CharString" },
-        "LastSyncTimestamp": { "target": "com.amazonaws.glue#TimestampValue" }
+        "LastSyncTimestamp": { "target": "com.amazonaws.glue#Generic512CharString" }
       }
     },
     "com.amazonaws.glue#SourceControlProvider": {

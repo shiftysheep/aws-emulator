@@ -211,7 +211,16 @@ async fn a_well_formed_pair_is_resolved_instead_of_refused_as_malformed() {
             is_data_quality_statistic_id(&statistic_id),
             "case {case}: the row must be inside the statistic id grammar, got {statistic_id:?}"
         );
-        for operation in ["GetDataQualityModelResult", "GetDataQualityModel"] {
+        for (operation, expected) in [
+            (
+                "GetDataQualityModelResult",
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
+            ),
+            (
+                "GetDataQualityModel",
+                messages::data_quality_model_profile_not_found(&profile),
+            ),
+        ] {
             let (status, answer) = call(
                 &router,
                 operation,
@@ -229,9 +238,8 @@ async fn a_well_formed_pair_is_resolved_instead_of_refused_as_malformed() {
             );
             assert_eq!(
                 error_message(&answer),
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
-                "case {case} through {operation}: expected the shared model-result miss, got \
-                 {answer}"
+                expected,
+                "case {case} through {operation}: expected {expected:?}, got {answer}"
             );
         }
     }

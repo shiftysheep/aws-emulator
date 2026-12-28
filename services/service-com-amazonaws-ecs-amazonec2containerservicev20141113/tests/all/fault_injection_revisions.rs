@@ -78,8 +78,8 @@ struct Row {
     network_mode: Option<&'static str>,
     /// Whether a registration in this mode may turn fault injection ON.
     serves_fault_injection: bool,
-    /// The capability names a revision in this mode requires BESIDE the fault-injection one
-    /// and the container-create API version every row carries ([`DOCKER_1_21`]), in order —
+    /// The capability names a revision in this mode requires BESIDE the fault-injection ones,
+    /// in order —
     /// the ones a revision of this mode needs whether or not the feature is on:
     /// the attributes the network stack its containers are created on asks for, and nothing
     /// at all where that stack asks for none.
@@ -219,8 +219,11 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
         for (column, suffix, member, expect_capability) in columns {
             let case = &format!("{} with enableFaultInjection {column}", row.case);
             let family = format!("faultinj{index}{suffix}");
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             if expect_capability {
+                // The runtime API version that endpoint is served at comes first, the
+                // capability the agent publishes for it next.
+                expected.push(DOCKER_1_21);
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
@@ -302,7 +305,7 @@ async fn a_mode_that_does_not_serve_fault_injection_refuses_to_enable_it() {
                  revision, got {definition}"
             );
             let actual = required_attributes(&definition, case);
-            let expected: Vec<&str> = [DOCKER_1_21].iter().chain(row.required).copied().collect();
+            let expected: Vec<&str> = row.required.to_vec();
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \

@@ -31,6 +31,11 @@ use super::common::{call, create_campaign, error_code, router, Harness};
 // — so the rows below reach those states through that fixture rather than a second copy
 // of it.
 use super::onboarding_job_deletion::{await_status, on_a_key_that_resolves_to_nothing};
+// The fixture of the suite that OWNS the dependency a removal of the record weighs: how
+// a case reaches a job the clock settles FAILED on an instance whose campaigns still
+// hold the record, which is one of the states the job remover answers from — reached
+// through that fixture rather than a second copy of it.
+use super::onboarding_record_campaign_dependency::job_that_failed;
 
 /// The region every case here signs for; nothing in an audit record is
 /// region-dependent, so one is enough.
@@ -63,6 +68,11 @@ enum Setup {
     /// that would take the record out of that state without saying what is to become of
     /// the campaign is refused for the conflict with the instance's current state.
     HeldByCampaigns,
+    /// The onboarding job has settled FAILED AND the instance still owns a campaign:
+    /// the record is at the one status its own remover clears, and the campaigns of the
+    /// instance depend on it, so that remover is answered from the dependency rather
+    /// than from the status of the job ([`job_that_failed`] is how a case gets here).
+    FailedHeldByCampaigns,
 }
 
 impl Setup {
@@ -75,7 +85,10 @@ impl Setup {
     /// ([`on_a_key_that_resolves_to_nothing`]).
     fn settled_job(self) -> Option<(Value, &'static str)> {
         match self {
-            Self::Onboarded | Self::HeldByCampaigns => {
+            // The setups that end with a campaign START on the service's own key
+            // whatever status they end at, since only an instance whose job SUCCEEDED
+            // is a campaign target at all.
+            Self::Onboarded | Self::HeldByCampaigns | Self::FailedHeldByCampaigns => {
                 Some((service_key_config(), ONBOARDING_STATUS_SUCCEEDED))
             }
             Self::Failed => Some((
@@ -84,6 +97,12 @@ impl Setup {
             )),
             Self::Fresh | Self::Registered | Self::Onboarding => None,
         }
+    }
+
+    /// Whether the instance under this setup is given a campaign, so that the record
+    /// its readers resolve is one a campaign of the instance depends on.
+    fn takes_a_campaign(self) -> bool {
+        matches!(self, Self::HeldByCampaigns | Self::FailedHeldByCampaigns)
     }
 }
 
@@ -258,6 +277,54 @@ fn rows() -> Vec<Row> {
             case: "instance limits refused: no configuration",
             instance: "audit-limits-missing",
             setup: Setup::Fresh,
+            method: "PUT",
+            path: "/communication-limits",
+            body: limits_body(1),
+            status: 404,
+            error: Some("ResourceNotFoundException"),
+            record: Some((
+                "PutInstanceCommunicationLimits",
+                "ResourceNotFoundException",
+            )),
+        },
+        // The same outcome from the OTHER half of the question "is this instance usable
+        // by Campaigns?": the account's registry does hold the instance, so the registry
+        // half passes and it is this service's own store — holding no finished
+        // onboarding job for the instance — that answers. One row per state that store
+        // distinguishes while it holds no finished job: no record of the instance at
+        // all, a job the clock has not finished yet, and a job it settled FAILED.
+        Row {
+            case: "instance limits refused: registered, never onboarded",
+            instance: "audit-limits-registered",
+            setup: Setup::Registered,
+            method: "PUT",
+            path: "/communication-limits",
+            body: limits_body(1),
+            status: 404,
+            error: Some("ResourceNotFoundException"),
+            record: Some((
+                "PutInstanceCommunicationLimits",
+                "ResourceNotFoundException",
+            )),
+        },
+        Row {
+            case: "instance limits refused: onboarding not finished",
+            instance: "audit-limits-onboarding",
+            setup: Setup::Onboarding,
+            method: "PUT",
+            path: "/communication-limits",
+            body: limits_body(1),
+            status: 404,
+            error: Some("ResourceNotFoundException"),
+            record: Some((
+                "PutInstanceCommunicationLimits",
+                "ResourceNotFoundException",
+            )),
+        },
+        Row {
+            case: "instance limits refused: onboarding failed",
+            instance: "audit-limits-failed",
+            setup: Setup::Failed,
             method: "PUT",
             path: "/communication-limits",
             body: limits_body(1),
@@ -464,6 +531,24 @@ fn rows() -> Vec<Row> {
             error: Some("InvalidStateException"),
             record: Some(("DeleteInstanceOnboardingJob", "InvalidStateException")),
         },
+        // The third state this remover answers the same conflict from: the job settled
+        // FAILED — the one status it clears — while the campaigns of the instance still
+        // depend on the configuration that record is, so the removal is refused for the
+        // dependency rather than for the status of the job. Which of the two arms
+        // answered is pinned by `onboarding_record_campaign_dependency.rs`, whose cases
+        // assert the dependency sentence this state is answered with; what this row adds
+        // is the record the attempt leaves.
+        Row {
+            case: "onboarding job delete refused: job failed, the instance's campaigns hold the record",
+            instance: "audit-job-failed-held",
+            setup: Setup::FailedHeldByCampaigns,
+            method: "DELETE",
+            path: "/onboarding",
+            body: Value::Null,
+            status: 409,
+            error: Some("InvalidStateException"),
+            record: Some(("DeleteInstanceOnboardingJob", "InvalidStateException")),
+        },
         // The reporting side of the rule: a call that only reports leaves no record,
         // whether it finds the instance or not.
         Row {
@@ -597,8 +682,18 @@ async fn every_instance_mutation_records_how_it_ended() {
     }
     // Only an instance whose job has finished takes a campaign, so the rows whose record
     // is HELD by one get theirs once every job above has settled.
-    for row in rows.iter().filter(|row| row.setup == Setup::HeldByCampaigns) {
+    for row in rows.iter().filter(|row| row.setup.takes_a_campaign()) {
         hold_with_a_campaign(&router, row.instance).await;
+    }
+    // A row whose record has to be FAILED *under* those campaigns is brought there last:
+    // the configuration is removed with the campaigns retained and the instance is
+    // onboarded again on a key that resolves to nothing, so the record the campaigns
+    // still hold carries a job the clock settles FAILED.
+    for row in rows
+        .iter()
+        .filter(|row| row.setup == Setup::FailedHeldByCampaigns)
+    {
+        job_that_failed(&router, row.instance, row.case).await;
     }
 
     for row in &rows {

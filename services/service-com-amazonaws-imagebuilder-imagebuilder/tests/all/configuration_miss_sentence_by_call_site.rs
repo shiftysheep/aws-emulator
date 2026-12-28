@@ -13,17 +13,15 @@
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH sentence that
 //! refusal carries follows the CALL SITE:
 //!
-//! * the INFRASTRUCTURE configuration's own READ — the route whose whole subject is the single
-//!   ARN the request
-//!   carries, which resolves nothing else (`GetInfrastructureConfiguration` takes one required
-//!   `@httpQuery` ARN and no other
+//! * a CONFIGURATION's own READ — the route whose whole subject is the single ARN the request
+//!   carries, which resolves nothing else (`GetDistributionConfiguration` and
+//!   `GetInfrastructureConfiguration` each take one required `@httpQuery` ARN and no other
 //!   member,
-//!   `smithy_query(query="operation",operation="GetInfrastructureConfiguration")`)
+//!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
 //!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.";
 //! * a call that resolves a configuration as a REQUIRED REFERENCE held by another subject
-//!   — a pipeline's reference to it, the target of an update, a tagging write — and the
-//!   DISTRIBUTION configuration's own read report it as the
-//!   required resource it is, naming the kind its ARN identifies: "The following required
+//!   — a pipeline's reference to it, the target of an update, a tagging write — reports it as
+//!   the required resource it is, naming the kind its ARN identifies: "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! Both have to hold at once, which is why the sentence cannot be one entry per resource type.
@@ -113,9 +111,6 @@ struct Family {
     /// The read under test, and the delete that clears one.
     read: &'static str,
     delete: &'static str,
-    /// Whether this family's own READ names the kind its ARN identifies; the infrastructure
-    /// family's read is the one recorded quoting that ARN alone.
-    read_names_kind: bool,
     /// The update that MUTATES one, and the members it requires beside the ARN and the token.
     update: &'static str,
     /// The body a create of `name` carries.
@@ -168,7 +163,6 @@ const DISTRIBUTION: Family = Family {
     member: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_names_kind: true,
     update: "/UpdateDistributionConfiguration",
     create_body: distribution_create,
     update_members: distribution_update_members,
@@ -183,19 +177,15 @@ const INFRASTRUCTURE: Family = Family {
     member: "infrastructureConfigurationArn",
     read: "/GetInfrastructureConfiguration?infrastructureConfigurationArn=",
     delete: "/DeleteInfrastructureConfiguration?infrastructureConfigurationArn=",
-    read_names_kind: false,
     update: "/UpdateInfrastructureConfiguration",
     create_body: infrastructure_create,
     update_members: infrastructure_update_members,
 };
 
-/// The sentence `family`'s own READ carries for `arn`.
-fn read_sentence(family: Family, arn: &str) -> String {
-    if family.read_names_kind {
-        kind_sentence(family.kind, arn)
-    } else {
-        arn_sentence(arn)
-    }
+/// The sentence a CONFIGURATION's own READ carries for `arn`: both families' own reads quote
+/// the ARN the request carried and name no kind.
+fn read_sentence(arn: &str) -> String {
+    arn_sentence(arn)
 }
 
 /// The ARN a configuration of `family` named `name` carries in [`REGION`] under `account`.
@@ -282,9 +272,8 @@ async fn rows_of(router: &MultiServiceRouter, family: Family) -> Vec<(String, St
 }
 
 /// RULE, first half: a CONFIGURATION's own read reports an ARN the calling
-/// Region resolves nothing under in the sentence recorded for that family's read — the kind its
-/// ARN identifies for the distribution family, the ARN alone for the infrastructure family —
-/// whatever the reason it resolves to
+/// Region resolves nothing under by quoting that ARN alone, naming no kind, for either family
+/// — whatever the reason it resolves to
 /// nothing and whatever form the ARN takes, and the ARN is the sentence's only variable part.
 #[tokio::test]
 async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
@@ -300,14 +289,14 @@ async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &read_sentence(family, arn),
+                &read_sentence(arn),
             )
             .await;
 
             // Two rows differ in the ARN alone, so their sentences differ in the ARN alone:
             // strip the ARN out and what is left is one and the same fixed text.
             let skeleton = message.replace(arn.as_str(), "<arn>");
-            let fixed = read_sentence(family, "<arn>");
+            let fixed = read_sentence("<arn>");
             assert_eq!(
                 skeleton, fixed,
                 "case {case:?}: expected the fixed text {fixed:?}, got {skeleton:?}"
@@ -322,7 +311,7 @@ async fn a_configuration_read_reports_the_arn_it_could_not_resolve() {
             "GET",
             &format!("{}{arn}", family.read),
             None,
-            &read_sentence(family, arn),
+            &read_sentence(arn),
         )
         .await;
     }
@@ -406,7 +395,7 @@ async fn a_lookup_that_resolves_a_configuration_as_a_reference_names_its_kind() 
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &read_sentence(family, arn),
+                &read_sentence(arn),
             )
             .await;
         }

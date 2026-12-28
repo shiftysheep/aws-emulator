@@ -29,7 +29,8 @@
 //! The write is ADMITTED against the capacity the table is provisioned for and the
 //! per-partition-key ceiling beneath it ([`crate::state::Table::admit_item_write`]): a
 //! write neither covers is `ProvisionedThroughputExceededException`, carrying the
-//! `ThrottlingReasons` entry of the ceiling that bound, and changes nothing.
+//! `ThrottlingReasons` entry of the ceiling that bound beside the ARN of the resource it
+//! bound on ([`crate::state::write_throttled_resource`]), and changes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -725,8 +726,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateItemErrorModeled::ProvisionedThroughputExceededException(
                     crate::state::throughput_exceeded(
-                        &crate::state::table_arn(&region, &name),
-                        throttle,
+                        &crate::state::write_throttled_resource(&region, &name, &throttle),
+                        &throttle,
                     ),
                 )
                 .into(),

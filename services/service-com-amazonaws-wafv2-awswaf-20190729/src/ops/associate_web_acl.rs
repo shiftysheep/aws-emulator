@@ -27,11 +27,9 @@
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
 //!   this parameter documents — and that resource has to BE there: the service
 //!   that owns it is asked for it ([`crate::service::protected_resources`]), and an
-//!   ARN it holds nothing for is refused in the class that KIND of resource is
-//!   refused in ([`crate::state::AbsentResource`], carried per catalogued form):
-//!   `WAFNonexistentItemException` for a load balancer ARN that names no load
-//!   balancer and for an API Gateway stage ARN that names no stage,
-//!   `WAFUnavailableEntityException` for the other kinds. The READS of a
+//!   ARN it holds nothing for is refused as a target it could not RETRIEVE —
+//!   `WAFUnavailableEntityException`, the propagation-aware class, whatever kind of
+//!   resource the ARN names. The READS of a
 //!   binding (`DisassociateWebACL`, `GetWebACLForResource`) report the binding's own
 //!   absence as `WAFNonexistentItemException` for every kind.
 //! * `WebACLArn` must name a web ACL this service holds, which it can show, so an
@@ -298,14 +296,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A protected resource belongs to another service, so WAF asks THAT service
         // for it before it writes a binding against it
         // (`crate::service::protected_resources`) — a web ACL cannot be put in front
-        // of a resource nobody holds. WHICH of the two refusal classes the operation
-        // models for a resource it cannot act on an unresolvable `ResourceArn` gets
-        // is a property of the KIND of resource the ARN names rather than of this
-        // call, so it is read off the catalogued form
-        // ([`crate::state::AbsentResource`]): a load balancer ARN that names no load
-        // balancer, like a stage ARN that names no stage, is the terminal "your
-        // resource doesn't exist" refusal, while the other kinds carry the
-        // propagation-aware "couldn't retrieve the resource, retry" one. Asked with no
+        // of a resource nobody holds. An association TARGET this call could not
+        // retrieve is the propagation-aware "couldn't retrieve the resource, retry"
+        // refusal, whatever KIND of resource the ARN names (RECORDED): the terminal
+        // "your resource doesn't exist" class belongs to the `WebACLArn` side, which is
+        // this service's own resource and one it can show the absence of. Asked with no
         // store guard held, since the hop awaits.
         if crate::service::protected_resources::retrieved(ctx, &input.resource_arn)
             .await
@@ -316,20 +311,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "",
                 "",
                 "",
-                form.absent_resource.error_code(),
+                "WAFUnavailableEntityException",
             );
-            return Err(match form.absent_resource {
-                crate::state::AbsentResource::Nonexistent => {
-                    AssociateWebACLErrorModeled::WAFNonexistentItemException(
-                        crate::state::nonexistent_item_exception(),
-                    )
-                }
-                crate::state::AbsentResource::Unretrievable => {
-                    AssociateWebACLErrorModeled::WAFUnavailableEntityException(
-                        crate::state::unavailable_entity_exception(),
-                    )
-                }
-            }
+            return Err(AssociateWebACLErrorModeled::WAFUnavailableEntityException(
+                crate::state::unavailable_entity_exception(),
+            )
             .into());
         }
 

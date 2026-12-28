@@ -40,7 +40,7 @@ use crate::directory_dns_addresses::{ec2_client, network, AccountSubnet, ABSENT_
 use crate::directory_lifecycle::{
     create_directory, descriptions, ok, string, PASSWORD, STAGE_ACTIVE,
 };
-use crate::directory_security_group::vpc_of;
+use crate::directory_security_group::{provisioned_group, vpc_of};
 use crate::microsoft_ad::create_microsoft_ad;
 
 /// How long a polled read may take to report the directory in service before a case fails:
@@ -99,6 +99,35 @@ pub(crate) async fn directory_interfaces(
         .collect()
 }
 
+/// The interfaces of the directory `directory_id`, polled until the owner of network
+/// interfaces holds `expected` of them.
+///
+/// The interfaces are part of the network the directory's BUILD makes in that owner — the
+/// create is answered while the servers they belong to are still coming up — so a client
+/// reconciling a directory it has just created against EC2 asks again until they are there,
+/// which is what this does. `pub(crate)` for the sibling suites that reconcile the same
+/// interfaces (see [`directory_interfaces`]).
+pub(crate) async fn directory_interfaces_settling_at(
+    ec2: &aws_sdk_ec2::Client,
+    directory_id: &str,
+    expected: usize,
+    case: &str,
+) -> Vec<NetworkInterface> {
+    let started = std::time::Instant::now();
+    loop {
+        let interfaces = directory_interfaces(ec2, directory_id, case).await;
+        if interfaces.len() == expected {
+            return interfaces;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected EC2 to hold {expected} interface(s) for {directory_id} \
+             within {POLL_DEADLINE:?}, last observed {interfaces:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The subnets `interfaces` sit in, as a set compares them. `pub(crate)` for the sibling
 /// suite that reconciles the same interfaces (see [`directory_interfaces`]).
 pub(crate) fn subnets_of(interfaces: &[NetworkInterface]) -> BTreeSet<String> {
@@ -115,6 +144,39 @@ fn groups_of(interface: &NetworkInterface) -> BTreeSet<String> {
         .iter()
         .filter_map(|group| group.group_id().map(str::to_string))
         .collect()
+}
+
+/// The refusal the owner of security groups answers for `group_id` once a directory's teardown
+/// has released it, polled until that owner holds it no longer.
+///
+/// The group leaves in the window the teardown reports, after the interfaces that carried it,
+/// so a client reconciling the account against that owner asks again until the identifier is
+/// refused — which is the answer this returns for the case to hold to EC2's own wording.
+async fn group_release_refusal(
+    ec2: &aws_sdk_ec2::Client,
+    group_id: &str,
+    case: &str,
+) -> aws_sdk_ec2::error::SdkError<
+    aws_sdk_ec2::operation::describe_security_groups::DescribeSecurityGroupsError,
+    aws_smithy_runtime_api::http::Response,
+> {
+    let started = std::time::Instant::now();
+    loop {
+        let answered = ec2
+            .describe_security_groups()
+            .group_ids(group_id)
+            .send()
+            .await;
+        match answered {
+            Err(refused) => return refused,
+            Ok(held) => assert!(
+                started.elapsed() < POLL_DEADLINE,
+                "case {case:?}: expected EC2 to hold the released group {group_id} no longer \
+                 within {POLL_DEADLINE:?}, last observed {held:?}"
+            ),
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The primary private addresses of `interfaces`, as a set compares them. `pub(crate)` for
@@ -342,9 +404,12 @@ async fn a_directory_placed_in_a_vpc_holds_one_interface_per_subnet_in_ec2() {
         let directory_id = create_in(router, *kind, &name, &subnets[0].vpc, subnets, case).await;
 
         // One interface per chosen subnet, each in its OWN subnet: the count and the set of
-        // subnets together are what rule out two interfaces sharing one subnet.
-        let interfaces = directory_interfaces(&ec2, &directory_id, case).await;
+        // subnets together are what rule out two interfaces sharing one subnet. Asked again
+        // until they are there, the way a client reconciles a directory whose build is still
+        // running against the owner of network interfaces.
         let chosen: BTreeSet<String> = subnet_ids(subnets).into_iter().collect();
+        let interfaces =
+            directory_interfaces_settling_at(&ec2, &directory_id, chosen.len(), case).await;
         assert_eq!(
             interfaces.len(),
             chosen.len(),
@@ -476,7 +541,8 @@ async fn deleting_a_directory_releases_the_interfaces_ec2_held_for_its_servers()
     for (index, (case, kind, subnets)) in rows.iter().enumerate() {
         let name = format!("enirelease{index}.example.com");
         let directory_id = create_in(router, *kind, &name, &network.vpc, subnets, case).await;
-        let interfaces = directory_interfaces(&ec2, &directory_id, case).await;
+        let interfaces =
+            directory_interfaces_settling_at(&ec2, &directory_id, subnets.len(), case).await;
         assert_eq!(
             interfaces.len(),
             subnets.len(),
@@ -487,18 +553,17 @@ async fn deleting_a_directory_releases_the_interfaces_ec2_held_for_its_servers()
             .iter()
             .filter_map(|interface| interface.network_interface_id().map(str::to_string))
             .collect();
-        let described = described_if_held(router, &directory_id, case)
-            .await
-            .unwrap_or_else(|| panic!("case {case:?}: expected {directory_id} to be described"));
-        let group_id = string(&described[kind.placement()], "SecurityGroupId", case);
+        let group_id = provisioned_group(router, &directory_id, kind.placement(), case).await;
         held.push((case, directory_id, interface_ids, group_id));
     }
 
     for (position, (case, directory_id, interface_ids, group_id)) in held.iter().enumerate() {
         delete(router, directory_id, case).await;
 
-        // Nothing of this directory is left in the owner of network interfaces...
-        let remaining = directory_interfaces(&ec2, directory_id, case).await;
+        // Nothing of this directory is left in the owner of network interfaces — the releases
+        // belong to the window the teardown reports, so a client reconciling the account
+        // against that owner asks again until they are gone...
+        let remaining = directory_interfaces_settling_at(&ec2, directory_id, 0, case).await;
         assert!(
             remaining.is_empty(),
             "case {case:?}: expected EC2 to hold no interface of the deleted {directory_id}, \
@@ -528,12 +593,7 @@ async fn deleting_a_directory_releases_the_interfaces_ec2_held_for_its_servers()
         }
         // The group those interfaces carried goes with them: the interfaces are released
         // first, so the group's own delete is not held by them.
-        let refused = ec2
-            .describe_security_groups()
-            .group_ids(group_id)
-            .send()
-            .await
-            .expect_err("a released security group must not be described");
+        let refused = group_release_refusal(&ec2, group_id, case).await;
         assert_eq!(
             refused.code(),
             Some(GROUP_NOT_FOUND),

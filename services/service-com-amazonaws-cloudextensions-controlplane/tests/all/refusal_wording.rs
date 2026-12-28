@@ -42,7 +42,7 @@ struct NotFound {
     case: &'static str,
     method: &'static str,
     uri: String,
-    /// The `resourceType` the refusal names, the model's own name for that resource.
+    /// The `resourceType` the refusal names, the resource as this API addresses it.
     resource_type: &'static str,
     /// The `identifier` it echoes: "The identifier that was used in the lookup."
     identifier: String,
@@ -93,14 +93,21 @@ async fn every_not_found_carries_the_same_summary_and_names_the_resource() {
             case: "an entry of a profile that does exist",
             method: "GET",
             uri: format!("/profiles/{profile_id}/entries/absent-entry"),
-            resource_type: "ProfileEntry",
+            resource_type: "Entry",
+            identifier: "absent-entry".to_string(),
+        },
+        NotFound {
+            case: "an entry update",
+            method: "PATCH",
+            uri: format!("/profiles/{profile_id}/entries/absent-entry"),
+            resource_type: "Entry",
             identifier: "absent-entry".to_string(),
         },
         NotFound {
             case: "an entry delete",
             method: "DELETE",
             uri: format!("/profiles/{profile_id}/entries/absent-entry"),
-            resource_type: "ProfileEntry",
+            resource_type: "Entry",
             identifier: "absent-entry".to_string(),
         },
         NotFound {
@@ -234,6 +241,9 @@ async fn a_named_members_constraint_is_the_modelled_validation_exception() {
     let router = emulator();
     let profile = create_profile(&router, "field-rules").await;
     let profile_id = id_of(&profile);
+    let (created, entry) = create_entry(&router, &profile_id, SECRETS_EXTENSION, json!({})).await;
+    assert_eq!(created, 201, "an entry to address an update to: got {entry}");
+    let entry_id = id_of(&entry);
     let role_pattern =
         r"regexp(^arn:[a-z0-9-]+:iam:[a-z0-9-]*:[0-9]{0,12}:role/[a-zA-Z0-9/_+=,.@-]+$)";
     let identifier_pattern = r"regexp(^([a-z0-9]{10,63}|[a-z][a-z0-9]+([_-][a-z0-9]+)*)$)";
@@ -286,6 +296,26 @@ async fn a_named_members_constraint_is_the_modelled_validation_exception() {
             field: "executionRole",
             constraint: role_pattern.to_string(),
             value: Some("arn:aws:iam::000000000000:user/not-a-role".to_string()),
+        },
+        FieldCase {
+            case: "the same role grammar on the clearable member an entry update takes",
+            method: "PATCH",
+            uri: format!("/profiles/{profile_id}/entries/{entry_id}"),
+            body: Some(json!({
+                "executionRole": "arn:aws:iam::000000000000:user/not-a-role",
+            })),
+            field: "executionRole",
+            constraint: role_pattern.to_string(),
+            value: Some("arn:aws:iam::000000000000:user/not-a-role".to_string()),
+        },
+        FieldCase {
+            case: "an entry name outside the name production, on an update",
+            method: "PATCH",
+            uri: format!("/profiles/{profile_id}/entries/{entry_id}"),
+            body: Some(json!({ "name": "Not_A_Name" })),
+            field: "name",
+            constraint: r"regexp(^[a-z][a-z0-9]+([_-][a-z0-9]+)*$)".to_string(),
+            value: Some("Not_A_Name".to_string()),
         },
         FieldCase {
             case: "a profile default role that is not an IAM role ARN, nested in a structure",

@@ -2506,3 +2506,493 @@ async fn a_create_past_the_modelled_tag_maximum_stores_nothing_to_list() {
         );
     }
 }
+
+// =============================================================================
+// Rule 9 — a tagging write lands on the tag map the listing reports
+// =============================================================================
+
+/// What a tag key may be, and that every write path keeps it verbatim.
+///
+/// The rows are the key classes `TagKey`'s own `@length` (1..128) and `@pattern`
+/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, from
+/// `smithy_query(query="shape",shape="TagKey")`) admit: a plain word, the `aws:` prefix
+/// AWS reserves elsewhere (which this service's model excludes not at all), colons, the
+/// punctuation the pattern lists, a non-ASCII key, and the longest key the pattern's own
+/// bound allows. Each is written on BOTH paths a tag reaches a resource by — the
+/// create's own `Tags` and `TagResource` — and read back through the listing.
+#[tokio::test]
+async fn a_tag_key_survives_verbatim_on_every_write_path() {
+    let longest = "k".repeat(128);
+    let keys: [(&str, &str); 7] = [
+        ("a plain key", "env"),
+        ("the prefix AWS reserves elsewhere", "aws:tag:domain"),
+        ("the bare reserved prefix", "aws:"),
+        ("colons throughout", "a:b:c"),
+        ("the punctuation the pattern admits", "dots.and-dashes_1/slash@at=+"),
+        ("a non-ASCII key", "équipe:coût"),
+        ("the longest key the modelled pattern admits", longest.as_str()),
+    ];
+
+    for (case, key) in keys {
+        let emulator = emulator();
+
+        // Path 1: the create carries the tag.
+        let (status, created) = call(
+            &emulator,
+            HOME_REGION,
+            "/CreateTelemetryRule",
+            &json!({
+                "RuleName": "created-tagged",
+                "Rule": { "TelemetryType": "Logs" },
+                "Tags": { key: "created" },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({key:?}) on the create path: expected 200, got {status} {created:?}"
+        );
+        let created_arn = created
+            .get("RuleArn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let (_, listed) = list_tags(&emulator, HOME_REGION, &created_arn).await;
+        assert_eq!(
+            listed.pointer("/Tags").and_then(|tags| tags.get(key)),
+            Some(&json!("created")),
+            "case {case:?} ({key:?}) written by the create: expected it reported verbatim, got \
+             {listed:?}"
+        );
+
+        // Path 2: `TagResource` writes it onto a resource that does not carry it.
+        let (status, written) = call(
+            &emulator,
+            HOME_REGION,
+            "/CreateTelemetryRule",
+            &json!({ "RuleName": "written-tagged", "Rule": { "TelemetryType": "Logs" } }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({key:?}) on the write path: expected the create to answer 200, got \
+             {status} {written:?}"
+        );
+        let written_arn = written
+            .get("RuleArn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let (status, answered) = tag(
+            &emulator,
+            HOME_REGION,
+            &written_arn,
+            &json!({ key: "written" }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({key:?}): expected TagResource to accept it, got {status} {answered:?}"
+        );
+        let (_, listed) = list_tags(&emulator, HOME_REGION, &written_arn).await;
+        assert_eq!(
+            listed.get("Tags"),
+            Some(&json!({ key: "written" })),
+            "case {case:?} ({key:?}) written by TagResource: expected exactly that one tag, got \
+             {listed:?}"
+        );
+
+        // The removal takes the same key it was written under.
+        let (status, answered) = untag(&emulator, HOME_REGION, &written_arn, &json!([key])).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} ({key:?}): expected UntagResource to accept it, got {status} \
+             {answered:?}"
+        );
+        let (_, listed) = list_tags(&emulator, HOME_REGION, &written_arn).await;
+        assert_eq!(
+            listed.get("Tags"),
+            Some(&json!({})),
+            "case {case:?} ({key:?}): expected the removal to have taken it, got {listed:?}"
+        );
+    }
+}
+
+async fn tag(emulator: &Emulator, region: &str, arn: &str, tags: &Value) -> (u16, Value) {
+    call(
+        emulator,
+        region,
+        "/TagResource",
+        &json!({ "ResourceARN": arn, "Tags": tags }),
+    )
+    .await
+}
+
+async fn untag(emulator: &Emulator, region: &str, arn: &str, keys: &Value) -> (u16, Value) {
+    call(
+        emulator,
+        region,
+        "/UntagResource",
+        &json!({ "ResourceARN": arn, "TagKeys": keys }),
+    )
+    .await
+}
+
+/// One tagging write of a sequence: `Tag` carries a `TagResource` `Tags` map, `Untag` an
+/// `UntagResource` `TagKeys` list.
+enum Write {
+    Tag(Value),
+    Untag(Value),
+}
+
+/// The tag set every resource below is created with, which the writes then change.
+fn created_tags() -> Value {
+    json!({ "env": "probe", "owner": "observability-admin" })
+}
+
+/// A sequence of tagging writes and, after each, the WHOLE tag map the resource holds.
+///
+/// The rows differ along what the rule generalises over: whether a write's key is one the
+/// resource already carries, how many keys one write names, what a value may be
+/// (`TagValue` is `@length(min: 0)`, so the empty string is a value a tag can carry) and
+/// which characters a key may hold (`TagKey`'s own pattern admits `:` —
+/// `smithy_query(query="shape",shape="TagKey")`), and whether a removal names a key the
+/// resource carries, one it does not, or the last ones it has left.
+fn tag_write_sequence() -> Vec<(&'static str, Write, Value)> {
+    vec![
+        (
+            "a key the resource does not carry is added",
+            Write::Tag(json!({ "purpose": "probe" })),
+            json!({ "env": "probe", "owner": "observability-admin", "purpose": "probe" }),
+        ),
+        (
+            "a key the resource carries takes the submitted value",
+            Write::Tag(json!({ "env": "prod" })),
+            json!({ "env": "prod", "owner": "observability-admin", "purpose": "probe" }),
+        ),
+        (
+            "several keys at once, one of them carrying the empty value",
+            Write::Tag(json!({ "aws:tag:domain": "prod", "tier": "" })),
+            json!({
+                "aws:tag:domain": "prod",
+                "env": "prod",
+                "owner": "observability-admin",
+                "purpose": "probe",
+                "tier": "",
+            }),
+        ),
+        (
+            "a removal drops the key it names and leaves the rest",
+            Write::Untag(json!(["owner"])),
+            json!({
+                "aws:tag:domain": "prod",
+                "env": "prod",
+                "purpose": "probe",
+                "tier": "",
+            }),
+        ),
+        (
+            "a removal of a key the resource does not carry changes nothing",
+            Write::Untag(json!(["never-attached"])),
+            json!({
+                "aws:tag:domain": "prod",
+                "env": "prod",
+                "purpose": "probe",
+                "tier": "",
+            }),
+        ),
+        (
+            "a removal of several keys at once",
+            Write::Untag(json!(["env", "purpose"])),
+            json!({ "aws:tag:domain": "prod", "tier": "" }),
+        ),
+        (
+            "a removal of the last keys leaves an empty map",
+            Write::Untag(json!(["aws:tag:domain", "tier"])),
+            json!({}),
+        ),
+    ]
+}
+
+/// A tagging write changes the tag map of the resource its `ResourceARN` addresses —
+/// `TagResource` adding or overwriting the keys it carries and `UntagResource` removing
+/// the keys it names, leaving every other key alone — so a later listing reports the tag
+/// set the resource's create left plus every key a tag write applied, minus every key a
+/// removal took off, for every resource kind this service tags.
+#[tokio::test]
+async fn a_tagging_write_lands_on_the_tag_map_a_listing_reports() {
+    for resource in tagged_resources() {
+        // One emulator per resource kind: two of these resources are the account's one
+        // per regional endpoint, so each create needs an endpoint holding none.
+        let emulator = emulator();
+        let mut request = resource.request.clone();
+        request["Tags"] = created_tags();
+        let (status, created) = call(&emulator, HOME_REGION, resource.create_uri, &request).await;
+        assert_eq!(
+            status, resource.created_status,
+            "case {:?}: expected the create to answer {}, got {status} {created:?}",
+            resource.case, resource.created_status
+        );
+        let arn = created
+            .pointer(resource.arn_pointer)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !arn.is_empty(),
+            "case {:?}: expected the create to report the resource's ARN at {}, got {created:?}",
+            resource.case,
+            resource.arn_pointer
+        );
+
+        for (step, write, expected) in tag_write_sequence() {
+            let case = format!("{} where {step}", resource.case);
+            let (status, answered) = match &write {
+                Write::Tag(tags) => tag(&emulator, HOME_REGION, &arn, tags).await,
+                Write::Untag(keys) => untag(&emulator, HOME_REGION, &arn, keys).await,
+            };
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tagging write to answer 200, got {status} \
+                 {answered:?}"
+            );
+
+            let (status, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tag listing to answer 200, got {status} {listed:?}"
+            );
+            assert_eq!(
+                listed.get("Tags"),
+                Some(&expected),
+                "case {case:?}: expected the tag set {expected}, got {listed:?}"
+            );
+        }
+    }
+}
+
+/// A tagging write of an ARN no record of the caller's own endpoint answers is the
+/// modelled 404 — worded as a read of the addressed resource kind words it, carrying the
+/// requested ARN as `ResourceId` and that kind's own API name as `ResourceType` — and it
+/// stores nothing, so the tags the resource that ARN names elsewhere holds are untouched.
+#[tokio::test]
+async fn a_tagging_write_of_an_unheld_resource_is_the_modelled_not_found() {
+    let emulator = emulator();
+    let (status, created) = call(
+        &emulator,
+        HOME_REGION,
+        "/CreateTelemetryRule",
+        &json!({
+            "RuleName": "tagged-rule",
+            "Rule": { "TelemetryType": "Logs" },
+            "Tags": created_tags(),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the create to answer 200, got {status} {created:?}"
+    );
+    let held = created
+        .get("RuleArn")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let arn_of =
+        |resource: &str| format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:{resource}");
+    // (case, the ARN the write names, the endpoint it is asked at, the message, the type)
+    let rows: Vec<(&str, String, &str, String, Option<&str>)> = vec![
+        (
+            "a telemetry rule no create stored",
+            arn_of("telemetry-rule/absent"),
+            HOME_REGION,
+            "Rule not found.".to_string(),
+            Some("Rule"),
+        ),
+        (
+            "a telemetry pipeline no create stored",
+            arn_of("telemetry-pipeline/0123456789abcdef0123456789abcdef"),
+            HOME_REGION,
+            "Pipeline not found".to_string(),
+            Some("Pipeline"),
+        ),
+        (
+            "a connector no create stored",
+            arn_of("connector/azure/abc123"),
+            HOME_REGION,
+            "The specified connector does not exist.".to_string(),
+            Some("Connector"),
+        ),
+        (
+            "an ARN of another vendor",
+            format!("arn:aws:logs:{HOME_REGION}:{ACCOUNT}:log-group:/aws/telemetry"),
+            HOME_REGION,
+            format!(
+                "Resource arn:aws:logs:{HOME_REGION}:{ACCOUNT}:log-group:/aws/telemetry \
+                 does not exist."
+            ),
+            None,
+        ),
+        (
+            "a stored rule's own ARN, at another region's endpoint",
+            held.clone(),
+            "eu-west-1",
+            "Rule not found.".to_string(),
+            Some("Rule"),
+        ),
+    ];
+
+    for (case, arn, region, message, resource_type) in rows {
+        for (operation, (status, refused)) in [
+            ("TagResource", tag(&emulator, region, &arn, &json!({ "env": "prod" })).await),
+            ("UntagResource", untag(&emulator, region, &arn, &json!(["env"])).await),
+        ] {
+            let case = format!("{operation} of {case}");
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected the modelled 404, got {status} {refused:?}"
+            );
+            assert_eq!(
+                error_code(&refused),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled not-found shape, got {refused:?}"
+            );
+            assert_eq!(
+                refused.get("Message").and_then(Value::as_str),
+                Some(message.as_str()),
+                "case {case:?}: expected the message {message:?}, got {refused:?}"
+            );
+            assert_eq!(
+                refused.get("ResourceId").and_then(Value::as_str),
+                Some(arn.as_str()),
+                "case {case:?}: expected the requested ARN as ResourceId, got {refused:?}"
+            );
+            assert_eq!(
+                refused.get("ResourceType").and_then(Value::as_str),
+                resource_type,
+                "case {case:?}: expected the ResourceType {resource_type:?}, got {refused:?}"
+            );
+        }
+    }
+
+    // Every write above was refused, so the rule that IS held still carries exactly the
+    // tag set its create left.
+    let (status, listed) = list_tags(&emulator, HOME_REGION, &held).await;
+    assert_eq!(
+        (status, listed.get("Tags")),
+        (200, Some(&created_tags())),
+        "expected the refused writes to have changed nothing, got {status} {listed:?}"
+    );
+}
+
+/// A resource holds at most the 50 tags `TagMapInput`'s own `@length` admits in one
+/// write, so a `TagResource` whose NEW keys would take it past that is refused with the
+/// modelled 402 and stores nothing, while a write that only re-values keys the resource
+/// already carries fits however full it is, and a key freed by a removal makes room
+/// again.
+#[tokio::test]
+async fn a_tag_write_past_the_per_resource_maximum_is_refused_and_stores_nothing() {
+    let emulator = emulator();
+    let (status, created) = call(
+        &emulator,
+        HOME_REGION,
+        "/CreateTelemetryRule",
+        &json!({
+            "RuleName": "nearly-full",
+            "Rule": { "TelemetryType": "Logs" },
+            // One under the bound, so exactly one more key fits.
+            "Tags": tag_map_of(49),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the create to answer 200, got {status} {created:?}"
+    );
+    let arn = created
+        .get("RuleArn")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let tags_held = |body: &Value| {
+        body.get("Tags")
+            .and_then(Value::as_object)
+            .map_or(0, Map::len)
+    };
+
+    // The key at the bound itself fits.
+    let (status, answered) = tag(&emulator, HOME_REGION, &arn, &json!({ "env": "prod" })).await;
+    assert_eq!(
+        status, 200,
+        "case \"the key at the bound\": expected 200, got {status} {answered:?}"
+    );
+    let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+    assert_eq!(
+        tags_held(&listed),
+        50,
+        "case \"the key at the bound\": expected 50 tags held, got {listed:?}"
+    );
+
+    // One key past it is the modelled 402, and nothing is stored for it.
+    let (status, refused) = tag(&emulator, HOME_REGION, &arn, &json!({ "tier": "1" })).await;
+    assert_eq!(
+        status, 402,
+        "case \"one key past the bound\": expected the modelled 402, got {status} {refused:?}"
+    );
+    assert_eq!(
+        error_code(&refused),
+        "ServiceQuotaExceededException",
+        "case \"one key past the bound\": expected the modelled quota shape, got {refused:?}"
+    );
+    assert_eq!(
+        refused.get("ResourceId").and_then(Value::as_str),
+        Some(arn.as_str()),
+        "case \"one key past the bound\": expected the ARN as ResourceId, got {refused:?}"
+    );
+    assert_eq!(
+        refused.get("ResourceType").and_then(Value::as_str),
+        Some("Rule"),
+        "case \"one key past the bound\": expected the resource's own type, got {refused:?}"
+    );
+    let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+    assert_eq!(
+        (tags_held(&listed), listed.pointer("/Tags/tier")),
+        (50, None),
+        "case \"one key past the bound\": expected the refused write to have stored nothing, \
+         got {listed:?}"
+    );
+
+    // A write that only re-values keys the resource already carries adds nothing, so it
+    // fits on a resource at the bound.
+    let (status, answered) = tag(&emulator, HOME_REGION, &arn, &json!({ "env": "staging" })).await;
+    assert_eq!(
+        status, 200,
+        "case \"re-valuing a key already held\": expected 200, got {status} {answered:?}"
+    );
+    let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+    assert_eq!(
+        (tags_held(&listed), listed.pointer("/Tags/env")),
+        (50, Some(&json!("staging"))),
+        "case \"re-valuing a key already held\": expected the new value on 50 tags, got {listed:?}"
+    );
+
+    // A removal frees room, so the key refused above now fits.
+    let (status, answered) = untag(&emulator, HOME_REGION, &arn, &json!(["key-0"])).await;
+    assert_eq!(
+        status, 200,
+        "case \"a removal frees room\": expected 200, got {status} {answered:?}"
+    );
+    let (status, answered) = tag(&emulator, HOME_REGION, &arn, &json!({ "tier": "1" })).await;
+    assert_eq!(
+        status, 200,
+        "case \"the freed key is taken\": expected 200, got {status} {answered:?}"
+    );
+    let (_, listed) = list_tags(&emulator, HOME_REGION, &arn).await;
+    assert_eq!(
+        (tags_held(&listed), listed.pointer("/Tags/tier")),
+        (50, Some(&json!("1"))),
+        "case \"the freed key is taken\": expected the new key on 50 tags, got {listed:?}"
+    );
+}

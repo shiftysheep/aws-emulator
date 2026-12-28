@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reported into would be deleted by a call that did not ask for its reports, purely
         // because nothing had read that build yet.
         crate::state::settle_due_builds(
-            ctx.callback(),
+            ctx,
             &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),

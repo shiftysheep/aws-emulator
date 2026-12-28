@@ -36,6 +36,9 @@ pub mod job_encryption;
 pub mod job_execution;
 /// The transformations a recipe's steps name, applied to a read table.
 pub mod recipe_steps;
+/// The READ of the dataset's object a project's session performs when the project is created
+/// over it.
+pub mod project_dataset_object;
 /// The tabular value a dataset's object holds and a job's output is written from.
 pub mod tabular_data;
 
@@ -54,8 +57,9 @@ pub use rulesets::{
     unbound_substitution_message, RulesetRecord,
 };
 pub use tagged_resources::{
-    addressed_resource, resource_arn_not_a_resource_message, AddressedResource, ResourceKind,
-    EVERY_RESOURCE_KIND,
+    addressed_resource, resource_arn_not_a_resource_message, tag_count_after,
+    too_many_tags_message, AddressedResource, ResourceKind, EVERY_RESOURCE_KIND,
+    MAX_TAGS_PER_RESOURCE,
 };
 
 /// The forms DataBrew words a NOT-FOUND refusal in, each the whole sentence around the
@@ -84,6 +88,10 @@ enum NotFoundForm {
     /// That same sentence without its terminating period (`The project orders wasn't
     /// found`).
     ArticlePredicate,
+    /// The whole sentence FIXED: the refusal is about the resource a caller-supplied ARN
+    /// addressed, and it names neither the kind nor the identifier that ARN carries
+    /// (`Resource was not found`), with no terminating period.
+    AddressedResourceFixed,
 }
 
 impl NotFoundForm {
@@ -100,7 +108,8 @@ impl NotFoundForm {
             NotFoundForm::ShortPredicate
             | NotFoundForm::KindPredicate
             | NotFoundForm::KindPastPredicate
-            | NotFoundForm::ArticlePredicate => false,
+            | NotFoundForm::ArticlePredicate
+            | NotFoundForm::AddressedResourceFixed => false,
         }
     }
 }
@@ -120,6 +129,9 @@ fn stated_not_found(form: NotFoundForm, kind: &str, identifier: &str) -> String 
         NotFoundForm::ArticlePredicate => {
             format!("The {} {identifier} wasn't found", kind.to_lowercase())
         }
+        // Neither the kind nor the identifier is interpolated: this form IS the whole
+        // sentence, which is why a site worded in it reports nothing the request carried.
+        NotFoundForm::AddressedResourceFixed => "Resource was not found".to_string(),
     }
 }
 
@@ -204,19 +216,44 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`); an operation bound at the job itself
 /// (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) is no run site and keeps the job
 /// kind's own sentence.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 8] = [
-    ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
-    ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
-    ("ListJobRuns", "Job", NotFoundForm::ArticleSentence),
-    ("StopJobRun", "Job", NotFoundForm::ArticlePredicate),
+///
+/// The TAG-plane sites are the operations the model binds at `/tags/{ResourceArn}`: they
+/// address their resource by ARN rather than by name, and their refusal is the fixed
+/// sentence about the resource that ARN addressed, naming neither the kind nor the name the
+/// ARN carries. A row's kind is therefore `None` — the form answers for EVERY kind an ARN
+/// can address, since the kind is no part of what it states.
+const SITE_NOT_FOUND_FORMS: [(&str, Option<&str>, NotFoundForm); 11] = [
+    ("PublishRecipe", Some("Recipe"), NotFoundForm::KindPredicate),
+    ("DescribeJobRun", Some("Job"), NotFoundForm::ArticleSentence),
+    ("ListJobRuns", Some("Job"), NotFoundForm::ArticleSentence),
+    ("StopJobRun", Some("Job"), NotFoundForm::ArticlePredicate),
     (
         "StartProjectSession",
-        "Project",
+        Some("Project"),
         NotFoundForm::ArticlePredicate,
     ),
-    ("CreateRuleset", "Dataset", NotFoundForm::KindPastPredicate),
-    ("ListRulesets", "Dataset", NotFoundForm::KindPastPredicate),
-    ("CreateProfileJob", "Dataset", NotFoundForm::KindPredicate),
+    (
+        "CreateRuleset",
+        Some("Dataset"),
+        NotFoundForm::KindPastPredicate,
+    ),
+    (
+        "ListRulesets",
+        Some("Dataset"),
+        NotFoundForm::KindPastPredicate,
+    ),
+    (
+        "CreateProfileJob",
+        Some("Dataset"),
+        NotFoundForm::KindPredicate,
+    ),
+    (
+        "ListTagsForResource",
+        None,
+        NotFoundForm::AddressedResourceFixed,
+    ),
+    ("TagResource", None, NotFoundForm::AddressedResourceFixed),
+    ("UntagResource", None, NotFoundForm::AddressedResourceFixed),
 ];
 
 /// The message the refusal STATED BY `operation` about `kind`'s `identifier` answers with:
@@ -226,11 +263,14 @@ const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 8] = [
 /// `operation` is the modelled operation name the refusal is stated by. An operation whose
 /// refusal of a kind is worded like every other lookup of that kind needs no row and calls
 /// [`not_found_message`] directly, so the few sites recorded saying something else are the
-/// only ones that name themselves.
+/// only ones that name themselves. A row that names no kind words every kind's miss alike,
+/// which is what a site addressing its resource by ARN states.
 pub fn not_found_message_stated_by(operation: &str, kind: &str, identifier: &str) -> String {
     let form = SITE_NOT_FOUND_FORMS
         .iter()
-        .find(|(stated_by, about, _)| *stated_by == operation && *about == kind)
+        .find(|(stated_by, about, _)| {
+            *stated_by == operation && about.is_none_or(|about| about == kind)
+        })
         .map_or_else(|| kind_not_found_form(kind), |(_, _, form)| *form);
     stated_not_found(form, kind, identifier)
 }
@@ -777,10 +817,12 @@ const RUN_RUNNING_DUE_AFTER: Duration = Duration::from_millis(300);
 /// in), so a run is in flight for a span rather than for the instant this emulator takes to
 /// compute what the run produces: the work is performed up front and the state it settled is
 /// held against the run ([`JobRunRecord::settled_work`]), but the run REPORTS it only once
-/// this span has passed. The span is CHOSEN, as AWS publishes no duration for a run, and
-/// deliberately non-zero: a client that starts a run and acts straight after still observes
-/// the run in flight and the refusal that window carries
-/// ([`JOB_ALREADY_RUNNING_MESSAGE`]). Nothing SLEEPS for it — the end is materialised by
+/// this span has passed SINCE THAT WORK ANSWERED. The span is CHOSEN, as AWS publishes no
+/// duration for a run, and deliberately non-zero: a client that starts a run and acts
+/// straight after still observes the run in flight and the refusal that window carries
+/// ([`JOB_ALREADY_RUNNING_MESSAGE`]) — whatever performing the run cost, because the span is
+/// counted from the instant the work answered rather than from the start it was asked for.
+/// Nothing SLEEPS for it — the end is materialised by
 /// whoever next reads the run ([`JobRunRecord::advance_to`]), and it was owed at that
 /// instant whether or not anybody called.
 const RUN_COMPLETION_DUE_AFTER: Duration = Duration::from_secs(3);
@@ -1382,7 +1424,14 @@ const RUN_ID_RANDOM_BYTES: usize = 32;
 
 /// The fixed prefix every DataBrew `RunId` carries, ahead of its 64 hexadecimal
 /// characters.
-const RUN_ID_PREFIX: &str = "db_";
+///
+/// `jr_`, the prefix this API's own answers carry for a job run: a `RunId` DataBrew hands
+/// out is `jr_` followed by the 64 hexadecimal characters of its variable part, which is
+/// what a client matching an id against the shape of this service's run ids — or carrying
+/// one it read from another of this service's answers — reads. The model states no pattern
+/// for `JobRunId` (`smithy_query(query="shape", shape="JobRunId")` reports `len 1..255`
+/// alone), so the form is the recorded one.
+const RUN_ID_PREFIX: &str = "jr_";
 
 /// How many times [`ComAmazonawsDatabrewAwsgluedatabrewState::mint_run_id`] draws again
 /// when the id it drew is one the store already holds. A 32-byte draw collides with
@@ -1418,7 +1467,7 @@ impl ComAmazonawsDatabrewAwsgluedatabrewState {
         Ok(record)
     }
 
-    /// Mint a run id: the `db_` prefix and 64 lowercase hexadecimal characters, which is
+    /// Mint a run id: the `jr_` prefix and 64 lowercase hexadecimal characters, which is
     /// the form of every DataBrew `RunId` (model: `JobRunId`, len 1..255, states no
     /// pattern). It is the id the run is stored under, so a `DescribeJobRun` with it
     /// resolves.
@@ -2255,11 +2304,14 @@ impl JobRunRecord {
     /// the terminal state the work reached, the instant the run completed, and the
     /// `ExecutionTime` that span consumed ([`JobRunRecord::complete`]).
     ///
-    /// A run's end is owed at the later of the instant its work answered
-    /// ([`JobRunRecord::finish`]) and the end of the span a started run is in flight for
-    /// ([`RUN_COMPLETION_DUE_AFTER`]) — the same instant for every caller, so no operation
-    /// sees a run in a state another operation would report differently, and whoever reads
-    /// the run next only materialises what was already due.
+    /// A run's end is owed one span a started run is in flight for
+    /// ([`RUN_COMPLETION_DUE_AFTER`]) after the later of its start and the instant its work
+    /// answered ([`JobRunRecord::finish`]) — the same instant for every caller, so no
+    /// operation sees a run in a state another operation would report differently, and
+    /// whoever reads the run next only materialises what was already due. Counting the span
+    /// from the work rather than from the start is what keeps the window NON-EMPTY for the
+    /// client that started the run: however long performing it took, the run is still in
+    /// flight when the id reaches that client.
     ///
     /// WHICH state a performed run reaches is never a clock's: it is the one its work
     /// recorded — except that a run whose job gave it a `Timeout`
@@ -2278,13 +2330,13 @@ impl JobRunRecord {
         let Some(settled) = self.settled_work.clone() else {
             return;
         };
-        // The end of a run is owed at the LATER of the two: the instant its work answered,
-        // and the end of the span a started run is in flight for
-        // ([`RUN_COMPLETION_DUE_AFTER`]) — a run whose work this emulator computed in
-        // microseconds is still a run the service was performing.
-        let due = settled
-            .finished_on
-            .max(self.started_on + RUN_COMPLETION_DUE_AFTER);
+        // The end of a run is owed one in-flight span ([`RUN_COMPLETION_DUE_AFTER`]) after
+        // the LATER of its start and the instant its work answered: a run whose work this
+        // emulator computed in microseconds is still a run the service was performing, and a
+        // run whose work cost longer than the span is in flight for that work and the span
+        // after it, rather than ending the instant the work answered — which is the instant
+        // the start that admitted it is served.
+        let due = settled.finished_on.max(self.started_on) + RUN_COMPLETION_DUE_AFTER;
         if now < due {
             return;
         }
@@ -2322,6 +2374,9 @@ impl JobRunRecord {
         self.settle_the_work_it_answered(now);
         if !run_state_is_terminal(&self.state)
             && self.stop_requested_on.is_none()
+            // A run whose work DID answer is not one nothing performed: it reports the state
+            // that work settled, once that is due above, and never this give-up.
+            && self.settled_work.is_none()
             && now >= self.started_on + RUN_ATTEMPT_DURATION
         {
             let given_up_at = self.started_on + RUN_ATTEMPT_DURATION;
@@ -2978,4 +3033,166 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsDatabrewAwsgluedatabrewState>)
+}
+
+/// The clock a started run moves on: the span it stays in flight for is counted from the
+/// instant its own work ANSWERED, so the window outlasts the call that started it however
+/// long performing the run cost.
+#[cfg(test)]
+mod run_in_flight_window {
+    use super::*;
+
+    /// A run of one job, admitted at `started_on` with nothing performed yet — the record
+    /// `StartJobRun` writes before it hands the run to the task that performs it.
+    fn admitted_at(started_on: SystemTime) -> JobRunRecord {
+        JobRunRecord {
+            run_id: "db_test".to_string(),
+            job_name: "job".to_string(),
+            dataset_name: None,
+            state: "STARTING".to_string(),
+            attempt: 0,
+            execution_time: 0,
+            started_on,
+            started_by: "principal".to_string(),
+            completed_on: None,
+            error_message: None,
+            outputs: Vec::new(),
+            data_catalog_outputs: Vec::new(),
+            database_outputs: Vec::new(),
+            recipe_reference: None,
+            log_subscription: None,
+            log_group_name: None,
+            timeout: NO_TIMEOUT,
+            job_sample: None,
+            profile_configuration: None,
+            validation_configurations: Vec::new(),
+            stop_requested_on: None,
+            settled_work: None,
+        }
+    }
+
+    /// How long a run's work took before it answered. The rows span the class the rule
+    /// generalises over: work settled in no time at all, inside the window, exactly at its
+    /// end, and well past it — up to just short of the period a run attempts to run
+    /// ([`RUN_ATTEMPT_DURATION`]), which bounds how long a run may be performed for at all.
+    fn work_durations() -> Vec<(&'static str, Duration)> {
+        vec![
+            ("work that answered in no time at all", Duration::ZERO),
+            ("work that answered inside the window", RUN_RUNNING_DUE_AFTER),
+            ("work that took exactly the window", RUN_COMPLETION_DUE_AFTER),
+            ("work that took several windows", RUN_COMPLETION_DUE_AFTER * 7),
+            (
+                "work that took nearly as long as a run may run",
+                RUN_ATTEMPT_DURATION - Duration::from_secs(1),
+            ),
+        ]
+    }
+
+    /// Whatever the work cost, the run is still in flight AT the instant that work answered
+    /// — the instant `StartJobRun` serves its id — and for one whole window after it; the
+    /// state its work settled is reported only once that window has passed.
+    #[test]
+    fn a_run_is_in_flight_for_a_window_after_its_work_answered() {
+        let started_on = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (case, work) in work_durations() {
+            let answered = started_on + work;
+            let mut run = admitted_at(started_on);
+            run.finish(RunOutcome::succeeded(), answered);
+            assert!(
+                !run_state_is_terminal(&run.state),
+                "case {case:?}: a run is still in flight when its work answers, got {:?}",
+                run.state
+            );
+            assert_eq!(
+                run.completed_on, None,
+                "case {case:?}: a run still in flight has not completed, got {:?}",
+                run.completed_on
+            );
+
+            // Just short of the window's end it is still in flight...
+            let mut inside = run.clone();
+            inside.advance_to(answered + RUN_COMPLETION_DUE_AFTER - Duration::from_millis(1));
+            assert!(
+                !run_state_is_terminal(&inside.state),
+                "case {case:?}: the window is a whole span after the work answered, got {:?}",
+                inside.state
+            );
+
+            // ...and at its end it reports the state its own work settled, having consumed
+            // the span from its start to that end.
+            let due = answered + RUN_COMPLETION_DUE_AFTER;
+            let mut ended = run.clone();
+            ended.advance_to(due);
+            assert_eq!(
+                (ended.state.as_str(), ended.completed_on),
+                ("SUCCEEDED", Some(due)),
+                "case {case:?}: expected the state the work settled at {:?}, got {:?} {:?}",
+                due,
+                ended.state,
+                ended.completed_on
+            );
+            assert_eq!(
+                ended.execution_time,
+                (work + RUN_COMPLETION_DUE_AFTER).as_secs() as i32,
+                "case {case:?}: ExecutionTime is the span the run consumed, got {}",
+                ended.execution_time
+            );
+
+            // A later read materialises nothing further: the run no longer moves.
+            let mut later = ended.clone();
+            later.advance_to(due + RUN_ATTEMPT_DURATION * 10);
+            assert_eq!(
+                (later.state.as_str(), later.completed_on, later.error_message),
+                ("SUCCEEDED", Some(due), None),
+                "case {case:?}: a run that has ended keeps the state it reached, got {:?}",
+                later.state
+            );
+        }
+    }
+
+    /// The give-up is for a run NOTHING performed: a run whose work never reported an
+    /// outcome is failed once the period a run attempts to run has passed, and a run whose
+    /// work DID answer is never given up on, however long that work took.
+    #[test]
+    fn only_a_run_whose_work_never_answered_is_given_up_on() {
+        let started_on = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut unperformed = admitted_at(started_on);
+        unperformed.advance_to(started_on + RUN_ATTEMPT_DURATION);
+        assert_eq!(
+            (
+                unperformed.state.as_str(),
+                unperformed.error_message.as_deref()
+            ),
+            ("FAILED", Some(UNPERFORMED_RUN_MESSAGE)),
+            "case \"work that never answered\": expected the run given up on, got {:?} {:?}",
+            unperformed.state,
+            unperformed.error_message
+        );
+
+        for (case, work) in work_durations() {
+            let answered = started_on + work;
+            let mut run = admitted_at(started_on);
+            run.finish(RunOutcome::succeeded(), answered);
+            // Read at an instant past the period a run attempts to run but inside this
+            // run's own window: the work answered, so the give-up is not this run's.
+            let inside = answered + RUN_COMPLETION_DUE_AFTER - Duration::from_millis(1);
+            if inside > started_on + RUN_ATTEMPT_DURATION {
+                run.advance_to(inside);
+                assert!(
+                    !run_state_is_terminal(&run.state),
+                    "case {case:?}: work that answered is never given up on, got {:?} {:?}",
+                    run.state,
+                    run.error_message
+                );
+            }
+            run.advance_to(answered + RUN_COMPLETION_DUE_AFTER);
+            assert_eq!(
+                (run.state.as_str(), run.error_message.as_deref()),
+                ("SUCCEEDED", None),
+                "case {case:?}: expected the state the work settled, got {:?} {:?}",
+                run.state,
+                run.error_message
+            );
+        }
+    }
 }

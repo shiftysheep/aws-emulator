@@ -904,10 +904,11 @@ async fn a_page_bound_or_an_ownership_setting_s3_cannot_serve_names_the_argument
 /// name the request addresses)`.
 ///
 /// The rules a bucket may be CREATED under today are narrower in every direction — lowercase
-/// only, at most 63 characters, no underscore, no reserved prefix or suffix — and they are
-/// NOT here: a name no new bucket may carry is still a name an existing bucket can be
-/// addressed by ([`super::general_purpose_bucket_names`] pins the create's own rule), so a
-/// request naming one is answered about the bucket rather than about the name.
+/// only, between 3 and 63 characters, no underscore, no reserved prefix or suffix, no
+/// IP-address form — and they are NOT here: a name no new bucket may carry is still a name an
+/// existing bucket can be addressed by ([`super::general_purpose_bucket_names`] pins the
+/// create's own rule), so a request naming one is answered about the bucket rather than about
+/// the name.
 fn names_no_bucket() -> Vec<(String, String, String)> {
     let row = |case: &str, spelled: &str, addressed: &str| {
         (
@@ -927,8 +928,6 @@ fn names_no_bucket() -> Vec<(String, String, String)> {
         // that the name judged is the name the request ADDRESSES rather than the text of its
         // path.
         row("a percent-encoded space", "probe%20bucket", "probe bucket"),
-        row("a leading hyphen", "-probe-bucket", "-probe-bucket"),
-        row("a leading period", ".probe-bucket", ".probe-bucket"),
     ];
     rows.push(row(
         "one character short of the length bound",
@@ -1045,20 +1044,31 @@ async fn a_name_s3_holds_no_bucket_under_is_refused_for_the_name_whichever_call_
     // invalid — so the refusal above is about the name and not about every call on a bucket
     // that is not there. The rules a bucket may be CREATED under are narrower, and every row
     // below breaks one of them: a bucket cannot be created with an upper-case letter, an
-    // underscore, a reserved prefix or suffix, two adjacent periods, a name formatted as an
+    // underscore, a reserved prefix, two adjacent periods, a name formatted as an
     // IP address or more than 63 characters — but an existing bucket could carry such a name
     // under the legacy rules, so a request naming one addresses a bucket and the answer is
     // about the bucket.
+    //
+    // A name whose SUFFIX the rules reserve to another S3 resource KIND — an access point
+    // alias and the two other alias forms — is not here: such an address names that kind of
+    // resource rather than a bucket, and none of them carries a general purpose bucket's
+    // sub-resources, so a sub-resource call naming one is refused for the METHOD
+    // ([`super::bucket_scoped_refusal_verdicts`] pins that rule). The DIRECTORY bucket's own
+    // suffix names a bucket of this service, so it stays.
     for (case, name) in [
         ("a plain name nobody created", "absent-but-valid".to_string()),
         ("a name with periods", "absent.but.valid".to_string()),
         ("an upper-case letter", "Absent-But-Addressable".to_string()),
         ("an underscore", "absent_but_addressable".to_string()),
         ("a reserved prefix", "amzn-s3-demo-probe".to_string()),
-        ("a reserved suffix", "probe-s3alias".to_string()),
         ("the directory-bucket suffix", "probe-zone--x-s3".to_string()),
         ("two adjacent periods", "probe..bucket".to_string()),
         ("a name formatted as an IP address", "192.168.5.4".to_string()),
+        // Which character a name may BEGIN with is a rule about the name a bucket may be created
+        // under — a name is addressed as a host name only where it is DNS-compliant — so a
+        // request naming one is answered about the bucket it addresses.
+        ("a leading hyphen", "-probe-bucket".to_string()),
+        ("a leading period", ".probe-bucket".to_string()),
         (
             "longer than a bucket may be created with",
             "c".repeat(MAX_BUCKET_NAME_CHARS + 1),

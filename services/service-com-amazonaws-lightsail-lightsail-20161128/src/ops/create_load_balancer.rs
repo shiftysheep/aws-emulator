@@ -358,7 +358,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
                 crate::state::StoredLoadBalancerCertificate {
                     arn: crate::state::load_balancer_tls_certificate_arn(&region, &certificate_id),
-                    support_code: crate::state::support_code(&certificate_name),
+                    // The certificate as the certificate manager that issues it
+                    // addresses it, which is what its support code names.
+                    support_code: crate::state::support_code(
+                        &crate::state::backing_certificate_arn(&region, &certificate_id),
+                    ),
                     name: certificate_name,
                     created_at_ms: now,
                     // Where the certificate is: the load balancer this call

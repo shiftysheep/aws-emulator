@@ -115,17 +115,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (a member the request
+        // had to carry and did not, or a value outside a declared bound) so this plane can
+        // state it the way its API states one: AWS's envelope over clauses that name the
+        // member and the requirement, with a `@pattern` requirement quoted as the expression
+        // itself — without the anchors a whole-value pattern wraps it in — and with the
+        // submitted value stated for every member except the ones that carry CREDENTIAL
+        // material ([`withholds_submitted_value`]).
+        //
+        // The envelope, the member paths, the clause count and every requirement stay the
+        // framework's shared wording, so a constraint class it gains later cannot arrive here
+        // with a sentence of this crate's own.
+        ::service_common::validation_message::aws_validation_refusal_withholding(
+            refusal,
+            withholds_submitted_value,
+        )
     }
 
     fn override_routing_error(
@@ -155,4 +159,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let _ = error;
         None
     }
+}
+
+/// Whether a refusal about the input member `member_path` states the value the request carried
+/// there.
+///
+/// The value is withheld for the members whose value is CREDENTIAL material, because an error
+/// body — and every log and trace that body reaches — is no place for one:
+///
+/// * `sessionUri`, the consent session's handle, which is a bearer value: whoever holds it can
+///   complete that session's binding, and this plane is handed it by the end user's browser
+///   rather than by the workload that started the session;
+/// * `customState`, which the model marks `@sensitive`
+///   (`smithy_query(query="operation", operation="StartOAuthSession")`) — the model saying the
+///   same thing about the value the caller round-trips through the consent flow.
+///
+/// Every other member keeps the value half the framework writes, so a refusal still says which
+/// value was refused wherever naming it discloses nothing.
+fn withholds_submitted_value(member_path: &str) -> bool {
+    // A path names the member inside the structures that hold it, so the member itself is its
+    // last step.
+    let member = member_path.rsplit('.').next().unwrap_or(member_path);
+    matches!(member, "sessionUri" | "customState")
 }

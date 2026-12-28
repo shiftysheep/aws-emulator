@@ -106,6 +106,27 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "PerformedBy",
             "Type",
         ],
+        // An AWS Glue DataBrew PROJECT keeps the dataset it acts upon and the recipe it
+        // develops: `UpdateProject` takes a project's `Sample` and `RoleArn` and nothing else
+        // (`smithy_query(query="operation",operation="UpdateProject")`), so a declaration naming
+        // another dataset or another recipe asks for a project this stack can only make by
+        // creating it.
+        crate::state::provisioner::databrew_resources::DATABREW_PROJECT => {
+            &["DatasetName", "RecipeName"]
+        }
+        // A JOB keeps the TYPE it was created as — the property that decides which of that
+        // service's two job creates made it, and a member neither update carries — together with
+        // the dataset it acts upon, the project it belongs to and the recipe it runs:
+        // `UpdateProfileJob` takes no `DatasetName`, and `UpdateRecipeJob` takes neither the
+        // dataset, the project nor the recipe reference, so a declaration restating one of them
+        // asks for a job this stack can only make by creating it.
+        crate::state::provisioner::databrew_resources::DATABREW_JOB => {
+            &["DatasetName", "ProjectName", "Recipe", "Type"]
+        }
+        // A RULESET keeps the dataset it is associated with: `UpdateRuleset` takes a ruleset's
+        // `Description` and `Rules` alone, so a declaration naming another `TargetArn` asks for a
+        // ruleset this stack can only make by creating it.
+        crate::state::provisioner::databrew_resources::DATABREW_RULESET => &["TargetArn"],
         // An Application Insights application IS the monitoring of one resource group: that
         // group is what the application is keyed by, every call on one takes it, and
         // `UpdateApplication` carries no member for it — so a declaration naming another group
@@ -134,6 +155,39 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An Amazon AppStream 2.0 APP BLOCK keeps everything its create fixed: that service
+        // publishes no call that changes an app block that exists, so a declaration restating
+        // its description, display name, source location, either script or its packaging asks
+        // for a DIFFERENT app block, which CloudFormation replaces. Its TAG SET is NOT among
+        // them: that service changes a live resource's tags through its own
+        // `TagResource`/`UntagResource`, which the deployment calls for the app block the stack
+        // already has ([`crate::state::provisioner::appstream_estate`]).
+        crate::state::provisioner::appstream_estate::APPSTREAM_APP_BLOCK => &[
+            "Description",
+            "DisplayName",
+            "PackagingType",
+            "PostSetupScriptDetails",
+            "SetupScriptDetails",
+            "SourceS3Location",
+        ],
+        // An APPLICATION keeps the instance families and platforms it was created for —
+        // `UpdateApplication` carries a member for neither. Every other property of the type is
+        // one that update applies IN PLACE, the application keeping the ARN it was created with,
+        // and its tags are reconciled by that service's own tagging calls as an app block's are.
+        crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION => {
+            &["InstanceFamilies", "Platforms"]
+        }
+        // A USER keeps the names and the welcome-message action its create stated: that service
+        // publishes no call that changes a pool identity at all, so a declaration restating one
+        // asks for a DIFFERENT user. (The identity parts of this type and of the two BINDINGS
+        // are create-only by construction, as the note above says, and a binding's
+        // `SendEmailNotification` is the one remaining member of its own create.)
+        crate::state::provisioner::appstream_estate::APPSTREAM_USER => {
+            &["FirstName", "LastName", "MessageAction"]
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_STACK_USER_ASSOCIATION => {
+            &["SendEmailNotification"]
+        }
         // The `AWS::NetworkManager::*` objects keep what their own `Update…` takes no member
         // for. A link keeps the SITE it sits at (`UpdateLink` takes a link's description, type,
         // bandwidth and provider and nothing else) and a connection keeps the two DEVICES it

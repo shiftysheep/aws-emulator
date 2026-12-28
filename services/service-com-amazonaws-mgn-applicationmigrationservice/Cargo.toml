@@ -46,6 +46,16 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # and read there (`src/state/network_migration_deployed_stacks.rs`). Only the generated client
 # is needed — the emulator supplies the transport.
 aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS SDK for Amazon EC2, driven over the same in-process callback: an import file
+# enrichment places each server row's private address in a subnet of the account, and subnets
+# are Amazon EC2's resources, so which subnets the account has is asked of EC2
+# (`src/state/ec2_subnets.rs`). Only the generated client is needed — the emulator supplies the
+# transport.
+aws-sdk-ec2 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Reads the CIDR blocks Amazon EC2 reports for a subnet, so whether a server row's private
+# address falls inside one is decided by a maintained reader of that notation rather than by a
+# hand-written one (`src/state/ec2_subnets.rs`).
+ipnet = "2"
 # The tree's shared in-process IAM client and Region-label reading.
 service-common = { path = "../common" }
 # Hashes the segment artifacts a mapping run stores, so the checksum a mapper segment

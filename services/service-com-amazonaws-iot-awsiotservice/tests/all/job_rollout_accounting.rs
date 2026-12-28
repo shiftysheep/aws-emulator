@@ -62,7 +62,7 @@ pub(crate) const COUNTERS: [&str; 8] = [
 /// counts the things holding it (`smithy_query(query="shape",
 /// shape="JobExecutionStatus,JobProcessDetails")`) — the whole enum, so no status is counted
 /// into the wrong member or into none.
-const STATUS_COUNTERS: [(&str, &str); 8] = [
+pub(crate) const STATUS_COUNTERS: [(&str, &str); 8] = [
     ("QUEUED", "numberOfQueuedThings"),
     ("IN_PROGRESS", "numberOfInProgressThings"),
     ("SUCCEEDED", "numberOfSucceededThings"),
@@ -182,6 +182,21 @@ impl Emulator {
         self.call("GET", &format!("/jobs/{job_id}"), None).await
     }
 
+    /// `ListJobExecutionsForJob`: `GET /jobs/{jobId}/things`, narrowed to one
+    /// `JobExecutionStatus` when the caller names one — the per-execution view of the very
+    /// records a job's counters are a tally of.
+    pub(crate) async fn list_job_executions_for_job(
+        &self,
+        job_id: &str,
+        status: Option<&str>,
+    ) -> Reply {
+        let path = match status {
+            Some(status) => format!("/jobs/{job_id}/things?status={status}"),
+            None => format!("/jobs/{job_id}/things"),
+        };
+        self.call("GET", &path, None).await
+    }
+
     /// Create `count` devices named for `prefix`, and answer their names.
     pub(crate) async fn devices(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
         let mut names = Vec::new();
@@ -235,7 +250,7 @@ impl Emulator {
     /// Hand the device the work of `job_id` AGAIN, as a further attempt holding `status`: a
     /// record of its own beside the attempt it retries, which is what a job's
     /// `jobExecutionsRetryConfig` makes due when an attempt fails.
-    fn add_attempt(&self, thing_name: &str, job_id: &str, status: &str) {
+    pub(crate) fn add_attempt(&self, thing_name: &str, job_id: &str, status: &str) {
         let store = self.engine.state::<JobExecutionStore>();
         let mut store = store.lock();
         let index = store

@@ -93,10 +93,10 @@ const PUBLISHED_CONFIGURATIONS: usize = 37;
 /// generations, both `RackScalingType`s, EBS-only and EBS+S3 storage, each published
 /// `CatalogItemStatus`, a row from the middle of the served order (OR-J5QK9WN,
 /// one of the configurations the service publishes under a code of its own choosing,
-/// read here so the rule is pinned past the catalog's head as well), and two published
-/// codes served well past it (OR-O5R8AD6, OR-OSG3N6V — adjacent in the served order,
-/// so the pair also pins that a published code keeps its own neighbour's position
-/// clear).
+/// read here so the rule is pinned past the catalog's head as well), and three
+/// published codes served well past it (OR-O5R8AD6, OR-OSG3N6V, OR-P4PM9LO — adjacent
+/// in the served order, so the run also pins that a published code keeps its own
+/// neighbour's position clear).
 const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
     PublishedHardware {
         sku: "OR-FWTFFXJ",
@@ -172,7 +172,7 @@ const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
     },
     PublishedHardware {
         sku: "OR-O5R8AD6",
-        position: 33,
+        position: 32,
         class: "RACK",
         item_status: "AVAILABLE",
         power_kva: 13.16,
@@ -184,7 +184,7 @@ const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
     },
     PublishedHardware {
         sku: "OR-OSG3N6V",
-        position: 34,
+        position: 33,
         class: "RACK",
         item_status: "AVAILABLE",
         power_kva: 14.378,
@@ -193,6 +193,18 @@ const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
         storage: &["EBS"],
         rack_scaling_type: "MULTI_RACK",
         capacities: &[("m7i", "48xlarge", "5")],
+    },
+    PublishedHardware {
+        sku: "OR-P4PM9LO",
+        position: 34,
+        class: "RACK",
+        item_status: "AVAILABLE",
+        power_kva: 13.2,
+        weight_lbs: 1430,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("m7i", "48xlarge", "3"), ("r7i", "48xlarge", "4")],
     },
 ];
 

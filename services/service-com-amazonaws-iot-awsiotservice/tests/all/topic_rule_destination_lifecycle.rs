@@ -510,8 +510,11 @@ async fn a_created_destination_is_in_progress_and_its_endpoint_is_challenged() {
             created.destination()
         );
 
-        // The reader reports the same record the create answered with, member for member:
-        // nothing this service did off the response path changed what a reader sees.
+        // The reader reports the same record the create answered with: every member of the
+        // destination itself is the created one's. The one member that is not is the DETAIL of
+        // the unconfirmed status — the create answers while its confirmation message is still
+        // owed, and by the time a reader asks, that message has gone out — which is the
+        // sibling suite's rule and is asserted there.
         let read = emulator.get_destination(&arn).await;
         assert_eq!(
             read.status, 200,
@@ -519,12 +522,14 @@ async fn a_created_destination_is_in_progress_and_its_endpoint_is_challenged() {
             read.status, read.body
         );
         assert_eq!(
-            read.destination(),
-            created.destination(),
+            without_status_reason(read.destination()),
+            without_status_reason(created.destination()),
             "case {case:?}: expected the reader to report the created destination member \
              for member, got {:?}",
             read.destination()
         );
+        assert_awaits_confirmation(case, "the create", created.destination());
+        assert_awaits_confirmation(case, "the reader", read.destination());
 
         // The challenge the create sent off its response path: observed where the owner of
         // the endpoint observes it.
@@ -636,16 +641,19 @@ async fn the_challenge_request_carries_its_token_as_a_query_parameter() {
 // What an unconfirmed destination says about the status it is in
 // ---------------------------------------------------------------------------
 
-// What an unconfirmed destination says about the status it is in: the ONE sentence that
-// status has, whatever this service's own challenge dispatch has done by the time of the read,
-// is the sibling suite's rule, so its assertion is reached rather than written a second time.
-use crate::topic_rule_destination_status_reason::assert_awaits_confirmation;
+// What an unconfirmed destination says about the status it is in — how far its own
+// confirmation has got, which is what every reader of such a destination reports — is the
+// sibling suite's rule, so its assertion is reached rather than written a second time.
+use crate::topic_rule_destination_status_reason::{
+    assert_awaits_confirmation, without_status_reason,
+};
 
-/// RULE: a destination awaiting its confirmation explains the status it is in with the one
-/// sentence that status has — the create and every later reader of the unchanged destination
-/// alike — and reports no failure of the challenge, whose dispatch is this service's own work.
-/// A destination whose token has come back has nothing left to explain and reports no reason
-/// at all, and a fresh challenge puts it back in that status and that reason.
+/// RULE: a destination awaiting its confirmation explains the status it is in with how far
+/// that confirmation has got — the create, which answers while its challenge's message is still
+/// owed, and every later reader of the dispatched challenge — and reports no failure of the
+/// challenge, whose delivery is this service's own work. A destination whose token has come
+/// back has nothing left to explain and reports no reason at all, and a fresh challenge puts
+/// it back in that status with a message of its own owed.
 ///
 /// The rows differ along the endpoint the confirmation URL addresses — a short topic, a
 /// longer one, one carrying punctuation — none of which the reason depends on, and each row

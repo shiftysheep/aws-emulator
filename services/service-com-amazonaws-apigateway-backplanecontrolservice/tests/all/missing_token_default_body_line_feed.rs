@@ -7,17 +7,16 @@
 //!
 //! > The default body of the gateway response type a request the endpoint can place no
 //! > credential or no route for is answered through is the document that type's own template
-//! > renders followed by a single line feed, and the `Content-Length` the answer announces
-//! > counts that byte. The terminator belongs to THAT RESPONSE TYPE's own default body, so it
+//! > renders and nothing past it, and the `Content-Length` the answer announces counts exactly
+//! > those bytes. The body is THAT RESPONSE TYPE's own, so it
 //! > does not depend on the path asked for, on which of the record's mappings answered it, on
 //! > the address the client stated, or on which host the request arrived on — the api's own
 //! > `execute-api` endpoint and a custom domain name of the account answer the same bytes for
-//! > the same refusal — while every other response type's default body is its document alone
-//! > and an answer a METHOD served is the integration's own.
+//! > the same refusal — and an answer a METHOD served is the integration's own.
 //!
 //! Why it matters: a client that compares the refusal body byte for byte, hashes it, or reads
-//! `Content-Length` (or the stage's own `$context.responseLength`) off it reads one byte fewer
-//! than the service sends for every byte dropped from the end of that body — and a renderer that
+//! `Content-Length` (or the stage's own `$context.responseLength`) off it reads one byte more
+//! than the service sends for every byte appended to the end of that body — and a renderer that
 //! terminated one host's answer and not the other's would make the host a client happened to use
 //! decide whether its fixture matched.
 //!
@@ -62,10 +61,9 @@ const NAMED_BASE_PATH: &str = "v2";
 /// The exception class the endpoint reports the refused class under.
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
-/// The document that response type's own default template renders, and the WHOLE default body
-/// it is served as: that document and the single line feed that terminates it.
-const MISSING_TOKEN_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
-const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// The document that response type's own default template renders, which is the WHOLE default
+/// body it is served as: nothing stands past it.
+const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// The status every refusal of this suite is answered under.
 const REFUSED_STATUS: u16 = 403;
@@ -88,7 +86,7 @@ struct Row {
     stated: Stated,
     /// The path asked for under the host.
     path: &'static str,
-    /// The body VERBATIM, line feed included where the class's own default body carries one.
+    /// The body VERBATIM, which ends at the class's own rendered document.
     body: &'static str,
     /// The exception class the answer names, or `None` for an answer a method served.
     class: Option<&'static str>,
@@ -138,21 +136,13 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the `MISSING_AUTHENTICATION_TOKEN` default body is the rendered document and one line
-/// feed, under the length the answer announces and beside its own exception class, whichever
+/// RULE: the `MISSING_AUTHENTICATION_TOKEN` default body is the rendered document and nothing
+/// past it, under the length the answer announces and beside its own exception class, whichever
 /// path under a custom domain name earned it and whichever address the client stated — and they
 /// are the bytes the api's own `execute-api` endpoint answers the same refusal with, while the
 /// method the stage serves answers the integration's own document.
 #[tokio::test]
-async fn the_default_missing_token_body_carries_one_line_feed_on_every_path() {
-    // The line feed is ONE byte past the document, which is what the rows below read off the
-    // wire and what the announced length has to count.
-    assert_eq!(
-        MISSING_TOKEN_BODY.len(),
-        MISSING_TOKEN_DOCUMENT.len() + 1,
-        "the default body is the document and one line feed, got {MISSING_TOKEN_BODY:?}"
-    );
-
+async fn the_default_missing_token_body_ends_at_its_document_on_every_path() {
     let gateway = Gateway::new();
     let api = deployed_api(&gateway, "missing-token-line-feed", false).await;
     let published = fronted_by(
@@ -183,6 +173,13 @@ async fn the_default_missing_token_body_carries_one_line_feed_on_every_path() {
             row.body,
             body_of(&answer)
         );
+        let served = body_of(&answer);
+        assert_eq!(
+            served.trim_end(),
+            served,
+            "case {:?}: expected nothing past the document, got {served:?}",
+            row.case
+        );
         assert_eq!(
             header_value(&answer, "content-length"),
             Some(row.body.len().to_string().as_str()),
@@ -212,8 +209,8 @@ async fn the_default_missing_token_body_carries_one_line_feed_on_every_path() {
         Some(REFUSED_CLASS),
     );
     // And the control on that host: the method the deployment serves answers the integration's
-    // own document, so the line feed above is the DEFAULT BODY's and not a byte the endpoint
-    // appends to whatever it sends.
+    // own document, so the framing above is the refusal renderer's and not a rule of every
+    // answer.
     let served = invoke(&gateway, &api, "GET", &format!("/{STAGE}/{RESOURCE}"), &[]).await;
     assert_answered(
         "the method the deployment serves",

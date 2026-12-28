@@ -17,7 +17,7 @@
 //! * every asset's `ETag` is a hash of the bytes returned, so a repeat request
 //!   is byte-identical and carries the same `ETag`;
 //! * every asset is delivered under the media type its source names — a stored
-//!   object of the asset bucket under the media type of the document it is, a
+//!   object of the asset bucket under that bucket's object media type, a
 //!   computed body under its own catalog record's type — and its `Cache-Control`
 //!   and `PricingBucket` come from the catalog in engine state, not from the
 //!   handler;
@@ -123,37 +123,24 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type a STORED asset is served with, for the kind of document
-/// `file_name` names: a sprite sheet is the PNG it carries, the index beside it
-/// the JSON. Read from the catalog rather than written out here; the spellings
-/// themselves are pinned by `asset_media_types.rs`.
-pub(crate) fn stored_sprite_media_type(emulator: &Emulator, file_name: &str) -> String {
-    let file = assets::sprite_file(file_name)
-        .unwrap_or_else(|| panic!("case {file_name:?}: the model admits this file name"));
+/// The media type a STORED asset of the asset bucket is served with: one value
+/// for every object the bucket hands back, whichever document it is. Read from
+/// the catalog rather than written out here; the spelling itself is pinned by
+/// `asset_media_types.rs`.
+pub(crate) fn stored_asset_media_type(emulator: &Emulator) -> String {
     let catalog = emulator.catalog();
-    let media_type = catalog
-        .lock()
-        .asset_delivery
-        .sprite_content_type(file.kind)
-        .to_string();
+    let media_type = catalog.lock().asset_delivery.object_content_type.clone();
     media_type
 }
 
-/// The media type the catalog states for a glyph range.
-pub(crate) fn stored_glyph_media_type(emulator: &Emulator) -> String {
-    let catalog = emulator.catalog();
-    let media_type = catalog.lock().asset_delivery.glyph_content_type.clone();
-    media_type
-}
-
-/// The media type the asset at `path` is delivered under, by the kind of
-/// document that address serves.
+/// The media type the asset at `path` is delivered under. Every stored asset
+/// shares it, so the address only has to BE one of the asset routes.
 fn expected_asset_media_type(emulator: &Emulator, path: &str) -> String {
-    if path.starts_with("/v2/glyphs/") {
-        return stored_glyph_media_type(emulator);
-    }
-    let file_name = path.rsplit('/').next().unwrap_or_default();
-    stored_sprite_media_type(emulator, file_name)
+    debug_assert!(
+        path.starts_with("/v2/glyphs/") || path.contains("/sprites/"),
+        "case {path:?}: not an asset route"
+    );
+    stored_asset_media_type(emulator)
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -337,9 +324,9 @@ async fn a_style_descriptor_bootstraps_tiles_sprites_and_glyphs() {
                 );
             }
 
-            // The sprite sheet and its index, followed to GetSprites. The two
-            // files are two different documents, and each is announced as the
-            // document it is.
+            // The sprite sheet and its index, followed to GetSprites. Both are
+            // objects of the asset bucket, so both are announced under its
+            // object media type.
             let sprite = document["sprite"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a style must declare a sprite URL"));
@@ -1259,13 +1246,13 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    stored_sprite_media_type(&emulator, &format!("{file}.png")),
-                    "case {case:?}: the sheet reports the media type of the PNG document it is"
+                    stored_asset_media_type(&emulator),
+                    "case {case:?}: the sheet reports the asset bucket's object media type"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    stored_sprite_media_type(&emulator, &format!("{file}.json")),
-                    "case {case:?}: the index reports the media type of the JSON document it is"
+                    stored_asset_media_type(&emulator),
+                    "case {case:?}: the index reports the asset bucket's object media type"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1369,9 +1356,9 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                stored_glyph_media_type(&emulator),
-                "case {case:?}: a glyph range is delivered under the media type of the \
-                 protobuf document it is"
+                stored_asset_media_type(&emulator),
+                "case {case:?}: a glyph range is delivered under the asset bucket's object \
+                 media type"
             );
             assert_eq!(
                 header(&response, "etag"),
@@ -1988,8 +1975,8 @@ fn stored_asset_paths() -> Vec<String> {
 
 /// A stored asset is served out of the object store, so every one of them —
 /// every glyph range and every sprite file — carries the delivery headers of the
-/// object version it was read from, and is delivered under the media type of the
-/// document it carries.
+/// object version it was read from, and is delivered under the asset bucket's
+/// object media type.
 ///
 /// The version id identifies the stored content: it is the same on a repeat read
 /// of one asset, the same for two assets whose bytes are the same, and different
@@ -2009,7 +1996,7 @@ async fn stored_assets_carry_the_object_store_delivery_headers() {
         assert_eq!(
             header(&response, "content-type"),
             expected_asset_media_type(&emulator, &path),
-            "case {path:?}: a stored asset reports the media type of the document it carries, \
+            "case {path:?}: a stored asset reports the asset bucket's object media type, \
              got {:?}",
             header(&response, "content-type")
         );

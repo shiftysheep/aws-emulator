@@ -559,14 +559,17 @@ async fn a_microsoft_ad_serves_one_dns_address_per_chosen_subnet_inside_its_bloc
         );
 
         // What the servers report ONE BY ONE agrees with the directory's DNS: a client that
-        // reaches a controller by address reaches a server the directory serves DNS at.
+        // reaches a controller by address reaches a server the directory serves DNS at. The
+        // listing reports a directory's controllers newest-placed FIRST, the reverse of the
+        // order the create named its subnets in, so the rows are paired against the subnets
+        // in that order.
         let listed = controllers(router, &directory_id, case).await;
         assert_eq!(
             listed.len(),
             subnets.len(),
             "case {case:?}: expected one controller per chosen subnet, got {listed:?}"
         );
-        for (controller, subnet) in listed.iter().zip(subnets) {
+        for (controller, subnet) in listed.iter().zip(subnets.iter().rev()) {
             assert_eq!(
                 controller["SubnetId"],
                 json!(subnet.id),
@@ -1383,11 +1386,14 @@ async fn a_network_update_publishes_the_ipv6_dns_addresses_of_a_managed_director
             "case {case:?}: expected the IPv4 DNS addresses to be unchanged, got {described}"
         );
 
-        // And the servers report the same addresses one by one.
+        // And the servers report the same addresses one by one — in the order the LISTING
+        // reports its controllers, newest-placed first, which is the reverse of the
+        // placement order the directory's own `DnsIpv6Addrs` are in.
         let listed = controllers(router, &directory_id, case).await;
         let reported: Vec<String> = listed
             .iter()
             .filter_map(|controller| controller["DnsIpv6Addr"].as_str().map(str::to_string))
+            .rev()
             .collect();
         assert_eq!(
             reported, addresses,

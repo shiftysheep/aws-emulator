@@ -28,12 +28,12 @@
 //! per-name lookup — is what the walk implements.
 //!
 //! RULE 2 — a refusal about what one `Expected` entry EXPECTS — the two members an entry
-//! states an expectation through, `Value` and `Exists` — is a refusal of the parameter's own
-//! semantics rather than of a constraint the model declares on an input member, so it is
-//! stated BARE: the parameter-value clause and the rule's sentence, with no
-//! `<N> validation error(s) detected: ` count preamble in front of it. The rows span the
+//! states an expectation through, `Value` and `Exists` — is one violated parameter of the
+//! member a write states its condition through, so it is stated inside the
+//! `<N> validation error(s) detected: ` count preamble like every other refusal of that map:
+//! the preamble, the parameter-value clause and the rule's sentence. The rows span the
 //! `Value`/`Exists` combinations and the three single-item writes. A violated model
-//! CONSTRAINT on the same requests keeps that preamble, which is the control the last row
+//! CONSTRAINT on the same requests states the same preamble, which is the control the last row
 //! reads back.
 
 use serde_json::{json, Value};
@@ -44,6 +44,9 @@ use crate::table_items::create_active_table;
 
 /// The clause every refusal of a parameter value in this service opens with.
 const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
+
+/// The count preamble every refusal a write's own `Expected` map earns opens with.
+const COUNT_PREAMBLE: &str = "1 validation error detected: ";
 
 /// The one sentence a key that is not the table's primary key is refused with, which the
 /// members naming the key as a whole state for either defect.
@@ -204,11 +207,11 @@ async fn an_item_short_of_a_key_attribute_is_held_to_the_element_it_was_paired_w
 }
 
 // ===========================================================================
-// RULE 2. What an `Expected` entry expects is refused without the preamble
+// RULE 2. What an `Expected` entry expects is refused with the count preamble
 // ===========================================================================
 
 #[tokio::test]
-async fn an_expectation_refusal_states_no_validation_error_count() {
+async fn an_expectation_refusal_states_the_validation_error_count() {
     let router = emulator();
     create_active_table(&router, "Expectations", &[("pk", "HASH", "S")]).await;
     let key = json!({"pk": {"S": "k"}});
@@ -258,7 +261,7 @@ async fn an_expectation_refusal_states_no_validation_error_count() {
             let mut body = request.clone();
             body["Expected"] = json!({"attr": entry});
             let stated = refusal(&router, case, operation, body).await;
-            let expected = format!("{INVALID_PARAMETER}: {sentence}");
+            let expected = format!("{COUNT_PREAMBLE}{INVALID_PARAMETER}: {sentence}");
             assert_eq!(
                 stated, expected,
                 "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"
@@ -267,7 +270,7 @@ async fn an_expectation_refusal_states_no_validation_error_count() {
     }
 
     // The control: a violated CONSTRAINT the model declares on an input member of the same
-    // request keeps the count preamble, so the rows above are about the expectation's own
+    // request states the same count preamble, so the rows above are about the expectation's own
     // sentence and not about the operation.
     let stated = refusal(
         &router,
@@ -277,7 +280,7 @@ async fn an_expectation_refusal_states_no_validation_error_count() {
     )
     .await;
     let expected = format!(
-        "1 validation error detected: {}",
+        "{COUNT_PREAMBLE}{}",
         enum_value_set_clause("Q", "returnItemCollectionMetrics", &["SIZE", "NONE"])
     );
     assert_eq!(

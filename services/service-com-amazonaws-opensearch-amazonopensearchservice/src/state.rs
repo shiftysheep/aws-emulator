@@ -945,9 +945,10 @@ pub const DOMAIN_WORK: Duration = Duration::from_secs(3);
 /// like.
 pub const DOMAIN_PROVISIONING: Duration = DOMAIN_WORK;
 
-/// How long work the service applies to a RUNNING cluster takes before the clock owes its
-/// outcome: the deployment an `UpdateDomainConfig` of a provisioned domain starts, and the
-/// one an engine version upgrade of it starts.
+/// How long work the service applies to a RUNNING cluster by DEPLOYING it anew takes before
+/// the clock owes its outcome: the deployment an `UpdateDomainConfig` that gives a provisioned
+/// domain new nodes starts ([`replaces_the_nodes`]), and the one an engine version upgrade of
+/// it starts.
 ///
 /// Longer than [`DOMAIN_WORK`] because of what such a change publishes: the STAGES of that
 /// deployment ([`stage_plan`]), "the specific stages that the domain is going through to
@@ -961,6 +962,27 @@ pub const DOMAIN_PROVISIONING: Duration = DOMAIN_WORK;
 /// service software deployment) keeps the shorter span. OpenSearch Service takes many minutes
 /// over either.
 pub const CLUSTER_DEPLOYMENT: Duration = Duration::from_secs(5);
+
+/// How long a change the service applies to the RUNNING cluster while PROVISIONING nothing
+/// for it is in flight: no window at all.
+///
+/// Such a change moves a SETTING of a cluster that is already up — the log types the domain
+/// publishes, the policy that admits its callers, the hour its snapshot is taken at — and
+/// leaves every node of it exactly as it was ([`replaces_the_nodes`]). There is no
+/// deployment for the service to carry out and no node for it to bring up, which is what
+/// `DryRunResults$DeploymentType` says of such a change when it reports that applying it
+/// needs no blue/green deployment — so the call that accepts it answers with the change
+/// accepted and the options it set still being applied, and the configuration is in force
+/// for every read taken afterwards. A client that turns such a setting on and then waits
+/// for the domain therefore converges on the next read it takes, rather than on the next
+/// interval it polls.
+///
+/// Work that DOES provision something keeps its window, because something really is
+/// outstanding for the span of it: the provisioning a create starts
+/// ([`DOMAIN_PROVISIONING`]), and the deployment a change of the cluster's own shape or of
+/// the storage it holds its data on is applied by ([`CLUSTER_DEPLOYMENT`]), whose stages a
+/// client watches advance.
+pub const DYNAMIC_CHANGE: Duration = Duration::ZERO;
 
 /// The span the clock owes work on a domain that is being started now: the longer
 /// [`CLUSTER_DEPLOYMENT`] where the service applies it by deploying the running cluster anew
@@ -980,16 +1002,21 @@ pub fn domain_work_span(deploys: bool) -> Duration {
 
 /// The span the clock owes the work a call that moves a domain to `status` started: the
 /// provisioning a create starts is owed its own window ([`DOMAIN_PROVISIONING`]) — it
-/// deploys no cluster, because it is the call that brings one up — and work on a domain
-/// that already exists is owed [`domain_work_span`]'s.
+/// deploys no cluster, because it is the call that brings one up — a change applied to a
+/// running cluster that provisions NO node for it is owed none at all
+/// ([`DYNAMIC_CHANGE`]), and the rest of the work on a domain that already exists is owed
+/// [`domain_work_span`]'s.
 ///
 /// Keyed on the KIND of work rather than on anything a request carries, and stated here
 /// once, so the domain's `Processing` window, the record of the change and every reader of
 /// either are owed one instant.
 #[must_use]
-pub fn domain_status_work_span(status: &str, deploys: bool) -> Duration {
+pub fn domain_status_work_span(status: &str, deploys: bool, provisions_nodes: bool) -> Duration {
     if status == PROCESSING_STATUS_CREATING {
         return DOMAIN_PROVISIONING;
+    }
+    if deploys && !provisions_nodes {
+        return DYNAMIC_CHANGE;
     }
     domain_work_span(deploys)
 }

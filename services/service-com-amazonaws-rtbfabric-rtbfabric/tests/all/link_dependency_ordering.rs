@@ -72,17 +72,22 @@ fn one_flow() -> Value {
         .next()
         .expect("a catalog module has a listed version");
     let selected: Vec<&str> = version.configurable_actions.to_vec();
+    let mut module = json!({
+        "name": "Main",
+        "moduleVersionArn": format!(
+            "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
+            module.module_id, version.version
+        ),
+        "failureMode": "OPEN",
+    });
+    // "If it exposes none, omit this field" (`smithy_query(query="shape",
+    // shape="FlowModule")`, member `selectedActions`).
+    if !selected.is_empty() {
+        module["selectedActions"] = json!(selected);
+    }
     json!({
         "name": "Main",
-        "pipeline": { "sequential": { "modules": [{
-            "name": "Main",
-            "moduleVersionArn": format!(
-                "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
-                module.module_id, version.version
-            ),
-            "selectedActions": selected,
-            "failureMode": "OPEN",
-        }] } },
+        "pipeline": { "sequential": { "modules": [module] } },
     })
 }
 

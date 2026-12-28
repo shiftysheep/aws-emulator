@@ -8,7 +8,8 @@
 //! sentence its own operation words for an out-of-range page size, with that operation's
 //! own documented bounds and nothing taken from the request — the long-standing listings
 //! name the BOUND the value crossed ("Max results can not be lesser than <min>" below the
-//! range, "Max results can not be greater than <max>" above it), while the daemon-plane
+//! range, "Max results can not be greater than <max>" above it, and `ListAccountSettings`
+//! with both words of the member capitalised), while the daemon-plane
 //! listings state the whole range at EITHER end of it ("MaxResults must be a positive
 //! number between <min>-<max>."). A `maxResults` inside the range, each published bound
 //! included, is accepted and paged with.
@@ -73,6 +74,18 @@ fn below_minimum_sentence(min: i32) -> String {
 /// bound, with nothing of the value the request carried.
 fn above_maximum_sentence(max: i32) -> String {
     format!("Max results can not be greater than {max}")
+}
+
+/// The same pair as `ListAccountSettings` words it: that operation capitalises BOTH words of
+/// the member, where the listings above capitalise only the first. Which words a refusal is
+/// written in belongs to the operation that answers it, so its rows state its own.
+fn account_setting_below_minimum_sentence(min: i32) -> String {
+    format!("Max Results can not be lesser than {min}")
+}
+
+/// See [`account_setting_below_minimum_sentence`].
+fn account_setting_above_maximum_sentence(max: i32) -> String {
+    format!("Max Results can not be greater than {max}")
 }
 
 /// A router holding [`REVISIONS`] daemon task-definition revisions, so a page size inside
@@ -325,13 +338,13 @@ async fn a_long_standing_page_size_names_the_bound_it_crossed_at_either_end() {
                 "an account-setting page below its narrower range",
                 "ListAccountSettings",
                 json!({ "maxResults": -1 }),
-                below_minimum_sentence(1),
+                account_setting_below_minimum_sentence(1),
             ),
             (
                 "an account-setting page one above its narrower range",
                 "ListAccountSettings",
                 json!({ "maxResults": 11 }),
-                above_maximum_sentence(10),
+                account_setting_above_maximum_sentence(10),
             ),
             // The end ABOVE the range, on every other long-standing listing: one step past
             // the bound, far past it, and at the ceiling of the member's own type.

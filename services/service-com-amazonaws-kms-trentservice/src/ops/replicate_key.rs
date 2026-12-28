@@ -267,6 +267,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy-lockout safety check below is about the CALLING PRINCIPAL, and the
         // stores that answer for it are other services'.
         let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        // What IAM answers about the principals the replica's own document names, asked for
+        // the same reason: the ask travels to IAM, and this service's store is not held while
+        // it does (`crate::state::resolve_key_policy_principals`). A request carrying no
+        // document names no principal, so there is nothing to ask.
+        let principals = match input.policy.as_deref() {
+            None => crate::state::PolicyPrincipals::AllResolve,
+            Some(policy) => {
+                crate::state::resolve_key_policy_principals(ctx, &region, &caller, policy).await
+            }
+        };
         let mut state = state.lock();
 
         // A replica is a key of its own in the Region this member names, so that Region has
@@ -434,6 +444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &caller,
                     &crate::state::key_arn(&replica_region, &key.key_id),
                     input.bypass_policy_lockout_safety_check,
+                    principals,
                 ) {
                     return Err(ReplicateKeyErrorModeled::MalformedPolicyDocumentException(
                         MalformedPolicyDocumentException {

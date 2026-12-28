@@ -26,11 +26,27 @@ use std::time::SystemTime;
 ///
 /// The secret is used to sign and is never written to a file, a log or a response.
 pub(crate) fn signed_request(
+    request: http::Request<Vec<u8>>,
+    signing_name: &str,
+    region: &str,
+    key_id: &str,
+    secret: &str,
+) -> http::Request<Vec<u8>> {
+    signed_session_request(request, signing_name, region, key_id, secret, None)
+}
+
+/// The same signature for a TEMPORARY credential: its security token travels with the key pair,
+/// as an SDK holding a vended session sends one, and `None` is a long-term key pair.
+///
+/// One routine for both, for the reason this module's header gives: a copy per suite is the same
+/// signing code compiled into this binary once per suite.
+pub(crate) fn signed_session_request(
     mut request: http::Request<Vec<u8>>,
     signing_name: &str,
     region: &str,
     key_id: &str,
     secret: &str,
+    session_token: Option<String>,
 ) -> http::Request<Vec<u8>> {
     use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
     use aws_sigv4::sign::v4::SigningParams;
@@ -38,7 +54,7 @@ pub(crate) fn signed_request(
     let identity = aws_credential_types::Credentials::new(
         key_id,
         secret,
-        None,
+        session_token,
         None,
         "the key pair this emulator published",
     )

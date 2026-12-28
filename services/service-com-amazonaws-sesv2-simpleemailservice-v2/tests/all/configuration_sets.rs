@@ -33,25 +33,30 @@ use smithy_server_runtime::MultiServiceRouter;
 ///
 /// Shared with the sibling suites of this test target, so every case that reads a set's
 /// delivery configuration expects it the same way. A set's delivery options are a SUB-RESOURCE
-/// it either CONFIGURES or does not: a set may carry the structure while configuring nothing in
-/// it — every set recorded on THIS surface carries it from the moment it exists, and a write of
-/// either surface that states no member leaves it configuring nothing — and such a set overrides
-/// no delivery behaviour, so a read of it reports no member at all (`Value::Null` here). Inside
-/// a structure the set does configure, a member is reported only where a write stated it: the
-/// shared-pool delivery mode a set states none of is the ACCOUNT's — `SharedPoolDeliveryMode`
-/// documents that "if you don't specify a value, the configuration set uses the shared pool
-/// delivery mode of your account" — so it is reported where the account holds it and not
-/// synthesised onto the set, exactly as `TlsPolicy`, `SendingPoolName` and
+/// it either CARRIES or does not: every set recorded on THIS surface carries it from the moment
+/// it exists, so a read of it reports the structure — a write of either surface that states no
+/// member leaves it configuring nothing, and such a set is read back with the shared-pool
+/// delivery mode alone. Inside the structure, a member is reported only where a write stated
+/// it, `SharedPoolDeliveryMode` excepted: the member's own doc gives a set that states none a
+/// value — "if you don't specify a value, the configuration set uses the shared pool delivery
+/// mode of your account" — which is the `ACCOUNT` value of its own enum, so a read reports that
+/// mode where no write stated one, while `TlsPolicy`, `SendingPoolName` and
 /// `MaxDeliverySeconds` are reported only where a write stated them.
 pub(crate) fn reported_delivery_options(stated: Value) -> Value {
-    let members = stated
+    let mut members = stated
         .as_object()
-        .expect("the stated delivery members are a JSON object");
-    if members.is_empty() {
-        return Value::Null;
-    }
-    stated
+        .expect("the stated delivery members are a JSON object")
+        .clone();
+    members
+        .entry("SharedPoolDeliveryMode")
+        .or_insert_with(|| json!(FOLLOWS_THE_ACCOUNT));
+    Value::Object(members)
 }
+
+/// The `SharedPoolDeliveryMode` a set that states none is read back with: the value the member's
+/// own enum carries for a set that follows its account
+/// (`smithy_query(query="shape",shape="SharedPoolDeliveryMode")` = [ACCOUNT, GLOBAL, REGIONAL]).
+pub(crate) const FOLLOWS_THE_ACCOUNT: &str = "ACCOUNT";
 
 /// One answered request: the status, the error shape when there was one, and the parsed
 /// body.

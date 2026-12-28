@@ -89,7 +89,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::{page, projections, query_scope, refusals, InvalidPaginationToken};
+use crate::state::{page, projections, query_scope, refusals, InvalidPaginationToken, PageSize};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (instruments, next_token) = page(
             held.payment_instruments.instruments(),
             input.next_token.as_deref(),
-            page_size(input.max_results),
+            PageSize::of(input.max_results, MAX_PAGE_SIZE),
             &held.page_token_key,
             &scope,
         )
@@ -192,18 +192,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The model constrains `maxResults` to the range 1..25 and the output list to a
 /// length of at most 25 — `smithy_query(query="operation",
 /// operation="ListPaymentInstruments")` reports both — so a page never carries more
-/// than the response can describe.
+/// than the response can describe. [`PageSize`] holds the page inside it.
 const MAX_PAGE_SIZE: i32 = 25;
-
-/// How many instruments one page carries, from the request's `maxResults`.
-///
-/// The framework refuses a `maxResults` outside that modelled range before this
-/// handler runs, and fills in the modelled default (25) when the member is absent,
-/// so the clamp only keeps the page size inside the bound the response can carry
-/// whatever reaches it.
-fn page_size(max_results: i32) -> usize {
-    usize::try_from(max_results.clamp(1, MAX_PAGE_SIZE)).unwrap_or(1)
-}
 
 /// A 500 `InternalServerException`: the engine this operation was built from does
 /// not hold this service's store, so there are no instruments to report.

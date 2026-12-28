@@ -69,6 +69,10 @@ regex = "1.13"
 # Evaluates a modelled `@pattern` that uses look-around, which the boundary's engine cannot
 # compile (`service::model_pattern_refusals`).
 fancy-regex = "0.16"
+# `ciborium`: reads an ANSWERED `rpcv2Cbor` body back as a CBOR map and writes it again, so
+# the request id an event-topic answer states in its document is stated on that protocol too
+# (`service::event_topic_request_id`).
+ciborium = "0.2"
 # Derives the verifier a directory account's password is checked against
 # (`state::account_credentials`), so no password is held.
 sha2 = { workspace = true }
@@ -117,8 +121,12 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The Directory Service DATA plane, mounted beside this one and CloudWatch Logs in
 # `tests/all/log_subscription_forwarded_writes.rs`: the acts a domain controller security log
 # records are the writes that plane performs, so the forwarding is only observable with all
-# three on one engine. DEV-ONLY: `src/` reaches that plane over the in-process callback and
-# names no other service's crate.
+# three on one engine. It is mounted beside this one again in the two suites that need this
+# service's two planes and nothing else, and therefore belong in this crate's own test binary
+# rather than in the one that links every service of the workspace
+# (`tests/all/directory_create_settles_for_a_polling_client.rs`,
+# `tests/all/data_realm_trust_and_account_activity.rs`). DEV-ONLY: `src/` reaches that plane
+# over the in-process callback and names no other service's crate.
 service-com-amazonaws-directoryservicedata-directoryservicedata = { workspace = true }
 
 [lints]

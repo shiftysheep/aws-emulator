@@ -169,12 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, policy_type_of_detail, principal_key, PolicyGrant,
+            acting_identity_arn, now_ms, policy_type_of_detail, principal_key, PolicyGrant,
             DOMAIN_STATUS_AVAILABLE, MAX_POLICY_GRANTS_PER_DOMAIN,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AddPolicyGrantErrorModeled::InternalServerException(InternalServerException {
@@ -299,6 +303,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "could not mint an unused grant id".to_string(),
             })
         })?;
+        // The DataZone user this grant is attributed to: the profile the domain holds for the
+        // principal adding it, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let grant = PolicyGrant {
             grant_id: grant_id.clone(),
             entity_type: input.entity_type,
@@ -307,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             principal: input.principal,
             detail: input.detail,
             created_at_ms: now,
-            created_by: caller_user_id(),
+            created_by,
             client_token: input.client_token,
         };
         // `domain_status` proved the domain is there; store the grant under it.

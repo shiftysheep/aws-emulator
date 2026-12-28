@@ -6,15 +6,18 @@
 //!
 //! One rule is asserted here, over a SET of load balancers rather than over the one a
 //! recording happens to carry: **a created load balancer reports `State.Code`
-//! `provisioning` and then `active` once the span the emulator owes that move has passed —
-//! on every selector `DescribeLoadBalancers` takes, for every family — so a client that
-//! waits for the documented ready state proceeds.**
+//! `provisioning` in the answer of the call that created it, and `active` from the FIRST
+//! read that follows — on every selector `DescribeLoadBalancers` takes, for every family —
+//! so a client that waits for the documented ready state proceeds.**
 //!
 //! Grounded in the model: `LoadBalancerState$Code` is "the state code. The initial state of
 //! the load balancer is `provisioning`. After the load balancer is fully set up and ready to
 //! route traffic, its state is `active`"
 //! (`smithy_query(query="shape",shape="LoadBalancerState")`), so the `provisioning` a create
-//! reports is a transient state the service leaves on its own, with no caller action.
+//! reports is a transient state the service leaves on its own, with no caller action — and
+//! everything that sets a load balancer of this emulator up (the node interfaces it holds,
+//! the socket it is served at) happens inside that create, so the move is owed from the
+//! create itself.
 //!
 //! The rows differ along what the rule generalises over: the FAMILY of the load balancer
 //! (which decides the members it carries and the socket it is served at), and the read is
@@ -63,6 +66,26 @@ const ROWS: &[Row] = &[
     Row {
         case: "a Gateway Load Balancer",
         name: "state-gwlb",
+        lb_type: "gateway",
+    },
+];
+
+/// The same families again, under names of their own, for the FIRST-READ test below: one
+/// store holds both tests' load balancers only if every name in it is free.
+const FIRST_READ_ROWS: &[Row] = &[
+    Row {
+        case: "an Application Load Balancer",
+        name: "first-read-alb",
+        lb_type: "application",
+    },
+    Row {
+        case: "a Network Load Balancer",
+        name: "first-read-nlb",
+        lb_type: "network",
+    },
+    Row {
+        case: "a Gateway Load Balancer",
+        name: "first-read-gwlb",
         lb_type: "gateway",
     },
 ];
@@ -174,6 +197,114 @@ async fn a_created_load_balancer_reaches_active_on_every_selector_of_the_read() 
                 row.case
             );
             ::tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
+}
+
+/// Which member of `DescribeLoadBalancers` one read states its selection with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Selector {
+    /// `LoadBalancerArns`.
+    Arn,
+    /// `Names`.
+    Name,
+    /// Neither: the whole collection.
+    Whole,
+}
+
+impl Selector {
+    /// How a case names this selector.
+    fn case(self) -> &'static str {
+        match self {
+            Selector::Arn => "by ARN",
+            Selector::Name => "by name",
+            Selector::Whole => "the whole collection",
+        }
+    }
+}
+
+/// The `State.Code` ONE read reports for `arn`, taken through `selector`.
+async fn state_through(
+    router: &MultiServiceRouter,
+    row: &Row,
+    arn: &str,
+    selector: Selector,
+) -> String {
+    let mut form = action("DescribeLoadBalancers");
+    match selector {
+        Selector::Arn => form.push(p("LoadBalancerArns.member.1", arn)),
+        Selector::Name => form.push(p("Names.member.1", row.name)),
+        Selector::Whole => {}
+    }
+    let reply = call(router, &form).await;
+    assert_eq!(
+        reply.status,
+        200,
+        "case {} read {}: expected 200, got {} {}",
+        row.case,
+        selector.case(),
+        reply.status,
+        reply.body
+    );
+    let described = members(&reply.body, "LoadBalancers")
+        .into_iter()
+        .find(|member| first_text(member, "LoadBalancerArn").as_deref() == Some(arn))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {} read {}: the read must report the load balancer, got {}",
+                row.case,
+                selector.case(),
+                reply.body
+            )
+        });
+    first_text(&described, "Code").unwrap_or_default()
+}
+
+/// The move out of `provisioning` is owed from the CREATE itself — everything that sets a
+/// load balancer of this emulator up happens inside that call — so the FIRST read after it
+/// already reports `active`: a client that gates its next call on the documented ready state
+/// proceeds on its first poll instead of waiting out a span this emulator never spends.
+///
+/// Nothing here sleeps and nothing polls: the single read each row takes IS the assertion.
+/// Which selector that one read uses rotates through the three the operation takes, so the
+/// property belongs to the load balancer rather than to the request that selected it.
+#[tokio::test]
+async fn the_first_read_after_a_create_reports_active() {
+    let (router, _engine) = emulator();
+
+    let selectors = [Selector::Arn, Selector::Name, Selector::Whole];
+    for (index, row) in FIRST_READ_ROWS.iter().enumerate() {
+        let (arn, created) = create(&router, row).await;
+        // The INITIAL state the model documents is what the create itself answers.
+        assert_eq!(
+            created, PROVISIONING,
+            "case {}: expected the create to report {PROVISIONING}, got {created:?}",
+            row.case
+        );
+        let first = selectors[index % selectors.len()];
+        let reported = state_through(&router, row, &arn, first).await;
+        assert_eq!(
+            reported,
+            ACTIVE,
+            "case {} read {}: expected the first read after the create to report {ACTIVE}, \
+             got {reported:?}",
+            row.case,
+            first.case()
+        );
+        // And every other selector reports that same state for that same load balancer.
+        for selector in selectors
+            .iter()
+            .copied()
+            .filter(|selector| *selector != first)
+        {
+            let also = state_through(&router, row, &arn, selector).await;
+            assert_eq!(
+                also,
+                ACTIVE,
+                "case {} read {}: every selector must report {ACTIVE}, got {also:?}",
+                row.case,
+                selector.case()
+            );
         }
     }
 }

@@ -157,8 +157,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Which organizational units of the caller's organization hold which of
+        // its accounts, read BEFORE this service's store is locked: that read
+        // takes the Organizations store's lock, and this service holds no lock of
+        // its own while it does (see
+        // `crate::state::caller_organization_account_units`). An administrator
+        // whose `AdminScope` grants organizational units manages the accounts
+        // those units hold, so "the managing administrators that have the
+        // requested account within their AdminScope" are resolved against that
+        // hierarchy.
+        let organizational_units = crate::state::caller_organization_account_units(&*self.engine);
         let store = state.lock();
-        let admins = store.managing_admin_accounts(::std::time::SystemTime::now());
+        let admins = store
+            .managing_admin_accounts(&organizational_units, ::std::time::SystemTime::now());
         // No administrator manages the caller: there is no resource to enumerate
         // at all, which is the modelled not-found and NOT an empty page — a
         // caller probing whether it is managed has to be able to tell the two

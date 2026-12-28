@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `PutSubscriptionFilter` tells a client apart: a test delivery the destination's own
-//! service JUDGED and refused under the configured role, from one no service could judge at all.
+//! What `PutSubscriptionFilter` tells a client when the test delivery it validates a destination
+//! with could not be made: ONE sentence, whichever condition stopped it.
 //!
 //! RULE: the put validates the wiring it is asked to configure by writing one test record to
 //! `destinationArn` under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to
-//! deliver ingested log events to the destination stream"), and the refusal of a configuration
-//! that record could not be delivered for carries THE ANSWER THAT DECIDED IT. Where a document in
-//! force JUDGED the write and withheld it, that answer is the destination service's authorization
-//! answer: the session the write is made as (a role is acted as through a session,
-//! so `arn:aws:sts::<account>:assumed-role/<role name>/<session>` of the configuration's own
-//! role), the action that service authorizes the write under, the destination resource the request
-//! named, and which rule withheld it — the statement that said no where one did, and otherwise the
-//! default deny naming the action nothing granted, which is what a role whose identity-based
-//! policies cover the write nowhere earns — a role carrying none of them at all included, since
-//! then no such policy allows the write either. The stream-state wording — the answer a
-//! RETRY resolves — is what a configuration NO WRITE WAS ATTEMPTED FOR earns: a destination whose
-//! own stream could not take the record, and a role this service cannot assume at all. Either
-//! refusal stores no filter and writes no record.
+//! deliver ingested log events to the destination stream"), and the refusal of a configuration that
+//! record could not be delivered for carries THIS SERVICE'S OWN FIXED TEXT: the delivery it could
+//! not make, closed by the state of that kind of stream to check. The same sentence stands whether
+//! a document in force JUDGED the write and withheld it — a statement that said no, or the role's
+//! identity-based policies covering the write nowhere, a role carrying none of them at all included
+//! — or no write was attempted at all, the role being one this service cannot assume. The service
+//! reports nothing of the decision behind the refusal: no session the write would have been made as,
+//! no action a grant would have to cover, no destination resource and no account, so nothing of the
+//! request and nothing of state reaches the message. Either refusal stores no filter and writes no
+//! record.
 //! A
 //! configuration the write IS allowed for is stored, reported back, and the record reaches the
 //! stream.
 //!
-//! So a client reading one refusal can tell a delivery nothing was ever attempted for — which a
-//! destination coming up, a trust document or a grant not written yet resolves, so it is retried —
-//! from a grant a document in force demonstrably withholds (that document has to change), and the
-//! two never share one sentence.
+//! So a client reading one refusal is told what to look at — the destination — and is told nothing
+//! about the documents in force, which is what distinguishes this refusal from an authorization
+//! answer of the destination's own service.
 //!
 //! The rows differ along what the rule generalises over: whether the role states any permissions at
 //! all, how they are stated when it does (inline, or a managed policy attached to it), what they
@@ -39,9 +35,10 @@
 //! This suite needs CloudWatch Logs, IAM and Kinesis on one engine — CloudWatch Logs reaches IAM
 //! and the destination through the in-process callback, so a single-service router has neither to
 //! ask — which is why it lives here rather than in the CloudWatch Logs crate. The neighbouring
-//! `logs_subscription_filter_refusal_names_the_withheld_write.rs` grades which DOCUMENT the
-//! authorization answer names; this one grades which of the two sentences a configuration earns,
-//! and that a served one delivers.
+//! `logs_subscription_filter_test_delivery_authorization.rs` grades WHICH configurations the rule
+//! serves and refuses and owns the harness and the wordings; this one grades that every refusal of
+//! such a delivery carries the one sentence, that it names nothing of the request or of state, and
+//! that a served one delivers.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -60,9 +57,9 @@ const REGION: &str = "us-west-2";
 /// The class a put refuses a configuration whose test delivery could not be made with.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The name of the session a write to a subscription destination is made as, which is the identity
-/// an authorization refusal of that write is about. Stated here independently of the crate under
-/// test.
+/// The name of the session a write to a subscription destination is made as. It is deliberately NOT
+/// part of the refusal this rule states — nothing of the write's identity is — which is what the
+/// assertions below check for. Stated here independently of the crate under test.
 const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
 
 /// The action a Kinesis data stream's own service authorizes the write of one record under, and
@@ -368,7 +365,8 @@ fn role_arn(name: &str) -> String {
 }
 
 /// The ARN of the session that role is acted as: the role's own name and the session this service
-/// opens to write a subscription destination.
+/// opens to write a subscription destination. No refusal of this rule names it, which is what the
+/// assertions below check.
 fn session_arn(name: &str) -> String {
     format!(
         "arn:aws:sts::{}:assumed-role/{name}/{DELIVERY_SESSION}",
@@ -384,29 +382,9 @@ fn group_of(name: &str) -> String {
     format!("/aws/emulator/{name}")
 }
 
-/// The whole refusal of a configuration whose test delivery a document in force JUDGED and
-/// withheld: the delivery this service could not make, then the authorization answer of the service
-/// owning the destination — the session the write is made as for the role NAMED `role`, the action
-/// that service authorizes it under, the destination the request named, and the rule that withheld
-/// it.
-fn withheld_write_refusal(role: &str, action: &str, destination: &str, reason: &str) -> String {
-    format!(
-        "Could not deliver test message to specified Kinesis stream. User: {} is not authorized \
-         to perform: {action} on resource: {destination} {reason}",
-        session_arn(role)
-    )
-}
-
-/// The rule clause such an answer closes with: the default deny, which names the action nothing
-/// granted, and the statement that said no.
-fn no_policy_allows(action: &str) -> String {
-    format!("because no identity-based policy allows the {action} action")
-}
-const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
-
-/// The whole refusal of a configuration whose test delivery NOTHING judged — fixed text, naming no
-/// value of the request: the state of the stream is what a client is sent to check, which is the
-/// one answer a retry resolves.
+/// The whole refusal of a configuration whose test delivery could not be made, whatever stopped it:
+/// fixed text, naming no value of the request — the state of the stream is what a client is sent to
+/// check.
 const STREAM_STATE_REFUSAL: &str = "Could not deliver test message to specified Kinesis stream. \
                                     Check if the given Kinesis stream is in ACTIVE state.";
 
@@ -423,21 +401,23 @@ fn an_hour_ago() -> i64 {
     now - 60 * 60 * 1_000
 }
 
-/// What a row's configuration earns, and so which sentence — or which stored filter — it is graded
-/// by.
+/// What a row's configuration earns, and so which assertions — the refusal, or the stored filter
+/// and the delivered record — it is graded by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// The write was attempted under the role and the destination's own service withheld it, so the
-    /// refusal carries that authorization answer, closed by the rule that withheld it.
+    /// The write was attempted under the role and the documents in force withheld it, `Rule` naming
+    /// which of them did. The refusal is the one fixed sentence either way, the service reporting
+    /// nothing of that decision.
     WithheldWrite(Rule),
     /// No write was judged — the role is not one this service may assume, so none was attempted at
-    /// all — and the refusal is the stream-state sentence.
+    /// all — and the refusal is that same sentence.
     Unjudged,
     /// The write is allowed: the filter is stored and the record reaches the stream.
     Served,
 }
 
-/// Which rule a withheld write's authorization answer names.
+/// Which document withheld a write, which is a fact about the CASE and never about the refusal's
+/// wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rule {
     /// The default deny: the role's documents in force grant the write nowhere.
@@ -552,11 +532,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: the refusal states the answer that decided the test delivery — the authorization answer
-/// where a document in force withheld the write, the stream state where nothing judged it — and a
-/// configuration the write is allowed for is stored and delivers.
+/// RULE: every refusal of a test delivery this service could not make states its one fixed sentence
+/// and nothing of the decision behind it — whether a document in force withheld the write or no
+/// write was attempted at all — and a configuration the write is allowed for is stored and delivers.
 #[tokio::test]
-async fn a_refusal_tells_a_withheld_write_from_a_stream_to_check() {
+async fn a_refusal_states_the_same_sentence_whatever_withheld_the_write() {
     let aws = Emulator::new();
     let rows = rows();
 
@@ -702,25 +682,36 @@ async fn a_refusal_tells_a_withheld_write_from_a_stream_to_check() {
             continue;
         }
 
-        let expected = match row.outcome {
-            Outcome::WithheldWrite(rule) => {
-                let reason = match rule {
-                    Rule::NothingAllows => no_policy_allows(PUT_RECORD),
-                    Rule::ExplicitDeny => EXPLICIT_DENY.to_string(),
-                };
-                withheld_write_refusal(row.name, PUT_RECORD, &destination, &reason)
-            }
-            _ => STREAM_STATE_REFUSAL.to_string(),
-        };
+        // Every refusal of a test delivery this service could not make carries its one fixed
+        // sentence, whether a document in force withheld the write or no write was attempted at all.
+        let expected = STREAM_STATE_REFUSAL;
         assert_eq!(
             status, 400,
             "case {case:?}: expected the put to be refused, got {status} {body}"
         );
         assert_eq!(
             (error_code(&body).as_str(), body["message"].as_str()),
-            (INVALID_PARAMETER, Some(expected.as_str())),
+            (INVALID_PARAMETER, Some(expected)),
             "case {case:?}: expected {INVALID_PARAMETER} {expected:?}, got {body}"
         );
+        // And it reports nothing of the decision behind it: not the session the write would have
+        // been made as, not the role, not the action a grant would have to cover, not the
+        // destination resource and not the account.
+        let message = body["message"].as_str().unwrap_or_default();
+        let account = engine::emulator_account_id();
+        for value in [
+            session_arn(row.name).as_str(),
+            row.name,
+            PUT_RECORD,
+            destination.as_str(),
+            account,
+        ] {
+            assert!(
+                !message.contains(value),
+                "case {case:?}: the refusal names nothing of the request or of state, but carries \
+                 {value:?}: {message:?}"
+            );
+        }
         let held = aws.held_filters(case, &group).await;
         assert!(
             held.is_empty(),

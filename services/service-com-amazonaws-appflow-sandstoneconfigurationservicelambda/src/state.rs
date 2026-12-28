@@ -17,12 +17,13 @@
 //! vends — a property of the service rather than of the account, which is why it is a
 //! table here and not a map a request can write (see [`VENDED_CONNECTORS`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
     ConnectorConfiguration, ConnectorMetadata, DestinationFlowConfig, ErrorInfo, ExecutionDetails,
-    ExecutionResult, FlowDefinition, MetadataCatalogConfig, SourceFlowConfig, Task, TriggerConfig,
+    ExecutionResult, FlowDefinition, MetadataCatalogConfig, MetadataCatalogDetail,
+    SourceFlowConfig, Task, TriggerConfig,
 };
 
 /// WHO a write of a flow is attributed to: the principal the request's credential
@@ -67,6 +68,9 @@ mod flow_encryption_key;
 mod refusals;
 /// The ENTITY a connector exposes, and the data model of the fields it carries.
 mod connector_entities;
+/// What a run REGISTERS in a metadata catalog: the Data Catalog tables a cataloging flow's
+/// output is registered as, and the rule a definition asking for that has to satisfy.
+mod glue_catalog;
 /// The connectors AMAZON WEB SERVICES manages, as a listing of connectors reports them.
 mod connector_catalog;
 
@@ -86,6 +90,7 @@ pub use flow_encryption_key::*;
 pub use refusals::*;
 pub use connector_entities::*;
 pub use connector_catalog::*;
+pub use glue_catalog::*;
 
 /// The region an ARN carries when the request is not SigV4-signed (an anonymous
 /// request names no region). Generated emulators default to `us-east-1`; see
@@ -114,6 +119,20 @@ pub const TRIGGER_TYPE_EVENT: &str = "Event";
 /// state errors that go with it), short enough that a test need not wait. The instant is
 /// stored on the run and materialised by whichever call reads it next; nothing sleeps.
 pub const EXECUTION_SETTLES_AFTER: Duration = Duration::from_millis(500);
+
+/// How long one `StartFlow` of an on-demand flow holds that flow while it admits the run
+/// it starts: the span between the call taking the flow
+/// ([`ComAmazonawsAppflowSandstoneconfigurationservicelambdaState::claim_flow_start`]) and
+/// its answer releasing it again.
+///
+/// CHOSEN, not documented, like the span a restore testing plan's update spends being
+/// applied in the Backup service: what it stands for is that admitting a run is not
+/// instantaneous, so every start a caller sent WITHOUT waiting for an answer is still in
+/// flight when the one that took the flow records its run — which is what makes the
+/// serialization of the starts of one flow observable at all. Long enough that calls issued
+/// together reach the flow inside it, short enough that a caller waiting for one start's
+/// answer before sending the next is never refused.
+pub const FLOW_START_ADMISSION_SPAN: Duration = Duration::from_millis(250);
 
 /// Why a flow run cannot succeed in the emulator.
 ///
@@ -394,6 +413,10 @@ pub struct ExecutionOutcome {
     /// When the run began and finished reading the source, for a run that read one.
     pub data_pull_start_time: Option<SystemTime>,
     pub data_pull_end_time: Option<SystemTime>,
+    /// What the run REGISTERED in the metadata catalog its flow names, one entry per table
+    /// ([`glue_catalog::register_run_output`]). `None` for a run of a flow that asks for no
+    /// catalog registration at all, which has none to report.
+    pub metadata_catalog_details: Option<Vec<MetadataCatalogDetail>>,
 }
 
 /// One recorded run of a flow, as `StartFlow` appended it.
@@ -417,6 +440,10 @@ pub struct FlowExecution {
     pub outcome: Option<ExecutionOutcome>,
     pub data_pull_start_time: Option<SystemTime>,
     pub data_pull_end_time: Option<SystemTime>,
+    /// The tables this run registered in the metadata catalog its flow names, as the run's own
+    /// `metadataCatalogDetails`. Materialised with the rest of the outcome the clock owed the
+    /// run, so a run still in progress reports none.
+    pub metadata_catalog_details: Option<Vec<MetadataCatalogDetail>>,
 }
 
 impl FlowExecution {
@@ -437,8 +464,9 @@ impl FlowExecution {
             last_updated_at: Some(to_date_time(self.last_updated_at)),
             data_pull_start_time: self.data_pull_start_time.map(to_date_time),
             data_pull_end_time: self.data_pull_end_time.map(to_date_time),
-            // No catalog registration happens: nothing was transferred to catalog.
-            metadata_catalog_details: None,
+            // What this run registered in the metadata catalog its flow names, as the
+            // registration itself reported it.
+            metadata_catalog_details: self.metadata_catalog_details.clone(),
             execution_message,
             // A run that has not finished has no accounting yet; one that has reports it.
             execution_metadata: self.execution_result.as_ref().map(execution_metadata),
@@ -493,19 +521,6 @@ impl FlowExecution {
             self.execution_status,
             ExecutionStatus::InProgress | ExecutionStatus::CancelStarted
         )
-    }
-
-    /// `true` while the `StartFlow` call that recorded this run is STILL BEING SERVED.
-    ///
-    /// A run is recorded before its transfer begins and is handed to the clock only once
-    /// that work is done ([`Flow::attach_run_outcome`] is what sets `settles_at`), so an
-    /// `InProgress` run that the clock does not yet owe a terminal status is exactly one
-    /// whose starting request has not answered yet.
-    ///
-    /// That — and not a run that merely has not finished — is what a second `StartFlow` of
-    /// the same flow collides with: the collision is between two CALLS on one flow record.
-    pub fn is_start_in_flight(&self) -> bool {
-        self.execution_status == ExecutionStatus::InProgress && self.settles_at.is_none()
     }
 
     /// Begin cancelling this run, answering whether it was eligible at all.
@@ -737,6 +752,7 @@ impl Flow {
                     execution.execution_result = Some(outcome.result);
                     execution.data_pull_start_time = outcome.data_pull_start_time;
                     execution.data_pull_end_time = outcome.data_pull_end_time;
+                    execution.metadata_catalog_details = outcome.metadata_catalog_details;
                 }
                 None => {
                     // No data was pulled, so there is no data-pull window to report: both
@@ -771,13 +787,15 @@ impl Flow {
     /// perform at all; such a run ends in the service's modelled failure state.
     ///
     /// How long the run stays in progress from here is [`EXECUTION_SETTLES_AFTER`] plus the
-    /// time the transfer itself took. AppFlow reports a run as `InProgress` for as long as
-    /// its transfer is being made, and a transfer of a large record set takes a while; this
-    /// emulator makes the transfer inside the call that started the run, so a client that
-    /// goes on to make another call of its own would otherwise find a run of a large source
-    /// already finished while a run of a small one was still going. Counting the work's own
-    /// duration into the window makes the sequence a client observes — the run in progress,
-    /// then its terminal status — the same whatever the source held.
+    /// time the START that recorded it spent being served — the transfer itself plus the span
+    /// that call spent admitting the run ([`FLOW_START_ADMISSION_SPAN`]). AppFlow reports a
+    /// run as `InProgress` for as long as its transfer is being made, and a transfer of a
+    /// large record set takes a while; this emulator makes the transfer inside the call that
+    /// started the run, so a client that goes on to make another call of its own would
+    /// otherwise find a run of a large source already finished while a run of a small one was
+    /// still going. Counting the work's own duration into the window makes the sequence a
+    /// client observes — the run in progress, then its terminal status — the same whatever the
+    /// source held.
     ///
     /// A run whose cancellation has already started keeps the instant that cancellation
     /// set, so finishing the work cannot postpone it.
@@ -816,17 +834,6 @@ impl Flow {
     /// finished still reads as running.
     pub fn has_running_execution(&self) -> bool {
         self.executions.iter().any(FlowExecution::is_active)
-    }
-
-    /// `true` while a `StartFlow` of this flow is still being served — see
-    /// [`FlowExecution::is_start_in_flight`].
-    ///
-    /// Distinct from [`Flow::has_running_execution`], which is about a run that has not
-    /// reached a terminal status whether or not anything is still working on it.
-    pub fn has_start_in_flight(&self) -> bool {
-        self.executions
-            .iter()
-            .any(FlowExecution::is_start_in_flight)
     }
 
     /// Begin cancelling the run `execution_id`, answering what this flow did with it: a
@@ -907,6 +914,16 @@ impl Flow {
         })
     }
 
+    /// `lastRunMetadataCatalogDetails`, read off the most recent run so a flow's reading of
+    /// its last registration and that run's own reading of it cannot disagree
+    /// ([`FlowExecution::metadata_catalog_details`]).
+    ///
+    /// A flow whose last run registered nothing — one that asks for no catalog, and one whose
+    /// run has not finished — reports none rather than an empty registration.
+    pub fn last_run_metadata_catalog_details(&self) -> Option<Vec<MetadataCatalogDetail>> {
+        self.last_run()?.metadata_catalog_details.clone()
+    }
+
     /// The connector type data flows FROM, as the stored source configuration names it.
     pub fn source_connector_type(&self) -> String {
         self.source_flow_config.connector_type.clone()
@@ -953,6 +970,15 @@ pub struct ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// flow's unique name. `BTreeMap`, so `ListFlows` pages in a stable order, and
     /// bounded by [`MAX_FLOWS_PER_ACCOUNT`].
     pub flows: BTreeMap<String, Flow>,
+    /// The flows a `StartFlow` is being served FOR right now, by `flowName`.
+    ///
+    /// Not part of any flow's definition — it is about the REQUESTS in flight rather than
+    /// about the resource — which is why it is held here beside the flows and keyed by the
+    /// same name: a name is in this set from the moment one start of that flow takes it
+    /// ([`Self::claim_flow_start`]) until that same request releases it
+    /// ([`Self::release_flow_start`]), so the starts of one flow are serialized while the
+    /// starts of different flows never contend.
+    pub flow_starts_in_flight: BTreeSet<String>,
     /// Every connector profile in the account, keyed by `connectorProfileName` — which
     /// AppFlow treats as the profile's unique name. `BTreeMap`, so
     /// `DescribeConnectorProfiles` pages in a stable order, and bounded by
@@ -972,6 +998,37 @@ pub struct ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
 }
 
 impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
+    /// Take the named flow for ONE start of it, so every other start of that flow is refused
+    /// until the call that took it releases the flow again ([`Self::release_flow_start`]).
+    ///
+    /// Taken by a caller that has already read the flow as free under this SAME guard
+    /// ([`Self::flow_start_in_flight`]) and recorded the run it starts: the read, the write
+    /// and this take are one critical section, so of however many starts of one flow arrive
+    /// together exactly one records a run and every other is refused with the conflict
+    /// [`CONCURRENT_RUN_CONFLICT`] states.
+    pub fn claim_flow_start(&mut self, flow_name: &str) {
+        self.flow_starts_in_flight.insert(flow_name.to_string());
+    }
+
+    /// Release the named flow once the start that took it has answered, so the next start of
+    /// it is served rather than refused.
+    ///
+    /// An on-demand flow "runs the flow immediately" whenever it is asked, so what a start
+    /// holds the flow for is its own admission of a run and nothing longer: a start sent
+    /// after the previous one answered is served even while that run is still going.
+    pub fn release_flow_start(&mut self, flow_name: &str) {
+        self.flow_starts_in_flight.remove(flow_name);
+    }
+
+    /// `true` while a `StartFlow` of the named flow is still being served — the flow taken by
+    /// a call that has not answered yet ([`Self::claim_flow_start`]).
+    ///
+    /// Distinct from [`Flow::has_running_execution`], which is about a run that has not
+    /// reached a terminal status whether or not any request is still working on it.
+    pub fn flow_start_in_flight(&self, flow_name: &str) -> bool {
+        self.flow_starts_in_flight.contains(flow_name)
+    }
+
     /// The flow a repeated `CreateFlow` `@idempotencyToken` already stored, if any.
     ///
     /// Scans the flows, which [`MAX_FLOWS_PER_ACCOUNT`] bounds, instead of consulting a

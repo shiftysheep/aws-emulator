@@ -627,10 +627,16 @@ async fn a_refresh_is_refused_while_a_change_is_already_owed() {
             "case {label:?}: a refresh is refused while a change is owed, got {refused:?}"
         );
         let refusal = message(&refused);
+        // A refresh re-runs the application's DISCOVERY and leaves the `Status` the
+        // application is in where it was, so what it is refused with names the application
+        // and the operation already under way on it rather than quoting a status that says
+        // nothing about the work the caller is waiting for
+        // (`tests/all/application_control_conflict.rs` pins that correspondence for every
+        // control call).
         assert!(
-            refusal.contains(id) && refusal.contains(owed.status),
-            "case {label:?}: the refusal must name the application and the status it is in, \
-             got {refusal:?}"
+            refusal.contains(id) && !refusal.contains(owed.status),
+            "case {label:?}: the refusal must name the application and the operation in \
+             flight, and quote no status, got {refusal:?}"
         );
         assert!(
             refused.member("OperationId").is_none(),

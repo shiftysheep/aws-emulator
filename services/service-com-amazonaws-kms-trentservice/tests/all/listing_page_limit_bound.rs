@@ -130,11 +130,19 @@ async fn every_listing_serves_a_limit_inside_the_modelled_range() {
                 "case {case}: a page holds at most {limit} entries, got {}",
                 page.len()
             );
-            assert_eq!(
-                answer["Truncated"],
-                json!(false),
-                "case {case}: a page holding everything is not truncated, got {answer}"
-            );
+            // A page that did not fill its limit is the whole list, so there is nothing
+            // left to page over. A page that DID fill it says nothing either way: a
+            // listing can hold more than this limit — `ListAliases` reports the predefined
+            // alias catalogue every account holds (`super::aws_managed_alias_catalogue`) —
+            // and what paging then reports is `super::alias_lifecycle`'s rule, not this
+            // one, which is about the bound alone.
+            if i64::try_from(page.len()).unwrap_or(i64::MAX) < limit {
+                assert_eq!(
+                    answer["Truncated"],
+                    json!(false),
+                    "case {case}: a page holding everything is not truncated, got {answer}"
+                );
+            }
         }
     }
 }

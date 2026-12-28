@@ -40,13 +40,17 @@
 //! Agent Registry publishes no resource-based policy of its own — this model binds no
 //! policy operation and carries no policy member — so the decision here is the
 //! identity-based one alone. Every discovery read addresses one registry, and the resource
-//! it is judged against is read in whichever of the two ways RECORDED AWS behaviour shows
-//! for that read:
+//! it is judged against is that registry's OWN ARN, the one the owning plane published for
+//! it and every response of either plane reports it under
+//! ([`resolved_registry_resource`]): a registry is a regional resource held in the Region
+//! it was created in, so the Region of the judged resource comes from the resource and not
+//! from the credential scope the reading request signed under — the resource the decision
+//! is made against is the resource that is served. WHETHER a decision is taken at all is
+//! read in whichever of the two ways RECORDED AWS behaviour shows for that read:
 //!
-//! * the two registry-scoped reads — the list and the search — resolve the identifier to
-//!   the registry's own ARN, whichever of the two forms `RegistryIdentifier` admits the
-//!   caller spelled it in ([`resolved_registry_resource`]); a refusal of a request that
-//!   named the registry by ID states that resolved ARN;
+//! * the two registry-scoped reads — the list and the search — decide for every request,
+//!   whichever of the two forms `RegistryIdentifier` admits the caller named the registry
+//!   in; a refusal of a request that named the registry by ID states the resolved ARN;
 //! * the batch read decides only for an entry that names its registry by ARN, and words
 //!   its own refusal ([`authorize_batch_entry`]). The recording is what distinguishes it —
 //!   one restricted caller is refused when its entry names a registry by ARN and SERVED
@@ -82,20 +86,40 @@ use crate::ops::types::AccessDeniedException;
 /// quoted back.
 const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 
-/// The resource a registry-scoped read naming `identifier` is judged against: the ARN of
-/// the registry it names, resolved from the identifier whichever of the two forms it
-/// carries.
+/// The resource a read naming `identifier` is judged against: the ARN of the registry it
+/// names, as the service PUBLISHES that registry.
 ///
 /// `RegistryIdentifier` lets a caller name a registry by its bare id or by its full ARN
-/// ("You can provide either the full Amazon Resource Name (ARN) or the registry ID"), and
-/// for these reads the two name one resource: RECORDED AWS behaviour for a request naming
-/// a registry by ID is a refusal that states the registry's ARN, so the id is resolved
-/// into that ARN before the decision. The Region is the one the request signed for, since
-/// a registry is a regional resource and a request addresses the one in its own Region.
-pub fn resolved_registry_resource(
+/// ("Registry identifier that accepts either ARN or ID format"), and for these reads the
+/// two name one resource: RECORDED AWS behaviour for a request naming a registry by ID is
+/// a refusal that states the registry's ARN, so the id is resolved into that ARN before
+/// the decision.
+///
+/// WHICH ARN that is comes from the registry, not from the request: a registry is a
+/// regional resource held in the Region it was created in, and the ARN naming it carries
+/// that Region — the ARN the owning plane minted, which every response of either plane
+/// reports the registry under ([`crate::state::owner::published_registry_arn`]). So the
+/// resource the decision is taken against is the resource that is served, and an
+/// identity-based policy scoped to the ARN this service publishes for a registry governs
+/// the reads of it.
+///
+/// A registry no store holds has no published ARN, and a decision is still TAKEN for it — a
+/// read is refused or allowed before it resolves the registry, so no refusal waits on whether
+/// the registry exists and none reports that it does not: the resource is then the ARN the
+/// request itself named — as sent when the identifier carried one
+/// ([`carried_registry_resource`]), and otherwise minted in the Region the request signed for,
+/// the only Region a bare id names.
+pub fn resolved_registry_resource<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     identifier: &str,
 ) -> String {
+    if let Some(published) = crate::state::owner::published_registry_arn(engine, identifier) {
+        return published;
+    }
+    if let Some(carried) = carried_registry_resource(identifier) {
+        return carried.to_string();
+    }
     let registry_id = crate::state::registry_id_from_identifier(identifier);
     ::engine::emulator_arn(
         crate::state::ARN_SERVICE,
@@ -114,9 +138,11 @@ pub fn resolved_registry_resource(
 /// it names that same registry by id — so the id form reaches the records with no
 /// authorization decision taken for it, rather than with one taken against a resolved ARN.
 ///
-/// The ARN is judged as sent, read through the shared ARN parse
-/// ([`::service_common::arn::parse_of`]) so this service and the ones that mint these ARNs
-/// agree on what an ARN of it is.
+/// What is read here is therefore WHETHER an entry names an ARN at all, through the shared
+/// ARN parse ([`::service_common::arn::parse_of`]) so this service and the ones that mint
+/// these ARNs agree on what an ARN of it is. WHICH resource the decision is then taken
+/// against is the registry's own published ARN, like every other read's
+/// ([`resolved_registry_resource`]).
 pub fn carried_registry_resource(identifier: &str) -> Option<&str> {
     ::service_common::arn::parse_of(identifier, crate::state::ARN_SERVICE).map(|_| identifier)
 }
@@ -134,6 +160,11 @@ const BATCH_READ_NOT_AUTHORIZED: &str = "Caller is not authorized to read the re
 /// names its registry by ARN ([`carried_registry_resource`]), and it words a refusal with
 /// its own fixed sentence rather than IAM's.
 ///
+/// The resource it decides about is the one every read of this service decides about — the
+/// registry's own published ARN ([`resolved_registry_resource`]) — so an entry naming a
+/// registry by an ARN that spells another Region than the one the registry lives in is
+/// still judged against the registry it resolves to.
+///
 /// `Ok(())` for an entry this caller may read, and for one this read takes no decision for.
 pub fn authorize_batch_entry<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -141,10 +172,11 @@ pub fn authorize_batch_entry<Eng: Send + Sync + 'static>(
     operation: &str,
     identifier: &str,
 ) -> Result<(), AccessDeniedException> {
-    let Some(resource) = carried_registry_resource(identifier) else {
+    if carried_registry_resource(identifier).is_none() {
         return Ok(());
-    };
-    authorize(engine, ctx, operation, resource).map_err(|_| AccessDeniedException {
+    }
+    let resource = resolved_registry_resource(engine, ctx, identifier);
+    authorize(engine, ctx, operation, &resource).map_err(|_| AccessDeniedException {
         message: Some(BATCH_READ_NOT_AUTHORIZED.to_string()),
     })
 }
@@ -426,9 +458,9 @@ mod tests {
         );
     }
 
-    /// RULE: the resource the BATCH read is judged against is the registry ARN the entry
-    /// CARRIED, and an entry naming its registry by id carries none, so this read takes no
-    /// decision for it.
+    /// RULE: WHETHER the BATCH read takes a decision is read off the identifier its entry
+    /// carried — an entry naming its registry by ARN is judged, and one naming it by id
+    /// carries no ARN, so this read takes no decision for it.
     #[test]
     fn the_resource_the_batch_read_judges_is_the_one_the_entry_carried() {
         let arn = "arn:aws:agent-registry:us-east-1:000000000000:registry/abc123def456";

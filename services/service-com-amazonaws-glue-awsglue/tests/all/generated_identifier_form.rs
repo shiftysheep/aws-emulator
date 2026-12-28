@@ -5,14 +5,17 @@
 //!
 //! RULE — an identifier the caller never sends is spelled in the form AWS issues for that
 //! class of record, is stable across reads, and no two records or nodes of one scope share
-//! one. A DATA QUALITY record carries the kind of record it is followed by a 32-character
-//! lowercase hexadecimal token minted per creation (the grammar the service states for a data
-//! quality run id in its own refusal, `dqrun-`, so a ruleset reads `dqruleset-<token>`), and
+//! one. A DATA QUALITY record carries the kind of record it is followed by a lowercase
+//! hexadecimal token minted per creation (the grammar the service states for a data quality
+//! run id in its own refusal, `dqrun-`, so a ruleset reads `dqruleset-<token>`) — a RUN id's
+//! token is the 40 characters wide its issued form is recorded as, a ruleset identifier's the
+//! 32 this store writes a token no issued width is recorded for — and
 //! nothing of the names the request carried can be read out of it: the same names registered
 //! again are a new record with a new identifier. A WORKFLOW GRAPH NODE is identified by the id
 //! the workflow ASSIGNED it — "the unique Id assigned to the node within the workflow" — in
-//! this service's one spelling for such an id (the 32 lowercase hexadecimal characters its own
-//! `DatabaseId` is answered in), carrying nothing of the component it stands for: the
+//! this service's spelling for the handle of a node or a run of its own (a kind tag and an
+//! underscore over a 64-character lowercase hexadecimal token, the way a job run reads `jr_…`),
+//! carrying nothing of the component it stands for: the
 //! component's kind and name are reported beside it in `Node$Type` and `Node$Name`, and a node
 //! that leaves the graph and is placed in it again is a new node of it, with a new id.
 //!
@@ -51,8 +54,15 @@ const RULESET_ID_PREFIX: &str = "dqruleset-";
 /// outside it, so a run id it mints has to carry it.
 const RUN_ID_PREFIX: &str = "dqrun-";
 
-/// How many hexadecimal characters the token of a data quality identifier carries.
-const DATA_QUALITY_TOKEN_WIDTH: usize = 32;
+/// How many hexadecimal characters the token of a data quality identifier carries: the width
+/// recorded for the id of a data quality RUN, which is the one this service's run and result
+/// ids are issued in, and the width this store writes a RULESET identifier's token in.
+///
+/// Written out here rather than read from the crate's own constants so this suite pins each
+/// grammar.
+const RUN_ID_TOKEN_WIDTH: usize = 40;
+/// See [`RUN_ID_TOKEN_WIDTH`].
+const RULESET_ID_TOKEN_WIDTH: usize = 32;
 
 /// Whether `token` is `width` lowercase hexadecimal characters.
 ///
@@ -67,20 +77,21 @@ pub(crate) fn is_hex_token(token: &str, width: usize) -> bool {
 }
 
 /// Assert that `id`, reported for `member` by `operation`, is a data quality identifier of the
-/// kind `prefix` names: the kind of record it names, then the token that identifies the one
-/// record.
+/// kind `prefix` names: the kind of record it names, then the token of `width` characters that
+/// identifies the one record.
 fn assert_data_quality_id_form(
     case: &str,
     operation: &str,
     member: &str,
     prefix: &str,
+    width: usize,
     id: &str,
 ) {
     let token = id.strip_prefix(prefix);
     assert!(
-        token.is_some_and(|token| is_hex_token(token, DATA_QUALITY_TOKEN_WIDTH)),
+        token.is_some_and(|token| is_hex_token(token, width)),
         "case {case}: {operation} must report {member} as {prefix:?} followed by \
-         {DATA_QUALITY_TOKEN_WIDTH} lowercase hexadecimal characters, got {id:?}"
+         {width} lowercase hexadecimal characters, got {id:?}"
     );
 }
 
@@ -92,6 +103,15 @@ fn assert_data_quality_id_form(
 /// One copy, shared with the suites that read a catalog's assigned identifier
 /// ([`crate::catalog_structure`], [`crate::federated_catalog_definition`]).
 pub(crate) const ASSIGNED_ID_WIDTH: usize = 32;
+
+/// The fixed text every `Node$UniqueId` begins with, and how many hexadecimal characters its
+/// token carries. RECORDED form: the kind of thing the id names followed by a 64-character
+/// token, which is the spelling this service gives the handle of a run or a graph node of its
+/// own (`jr_`, `wr_`). Written out here rather than read from the crate's own code so this
+/// suite pins the form.
+const NODE_ID_PREFIX: &str = "wnode_";
+/// See [`NODE_ID_PREFIX`].
+const NODE_ID_TOKEN_WIDTH: usize = 64;
 
 /// Assert that the `UniqueId` of `node` is an identifier the workflow ASSIGNED it: an opaque
 /// id in this service's own spelling, carrying nothing of the component the node stands for —
@@ -106,9 +126,10 @@ fn assert_assigned_node_id_form(case: &str, node: &Value, id: &str) {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case}: every node reports a Name, got {node}"));
     assert!(
-        is_hex_token(id, ASSIGNED_ID_WIDTH),
-        "case {case}: GetWorkflow must report Node.UniqueId as {ASSIGNED_ID_WIDTH} lowercase \
-         hexadecimal characters, got {id:?} for {node}"
+        id.strip_prefix(NODE_ID_PREFIX)
+            .is_some_and(|token| is_hex_token(token, NODE_ID_TOKEN_WIDTH)),
+        "case {case}: GetWorkflow must report Node.UniqueId as {NODE_ID_PREFIX:?} and \
+         {NODE_ID_TOKEN_WIDTH} lowercase hexadecimal characters, got {id:?} for {node}"
     );
     assert!(
         !id.contains(node_type) && !id.contains(name),
@@ -180,6 +201,7 @@ async fn a_ruleset_identifier_is_a_generated_data_quality_id() {
             "CreateDataQualityRuleset",
             "Identifier",
             RULESET_ID_PREFIX,
+            RULESET_ID_TOKEN_WIDTH,
             &identifier,
         );
         assert!(
@@ -216,6 +238,7 @@ async fn a_ruleset_identifier_is_a_generated_data_quality_id() {
             "the create after a delete",
             "Identifier",
             RULESET_ID_PREFIX,
+            RULESET_ID_TOKEN_WIDTH,
             &recreated,
         );
         assert_ne!(
@@ -733,6 +756,7 @@ async fn an_evaluation_run_is_addressed_by_a_generated_data_quality_run_id() {
             "StartDataQualityRulesetEvaluationRun",
             "RunId",
             RUN_ID_PREFIX,
+            RUN_ID_TOKEN_WIDTH,
             &run_id,
         );
         assert!(
@@ -785,6 +809,7 @@ async fn an_evaluation_run_is_addressed_by_a_generated_data_quality_run_id() {
             "the start made again",
             "RunId",
             RUN_ID_PREFIX,
+            RUN_ID_TOKEN_WIDTH,
             &again,
         );
         assert_ne!(

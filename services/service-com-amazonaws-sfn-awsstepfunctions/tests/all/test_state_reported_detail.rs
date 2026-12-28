@@ -207,57 +207,68 @@ async fn every_inspection_stage_reports_the_document_as_it_was_given() {
 /// Rows span the three state types the Amazon States Language gives a `ResultSelector`
 /// — `Task`, `Map` and `Parallel` — each with the member and without it, and a `Pass`,
 /// whose result passes through no such filter at all.
+///
+/// A `Map` state is tested on an input its items can be derived from: the mock stands in
+/// for the ITERATIONS, and the array those iterate is the state's own data flow.
 #[tokio::test]
 async fn after_result_selector_reports_the_result_the_filter_received() {
-    // (case, the state under test, the mocked result, the stage it must carry)
-    let cases: [(&str, &str, &str, &str); 7] = [
+    // (case, the state under test, the input it is tested on, the mocked result, the
+    // stage it must carry)
+    let cases: [(&str, &str, &str, &str, &str); 7] = [
         (
             "a Task that declares one",
             r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"total.$":"$.sum"},"End":true}"#,
+            "{}",
             r#"{"sum":7}"#,
             r#"{"total":7}"#,
         ),
         (
             "a Task that declares none",
             r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","End":true}"#,
+            "{}",
             r#"{"sum":7}"#,
             r#"{"sum":7}"#,
         ),
         (
             "a Task whose filter builds from the context object",
             r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","ResultSelector":{"sum.$":"$.sum","when.$":"$$.State.EnteredTime"},"End":true}"#,
+            "{}",
             r#"{"sum":7}"#,
             "",
         ),
         (
             "a Map that declares one",
             r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"ResultSelector":{"first.$":"$[0]"},"End":true}"#,
+            r#"["x","y"]"#,
             r#"["a","b"]"#,
             r#"{"first":"a"}"#,
         ),
         (
             "a Map that declares none",
             r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}"#,
+            r#"["x","y"]"#,
             r#"["a","b"]"#,
             r#"["a","b"]"#,
         ),
         (
             "a Parallel that declares one",
             r#"{"Type":"Parallel","Branches":[{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}],"ResultSelector":{"first.$":"$[0]"},"End":true}"#,
+            "{}",
             r#"[{"b":1}]"#,
             r#"{"first":{"b":1}}"#,
         ),
         (
             "a Parallel that declares none",
             r#"{"Type":"Parallel","Branches":[{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}],"End":true}"#,
+            "{}",
             r#"[{"b":1}]"#,
             r#"[{"b":1}]"#,
         ),
     ];
 
     let emulator = Emulator::new();
-    for (case, definition, result, expected) in cases {
-        let mut request = traced(definition, "{}");
+    for (case, definition, input, result, expected) in cases {
+        let mut request = traced(definition, input);
         request["mock"] = json!({ "result": result });
         let answered = emulator.ok("TestState", &request).await;
         assert_eq!(

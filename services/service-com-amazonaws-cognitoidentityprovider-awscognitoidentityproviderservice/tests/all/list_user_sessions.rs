@@ -518,7 +518,7 @@ async fn a_listing_refuses_a_token_it_cannot_resolve() {
             json!({ "AccessToken": token, "NextToken": "bm90LWEtcGFnZS10b2tlbg" }),
             400,
             "InvalidParameterException",
-            "Invalid pagination token given.",
+            "NextToken was invalid. Only include a token that was returned in a prior response.",
         ),
         (
             "a value no sign-in of this service issued",

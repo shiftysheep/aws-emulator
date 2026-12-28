@@ -627,19 +627,32 @@ fn trust_services_criterion(item: &str) -> bool {
     })
 }
 
+/// The pillars the Amazon Web Services Well-Architected Framework is organised into, by
+/// the abbreviation a best-practice identifier names each of them with.
+///
+/// Source: the framework's own publication — operational excellence, security,
+/// reliability, performance efficiency, cost optimization and sustainability.
+const WELL_ARCHITECTED_PILLARS: [&str; 6] = ["OPS", "SEC", "REL", "PERF", "COST", "SUS"];
+
 /// A Well-Architected best practice: the pillar question it answers and the practice
-/// within that question (`SEC08-BP04`).
+/// within that question (`SEC08-BP04`, `PERF05-BP04`, `COST03-BP02`).
+///
+/// A question identifier is the pillar's own abbreviation, which is three, four or five
+/// letters long, followed by the number of the question within that pillar — so the pillar
+/// is checked against the published six rather than by counting letters, and an
+/// abbreviation the framework does not use fails the form.
 fn best_practice_identifier(item: &str) -> bool {
     let Some((question, practice)) = item.split_once("-BP") else {
         return false;
     };
-    question.len() == 5
-        && question[..3]
-            .chars()
-            .all(|character| character.is_ascii_uppercase())
-        && question[3..]
-            .chars()
-            .all(|character| character.is_ascii_digit())
+    let letters = question
+        .chars()
+        .take_while(char::is_ascii_uppercase)
+        .count();
+    let (pillar, number) = question.split_at(letters);
+    WELL_ARCHITECTED_PILLARS.contains(&pillar)
+        && !number.is_empty()
+        && number.chars().all(|character| character.is_ascii_digit())
         && !practice.is_empty()
         && practice.chars().all(|character| character.is_ascii_digit())
 }

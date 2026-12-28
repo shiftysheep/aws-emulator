@@ -266,40 +266,39 @@ struct Row {
 }
 
 /// The rows differ along what the rule generalises over: how many parts the layer is cut
-/// into and how big each one is — one part carrying everything, equal parts, parts of
-/// unequal sizes, the smallest parts ECR admits, a layer that is one such part, and a part
-/// of tens of kilobytes followed by a small one. Three of them cut the SAME 4096-byte
-/// layer, which is what makes "the boundaries are not part of the content" observable.
+/// into and how big each one is — one part carrying everything, the floor plus what is left
+/// over, three parts, a layer smaller than one part, and a layer of two bytes. Two of them
+/// cut the SAME layer, which is what makes "the boundaries are not part of the content"
+/// observable.
+///
+/// Every part another part follows carries at least [`MIN_PART`]: "Layer parts must be at
+/// least 5 MiB in size" (`LayerPartTooSmallException`), so only the last part of a cut may
+/// be smaller than that.
 const ROWS: &[Row] = &[
     Row {
         case: "one part carrying the whole layer",
         repository: "push-one-part",
+        cuts: &[MIN_PART + 4096],
+    },
+    Row {
+        case: "the same layer as one full part and what is left over",
+        repository: "push-floor-and-remainder",
+        cuts: &[MIN_PART, 4096],
+    },
+    Row {
+        case: "three parts, the last one small",
+        repository: "push-three-parts",
+        cuts: &[MIN_PART, MIN_PART, 17],
+    },
+    Row {
+        case: "a layer smaller than one part, carried in one",
+        repository: "push-small-layer",
         cuts: &[4096],
-    },
-    Row {
-        case: "four equal parts",
-        repository: "push-equal-parts",
-        cuts: &[1024, 1024, 1024, 1024],
-    },
-    Row {
-        case: "parts of unequal sizes",
-        repository: "push-uneven-parts",
-        cuts: &[2, 6, 4080, 8],
     },
     Row {
         case: "a layer of the smallest part ECR admits",
         repository: "push-smallest-part",
         cuts: &[2],
-    },
-    Row {
-        case: "many parts of two bytes",
-        repository: "push-two-bytes-at-a-time",
-        cuts: &[2; 16],
-    },
-    Row {
-        case: "a part of tens of kilobytes followed by a small one",
-        repository: "push-large-part",
-        cuts: &[65_536, 17],
     },
 ];
 
@@ -462,6 +461,12 @@ async fn a_layer_pushed_in_parts_is_the_concatenation_of_the_parts_whatever_the_
     );
 }
 
+/// The smallest a layer part may be unless it is the LAST one of its upload: "Layer parts
+/// must be at least 5 MiB in size" (`LayerPartTooSmallException`'s own documentation,
+/// `smithy_query(query="doc", shape="LayerPartTooSmallException")`). Spelled out here rather
+/// than imported, so a wrong floor in the implementation fails this suite.
+const MIN_PART: usize = 5 * 1024 * 1024;
+
 /// One row of the refusal table: a part the registry must not keep, and the error it is
 /// refused with.
 struct Refusal {
@@ -496,26 +501,28 @@ async fn a_refused_part_keeps_nothing_and_the_sequence_still_completes() {
     )
     .await;
 
-    let content = layer_bytes(64);
+    let content = layer_bytes(MIN_PART + 54);
     let upload_id = open_upload(&router, case, repository).await;
-    // One accepted part, so the upload holds bytes 0..=9 and the next part must begin at
-    // byte 10.
+    // One accepted part, carrying the floor every part but the last is held to, so the
+    // upload holds its bytes and the next part must begin where they end.
     stream_parts(
         &router,
         case,
         repository,
         &upload_id,
-        &content[..10],
+        &content[..MIN_PART],
         0,
-        &[10],
+        &[MIN_PART],
     )
     .await;
+    // Where the upload STANDS, which is the byte every row below declares itself against.
+    let held = i64::try_from(MIN_PART).expect("a test part fits in an i64");
 
     let rows: &[Refusal] = &[
         Refusal {
             case: "a gap of one byte ahead of the upload",
-            part_first_byte: 11,
-            part_last_byte: 12,
+            part_first_byte: held + 1,
+            part_last_byte: held + 2,
             blob_len: 2,
             code: "InvalidLayerPartException",
         },
@@ -528,29 +535,29 @@ async fn a_refused_part_keeps_nothing_and_the_sequence_still_completes() {
         },
         Refusal {
             case: "a one-byte overlap with the bytes already received",
-            part_first_byte: 9,
-            part_last_byte: 20,
+            part_first_byte: held - 1,
+            part_last_byte: held + 10,
             blob_len: 12,
             code: "InvalidLayerPartException",
         },
         Refusal {
             case: "a range longer than the blob it carries",
-            part_first_byte: 10,
-            part_last_byte: 29,
+            part_first_byte: held,
+            part_last_byte: held + 19,
             blob_len: 10,
             code: "InvalidLayerPartException",
         },
         Refusal {
             case: "a range shorter than the blob it carries",
-            part_first_byte: 10,
-            part_last_byte: 13,
+            part_first_byte: held,
+            part_last_byte: held + 3,
             blob_len: 10,
             code: "InvalidLayerPartException",
         },
         Refusal {
             case: "a range that ends before it begins",
-            part_first_byte: 14,
-            part_last_byte: 13,
+            part_first_byte: held + 4,
+            part_last_byte: held + 3,
             blob_len: 0,
             code: "InvalidParameterException",
         },
@@ -594,18 +601,18 @@ async fn a_refused_part_keeps_nothing_and_the_sequence_still_completes() {
     )
     .await;
 
-    // NOTHING THE REFUSALS TOUCHED: the upload continues from byte 10, and the layer the
-    // client assembled is exactly the bytes it streamed.
+    // NOTHING THE REFUSALS TOUCHED: the upload continues from where its accepted part left
+    // it, and the layer the client assembled is exactly the bytes it streamed.
     stream_parts(
         &router,
         case,
         repository,
         &upload_id,
         &content,
-        // The ten bytes the accepted part left in the upload...
-        10,
-        // ...and the rest of the layer, in two further parts.
-        &[24, 30],
+        // The bytes the accepted part left in the upload...
+        MIN_PART,
+        // ...and the rest of the layer, as the one part that may be short: the last.
+        &[54],
     )
     .await;
     let digest = complete_upload(&router, case, repository, &upload_id, &content).await;

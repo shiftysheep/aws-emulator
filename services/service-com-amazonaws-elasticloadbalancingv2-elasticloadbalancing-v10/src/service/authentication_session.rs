@@ -275,6 +275,9 @@ pub(super) fn authenticated<Eng: Send + Sync + 'static>(
         &exchange.code,
         now,
         ctx.credential_store(),
+        // The session this exchange opens with the authorization server is active from
+        // where THIS request came from, which is the browser the grant arrived on.
+        &user_pools::state::SessionActivity::of_request(ctx.parts()),
     );
     let Some(granted) = granted else {
         tracing::info!(

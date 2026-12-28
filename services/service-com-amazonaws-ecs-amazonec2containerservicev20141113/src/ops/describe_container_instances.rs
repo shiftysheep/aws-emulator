@@ -168,13 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let fields = crate::state::ContainerInstanceFields::from_include(input.include.as_ref());
 
         // One request names at most `MAX_DESCRIBE_BATCH` instances, so the work it does
-        // and the bytes it answers with are bounded however long its list is.
+        // and the bytes it answers with are bounded however long its list is. The refusal
+        // names the list by the IDS it holds, as this read's own sentence does — the same
+        // way `DescribeTasks` names its `taskIds`.
         if input.container_instances.len() > crate::state::MAX_DESCRIBE_BATCH {
             return Err(
                 DescribeContainerInstancesErrorModeled::InvalidParameterException(
                     InvalidParameterException {
                         message: Some(crate::state::at_most_items_message(
-                            "container instances",
+                            "instanceIds",
                             crate::state::MAX_DESCRIBE_BATCH,
                         )),
                     },

@@ -171,8 +171,14 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The one `DirectInternetAccess` value that needs a `SubnetId` beside it.
+/// The one `DirectInternetAccess` value that needs a VPC placement beside it.
 const DIRECT_INTERNET_ACCESS_DISABLED: &str = "Disabled";
+
+/// How SageMaker words a request that disables direct internet access without giving the
+/// instance the VPC placement it then reaches the network through: fixed text carrying
+/// nothing from the request.
+const NETWORK_PLACEMENT_IS_REQUIRED: &str =
+    "Subnet id and security groups are required when Internet access is not enabled";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -246,6 +252,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let region = crate::state::request_region(ctx);
+        // `DirectInternetAccess`'s doc: "You can set the value of this parameter to
+        // Disabled only if you set a value for the SubnetId parameter." An instance whose
+        // direct internet access is disabled reaches the network through its VPC placement
+        // instead, so BOTH halves of that placement are required — the subnet it sits in
+        // and the security groups its network interface is attached with — which is what
+        // the sentence recorded SageMaker answers such a request with states. The operation
+        // models no error for a bad request, so this is a 400 `ValidationException`. It is
+        // judged before the placement rule below, because a request that disables internet
+        // access is held to the whole placement rather than to the subnet's own completeness.
+        if input.direct_internet_access.as_deref() == Some(DIRECT_INTERNET_ACCESS_DISABLED)
+            && crate::state::vpc_placement_is_incomplete(
+                input.subnet_id.as_deref(),
+                input.security_group_ids.as_deref(),
+            )
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                NETWORK_PLACEMENT_IS_REQUIRED,
+            ));
+        }
         // A placement in a VPC subnet is incomplete without a security group, and the
         // instance's network interface cannot be attached without one: the pair is this
         // service's own rule, stated once in `crate::state::admission`. It is judged BEFORE
@@ -282,20 +307,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::NOTEBOOK_INSTANCE_ARN_KIND,
             &input.notebook_instance_name,
         );
-
-        // `DirectInternetAccess`'s doc: "You can set the value of this parameter to
-        // Disabled only if you set a value for the SubnetId parameter." An instance whose
-        // internet access is disabled reaches the network through the VPC placement
-        // instead, so both halves of that placement are required; the sentence is the one
-        // recorded SageMaker answers such a request with. The operation models no error for
-        // a bad request, so this is a 400 `ValidationException`.
-        if input.direct_internet_access.as_deref() == Some(DIRECT_INTERNET_ACCESS_DISABLED)
-            && input.subnet_id.is_none()
-        {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "Subnet id and security groups are required when Internet access is not enabled",
-            ));
-        }
 
         // The store guard lives in a BLOCK of its own, as `CreateTrainingJob`'s does: the
         // hooks below are awaited, and no state guard is ever held across an await. The

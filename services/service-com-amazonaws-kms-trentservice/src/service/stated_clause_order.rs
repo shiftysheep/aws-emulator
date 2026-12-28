@@ -56,10 +56,11 @@
 //! The clauses about ONE member: an EMPTY
 //! policy is stated as outside its expression and then as too short
 //! (`kms-create-key-policy-size-bounds#task#4`), and an update carrying an EMPTY new name for a
-//! key store likewise (`kms-update-custom-key-store-name-length-bound#task#3`) — while the one
-//! member of [`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] is stated the other way round: an
+//! key store likewise (`kms-update-custom-key-store-name-length-bound#task#3`) — while the
+//! members of [`LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION`] are stated the other way round: an
 //! EMPTY alias target is stated as too short and then as outside its expression
-//! (`create-alias-target-key-id-length-limit#task#6`).
+//! (`create-alias-target-key-id-length-limit#task#6`), and an EMPTY policy name likewise
+//! (`kms-get-key-policy-policy-name-length-bounds#task#5`).
 
 use ::service_common::validation_message::{
     in_hashed_member_path_order, in_length_bounds_first_order, in_pattern_first_order,
@@ -71,7 +72,7 @@ use smithy_server_runtime::{Refusal, Violation};
 /// ceiling it passed alike, since the order is the member's and not the bound's.
 ///
 /// Every other member keeps the expression-first order this front door's other refusals carry.
-const LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["targetKeyId"];
+const LENGTH_BOUND_STATED_BEFORE_THE_EXPRESSION: &[&str] = &["policyName", "targetKeyId"];
 
 /// Whether the clauses about the value at `path` are stated with that member's `@length` bounds
 /// first.
@@ -203,7 +204,7 @@ mod tests {
     }
 
     /// Two requirements of ONE member are stated in that MEMBER's own order, whichever bound
-    /// the value broke and whichever order the walk reached the two in: the listed member states
+    /// the value broke and whichever order the walk reached the two in: a listed member states
     /// the bound ahead of the expression, every other member states the expression ahead of both
     /// of its bounds.
     #[test]
@@ -216,7 +217,7 @@ mod tests {
                 "cluster-[2-7a-zA-Z]{11,16}",
                 false,
             ),
-            ("a policy name", "policyName", r"[\w]+", false),
+            ("a policy name", "policyName", r"[\w]+", true),
             ("an alias's target key", "targetKeyId", r"^\p{ASCII}+$", true),
             (
                 "the key every operation names",

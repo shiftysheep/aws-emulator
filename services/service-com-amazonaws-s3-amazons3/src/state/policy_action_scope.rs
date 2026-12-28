@@ -94,18 +94,26 @@ impl PolicyActionFault {
         }
     }
 
-    /// The `<Detail>` of that document: the faulted action and the statement carrying it,
-    /// both as the submitted document spells them — the one place such a refusal says which
-    /// of a document's statements the caller has to change
-    /// ([`super::PolicyStatementLocation`] is the locator every policy-document refusal says
-    /// where it is with).
+    /// The `<Detail>` of that document, which says what the refusal is ABOUT.
+    ///
+    /// For the three conditions S3 answers under the INVALID-ACTION sentence it is the offending
+    /// ACTION itself, taken from the submitted document: the sentence names no action, so the
+    /// value the caller has to change is the whole of what the member adds (the same member the
+    /// S3 family's access-point policy write names such an action in,
+    /// `service-com-amazonaws-s3control-awss3controlservicev20180820`'s
+    /// `invalid_policy_action`, which is recorded behaviour of that validator).
+    ///
+    /// For the applicability condition it is the statement the action was named in, in the one
+    /// shape a refusal ABOUT a statement is located by ([`super::PolicyStatementLocation`]): the
+    /// fault there is the PAIRING of an action with the resources of ONE statement, so the action
+    /// alone would not say which statement to change.
     #[must_use]
     pub fn detail(&self) -> String {
         match self {
             Self::Unreadable(location)
             | Self::OutsideTheService(location)
-            | Self::Unpublished(location)
-            | Self::InapplicableToResources(location) => location.detail(),
+            | Self::Unpublished(location) => location.action.clone().unwrap_or_default(),
+            Self::InapplicableToResources(location) => location.detail(),
         }
     }
 }
@@ -130,15 +138,18 @@ pub fn policy_action_fault(policy: &str) -> Option<PolicyActionFault> {
     let statements = super::policy_statements(&parsed)?;
     statements
         .iter()
-        .filter_map(|statement| statement.as_object())
-        .find_map(statement_action_fault)
+        .enumerate()
+        .filter_map(|(index, statement)| Some((index, statement.as_object()?)))
+        .find_map(|(index, statement)| statement_action_fault(statement, index))
 }
 
-/// [`policy_action_fault`] for ONE statement.
+/// [`policy_action_fault`] for ONE statement, at `index` of the document — which is how a
+/// refusal names a statement that states no `Sid` ([`super::policy_statement_name`]).
 fn statement_action_fault(
     statement: &::serde_json::Map<String, ::serde_json::Value>,
+    index: usize,
 ) -> Option<PolicyActionFault> {
-    let location = super::PolicyStatementLocation::of(statement);
+    let location = super::PolicyStatementLocation::of(statement, index);
     // The resource types the statement's own `Resource` element names, or `None` when it
     // names a value this reading does not place — in which case only the SPELLING of an
     // action can be faulted, never its applicability.

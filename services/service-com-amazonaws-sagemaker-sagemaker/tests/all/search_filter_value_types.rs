@@ -512,7 +512,7 @@ async fn a_next_token_search_never_issued_is_refused_in_its_own_wording() {
         .await;
     assert_eq!(
         (status, error_code(&listed).as_str(), message(&listed).as_str()),
-        (400, "ValidationException", "Invalid or expired next token"),
+        (400, "ValidationException", "Invalid pagination token because \"{0}\"."),
         "case \"a listing's own wording\": expected the listings' sentence, got {status} with \
          {listed}"
     );

@@ -82,7 +82,11 @@ pub(crate) fn is_token_session_id(id: &str) -> bool {
 }
 
 /// The `sid` claim of `token`, or `None` when it states none.
-fn stated_session(token: &str) -> Option<String> {
+///
+/// `pub(crate)` so the sibling suite asserting WHEN a token states one — the pool-wide
+/// switch of `crate::session_tracking_switch` — reads the claim through this one rather
+/// than through a second copy of it.
+pub(crate) fn stated_session(token: &str) -> Option<String> {
     claims_of(token)
         .get(SESSION_CLAIM)
         .and_then(Value::as_str)
@@ -139,24 +143,49 @@ pub(crate) async fn pool_with_client(
     name: &str,
     tracking: &str,
 ) -> (String, String) {
+    let (user_pool_id, client_id) = pool_as_created(router, name).await;
+    // The whole pool-wide session configuration, written for the tracked AND the untracked
+    // row, so the untracked row differs from the tracked one in the tracking alone rather
+    // than in whether anything configured the pool.
+    set_session_tracking(router, &user_pool_id, tracking, MAX_PER_USER).await;
+    (user_pool_id, client_id)
+}
+
+/// Write the whole pool-wide session configuration of `user_pool_id`: the operation
+/// "performs a full replacement of the pool-level session configuration; every request
+/// parameter is required"
+/// (`smithy_query(query="doc",shape="SetUserPoolSessionConfiguration")`), so both members
+/// travel together.
+pub(crate) async fn set_session_tracking(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    tracking: &str,
+    max_per_user: i64,
+) {
+    ok(
+        router,
+        "SetUserPoolSessionConfiguration",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "UserSessionTracking": tracking,
+            "TokenSession": { "MaxPerUser": max_per_user },
+        }),
+    )
+    .await;
+}
+
+/// A pool named `name` with one app client allowing every flow this suite drives, left
+/// exactly as `CreateUserPool` made it: NO `SetUserPoolSessionConfiguration` has reached
+/// it, which is the state every pool starts in. Answers the pool id and the client id.
+pub(crate) async fn pool_as_created(
+    router: &MultiServiceRouter,
+    name: &str,
+) -> (String, String) {
     let created = ok(router, "CreateUserPool", &json!({ "PoolName": name })).await;
     let user_pool_id = created["UserPool"]["Id"]
         .as_str()
         .unwrap_or_else(|| panic!("the create mints a pool id, got {created}"))
         .to_string();
-    // The whole pool-wide session configuration, written for the tracked AND the untracked
-    // row, so the untracked row differs from the tracked one in the tracking alone rather
-    // than in whether anything configured the pool.
-    ok(
-        router,
-        "SetUserPoolSessionConfiguration",
-        &json!({
-            "UserPoolId": &user_pool_id,
-            "UserSessionTracking": tracking,
-            "TokenSession": { "MaxPerUser": MAX_PER_USER },
-        }),
-    )
-    .await;
     let client = ok(
         router,
         "CreateUserPoolClient",

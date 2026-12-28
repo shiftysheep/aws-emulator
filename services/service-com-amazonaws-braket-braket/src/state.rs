@@ -1905,6 +1905,14 @@ fn device_parameters_schema(seed: &DeviceSeed) -> serde_json::Value {
 /// defines; every other action family carries neither, because a problem or an analog
 /// program names no gates and no pragmas. Every entry carries its `actionType` and the
 /// [`ACTION_SCHEMA_VERSIONS`] it accepts.
+///
+/// The ORDER the members go out in is the order the published device-action schema of that
+/// action DECLARES them in, because a client reads the entry as text: the schema declares
+/// what the action is (`version`, `actionType`), then what a program for it may contain —
+/// the operations, and for an OpenQASM action the two pragma lists and the array limits —
+/// then the constraint flags a program must respect, and `supportedResultTypes` last. So the
+/// flags follow `forbiddenArrayOperations` with nothing between them, and the result types
+/// close every gate-model entry, whichever of the two program languages it is for.
 fn action_properties(seed: &DeviceSeed, action_type: &str) -> serde_json::Value {
     let mut entry = serde_json::Map::new();
     entry.insert(
@@ -1935,30 +1943,30 @@ fn action_properties(seed: &DeviceSeed, action_type: &str) -> serde_json::Value 
             "forbiddenArrayOperations".to_string(),
             serde_json::json!(FORBIDDEN_ARRAY_OPERATIONS),
         );
-    }
-    entry.insert(
-        "supportedResultTypes".to_string(),
-        supported_result_types(seed, action_type),
-    );
-    if action_type == ACTION_OPENQASM {
         // The hardware constraints a program must respect, which a client checks
-        // before it builds one. A simulator imposes none of them: it applies the
-        // program as written, to whichever qubits the program names. Hardware is
-        // addressed as physical qubits on a contiguous register it measures as a
-        // whole, and is the only thing a verbatim box or a rewiring switch means
-        // anything to.
+        // before it builds one, published where the action schema declares them:
+        // directly after the array limits and before the result types. A simulator
+        // imposes none of them: it applies the program as written, to whichever qubits
+        // the program names. Hardware is addressed as physical qubits on a contiguous
+        // register it measures as a whole, and is the only thing a verbatim box or a
+        // rewiring switch means anything to.
         let hardware = seed.device_type == DEVICE_TYPE_QPU;
         for (property, value) in [
-            ("supportPhysicalQubits", hardware),
             ("requiresAllQubitsMeasurement", hardware),
+            ("supportPhysicalQubits", hardware),
             ("requiresContiguousQubitIndices", hardware),
-            ("disabledQubitRewiringSupported", hardware),
-            ("supportsUnassignedMeasurements", !hardware),
             ("supportsPartialVerbatimBox", seed.verbatim),
+            ("supportsUnassignedMeasurements", !hardware),
+            ("disabledQubitRewiringSupported", hardware),
         ] {
             entry.insert(property.to_string(), serde_json::json!(value));
         }
     }
+    // What the action reports back, which the schema declares last.
+    entry.insert(
+        "supportedResultTypes".to_string(),
+        supported_result_types(seed, action_type),
+    );
     serde_json::Value::Object(entry)
 }
 

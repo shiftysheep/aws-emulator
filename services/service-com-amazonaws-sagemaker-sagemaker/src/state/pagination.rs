@@ -34,13 +34,30 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 /// result set with — one this service never issued, and one it issued for a boundary the
 /// set no longer holds, are the same refusal and carry the same wording.
 ///
-/// Stated once, beside the token vocabulary above, so every paginated listing of this
-/// service refuses in the words SageMaker itself refuses an unusable `NextToken` with,
-/// rather than each one describing the token in its own terms. The sentence is SageMaker's
-/// own and is fixed text IN FULL: it interpolates nothing — not the token, not the member
-/// name, not the resource the listing was asked about — so a client that branches on the
-/// refusal text reads the same sentence whatever it presented.
-pub const STALE_PAGE_TOKEN: &str = "Invalid or expired next token";
+/// Stated once, beside the token vocabulary above, so the listings that word this fact THIS
+/// way refuse in the same words rather than each one describing the token in its own terms.
+/// The sentence is SageMaker's
+/// own and is fixed text IN FULL — the service states the template unfilled, so the `{0}`
+/// placeholder and its quotes are part of the text: it interpolates nothing — not the token,
+/// not the member name, not the resource the listing was asked about — so a client that
+/// branches on the refusal text reads the same sentence whatever it presented. The
+/// pipeline-execution listings word the same fact differently
+/// ([`PIPELINE_STALE_PAGE_TOKEN`]).
+pub const STALE_PAGE_TOKEN: &str = "Invalid pagination token because \"{0}\".";
+
+/// What the PIPELINE-EXECUTION listings refuse a pagination token they cannot resolve
+/// against the current result set with.
+///
+/// SageMaker does not word this refusal uniformly across its surface: the job, catalog,
+/// directory and search listings state the template above, while the listings of a pipeline's
+/// RUNS and of a run's contents (`ListPipelineExecutions`,
+/// `ListPipelineParametersForExecution`, `ListPipelineExecutionSteps`) state this sentence.
+/// Stated here beside the other so the difference is one decision rather than two spellings,
+/// and reached from those handlers rather than from the shared walk.
+///
+/// Fixed text in full, with no trailing period: it interpolates nothing — not the token, not
+/// the member name, not the pipeline or execution the listing was asked about.
+pub const PIPELINE_STALE_PAGE_TOKEN: &str = "Invalid or expired next token";
 
 /// One page of `names` — an ordered result set of names, versions or ids — and the token
 /// that resumes after it, `None` for the last page so a paginating client stops.

@@ -2895,11 +2895,25 @@ pub fn missing_application_version_message(version_id: i64, application: &str) -
 }
 
 /// How this service words a lookup miss on one OPERATION of an application: the id the
-/// caller asked for and the application it was looked for in, in the sentence shape
-/// [`missing_application_version_message`] uses for one version of an application and
-/// [`missing_snapshot_operation_message`] for one operation of an enhanced snapshot.
+/// caller asked for and the application it was looked for in, BOTH quoted, then the account
+/// the lookup was resolved in, named as the `accountId` it is and unquoted, with no closing
+/// period.
+///
+/// An operation of an application is addressed by the triple (account, application,
+/// operation id), so the refusal states all three: the application is the scope the id
+/// missed in, and the account is the scope the application itself was resolved in — which
+/// is what tells a caller that resolved an id against the wrong account why it found
+/// nothing. This is a template of its own, not the sentence shape
+/// [`missing_application_version_message`] uses for one version of an application or
+/// [`missing_snapshot_operation_message`] for one operation of an enhanced snapshot: this
+/// API words a not-found refusal per operation, and a client matches the message of the
+/// operation it called.
 pub fn missing_application_operation_message(operation_id: &str, application: &str) -> String {
-    format!("Application operation '{operation_id}' does not exist for application {application}.")
+    format!(
+        "Application operation '{operation_id}' does not exist for app '{application}' under \
+         account {}",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// How this service words a call refused because the operation it names is supported only

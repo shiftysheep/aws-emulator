@@ -194,6 +194,10 @@ service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # `firehose` rule action's delivery stream writes is read where a client reads it
 # (`tests/all/topic_rule_firehose_action.rs`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# AWS IoT SiteWise, mounted beside IoT on one engine for the same reason: an `iotSiteWise`
+# action's ingestion is observed where a client observes it, as the point that asset
+# property's own `GetAssetPropertyValue` serves (`tests/all/topic_rule_sitewise_action.rs`).
+service-com-amazonaws-iotsitewise-awsiotsitewise = { workspace = true }
 # Amazon Data Firehose, mounted beside IoT and Amazon S3 on one engine: a `firehose` rule
 # action's records are observed where a client observes them, as the object the delivery
 # stream's own destination holds.

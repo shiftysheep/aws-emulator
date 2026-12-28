@@ -132,10 +132,13 @@ const PROPERTY_ROWS: &[PropertyRow] = &[
         case: "the subdomain of a third product of the same vendor",
         connection_type: "SALESFORCEMARKETINGCLOUD",
         property: "SUBDOMAIN",
-        order: Some(1),
-        has_form: false,
+        order: Some(2),
+        // The provider's own endpoints are addressed on this tenant's host, so the value is
+        // read in the authorization exchange and matched against the form one label of a host
+        // takes.
+        has_form: true,
         documented: false,
-        phase: CONNECTION_CREATION,
+        phase: AUTHENTICATION,
     },
     PropertyRow {
         case: "a property every connector reached the same way carries",
@@ -260,11 +263,6 @@ struct EndpointRow {
     token_url: EndpointPublication,
     /// What it publishes about the authorization endpoint, under the same rule.
     authorization_url: EndpointPublication,
-    /// The phase the connector's OWN catalog records for the authorization endpoint, where it
-    /// records one: the choice between the addresses of a provider that runs one authorization
-    /// server per environment is made in the authorization exchange itself for a connector whose
-    /// catalog records that, and `None` for one whose address the create simply states.
-    authorization_url_phase: Option<&'static str>,
 }
 
 /// One row per shape of endpoint publication: a product that runs one authorization server
@@ -276,14 +274,12 @@ const ENDPOINT_ROWS: &[EndpointRow] = &[
         connection_type: "SALESFORCE",
         token_url: EndpointPublication::Several(&["Production", "Sandbox"]),
         authorization_url: EndpointPublication::Several(&["Production", "Sandbox"]),
-        authorization_url_phase: Some(AUTHENTICATION),
     },
     EndpointRow {
         case: "a product reached through a single endpoint",
         connection_type: "HUBSPOT",
         token_url: EndpointPublication::One("https://api.hubapi.com/oauth/v1/token"),
         authorization_url: EndpointPublication::One("https://app.hubspot.com/oauth/authorize"),
-        authorization_url_phase: None,
     },
     EndpointRow {
         case: "a product with one endpoint per version of its API",
@@ -302,14 +298,12 @@ const ENDPOINT_ROWS: &[EndpointRow] = &[
             "https://www.facebook.com/v20.0/dialog/oauth",
             "https://www.facebook.com/v21.0/dialog/oauth",
         ]),
-        authorization_url_phase: None,
     },
     EndpointRow {
         case: "a product whose token endpoint belongs to the caller's own realm",
         connection_type: "SALESFORCECOMMERCECLOUD",
         token_url: EndpointPublication::Written,
         authorization_url: EndpointPublication::One("Production"),
-        authorization_url_phase: None,
     },
 ];
 
@@ -409,9 +403,11 @@ async fn a_published_provider_endpoint_names_what_it_addresses() {
                 EndpointPublication::Several(_) => {
                     // Several addresses are a choice a create makes, so the value is the
                     // caller's and the first published address is what a create that picks
-                    // none reaches. WHEN that choice is made is recorded per member: a
-                    // connector whose own authorization exchange consumes it publishes the
-                    // address at that exchange's phase, and every other at the create's.
+                    // none reaches. WHEN that choice is read is the phase of the exchange that
+                    // uses the address — the authorization endpoint in the authorization
+                    // exchange itself, the token endpoint from the connection's creation — which
+                    // is the phase a published address is reported at however many of them the
+                    // catalog publishes.
                     assert_eq!(
                         string_list(descriptor, "PropertyTypes"),
                         vec!["USER_INPUT".to_string()],
@@ -419,16 +415,14 @@ async fn a_published_provider_endpoint_names_what_it_addresses() {
                          the create, got {descriptor}"
                     );
                     let picked_at = match key {
-                        "AuthorizationCodeUrl" => {
-                            row.authorization_url_phase.unwrap_or(CONNECTION_CREATION)
-                        }
+                        "AuthorizationCodeUrl" => AUTHENTICATION,
                         _ => CONNECTION_CREATION,
                     };
                     assert_eq!(
                         descriptor["Phase"].as_str(),
                         Some(picked_at),
-                        "case {case:?}: expected {key} published at the phase its own catalog \
-                         records, got {descriptor}"
+                        "case {case:?}: expected {key} published at the phase of the exchange \
+                         that uses it, got {descriptor}"
                     );
                     let published: Vec<String> = descriptor["AllowedValues"]
                         .as_array()

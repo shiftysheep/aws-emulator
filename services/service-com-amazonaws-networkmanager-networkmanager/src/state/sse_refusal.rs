@@ -21,6 +21,9 @@
 //!   member;
 //! * a Region list shorter than its `@length` minimum is stated by [`too_few_sse_regions`] over
 //!   that minimum;
+//! * a member of this surface supplied EMPTY, where the shortest value the model admits for it is
+//!   one character ([`SHORTEST_VALUE_ADMITTED`]), is stated by [`required_sse_parameter`]: the
+//!   request supplied nothing for it, so the sentence states the member rather than a length;
 //! * a member this surface declares `@required` and the request left out is stated by
 //!   [`absent_sse_parameter`] over that member, as the MODEL declares it
 //!   ([`SSE_SURFACE_MEMBERS`]).
@@ -70,6 +73,12 @@ const SSE_SURFACE_MEMBERS: &[&str] = &[
 /// it.
 const HEX_RUN: &str = "[0-9a-f]{";
 
+/// The length minimum a member carries when the model admits no EMPTY value for it and nothing
+/// longer is required: one character (`SseVendor` is 1 to 64, `SseConnectId` 1 to 50,
+/// `ExternalRegionCode` 1 to 63; `smithy_query shape=SseVendor,SseConnectId,ExternalRegionCode`).
+/// A value below it carries nothing, which is what [`required_sse_parameter`] states.
+const SHORTEST_VALUE_ADMITTED: i64 = 1;
+
 /// How the SSE connect surface states `refusal`, or `None` for one it does not state — which is
 /// every refusal carrying a violation [`sse_surface_clause`] has no sentence for.
 ///
@@ -105,6 +114,14 @@ fn sse_surface_clause(violation: &Violation) -> Option<String> {
         ViolationKind::MinLength(least) if violation.path == FIELD_SSE_REGIONS => {
             Some(too_few_sse_regions(&violation.path, *least))
         }
+        // A member of this surface supplied EMPTY, where the model admits no empty value: the
+        // shortest value it declares is one character long, so nothing was supplied for it at
+        // all and this surface states it as the member being required.
+        ViolationKind::MinLength(SHORTEST_VALUE_ADMITTED)
+            if SSE_SURFACE_MEMBERS.contains(&violation.path.as_str()) =>
+        {
+            Some(required_sse_parameter(&violation.path))
+        }
         // A member of this surface the request left out. Stated for the surface's own members
         // ([`SSE_SURFACE_MEMBERS`]) rather than for every member of this service, whose
         // recorded refusals of an absent member carry the clause envelope.
@@ -139,13 +156,26 @@ pub fn too_few_sse_regions(member: &str, least: i64) -> String {
     format!("{member} must contain at least {least} regions.")
 }
 
+/// What this surface says for a member of it supplied EMPTY where the model admits no empty
+/// value: the member as the wire spells it, and that it is required.
+///
+/// A value shorter than the one character the member's shortest admitted value is carries nothing
+/// at all, so the requirement this states is the member itself rather than a length — which is
+/// why the sentence says nothing about the limit, and why nothing of the request is echoed. The
+/// member is named as the WIRE spells it, the spelling the constraint walk reports and the one
+/// the two sentences above also name.
+#[must_use]
+pub fn required_sse_parameter(member: &str) -> String {
+    format!("{member} is required.")
+}
+
 /// What this surface says for a member it declares `@required` that the request left out: the
 /// member, and what the caller has to do about it.
 ///
 /// Entirely fixed text apart from `member`, which is the member the walk faulted as the MODEL
 /// declares it ([`declared_member_name`]) — the spelling the sentences of this class name a
 /// parameter by, and the one a caller has to send. Nothing of the request is echoed, exactly as
-/// in the two sentences above.
+/// in the three sentences above.
 #[must_use]
 pub fn absent_sse_parameter(member: &str) -> String {
     format!(
@@ -300,7 +330,7 @@ mod tests {
                 None,
             ),
             (
-                "a Region list below its minimum, which is the other sentence of this surface",
+                "a Region list below its minimum, which is another sentence of this surface",
                 violation(FIELD_SSE_REGIONS, ViolationKind::MinLength(2), Some("[]")),
                 Some(too_few_sse_regions(FIELD_SSE_REGIONS, 2)),
             ),
@@ -308,6 +338,40 @@ mod tests {
                 "a member of this surface too long, a class this surface does not state",
                 violation(FIELD_SSE_VENDOR, ViolationKind::MaxLength(64), Some("x")),
                 None,
+            ),
+            (
+                "the vendor of a create supplied empty",
+                violation(FIELD_SSE_VENDOR, ViolationKind::MinLength(1), Some("")),
+                Some(required_sse_parameter(FIELD_SSE_VENDOR)),
+            ),
+            (
+                "the vendor a Region listing is addressed by, supplied empty",
+                violation(FIELD_SSE_VENDOR, ViolationKind::MinLength(1), None),
+                Some(required_sse_parameter(FIELD_SSE_VENDOR)),
+            ),
+            (
+                "the Region a routes read is addressed at, supplied empty",
+                violation(FIELD_REGION_NAME, ViolationKind::MinLength(1), Some("")),
+                Some(required_sse_parameter(FIELD_REGION_NAME)),
+            ),
+            (
+                "a connect id supplied empty",
+                violation(FIELD_SSE_CONNECT_ID, ViolationKind::MinLength(1), Some("")),
+                Some(required_sse_parameter(FIELD_SSE_CONNECT_ID)),
+            ),
+            (
+                "an empty value of a member of another surface entirely",
+                violation("globalNetworkId", ViolationKind::MinLength(1), Some("")),
+                None,
+            ),
+            (
+                "a connect id outside its pattern",
+                violation(
+                    FIELD_SSE_CONNECT_ID,
+                    ViolationKind::Pattern("^sse-connect-[0-9a-f]{8,17}$".to_string()),
+                    Some("sse-connect-zzz"),
+                ),
+                Some(invalid_sse_value(FIELD_SSE_CONNECT_ID, "sse-connect-<17hex>")),
             ),
         ];
 

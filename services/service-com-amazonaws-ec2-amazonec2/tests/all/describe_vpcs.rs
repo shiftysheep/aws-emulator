@@ -336,6 +336,14 @@ async fn each_documented_filter_selects_the_vpcs_whose_attribute_equals_a_value(
     // variable-key `tag:<key>` form), each asserted on a VPC the issue never cited.
     let cases: Vec<(&str, Vec<String>, Vec<usize>)> = vec![
         ("cidr", vec!["10.0.0.0/16".into()], vec![1]),
+        // `cidr-block` and the camelCase `cidrBlock` name the same reported member as `cidr`
+        // (`Vpc$CidrBlock`), which is the naming the sibling read of a VPC's subnets spells out
+        // ("You can also use `cidr` or `cidrBlock` as the filter names",
+        // `DescribeSubnetsRequest$Filters`), so each spelling selects the same VPC.
+        ("cidr-block", vec!["10.0.0.0/16".into()], vec![1]),
+        ("cidrBlock", vec!["10.1.0.0/16".into()], vec![2]),
+        // A CIDR block no VPC has, under that spelling too: an empty set, not an error.
+        ("cidr-block", vec!["10.0.0.0/24".into()], vec![]),
         // Two values for one filter: joined with OR.
         (
             "cidr",
@@ -494,7 +502,7 @@ async fn an_undefined_filter_name_is_refused() {
     // the wrong case, the tag filter without its key separator, the tag filter with a
     // separator but no key, and a name carrying no characters.
     let cases = [
-        "cidr-block",
+        "cidr-blocks",
         "is_default",
         "Is-Default",
         "tag",
@@ -518,6 +526,107 @@ async fn an_undefined_filter_name_is_refused() {
             unescaped(&body).contains(&format!("The filter '{name}' is invalid")),
             "case {name:?}: the refusal must name the filter, got {body}"
         );
+    }
+}
+
+/// One row of the shape-ceiling table: the case, the fields the request carries, and the error
+/// code expected — `None` where the request is answered.
+type CeilingCase = (String, Vec<(String, String)>, Option<&'static str>);
+
+/// THE RULE: the ceilings this handler puts on the SHAPE of a request, which the model bounds
+/// nowhere (`FilterList` and `Filter$Values` carry no `@length`), so the handler is what
+/// enforces them — each asked before any matching runs, and each value compiled into its
+/// pattern once and charged to the crate's shared comparison budget
+/// (`state::matches_every_filter`), which is what bounds the PRODUCT of stored VPCs, filters,
+/// values and value length that no per-factor cap can bound on its own.
+///
+/// Every row is asserted AT the published ceiling — where the request is answered, not refused
+/// for its size — and one past it, where it carries that ceiling's own code: a ceiling that
+/// drifted either way fails here.
+#[tokio::test]
+async fn a_request_past_a_published_shape_ceiling_is_refused() {
+    let (router, engine) = super::ec2_query::emulator();
+    seed(&engine);
+    // A state no VPC carries, so an in-bounds row selects nothing and the assertion is about
+    // the ceiling rather than about what matched.
+    let unmatched = "no-such-state";
+    let one_unmatched: [&str; 1] = [unmatched];
+    let at_byte_ceiling = "v".repeat(ec2::state::MAX_FILTER_VALUE_BYTES);
+    let past_byte_ceiling = "v".repeat(ec2::state::MAX_FILTER_VALUE_BYTES + 1);
+
+    // (case, the request's fields, the error code expected — `None` where HTTP 200 is)
+    let mut cases: Vec<CeilingCase> = Vec::new();
+    for (case, count, expected) in [
+        ("filters at the ceiling", ec2::state::MAX_FILTERS, None),
+        (
+            "one filter past the ceiling",
+            ec2::state::MAX_FILTERS + 1,
+            Some("InvalidParameterValue"),
+        ),
+    ] {
+        let entries: Vec<(&str, &[&str])> =
+            (0..count).map(|_| ("state", &one_unmatched[..])).collect();
+        cases.push((case.to_string(), filters(&entries), expected));
+    }
+    for (case, count, expected) in [
+        (
+            "filter values at the ceiling",
+            ec2::state::MAX_FILTER_VALUES,
+            None,
+        ),
+        (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches on
+            // to split a batch into smaller calls.
+            "one filter value past the ceiling",
+            ec2::state::MAX_FILTER_VALUES + 1,
+            Some("FilterLimitExceeded"),
+        ),
+    ] {
+        let values: Vec<&str> = (0..count).map(|_| unmatched).collect();
+        cases.push((case.to_string(), filters(&[("state", &values)]), expected));
+    }
+    for (case, value, expected) in [
+        ("a filter value at the byte ceiling", &at_byte_ceiling, None),
+        (
+            "a filter value one byte past the ceiling",
+            &past_byte_ceiling,
+            Some("InvalidParameterValue"),
+        ),
+    ] {
+        cases.push((
+            case.to_string(),
+            filters(&[("state", &[value.as_str()])]),
+            expected,
+        ));
+    }
+
+    for (case, params, expected) in cases {
+        let (status, body) = describe(&router, &params).await;
+        match expected {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a request at a ceiling is answered, got {status} with \
+                     body {body}"
+                );
+                let reported = elements(&body, "vpcId");
+                assert!(
+                    reported.is_empty(),
+                    "case {case:?}: no VPC carries {unmatched:?}, got {reported:?} in {body}"
+                );
+            }
+            Some(code) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with body {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    code,
+                    "case {case:?}: expected {code}, got {body}"
+                );
+            }
+        }
     }
 }
 

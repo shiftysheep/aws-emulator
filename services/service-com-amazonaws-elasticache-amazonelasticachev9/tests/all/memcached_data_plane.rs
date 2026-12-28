@@ -337,8 +337,9 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
 
         // The auto-discovery answer an ElastiCache client dials the configuration endpoint for:
         // the version of the node list, and every node of the cluster as `<host>|<ip>|<port>` —
-        // the name the control plane published for the node, the address that node holds inside
-        // the cluster's VPC, and the port its engine accepts connections on.
+        // the host that node answers at (the name its VPC resolves for it, where the cluster was
+        // placed in one), the address that node holds inside the cluster's VPC, and the port its
+        // engine accepts connections on.
         let (configuration_what, configuration_address, configuration_port) = &endpoints[0];
         let mut session = open_in_vpc(
             &emulator,
@@ -355,13 +356,27 @@ async fn every_published_endpoint_of_a_memcached_cluster_serves_its_own_items() 
         )
         .await;
         for (what, address, port) in &nodes {
+            // A cluster placed in a VPC of the account lists each node under the NAME that VPC
+            // resolves for it, composed by the service's own one reading of that name; a
+            // cluster in no VPC of the account has no such name and lists the address the node
+            // was published at.
+            let node_id = what.rsplit(' ').next().unwrap_or_default().to_string();
+            let expected_host = match row.placed {
+                true => emulator.with_state(|store| {
+                    let cluster = store.cache_clusters.get(row.id).unwrap_or_else(|| {
+                        panic!("case {:?}: the cluster {} is stored", row.case, row.id)
+                    });
+                    state::vpc_cache_node_names::cluster_node_host(cluster, &node_id)
+                }),
+                false => address.clone(),
+            };
             let listed = answered
                 .split_whitespace()
-                .find(|entry| entry.starts_with(&format!("{address}|")))
+                .find(|entry| entry.starts_with(&format!("{expected_host}|")))
                 .unwrap_or_else(|| {
                     panic!(
-                        "case {:?}: the auto-discovery answer must list {what} under the host it \
-                         was published at; {address} is missing from {answered:?}",
+                        "case {:?}: the auto-discovery answer must list {what} under \
+                         {expected_host}, which is missing from {answered:?}",
                         row.case
                     )
                 })

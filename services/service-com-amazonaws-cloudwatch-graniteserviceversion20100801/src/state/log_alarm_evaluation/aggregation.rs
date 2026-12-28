@@ -84,6 +84,74 @@ pub fn aggregated_values(rows: &[QueryRow]) -> (Vec<(Option<String>, f64)>, bool
     (values, partial)
 }
 
+/// The most GROUPING FIELDS one aggregation's `BY` clause may name.
+///
+/// "For example, `count(*)` or `avg(latency) by host | sort desc`"
+/// (`ScheduledQueryConfiguration$AggregationExpression`) — the clause names the fields the
+/// aggregate is folded per, one contributor group per combination of their values, and the
+/// service caps that at five fields: a sixth multiplies the groups one execution reports past
+/// what it will fold.
+pub const MAX_GROUPING_FIELDS: usize = 5;
+
+/// The keyword that opens an aggregation's grouping clause, as the language spells it.
+const BY_KEYWORD: &str = "by";
+
+/// The separator between the stages of a query pipeline: what ends the grouping clause when the
+/// expression carries stages of its own (`avg(latency) by host | sort desc`).
+const PIPELINE_SEPARATOR: char = '|';
+
+/// How many grouping fields `expression`'s `BY` clause names: none when it carries no such
+/// clause.
+///
+/// The clause runs from the `by` keyword — a whole word, in either case, since the aggregation
+/// language's keywords are not case-sensitive — to the end of the expression or to the next
+/// stage of its pipeline, and the fields in it are comma-separated. A clause naming nothing at
+/// all groups by nothing, so it counts no field.
+#[must_use]
+pub fn grouping_fields(expression: &str) -> usize {
+    let Some(clause) = grouping_clause(expression) else {
+        return 0;
+    };
+    clause
+        .split(',')
+        .filter(|field| !field.trim().is_empty())
+        .count()
+}
+
+/// The text of `expression`'s grouping clause — everything after its `by` keyword, up to the
+/// next stage of the pipeline — or `None` when the expression carries no such clause.
+fn grouping_clause(expression: &str) -> Option<&str> {
+    let stage = expression
+        .split_once(PIPELINE_SEPARATOR)
+        .map_or(expression, |(first, _)| first);
+    let mut rest = stage;
+    while let Some(position) = rest.to_ascii_lowercase().find(BY_KEYWORD) {
+        let (before, from_keyword) = rest.split_at(position);
+        let after = &from_keyword[BY_KEYWORD.len()..];
+        // A whole WORD: the aggregate `count(*) by host` groups, while a field named `subtotal`
+        // or a function named `bytes` carries the same two letters inside a word and does not.
+        let opens = before
+            .chars()
+            .next_back()
+            .is_none_or(|character| !is_field_character(character));
+        let closes = after
+            .chars()
+            .next()
+            .is_none_or(|character| !is_field_character(character));
+        if opens && closes {
+            return Some(after);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// Whether `character` can be part of one word of this language: a field name, a function name
+/// or a keyword.
+fn is_field_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_' || character == '@' || character == '.'
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,8 +213,42 @@ mod tests {
     }
 
     #[test]
-    fn an_ungrouped_aggregation_carries_one_value_and_no_group() {
-        let (values, partial) = aggregated_values(&[row(&[("count(*)", "7")])]);
+    fn the_grouping_fields_are_the_ones_the_by_clause_names() {
+        // The rows differ along what the expression does with the keyword: no clause at all, one
+        // field, several, a clause followed by another pipeline stage, the keyword in another
+        // case, the two letters INSIDE a word (which groups by nothing), a trailing separator,
+        // and a clause that names nothing.
+        for (case, expression, expected) in [
+            ("an aggregate with no clause", "count(*)", 0),
+            ("one grouping field", "avg(latency) by host", 1),
+            ("two grouping fields", "count(*) by region, tier", 2),
+            (
+                "a clause followed by another stage",
+                "avg(latency) by host, zone | sort desc",
+                2,
+            ),
+            ("the keyword in upper case", "count(*) BY region", 1),
+            ("the letters inside a field name", "sum(subtotal)", 0),
+            ("the letters inside the grouped field", "count(*) by bytes", 1),
+            ("a trailing separator", "count(*) by region,", 1),
+            ("a clause naming nothing", "count(*) by ", 0),
+            (
+                "six grouping fields",
+                "count(*) by region, tier, shard, verb, status, zone",
+                6,
+            ),
+        ] {
+            let counted = grouping_fields(expression);
+            assert_eq!(
+                counted, expected,
+                "case {case:?}: expected {expected} grouping fields in {expression:?}, got \
+                 {counted}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ungrouped_aggregation_carries_one_value_and_no_group() {        let (values, partial) = aggregated_values(&[row(&[("count(*)", "7")])]);
         assert!(!partial, "one row is no partial result, got {partial}");
         assert_eq!(
             values,

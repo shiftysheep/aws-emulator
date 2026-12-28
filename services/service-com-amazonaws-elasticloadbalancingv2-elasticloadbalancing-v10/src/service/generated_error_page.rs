@@ -20,7 +20,9 @@
 //!
 //! The page is FIXED text apart from one thing: the status, which appears twice. The phrase
 //! beside it is the registered reason phrase of that status, except for the statuses the load
-//! balancer's own page words differently ([`OWN_REASON_PHRASES`]).
+//! balancer's own page words differently ([`OWN_REASON_PHRASES`]). Its lines end as the
+//! answer's own headers do — CRLF, which is how the load balancer writes this document
+//! ([`PAGE_LINE_ENDING`]).
 //!
 //! Only the load balancer's OWN answers come from here. An answer a `fixed-response` action
 //! renders, one a web ACL returns at the edge and one a target produced carry their own bodies,
@@ -46,6 +48,13 @@ const OWN_REASON_PHRASES: &[(u16, &str)] = &[
     (504, "Gateway Time-out"),
 ];
 
+/// How every line of the generated page ENDS: CRLF, the line ending of HTTP's own messages,
+/// which is what the load balancer writes this document with — recorded behaviour of the page
+/// it answers a request that reached no registered target with. A client comparing the body it
+/// read against the page the load balancer sends compares the bytes, so the ending is part of
+/// the fixed text rather than a rendering choice.
+const PAGE_LINE_ENDING: &str = "\r\n";
+
 /// The load balancer's own error page for `status` — `None` for a status that is no error, for
 /// which the load balancer generates no page.
 #[must_use]
@@ -59,14 +68,22 @@ pub(super) fn generated_page(status: u16) -> Option<String> {
         // invented for it.
         None => status.to_string(),
     };
-    Some(format!(
-        "<html>\n\
-         <head><title>{headline}</title></head>\n\
-         <body>\n\
-         <center><h1>{headline}</h1></center>\n\
-         </body>\n\
-         </html>\n"
-    ))
+    let lines = [
+        "<html>".to_string(),
+        format!("<head><title>{headline}</title></head>"),
+        "<body>".to_string(),
+        format!("<center><h1>{headline}</h1></center>"),
+        "</body>".to_string(),
+        "</html>".to_string(),
+    ];
+    // Every line, the last one included, is terminated rather than separated: the document the
+    // load balancer sends ends with its line ending.
+    Some(
+        lines
+            .iter()
+            .map(|line| format!("{line}{PAGE_LINE_ENDING}"))
+            .collect(),
+    )
 }
 
 /// The phrase the load balancer's own page words `status` with: the one it words itself
@@ -126,16 +143,27 @@ mod tests {
             let page =
                 page.unwrap_or_else(|| panic!("case {case:?}: expected the page for {status}"));
             assert!(
-                page.contains(&format!("<head><title>{headline}</title></head>")),
+                page.contains(&format!(
+                    "<head><title>{headline}</title></head>{PAGE_LINE_ENDING}"
+                )),
                 "case {case:?}: expected the title to state {headline:?}, got {page:?}"
             );
             assert!(
-                page.contains(&format!("<center><h1>{headline}</h1></center>")),
+                page.contains(&format!(
+                    "<center><h1>{headline}</h1></center>{PAGE_LINE_ENDING}"
+                )),
                 "case {case:?}: expected the heading to state {headline:?}, got {page:?}"
             );
             assert!(
-                page.starts_with("<html>\n") && page.ends_with("</html>\n"),
+                page.starts_with(&format!("<html>{PAGE_LINE_ENDING}"))
+                    && page.ends_with(&format!("</html>{PAGE_LINE_ENDING}")),
                 "case {case:?}: expected a whole HTML document, got {page:?}"
+            );
+            // Every line of it ends the way the load balancer writes them, so a client that
+            // compares the bytes it read against the page the load balancer sends matches.
+            assert!(
+                !page.contains("\n") || page.replace(PAGE_LINE_ENDING, "").find('\n').is_none(),
+                "case {case:?}: expected every line to end with CRLF, got {page:?}"
             );
         }
     }

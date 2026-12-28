@@ -9,9 +9,9 @@
 //! the member declares, and refused `400` `InvalidInputException` outside them, in AWS's
 //! constraint envelope naming the member, quoting the value as submitted and stating each
 //! requirement it broke. A request that states the member NOT AT ALL states no value for those
-//! constraints to hold and is SERVED, the call being idempotent on no token
-//! (`crate::a_call_omitting_the_idempotency_token_is_served` spans that half). Every refusal
-//! here is decided from the request alone, so a create that earns it mints nothing.**
+//! constraints to hold, so what its absence earns is a rule of its own and not of this boundary
+//! (`crate::an_idempotency_token_is_required`). Every refusal here is decided from the request
+//! alone, so a create that earns it mints nothing.**
 //!
 //! The member's constraints are the source of every row:
 //! `smithy_query(query="shape", shape="ClientToken")` — `@idempotencyToken`, `@length` 1..64,
@@ -22,13 +22,13 @@
 //!
 //! The rows span what the rule generalises over:
 //!
-//! * the member omitted, and every class of stated value;
+//! * every class of value the member can state;
 //! * each published bound of the member's `@length` and of its `@pattern`'s character range,
 //!   plus one past each, so no row sits only where the recorded case sat;
 //! * more than one call that takes the member — the create of an event bus and the create of a
 //!   subscriber ON a bus — so the boundary is keyed to the member and not to one operation
-//!   (`crate::a_call_omitting_the_idempotency_token_is_served` spans the omitted half over every
-//!   call that takes it, the rotation of a webhook credential included);
+//!   (`crate::an_idempotency_token_is_required` spans the omitted half over every
+//!   call that takes the member);
 //! * and what each answer left behind: the resource of a served row is readable afterwards,
 //!   the resource of a refused row was never minted.
 //!
@@ -84,14 +84,9 @@ fn rows() -> Vec<Row> {
     let past_longest = "t".repeat(CLIENT_TOKEN_MAX + 1);
     let grammar = must_match(CLIENT_TOKEN_PATTERN);
     vec![
-        Row {
-            // The member stated not at all: there is no value for its constraints to hold, and
-            // nothing requires the member, so the call is served and is idempotent on no token
-            // (`crate::a_call_omitting_the_idempotency_token_is_served`).
-            case: "the member omitted",
-            token: None,
-            answer: Answer::Served,
-        },
+        // The member stated not at all states no value for these constraints to hold, so what it
+        // earns is no row of this catalogue: `crate::an_idempotency_token_is_required` is where
+        // the member's absence is pinned, over every call that takes it.
         Row {
             // A stated value of zero length breaks BOTH constraints the member declares, so
             // the envelope states a clause for each.

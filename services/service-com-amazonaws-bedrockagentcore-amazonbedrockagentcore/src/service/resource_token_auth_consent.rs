@@ -45,8 +45,7 @@
 
 use std::sync::Arc;
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
-use aws_smithy_types::body::SdkBody;
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::ResourceTokenAuthDecision;
@@ -242,25 +241,17 @@ impl<Eng: Send + Sync + 'static> ResourceTokenAuthConsent<Eng> {
 }
 
 /// One answer of this plane: `document` as the plain-text page it is, under `status`, with the
-/// body omitted for a `HEAD` (`body_wanted` false) while still reporting the page's own size.
+/// body omitted for the `HEAD` that asks only what is there (`body_wanted` false) while still
+/// reporting the page's own size.
 ///
-/// `None` only when `status` is not a status code at all, which none of this plane's three is.
+/// The composition itself is this service's one composer for a surface the model binds no
+/// operation to ([`super::served_document`]), which the live view of a browser session is served
+/// through as well, so the two cannot drift on a header.
 fn served_page(status: u16, document: &str, body_wanted: bool) -> Option<RtResponse> {
-    let body = if body_wanted {
-        document.as_bytes().to_vec()
-    } else {
-        Vec::new()
-    };
-    let mut response = RtResponse::new(StatusCode::try_from(status).ok()?, SdkBody::from(body));
-    let headers = response.headers_mut();
-    headers.insert(
-        "content-type",
+    super::served_document::served_document(
+        status,
         crate::state::RESOURCE_TOKEN_AUTH_CONSENT_MEDIA_TYPE,
-    );
-    // The size of the page itself, which is what a `HEAD` of it reports with no body.
-    headers.insert("content-length", document.len().to_string());
-    // The page is served from this emulator's own origin, so the type it announces is the only
-    // type it may be treated as.
-    headers.insert("x-content-type-options", "nosniff");
-    Some(response)
+        document.as_bytes(),
+        body_wanted,
+    )
 }

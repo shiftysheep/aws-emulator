@@ -8,7 +8,7 @@
 //! service assigns for that resource therefore addresses no resource at all, and
 //! the answer is the one this service gives a request target it could not parse —
 //! [`super::INVALID_URI_CODE`] at [`super::INVALID_URI_STATUS`] with
-//! [`super::INVALID_URI_MESSAGE`] and the resource-relative path in the `URI`
+//! [`super::INVALID_URI_MESSAGE`] and the request path in the `URI`
 //! member beside it — rather than a missing resource or a shape violation stated
 //! in the framework's validation vocabulary.
 //!

@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The REGION a request's SigV4 credential scope names, judged against the Region of the
-//! bucket it addresses.
+//! endpoint it reached.
 //!
-//! RULE: a bucket is served at the endpoint of the Region it was created in, and the Region in
-//! a credential scope (`<key>/<date>/<region>/<service>/aws4_request`) is part of the signing
-//! key the signature was derived under — so a request that reaches a bucket signed for another
-//! Region was built for an endpoint that is not this one, and Amazon S3 refuses it for the
-//! AUTHORIZATION HEADER rather than serving it: HTTP 400 `AuthorizationHeaderMalformed`, a
-//! sentence naming the Region the request signed for and the Region expected, the `<Region>`
-//! element naming the latter, and the `x-amz-bucket-region` field carrying it for an answer
-//! with no body. The same request signed for the bucket's own Region is served.
+//! RULE: the Region in a credential scope (`<key>/<date>/<region>/<service>/aws4_request`) is
+//! part of the signing key the signature was derived under, so it says which Region's endpoint
+//! the request was built for — and a request that arrives at an endpoint signed for ANOTHER
+//! Region than that endpoint's own could not have been signed for this endpoint at all, so
+//! Amazon S3 refuses it for the AUTHORIZATION HEADER rather than serving it: HTTP 400
+//! `AuthorizationHeaderMalformed`, a sentence naming the Region the request signed for and the
+//! Region that endpoint expects, the `<Region>` element naming the latter, and the
+//! `x-amz-bucket-region` field carrying it for an answer with no body. The same request signed
+//! for the endpoint's own Region is served.
 //!
-//! The rows differ along what the rule generalises over: the Region the bucket lives in, the
+//! Addressing a bucket that ANOTHER Region's endpoint serves is a different answer about a
+//! different thing — the permanent redirect to the Region that bucket is in, which
+//! [`super::bucket_region_redirect`] pins — so every refusal here is of a request that reached
+//! the endpoint serving the bucket it addressed and signed for some other Region.
+//!
+//! The rows differ along what the rule generalises over: the Region the endpoint serves, the
 //! Region the request signed for, the operation (a bucket-level metadata read, a bucket-level
 //! document read, an object read, an object write), whether the answer carries a body at all,
 //! and WHERE the scope travelled — a presigned URL's query carries one its holder cannot
@@ -46,21 +52,30 @@ fn expected_message(signed_for: &str, expected: &str) -> String {
     )
 }
 
-/// One request, signed for `region` and addressed to that Region's own endpoint host — the
-/// address form a client of that endpoint uses.
-async fn signed_in(
+/// One request addressed to the endpoint host of `endpoint_region` — the address form a client
+/// of that endpoint uses — carrying a credential scope that names `signed_for`.
+///
+/// The two Regions are given separately, because the refusal this suite is about is exactly
+/// the case in which they differ.
+///
+/// `pub(crate)`, like the harness it drives: the suite that pins what a request for a bucket
+/// of ANOTHER Region earns ([`super::bucket_region_redirect`]) addresses its endpoints the same
+/// way, and one helper for both keeps the two suites from drifting on what a client of one
+/// Region's endpoint looks like.
+pub(crate) async fn signed_in(
     emulator: &Emulator,
-    region: &str,
+    endpoint_region: &str,
+    signed_for: &str,
     method: &str,
     uri: &str,
     body: &[u8],
 ) -> Answer {
-    let host = format!("s3.{region}.amazonaws.com");
+    let host = format!("s3.{endpoint_region}.amazonaws.com");
     let signed_at = SystemTime::now();
     let amz_date = super::signature_refusal_wording::amz_date_at(signed_at);
     let day = &amz_date[..8];
     let scope = format!(
-        "{}/{day}/{region}/{SIGNING_NAME}/aws4_request",
+        "{}/{day}/{signed_for}/{SIGNING_NAME}/aws4_request",
         emulator.access_key_id
     );
     let authorization = format!(
@@ -79,12 +94,18 @@ async fn signed_in(
 
 /// The same request with its credential scope carried in the QUERY — the presentation of a
 /// presigned URL, which its holder cannot re-sign — rather than in an `Authorization` header.
-async fn presigned_in(emulator: &Emulator, region: &str, method: &str, uri: &str) -> Answer {
-    let host = format!("s3.{region}.amazonaws.com");
+async fn presigned_in(
+    emulator: &Emulator,
+    endpoint_region: &str,
+    signed_for: &str,
+    method: &str,
+    uri: &str,
+) -> Answer {
+    let host = format!("s3.{endpoint_region}.amazonaws.com");
     let amz_date = super::signature_refusal_wording::amz_date_at(SystemTime::now());
     let day = &amz_date[..8];
     let credential = format!(
-        "{}%2F{day}%2F{region}%2F{SIGNING_NAME}%2Faws4_request",
+        "{}%2F{day}%2F{signed_for}%2F{SIGNING_NAME}%2Faws4_request",
         emulator.access_key_id
     );
     let query = format!(
@@ -107,7 +128,10 @@ async fn presigned_in(emulator: &Emulator, region: &str, method: &str, uri: &str
 }
 
 /// The text of the first `<name>` element of a document, when it carries one.
-fn element(body: &[u8], name: &str) -> Option<String> {
+///
+/// `pub(crate)` for the reason [`signed_in`] is: the redirect suite reads the same elements out
+/// of the same error document.
+pub(crate) fn element(body: &[u8], name: &str) -> Option<String> {
     let body = String::from_utf8_lossy(body).into_owned();
     body.split_once(&format!("<{name}>"))
         .and_then(|(_, rest)| rest.split_once(&format!("</{name}>")))
@@ -115,13 +139,13 @@ fn element(body: &[u8], name: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_header() {
-    // The rows differ along the Region the bucket lives in and the Region the request signed
+async fn a_request_signed_for_another_region_than_its_endpoint_is_refused_the_header() {
+    // The rows differ along the Region the endpoint serves and the Region the request signed
     // for: the default Region, another one, and a third — so nothing here turns on one pair.
     let placements: [(&str, &str, &str); 3] = [
-        ("a bucket of the default Region reached from another", "us-east-1", "us-west-2"),
-        ("a bucket of another Region reached from the default", "eu-west-1", "us-east-1"),
-        ("a bucket of another Region reached from a third", "ap-south-1", "sa-east-1"),
+        ("the default Region's endpoint reached with another's scope", "us-east-1", "us-west-2"),
+        ("another Region's endpoint reached with the default's scope", "eu-west-1", "us-east-1"),
+        ("another Region's endpoint reached with a third's scope", "ap-south-1", "sa-east-1"),
     ];
 
     for (index, (placement, held_in, signed_for)) in placements.into_iter().enumerate() {
@@ -144,6 +168,7 @@ async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_head
         let created = signed_in(
             &emulator,
             held_in,
+            held_in,
             "PUT",
             &format!("/{bucket}"),
             &configuration,
@@ -158,6 +183,7 @@ async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_head
         );
         let written = signed_in(
             &emulator,
+            held_in,
             held_in,
             "PUT",
             &format!("/{bucket}/{KEY}"),
@@ -187,9 +213,9 @@ async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_head
             };
             let case = format!("{placement}: {call}");
 
-            // Signed for the Region the bucket is in: served, which is what makes the refusal
-            // below about the SCOPE and not about the request.
-            let served = signed_in(&emulator, held_in, method, &uri, b"").await;
+            // Signed for the Region the endpoint serves: served, which is what makes the
+            // refusal below about the SCOPE and not about the request.
+            let served = signed_in(&emulator, held_in, held_in, method, &uri, b"").await;
             assert_eq!(
                 served.status, 200,
                 "case {case:?}: the same request signed for {held_in} must be served, got {} with \
@@ -198,8 +224,9 @@ async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_head
                 String::from_utf8_lossy(&served.body)
             );
 
-            // Signed for another Region: refused for the header, with both Regions named.
-            let refused = signed_in(&emulator, signed_for, method, &uri, b"").await;
+            // Signed for another Region than the endpoint it reached: refused for the header,
+            // with both Regions named.
+            let refused = signed_in(&emulator, held_in, signed_for, method, &uri, b"").await;
             assert_eq!(
                 refused.status, MALFORMED_STATUS,
                 "case {case:?}: expected HTTP {MALFORMED_STATUS}, got {} with body {:?}",
@@ -237,7 +264,7 @@ async fn a_request_signed_for_another_region_than_its_bucket_is_refused_the_head
             // The same scope carried in the QUERY instead — the presentation of a presigned
             // URL, whose holder cannot re-sign it — is served: the Region in such a URL is the
             // Region of the call that minted it rather than a choice its fetcher made.
-            let presigned = presigned_in(&emulator, signed_for, method, &uri).await;
+            let presigned = presigned_in(&emulator, held_in, signed_for, method, &uri).await;
             assert_eq!(
                 presigned.status, 200,
                 "case {case:?}: a presigned URL of {signed_for} must still be served, got {} with \

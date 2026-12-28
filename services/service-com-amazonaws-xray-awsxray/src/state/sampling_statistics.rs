@@ -30,12 +30,13 @@ pub const SAMPLING_WINDOW_SECONDS: i64 = 10;
 /// `SamplingTargetDocument$Interval`: "the number of seconds for the service to
 /// wait before getting sampling targets again".
 ///
-/// Served only on a document that GRANTS a share of a rule's reservoir, which
-/// is what the member is for: the service is told to come back for its next
-/// share when the one it was just granted expires
+/// Served only on a document that REPORTS a share of a rule's reservoir — a
+/// share of nothing included, that being what a divided pool allocated a
+/// service it gave none of — which is what the member is for: the service is
+/// told to come back for its next share when the one it was just told expires
 /// ([`SAMPLING_ALLOCATION_TTL_SECONDS`]), one reporting window
-/// ([`SAMPLING_WINDOW_SECONDS`]) later. A document that grants no share assigns
-/// no cadence either, so it carries no interval at all and the reporting
+/// ([`SAMPLING_WINDOW_SECONDS`]) later. A document that reports no share at all
+/// assigns no cadence either, so it carries no interval and the reporting
 /// service keeps the one it came with — the case a `SamplingStatisticsDocument`
 /// describes as its default, "the last 10 seconds unless the service has been
 /// assigned a longer reporting interval after a previous call".

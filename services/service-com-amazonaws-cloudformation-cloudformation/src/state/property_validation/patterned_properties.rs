@@ -211,6 +211,17 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["Name"],
         pattern: r"^[a-zA-Z0-9-]*$",
     },
+    // `AWS::InternetMonitor::Monitor`'s `MonitorName` is `CreateMonitor$MonitorName`, "the name of
+    // the monitor", over the alphabet Amazon CloudWatch Internet Monitor publishes for that member
+    // (`@pattern("^[a-zA-Z0-9_.-]+$")`, from
+    // `smithy_query(query="operation", operation="CreateMonitor")` of the
+    // `com-amazonaws-internetmonitor-internetmonitor20210603` model), which this type's schema
+    // states verbatim, anchors and all.
+    PatternedProperty {
+        resource_type: crate::state::provisioner::internetmonitor_monitors::INTERNETMONITOR_MONITOR,
+        property: &["MonitorName"],
+        pattern: r"^[a-zA-Z0-9_.-]+$",
+    },
     // `AWS::Kinesis::Stream`'s `Name` is `CreateStream$StreamName`, "a name to identify the
     // stream", over the alphabet Amazon Kinesis Data Streams publishes for that member
     // (`@pattern("^[a-zA-Z0-9_.-]+$")`, from

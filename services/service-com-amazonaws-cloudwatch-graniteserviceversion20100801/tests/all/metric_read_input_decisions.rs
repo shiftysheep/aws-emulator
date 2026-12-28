@@ -228,8 +228,9 @@ async fn extended_statistics_carries_percentiles_and_nothing_else() {
     let at = recent();
 
     // The percentiles the member documents ("Specify values between p0.0 and p100"), including
-    // both published bounds and a fractional one between them, are served.
-    for name in ["p0", "p0.0", "p50", "p99.9", "p100"] {
+    // both published bounds, a fractional one between them and a fraction past the top whole
+    // number (which is the same end of the same distribution), are served.
+    for name in ["p0", "p0.0", "p50", "p99.9", "p100", "p100.1"] {
         let (status, body) = call(
             &router,
             "GetMetricStatistics",
@@ -244,7 +245,7 @@ async fn extended_statistics_carries_percentiles_and_nothing_else() {
 
     // (case, the list submitted, the element the refusal names, that element's value)
     let refused: Vec<(&str, Vec<&str>, usize, &str)> = vec![
-        ("a percentile just past the top", vec!["p100.1"], 1, "p100.1"),
+        ("a whole percent past the top", vec!["p101"], 1, "p101"),
         ("an upper-case prefix", vec!["P90"], 1, "P90"),
         ("a basic statistic", vec!["Average"], 1, "Average"),
         (

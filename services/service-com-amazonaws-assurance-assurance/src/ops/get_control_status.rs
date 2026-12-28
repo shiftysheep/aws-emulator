@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetControlStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetControlStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetControlStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the effective compliance status of a control in a project: the decisions the
+//! project holds on the control and on its requirements ([`crate::state::control_decisions`])
+//! combined with the most recent assessment of the control — of which this emulator has run
+//! none, so every requirement that still applies cannot be assessed.
 //!
 //! ## Shape of an operation
 //!
@@ -193,20 +189,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetControlStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetControlStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetControlStatus"))
+        use crate::state::control_decisions as decisions;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetControlStatusErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let store = state.lock();
+        let environment = store.environment(&input.environment_arn).ok_or_else(|| {
+            GetControlStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::environment_not_found_message(&input.environment_arn),
+            })
+        })?;
+        // The control is what the status is about, and it belongs to one version of one
+        // framework name, so the version is resolved before the control is.
+        let framework = environment
+            .framework(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                GetControlStatusErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::framework_version_not_found_message(
+                            &input.framework,
+                            &input.framework_version,
+                        ),
+                    },
+                )
+            })?;
+        let control = framework.controls.get(&input.control_id).ok_or_else(|| {
+            GetControlStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::control_not_found_message(
+                    &input.framework,
+                    &input.control_id,
+                ),
+            })
+        })?;
+        let project = environment.projects.get(&input.project).ok_or_else(|| {
+            GetControlStatusErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::project_not_found_message(&input.project),
+            })
+        })?;
+        // "The framework version must be enabled in the project"
+        // (`smithy_query(query="doc",shape="GetControlStatus")`), so a version this project does
+        // not assess against has no status in it to report.
+        if !project.enables(&input.framework, &input.framework_version) {
+            return Err(GetControlStatusErrorModeled::ValidationException(ValidationException {
+                message: decisions::framework_not_enabled_message(
+                    &input.framework,
+                    &input.framework_version,
+                    &input.project,
+                ),
+            })
+            .into());
+        }
+
+        let requirements = control.requirements.clone().unwrap_or_default();
+        let reported = decisions::control_status(
+            &requirements,
+            project.control_decisions.get(&decisions::control_key(
+                &input.framework,
+                &input.framework_version,
+                &input.control_id,
+            )),
+        );
+
+        Ok(GetControlStatusOutput {
+            control_id: input.control_id,
+            // "The identifier of the control group that contains the control"
+            // (`GetControlStatusOutput$controlGroupId`), which is the group the control was
+            // created inside.
+            control_group_id: Some(control.group_id.clone()),
+            status: reported.status,
+            // The percentage, the assessment and its time all come from "the most recent
+            // assessment of the control", and no assessment of this control has run: a control
+            // that is not assessed, or not applicable, reports no percentage at all
+            // (`GetControlStatusOutput$outcomePercentage`).
+            outcome_percentage: None,
+            applicable_requirement_count: reported.applicable_requirement_count,
+            excluded_requirement_count: reported.excluded_requirement_count,
+            status_override: reported.status_override,
+            last_assessment_id: None,
+            last_assessed_at: None,
+            last_assessment_status: None,
+            requirement_statuses: reported.requirement_statuses,
+        })
     }
 }

@@ -143,6 +143,20 @@ const OPENSEARCH_1_LINE: [&str; 4] = [
 /// entered at 6.3, so its own early minors are not among them.
 const OFFERED_6_LINE: [&str; 5] = ["6.3", "6.4", "6.5", "6.7", "6.8"];
 
+/// The releases of the line the service currently runs, which the last release
+/// of the line before it crosses onto whole.
+///
+/// Source: the service's own published engine-release catalog, the one statement
+/// of which releases it runs (the 2021-01-01 surface's
+/// `state::SUPPORTED_ENGINE_VERSIONS`, which this surface projects). The model
+/// constrains only the SPELLING of a version and lists no releases.
+const CURRENT_LINE: [&str; 4] = [
+    "OpenSearch_3.1",
+    "OpenSearch_3.3",
+    "OpenSearch_3.5",
+    "OpenSearch_3.7",
+];
+
 /// One row per way a source version can sit in the inventory: the version,
 /// whether the inventory CARRIES it (and so lists it as a source of the
 /// account-wide matrix), and the versions the upgrade-path rule reaches from it.
@@ -155,7 +169,7 @@ struct UpgradePath {
     targets: &'static [&'static str],
 }
 
-const UPGRADE_PATHS: [UpgradePath; 15] = [
+const UPGRADE_PATHS: [UpgradePath; 16] = [
     // Older than every line the inventory carries, which a domain created in
     // the service's first years can still be running: the boundary to cross is
     // into the first line offered after it, whose only destination is its last
@@ -272,24 +286,21 @@ const UPGRADE_PATHS: [UpgradePath; 15] = [
     UpgradePath {
         version: "OpenSearch_2.19",
         in_inventory: true,
-        targets: &[
-            "OpenSearch_3.1",
-            "OpenSearch_3.3",
-            "OpenSearch_3.5",
-            "OpenSearch_3.7",
-        ],
+        targets: &CURRENT_LINE,
     },
     // A release the inventory does not carry, inside a line it does: placed in
     // the same order and answered by the same rule.
     UpgradePath {
         version: "OpenSearch_3.0",
         in_inventory: false,
-        targets: &[
-            "OpenSearch_3.1",
-            "OpenSearch_3.3",
-            "OpenSearch_3.5",
-            "OpenSearch_3.7",
-        ],
+        targets: &CURRENT_LINE,
+    },
+    // Mid-line in the line the service currently runs: the releases of that line
+    // ahead of it, the newest one included.
+    UpgradePath {
+        version: "OpenSearch_3.3",
+        in_inventory: true,
+        targets: &["OpenSearch_3.5", "OpenSearch_3.7"],
     },
     // The release before the newest one: the upgrade path out of it ends on the
     // release the service currently runs.

@@ -4,8 +4,8 @@
 //!
 //! THE RULE UNDER TEST: a call this service accepts that changes which repositories hold
 //! an approval rule template is published onto the account's default event bus, under the
-//! `detail-type` a template's changes are carried by, with `detail.event` naming the API
-//! call that made it and `detail.repositories` mapping each repository the change reached
+//! `detail-type` a template's changes are carried by, with `detail.event` naming what the
+//! change did to the template and `detail.repositories` mapping each repository it reached
 //! to its `repositoryId`, and the reached repositories' ARNs as `resources`. A call this
 //! service REFUSES changes nothing, so it publishes nothing.
 //!
@@ -19,8 +19,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_codecommit_codecommit_20150413::state::approval_rule_template_events::{
-    APPROVAL_RULE_TEMPLATE_CHANGE_DETAIL_TYPE, EVENT_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORY,
-    EVENT_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORY, EVENT_SOURCE,
+    APPROVAL_RULE_TEMPLATE_CHANGE_DETAIL_TYPE,
+    EVENT_APPROVAL_RULE_TEMPLATE_ASSOCIATED_WITH_REPOSITORY,
+    EVENT_APPROVAL_RULE_TEMPLATE_DISASSOCIATED_FROM_REPOSITORY, EVENT_SOURCE,
 };
 
 use crate::approval_rule_templates::document;
@@ -175,8 +176,8 @@ async fn associating_and_disassociating_a_template_reaches_the_rules_queue() {
     // The probe, the template's own creation, the associate and the disassociate.
     let envelopes = long_polled(&router, &url, 4).await;
     for event in [
-        EVENT_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORY,
-        EVENT_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORY,
+        EVENT_APPROVAL_RULE_TEMPLATE_ASSOCIATED_WITH_REPOSITORY,
+        EVENT_APPROVAL_RULE_TEMPLATE_DISASSOCIATED_FROM_REPOSITORY,
     ] {
         let mine = of_event(&envelopes, event);
         assert_eq!(
@@ -242,7 +243,7 @@ async fn a_refused_associate_publishes_nothing() {
     let envelopes = long_polled(&router, &url, 2).await;
     let associations = of_event(
         &envelopes,
-        EVENT_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORY,
+        EVENT_APPROVAL_RULE_TEMPLATE_ASSOCIATED_WITH_REPOSITORY,
     );
     assert!(
         associations.is_empty(),

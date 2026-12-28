@@ -117,7 +117,12 @@ async fn campaigns_on(
 }
 
 /// Put `instance`'s onboarding job into the one status its own remover clears — FAILED —
-/// leaving the record, which is the instance's configuration, in the store.
+/// leaving the record, which is the instance's configuration, in the store, with the
+/// instance's campaigns still holding it.
+///
+/// Shared with the instance-mutation audit census
+/// (`instance_mutation_audit.rs`), which drives the same state to pin the record that
+/// removal's refusal leaves behind, so the two suites keep one copy of this fixture.
 ///
 /// The campaigns the instance owns are RETAINED through the removal of the configuration
 /// they were created against (`campaignDeletionPolicy=RETAIN_ALL` — the request that
@@ -126,7 +131,7 @@ async fn campaigns_on(
 /// onboarding goes second because a configuration every reader RESOLVES is not re-started
 /// under the campaigns that hold it (the start's half of this suite's rule), while a
 /// record no reader resolves takes no configuration away from them.
-async fn job_that_failed(router: &Harness, instance: &str, case: &str) {
+pub(crate) async fn job_that_failed(router: &Harness, instance: &str, case: &str) {
     let (status, body) = delete_config(router, instance, Some("RETAIN_ALL")).await;
     assert_eq!(
         status, 200,

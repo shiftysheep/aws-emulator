@@ -25,20 +25,22 @@ use std::time::{Duration, SystemTime};
 // rather than imported again here.
 use super::Tag;
 
-/// See [`super::MODEL_QUOTA`]. A job is released by `DeleteJob` (still a scaffold stub),
-/// so until that lands this is what bounds the job store: a caller varying `JobName`
-/// cannot grow it without end.
+/// See [`super::MODEL_QUOTA`]. A job is released by `DeleteJob`, so this is what bounds the
+/// job store between a create and that release: a caller varying `JobName` cannot grow it
+/// without end.
 pub const JOB_QUOTA: usize = 1_000;
 
 /// `JobStatus`'s member a job this emulator accepted is reported in
 /// (`smithy_query` shape=JobStatus: InProgress | Completed | Failed | Stopping | Stopped |
-/// Deleting | DeleteFailed — the delete states belong to `DeleteJob`, still a stub).
+/// Deleting | DeleteFailed).
 ///
-/// A job AWS has accepted is `InProgress`, and it is what this emulator reports for as
-/// long as the job is held and nobody stops it: the job's WORK is the rollouts its own
-/// harness drives through the job runtime data plane, so nothing here can decide that the
-/// customization finished. Reporting `Completed` or `Failed` would claim an outcome for
-/// training nothing ran.
+/// A job AWS has accepted is `InProgress`, and it is what this emulator reports until the
+/// clock owes the job its next move: the stages of a workload this service PERFORMS and the
+/// terminal status that follows them ([`Job::settle_status`]), or the `Stopped` a caller
+/// asked for. A job whose WORK is driven elsewhere — the rollouts the caller's own harness
+/// drives through the job runtime data plane — is owed no move at all: nothing here can
+/// decide that such a customization finished, and reporting `Completed` or `Failed` would
+/// claim an outcome for training nothing ran.
 pub const JOB_STATUS_IN_PROGRESS: &str = "InProgress";
 
 /// See [`JOB_STATUS_IN_PROGRESS`]: the TRANSIENT status a job carries from the `StopJob`
@@ -52,10 +54,64 @@ pub const JOB_STATUS_STOPPED: &str = "Stopped";
 
 /// `JobSecondaryStatus`'s member a job created here carries
 /// (`smithy_query` shape=JobSecondaryStatus). `Starting` is the one secondary status that
-/// claims no compute of its own: the job has been accepted and its model session is
-/// addressable by the data plane. Every other member of that enum (`Training`,
-/// `Evaluating`, `Uploading`, …) would name work this emulator does not run.
+/// claims no compute of its own: the job has been accepted and no stage of its work has
+/// begun.
 pub const JOB_SECONDARY_STATUS_STARTING: &str = "Starting";
+
+/// See [`JOB_STATUS_IN_PROGRESS`]: the terminal status of a job whose own workload this
+/// service PERFORMED and which produced what its configuration declared
+/// ([`super::job_run`]).
+pub const JOB_STATUS_COMPLETED: &str = "Completed";
+
+/// See [`JOB_STATUS_COMPLETED`]: the terminal status of a job whose work could not be done,
+/// which carries the `FailureReason` naming what stopped it.
+pub const JOB_STATUS_FAILED: &str = "Failed";
+
+/// See [`JOB_SECONDARY_STATUS_STARTING`]: the member that goes with
+/// [`JOB_STATUS_COMPLETED`] (`JobSecondaryStatus` spells it exactly as `JobStatus` does).
+pub const JOB_SECONDARY_STATUS_COMPLETED: &str = "Completed";
+
+/// See [`JOB_SECONDARY_STATUS_STARTING`]: the member that goes with [`JOB_STATUS_FAILED`].
+pub const JOB_SECONDARY_STATUS_FAILED: &str = "Failed";
+
+/// See [`JOB_SECONDARY_STATUS_STARTING`]: the stage a job is in while its evaluation is
+/// computed over the records it read — the member of that enum named for exactly that work.
+pub const JOB_SECONDARY_STATUS_EVALUATING: &str = "Evaluating";
+
+/// See [`JOB_SECONDARY_STATUS_STARTING`]: the stage a job is in while what it produced is
+/// written out to the location its configuration declared.
+pub const JOB_SECONDARY_STATUS_PUBLISHING: &str = "Publishing";
+
+/// The `JobSecondaryStatus` stages a job whose work this service PERFORMED passes through
+/// before its terminal status, in the order it enters them: the evaluation is computed, then
+/// what it produced is published.
+///
+/// The stages of the work itself; the terminal status that follows them is the one the run
+/// reported ([`super::JobRunOutcome::recorded_at`]).
+pub const JOB_RUN_WORK_STAGES: [&str; 2] = [
+    JOB_SECONDARY_STATUS_EVALUATING,
+    JOB_SECONDARY_STATUS_PUBLISHING,
+];
+
+/// How long after the create that performed it the clock owes such a job its terminal status.
+///
+/// AWS publishes no duration for a job's work, so the span is this emulator's own: the one
+/// every clock-owed walk of this crate settles in ([`super::LIFECYCLE_WALK_SETTLES_AFTER`]),
+/// shared out between the stages of the work and the terminal status that follows them
+/// ([`JOB_RUN_STAGE_SPAN`]). It is never zero, so a caller that reads the job straight after
+/// creating it still observes `InProgress` with no stage of the work begun, and one that
+/// keeps polling observes each stage in turn and then the terminal status, so a waiter
+/// terminates. The due instants are stored and materialised by whichever reporting call first
+/// runs at or after them; nothing sleeps.
+pub const JOB_RUN_ENDS_AFTER: Duration = super::LIFECYCLE_WALK_SETTLES_AFTER;
+
+/// One stage's share of [`JOB_RUN_ENDS_AFTER`]: the stages of the work, plus the terminal
+/// status that follows the last of them.
+pub const JOB_RUN_STAGE_SPAN: Duration = super::stage_span(
+    JOB_RUN_ENDS_AFTER,
+    // The stages of the work, and the terminal status after them.
+    JOB_RUN_WORK_STAGES.len() as u32 + 1,
+);
 
 /// See [`JOB_SECONDARY_STATUS_STARTING`]: the secondary status a job carries while the
 /// stop the caller asked for is in flight, the member of that enum named for the status
@@ -84,7 +140,9 @@ pub const JOB_STOPS_AFTER: Duration = Duration::from_secs(3);
 /// after it is the job's `JobCategory`, and the last one its `JobName`.
 pub const JOB_ARN_KIND: &str = "job";
 
-/// The kind label [`super::could_not_find`] names a job by.
+/// The kind label [`super::could_not_find`] names a job by, for the operations that name a
+/// job as a resource of this service rather than by its own category-qualified type
+/// ([`job_not_found`]).
 pub const JOB_KIND_LABEL: &str = "job";
 
 /// How this service states that the account already holds a job under the name a create
@@ -98,6 +156,88 @@ pub const JOB_KIND_LABEL: &str = "job";
 #[must_use]
 pub fn job_already_exists(name: &str) -> String {
     format!("Job '{name}' already exists")
+}
+
+/// How this service states that the account holds no job under the pair a request named: the
+/// `JobName` AS THE CALLER SENT IT, single-quoted, then the job TYPE the category it was
+/// looked up under is spelled by ([`job_type_of_category`]).
+///
+/// A job is addressed by BOTH halves — its category and its name — so the sentence names
+/// both: a caller probing several categories for one name tells from the sentence alone which
+/// pair the account holds no job for. Both values come from the request, and the sentence
+/// carries nothing else. Stated once here so every job operation that resolves a reference —
+/// the reader, the stop and the delete — words the one fact the same way.
+#[must_use]
+pub fn job_not_found(name: &str, category: &str) -> String {
+    format!(
+        "Job '{name}' not found for jobType {}",
+        job_type_of_category(category)
+    )
+}
+
+/// The job TYPE a `JobCategory` is spelled by in the sentences this service words about a
+/// job: the upper-case, underscore-separated name of the workload.
+///
+/// The categories are a modelled enum of camel-case names
+/// (`smithy_query(query="shape",shape="JobCategory")`) while the service's own refusals name
+/// the workload in its constant form, and the two spellings differ by more than case for the
+/// one the recordings evidence — a dataset-quality evaluation — so the catalogue states the
+/// pairing per category rather than deriving it.
+#[must_use]
+pub fn job_type_of_category(category: &str) -> String {
+    JOB_TYPES
+        .iter()
+        .find(|(member, _)| *member == category)
+        .map_or_else(|| screaming_snake_case(category), |(_, spelled)| {
+            (*spelled).to_string()
+        })
+}
+
+/// How each `JobCategory` the model declares is spelled as a job type.
+///
+/// Category source: `smithy_query(query="shape", shape="JobCategory")`. The
+/// `DataQualityEvaluation` row is the one a recorded refusal evidences; every other row is
+/// that category's own name in the same constant form ([`screaming_snake_case`]), which is how
+/// the evidenced one is spelled apart from the noun it names the data by.
+const JOB_TYPES: [(&str, &str); 1] = [("DataQualityEvaluation", "DATASET_QUALITY_EVALUATION")];
+
+/// `name` in the constant form a job type is spelled in: upper case, with an underscore
+/// before each word the camel-case name starts.
+///
+/// A run of capitals is ONE word, so `AgentRFT` is `AGENT_RFT` and `AgentRFTEvaluation` is
+/// `AGENT_RFT_EVALUATION`: a capital opens a word when it follows a lower-case letter or a
+/// digit, and when it ends a run of capitals by being followed by a lower-case letter.
+fn screaming_snake_case(name: &str) -> String {
+    let characters: Vec<char> = name.chars().collect();
+    let mut spelled = String::with_capacity(name.len() + name.len() / 4);
+    for (index, character) in characters.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|before| characters.get(before));
+        let next = characters.get(index + 1);
+        let opens_a_word = character.is_uppercase()
+            && (previous.is_some_and(|previous| previous.is_lowercase() || previous.is_numeric())
+                || (previous.is_some_and(|previous| previous.is_uppercase())
+                    && next.is_some_and(|next| next.is_lowercase())));
+        if opens_a_word {
+            spelled.push('_');
+        }
+        spelled.extend(character.to_uppercase());
+    }
+    spelled
+}
+
+/// Why deleting a job whose run is still going is refused, naming the job, the status it is
+/// in and the stop that has to come first.
+///
+/// `DeleteJob`'s own doc: "If the job is currently running, you must stop it before deleting it
+/// by calling `StopJob`." That is the modelled `ResourceInUse` — the job is in use by its own
+/// run — and the sentence names the two things a caller needs: which job, and what to do about
+/// it. The name comes from the request and the status from state.
+#[must_use]
+pub fn job_not_deletable(name: &str, status: &str) -> String {
+    format!(
+        "Job '{name}' is {status} and cannot be deleted. Stop it by calling StopJob before \
+         deleting it."
+    )
 }
 
 /// Why stopping a job whose run is already over is refused, naming the job and the status
@@ -140,6 +280,11 @@ pub struct JobSecondaryStatusPeriod {
 /// owes `Stopped` at [`JOB_STOPS_AFTER`] past it, and that due instant is the job's
 /// `EndTime` ([`Job::end_time`]) — so no two of those instants can disagree, and the
 /// transition is stored rather than slept on.
+///
+/// `run` is what the job's own WORK reported, for a job whose workload this service performs
+/// ([`super::job_run`]): the stages the clock reveals that work over and the terminal status
+/// that follows them. `None` is a job with no work of this service's own to reveal, which
+/// stays `InProgress` until a caller stops it.
 #[derive(Debug, Clone)]
 pub struct Job {
     /// The `JobName` the job was created with, which is also its key in the store.
@@ -152,7 +297,9 @@ pub struct Job {
     pub role_arn: String,
     /// The `JobConfigSchemaVersion` the configuration document was declared against.
     pub config_schema_version: String,
-    /// The `JobConfigDocument` the job was created with, kept verbatim.
+    /// The `JobConfigDocument` the job was created with, kept verbatim — then the document
+    /// the job REPUBLISHES once the clock has revealed the work that wrote its metadata
+    /// ([`JobRun::published_document`]).
     pub config_document: String,
     /// The tags the create carried.
     pub tags: Vec<Tag>,
@@ -162,8 +309,52 @@ pub struct Job {
     pub secondary_status: String,
     pub creation_time: SystemTime,
     pub last_modified_time: SystemTime,
+    /// Why the job is in a terminal failure status, once the clock has revealed one.
+    pub failure_reason: Option<String>,
     /// The instant `StopJob` asked this job to stop; see the struct's own docs.
     pub stop_requested_at: Option<SystemTime>,
+    /// What this job's own run reported; see the struct's own docs.
+    pub run: Option<JobRun>,
+}
+
+/// What a job's RUN reported, as the clock reveals it ([`Job::settle_status`]).
+///
+/// The run happens inside the create that accepted the job ([`super::run_evaluation_job`]);
+/// this is the schedule the clock walks afterwards, so the stages and the outcome are stored
+/// rather than recomputed by whichever call reads the job.
+#[derive(Debug, Clone)]
+pub struct JobRun {
+    /// The stages the work is revealed over, in order, each with the instant the clock owes
+    /// it. The LAST is the terminal `JobSecondaryStatus` the run reached, so the schedule ends
+    /// where the job does.
+    pub stages: Vec<JobStage>,
+    /// How many of [`Self::stages`] the clock has already materialised, so a read never
+    /// reports a stage that is not due yet and never un-reports one that is.
+    pub entered: usize,
+    /// The terminal `JobStatus` the run reached, revealed with the last of the stages.
+    pub status: String,
+    /// The job's `FailureReason`, for a run that failed.
+    pub failure_reason: Option<String>,
+    /// The `JobConfigDocument` the job republishes once its work is revealed, for a run that
+    /// wrote one.
+    pub published_document: Option<String>,
+}
+
+/// One stage of a job's work: the `JobSecondaryStatus` member the job is in, and the instant
+/// the clock owes it.
+#[derive(Debug, Clone)]
+pub struct JobStage {
+    /// A `JobSecondaryStatus` member.
+    pub status: String,
+    pub starts_at: SystemTime,
+}
+
+impl JobRun {
+    /// The instant the clock owes this run its terminal status: the last stage's own.
+    #[must_use]
+    pub fn ends_at(&self) -> Option<SystemTime> {
+        self.stages.last().map(|stage| stage.starts_at)
+    }
 }
 
 impl Job {
@@ -191,34 +382,93 @@ impl Job {
 
     /// The instant the job ENDED, which only a job that has reached a terminal status has.
     ///
-    /// It is the instant the stop was DUE rather than the instant some call observed it, so
-    /// it is stable across later reads and never names an instant after the status it
-    /// belongs to.
+    /// It is the instant that status was DUE rather than the instant some call observed it, so
+    /// it is stable across later reads and never names an instant after the status it belongs
+    /// to: the stop's own due instant for a job the caller stopped, and the end of the run's
+    /// schedule for a job whose work this service performed.
     #[must_use]
     pub fn end_time(&self) -> Option<SystemTime> {
-        self.stop_due_at()
-            .filter(|_| self.status == JOB_STATUS_STOPPED)
+        if self.status == JOB_STATUS_STOPPED {
+            return self.stop_due_at();
+        }
+        self.run
+            .as_ref()
+            .filter(|run| self.status == run.status)
+            .and_then(JobRun::ends_at)
     }
 
-    /// Materialise the move the clock already owes this job: `Stopping` -> `Stopped`, due
-    /// at [`Self::stop_due_at`].
+    /// Whether this job has reached a status nothing leaves on its own, which is what a delete
+    /// weighs: the terminal statuses of a run and of a stop alike.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            JOB_STATUS_COMPLETED | JOB_STATUS_FAILED | JOB_STATUS_STOPPED
+        )
+    }
+
+    /// Materialise the moves the clock already owes this job: the stages of the work its own
+    /// run reported and the terminal status that follows them, or the `Stopping` -> `Stopped`
+    /// move of a job the caller asked to stop.
     ///
-    /// This is the one write a reporting operation may make: the move was due at that
-    /// instant whether or not anybody read the job, so the observer makes no difference to
-    /// the result. `LastModifiedTime` takes the instant the move was due, not "now", so it
-    /// is stable across later reads.
+    /// This is the one write a reporting operation may make: each move was due at its stored
+    /// instant whether or not anybody read the job, so the observer makes no difference to the
+    /// result. `LastModifiedTime` takes the instant the move was due, not "now", so it is
+    /// stable across later reads.
     ///
-    /// Answers whether the transition happened on this call, so the caller can record it.
+    /// A stop takes precedence over the run's own remaining schedule: stopping is what the
+    /// caller asked for, and the run's outcome is not revealed as the job's own afterwards.
+    ///
+    /// Answers whether a transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
-        let Some(due_at) = self.stop_due_at().filter(|_| self.is_stopping()) else {
-            return false;
-        };
-        if now < due_at {
+        if let Some(due_at) = self.stop_due_at().filter(|_| self.is_stopping()) {
+            if now < due_at {
+                return false;
+            }
+            self.status = JOB_STATUS_STOPPED.to_string();
+            self.secondary_status = JOB_SECONDARY_STATUS_STOPPED.to_string();
+            self.last_modified_time = due_at;
+            return true;
+        }
+        self.settle_run(now)
+    }
+
+    /// Materialise the stages of this job's own run the clock has already made due, and the
+    /// terminal status that follows the last of them ([`JobRun`]).
+    fn settle_run(&mut self, now: SystemTime) -> bool {
+        if !self.is_in_progress() {
             return false;
         }
-        self.status = JOB_STATUS_STOPPED.to_string();
-        self.secondary_status = JOB_SECONDARY_STATUS_STOPPED.to_string();
-        self.last_modified_time = due_at;
+        let Some(run) = self.run.as_mut() else {
+            return false;
+        };
+        let mut reached: Option<JobStage> = None;
+        while run
+            .stages
+            .get(run.entered)
+            .is_some_and(|stage| now >= stage.starts_at)
+        {
+            reached = run.stages.get(run.entered).cloned();
+            run.entered += 1;
+        }
+        let terminal = run.entered == run.stages.len();
+        let status = run.status.clone();
+        let failure_reason = run.failure_reason.clone();
+        let published_document = run.published_document.clone();
+        let Some(reached) = reached else {
+            return false;
+        };
+        self.secondary_status = reached.status;
+        self.last_modified_time = reached.starts_at;
+        if terminal {
+            self.status = status;
+            self.failure_reason = failure_reason;
+            // The document the job REPUBLISHES: what the run wrote its metadata under, which a
+            // client reads back through the describe once the work it names is revealed.
+            if let Some(document) = published_document {
+                self.config_document = document;
+            }
+        }
         true
     }
 
@@ -237,32 +487,40 @@ impl Job {
     /// entered and left that status.
     ///
     /// Derived from the job's own stored schedule rather than kept as a second copy of it:
-    /// the job was accepted in [`JOB_SECONDARY_STATUS_STARTING`] at its creation, a stop
-    /// ends that stretch and opens the `Stopping` one, and the clock-owed move ends that
-    /// one and opens `Stopped`. A job nobody stopped has been in exactly one status, which
-    /// it is still in and which therefore has no end.
+    /// the job was accepted in [`JOB_SECONDARY_STATUS_STARTING`] at its creation, then it
+    /// entered each stage of its work the clock has already materialised
+    /// ([`JobRun::entered`]), and a stop ends whatever stretch it found and opens the
+    /// `Stopping` one, which the clock-owed move ends in turn. Each stretch ends where the
+    /// next one begins, and the last one — the status the job is still in — has no end.
     #[must_use]
     pub fn secondary_status_periods(&self) -> Vec<JobSecondaryStatusPeriod> {
-        let mut periods = vec![JobSecondaryStatusPeriod {
-            status: JOB_SECONDARY_STATUS_STARTING.to_string(),
-            start_time: self.creation_time,
-            end_time: self.stop_requested_at,
-        }];
+        let mut entered: Vec<(String, SystemTime)> = vec![(
+            JOB_SECONDARY_STATUS_STARTING.to_string(),
+            self.creation_time,
+        )];
+        if let Some(run) = self.run.as_ref() {
+            entered.extend(
+                run.stages
+                    .iter()
+                    .take(run.entered)
+                    .map(|stage| (stage.status.clone(), stage.starts_at)),
+            );
+        }
         if let Some(requested_at) = self.stop_requested_at {
-            periods.push(JobSecondaryStatusPeriod {
-                status: JOB_SECONDARY_STATUS_STOPPING.to_string(),
-                start_time: requested_at,
-                end_time: self.end_time(),
-            });
+            entered.push((JOB_SECONDARY_STATUS_STOPPING.to_string(), requested_at));
+            if let Some(ended_at) = self.end_time().filter(|_| self.status == JOB_STATUS_STOPPED) {
+                entered.push((JOB_SECONDARY_STATUS_STOPPED.to_string(), ended_at));
+            }
         }
-        if let Some(ended_at) = self.end_time() {
-            periods.push(JobSecondaryStatusPeriod {
-                status: JOB_SECONDARY_STATUS_STOPPED.to_string(),
-                start_time: ended_at,
-                end_time: None,
-            });
-        }
-        periods
+        entered
+            .iter()
+            .enumerate()
+            .map(|(index, (status, start_time))| JobSecondaryStatusPeriod {
+                status: status.clone(),
+                start_time: *start_time,
+                end_time: entered.get(index + 1).map(|(_, next)| *next),
+            })
+            .collect()
     }
 }
 
@@ -333,5 +591,235 @@ impl super::ComAmazonawsSagemakerSagemakerState {
         self.jobs
             .values()
             .filter(move |held| held.category == category)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every member of the `JobCategory` enum, with the job type the service's own sentences
+    /// spell it by — written out here rather than derived, so the expectation does not come
+    /// from the code under test.
+    ///
+    /// Category source: `smithy_query(query="shape", shape="JobCategory")`. The dataset
+    /// evaluation's spelling is the one a recorded refusal evidences; the rest are the same
+    /// transformation of their own names.
+    const CATEGORY_TYPES: [(&str, &str); 7] = [
+        ("AgentRFT", "AGENT_RFT"),
+        ("SyntheticDataGeneration", "SYNTHETIC_DATA_GENERATION"),
+        ("DataQualityEvaluation", "DATASET_QUALITY_EVALUATION"),
+        ("AgentRFTEvaluation", "AGENT_RFT_EVALUATION"),
+        ("GenAIEvaluation", "GEN_AI_EVALUATION"),
+        ("GapAnalysis", "GAP_ANALYSIS"),
+        ("DataTransformation", "DATA_TRANSFORMATION"),
+    ];
+
+    /// A job accepted at `created_at`, with no work of this service's own to reveal.
+    fn accepted(created_at: SystemTime) -> Job {
+        Job {
+            name: "quality-1".to_string(),
+            arn: "arn:aws:sagemaker:us-east-1:000000000000:job/DataQualityEvaluation/quality-1"
+                .to_string(),
+            category: "DataQualityEvaluation".to_string(),
+            role_arn: "arn:aws:iam::000000000000:role/execution".to_string(),
+            config_schema_version: "3.0.0".to_string(),
+            config_document: "{}".to_string(),
+            tags: Vec::new(),
+            status: JOB_STATUS_IN_PROGRESS.to_string(),
+            secondary_status: JOB_SECONDARY_STATUS_STARTING.to_string(),
+            creation_time: created_at,
+            last_modified_time: created_at,
+            failure_reason: None,
+            stop_requested_at: None,
+            run: None,
+        }
+    }
+
+    /// RULE: the not-found sentence names the job as the caller sent it and the type its
+    /// category is spelled by, for every category the model declares.
+    #[test]
+    fn the_not_found_sentence_names_the_name_and_the_job_type() {
+        for (category, job_type) in CATEGORY_TYPES {
+            assert_eq!(
+                job_type_of_category(category),
+                job_type,
+                "case {category:?}: the job type the category is spelled by"
+            );
+            // Rows differ along the shape of the name, which the sentence carries verbatim.
+            for name in ["j", "quality-1", "QUALITY1"] {
+                assert_eq!(
+                    job_not_found(name, category),
+                    format!("Job '{name}' not found for jobType {job_type}"),
+                    "case {category:?}/{name:?}: the not-found sentence"
+                );
+            }
+        }
+    }
+
+    /// RULE: a job whose own run reported is revealed by the clock one stage at a time — the
+    /// stages of the work in order while it is still `InProgress`, then the terminal status
+    /// with the `EndTime` that status was due at and the document the run republished — and
+    /// nothing moves before its stage is due.
+    #[test]
+    fn the_clock_reveals_the_stages_of_the_work_and_then_the_terminal_status() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reported_at = created_at + Duration::from_millis(5);
+        // Rows differ along the outcome the run reported: a run that completed and
+        // republished its document, and one that failed with a reason.
+        let rows = [
+            (
+                "a completed run",
+                JOB_STATUS_COMPLETED,
+                JOB_SECONDARY_STATUS_COMPLETED,
+                None,
+                Some("{\"MetadataS3Uri\":\"s3://bucket/out/metadata.json\"}".to_string()),
+            ),
+            (
+                "a failed run",
+                JOB_STATUS_FAILED,
+                JOB_SECONDARY_STATUS_FAILED,
+                Some("ClientError: no dataset".to_string()),
+                None,
+            ),
+        ];
+        for (case, status, secondary, failure_reason, published_document) in rows {
+            let mut stages: Vec<JobStage> = JOB_RUN_WORK_STAGES
+                .iter()
+                .enumerate()
+                .map(|(before, stage)| JobStage {
+                    status: (*stage).to_string(),
+                    starts_at: super::super::stage_due_after(
+                        reported_at,
+                        JOB_RUN_STAGE_SPAN,
+                        before,
+                    ),
+                })
+                .collect();
+            stages.push(JobStage {
+                status: secondary.to_string(),
+                starts_at: super::super::stage_due_after(
+                    reported_at,
+                    JOB_RUN_STAGE_SPAN,
+                    JOB_RUN_WORK_STAGES.len(),
+                ),
+            });
+            let ends_at = stages.last().expect("the terminal stage").starts_at;
+            let mut job = accepted(created_at);
+            job.run = Some(JobRun {
+                stages: stages.clone(),
+                entered: 0,
+                status: status.to_string(),
+                failure_reason: failure_reason.clone(),
+                published_document: published_document.clone(),
+            });
+
+            // Before the first stage is due nothing has moved, and the job is still in the
+            // status it was accepted in.
+            assert!(
+                !job.settle_status(reported_at),
+                "case {case:?}: expected no move before the first stage is due"
+            );
+            assert_eq!(
+                (job.status.as_str(), job.secondary_status.as_str()),
+                (JOB_STATUS_IN_PROGRESS, JOB_SECONDARY_STATUS_STARTING),
+                "case {case:?}: an accepted job reports no stage of its work"
+            );
+            assert!(
+                job.end_time().is_none(),
+                "case {case:?}: a running job has no EndTime"
+            );
+
+            // Each stage of the work is revealed in turn, while the job is still running.
+            for stage in &stages[..JOB_RUN_WORK_STAGES.len()] {
+                assert!(
+                    job.settle_status(stage.starts_at),
+                    "case {case:?}: expected the stage {:?} to be materialised",
+                    stage.status
+                );
+                assert_eq!(
+                    (job.status.as_str(), job.secondary_status.as_str()),
+                    (JOB_STATUS_IN_PROGRESS, stage.status.as_str()),
+                    "case {case:?}: a stage of the work is reported under InProgress"
+                );
+            }
+
+            // Then the terminal status, with everything that belongs to it.
+            assert!(
+                job.settle_status(ends_at),
+                "case {case:?}: expected the terminal status to be materialised"
+            );
+            assert_eq!(
+                (
+                    job.status.as_str(),
+                    job.secondary_status.as_str(),
+                    job.failure_reason.clone(),
+                    job.end_time(),
+                ),
+                (status, secondary, failure_reason, Some(ends_at)),
+                "case {case:?}: the terminal status the run reached"
+            );
+            assert_eq!(
+                job.config_document,
+                published_document.unwrap_or_else(|| "{}".to_string()),
+                "case {case:?}: a completed run republishes its document and a failed one \
+                 republishes nothing"
+            );
+            // A later read materialises nothing more: the schedule is over.
+            assert!(
+                !job.settle_status(ends_at + Duration::from_secs(60)),
+                "case {case:?}: expected a settled job to move no further"
+            );
+            let history: Vec<String> = job
+                .secondary_status_periods()
+                .into_iter()
+                .map(|period| period.status)
+                .collect();
+            assert_eq!(
+                history,
+                vec![
+                    JOB_SECONDARY_STATUS_STARTING.to_string(),
+                    JOB_SECONDARY_STATUS_EVALUATING.to_string(),
+                    JOB_SECONDARY_STATUS_PUBLISHING.to_string(),
+                    secondary.to_string(),
+                ],
+                "case {case:?}: the statuses the job has been in, oldest first"
+            );
+        }
+    }
+
+    /// RULE: a job with no work of this service's own to reveal stays in the status it was
+    /// accepted in however long the clock runs — only the stop the caller asked for moves it.
+    #[test]
+    fn a_job_with_no_run_of_its_own_is_owed_no_move() {
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut job = accepted(created_at);
+        for after in [Duration::ZERO, JOB_RUN_ENDS_AFTER, Duration::from_secs(3_600)] {
+            assert!(
+                !job.settle_status(created_at + after),
+                "case {after:?} after the create: expected no move"
+            );
+            assert_eq!(
+                (job.status.as_str(), job.secondary_status.as_str()),
+                (JOB_STATUS_IN_PROGRESS, JOB_SECONDARY_STATUS_STARTING),
+                "case {after:?} after the create: the status it was accepted in"
+            );
+        }
+        // The stop is the one move such a job is owed.
+        let requested_at = created_at + Duration::from_secs(10);
+        job.request_stop(requested_at);
+        assert!(
+            !job.settle_status(requested_at),
+            "case the stop: expected the transient status to be observable"
+        );
+        assert!(
+            job.settle_status(requested_at + JOB_STOPS_AFTER),
+            "case the stop: expected the terminal status once it is due"
+        );
+        assert_eq!(
+            (job.status.as_str(), job.end_time()),
+            (JOB_STATUS_STOPPED, Some(requested_at + JOB_STOPS_AFTER)),
+            "case the stop: the terminal status and the instant it was due"
+        );
     }
 }

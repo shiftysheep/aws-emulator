@@ -172,39 +172,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetConfigurationBundleErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the configuration bundle store is unavailable".to_string()),
             })
         })?;
-        let store = state.lock();
+        let (output, fenced) = {
+            let store = state.lock();
 
-        // The store is keyed by the `bundleId` the create minted; an id naming
-        // no stored bundle is the modelled 404 rather than an empty envelope.
-        let record = store
-            .configuration_bundles
-            .get(&input.bundle_id)
-            .ok_or_else(|| {
-                GetConfigurationBundleErrorModeled::ResourceNotFoundException(
-                    crate::state::configuration_bundle_not_found(),
-                )
-            })?;
+            // The store is keyed by the `bundleId` the create minted; an id naming
+            // no stored bundle is the modelled 404 rather than an empty envelope.
+            let record = store
+                .configuration_bundles
+                .get(&input.bundle_id)
+                .ok_or_else(|| {
+                    GetConfigurationBundleErrorModeled::ResourceNotFoundException(
+                        crate::state::configuration_bundle_not_found(),
+                    )
+                })?;
 
-        // "Gets the latest version of a configuration bundle. By default,
-        // returns the latest version on the mainline branch." A branch this
-        // bundle holds no commit on has no version to report, so there is no
-        // bundle to get on that branch: the same modelled 404, in the same words
-        // — the family's sentence names the bundle however the lookup failed.
-        let version = record
-            .latest_on_branch(input.branch_name.as_deref())
-            .ok_or_else(|| {
-                GetConfigurationBundleErrorModeled::ResourceNotFoundException(
-                    crate::state::configuration_bundle_not_found(),
-                )
-            })?;
+            // "Gets the latest version of a configuration bundle. By default,
+            // returns the latest version on the mainline branch." A branch this
+            // bundle holds no commit on has no version to report, so there is no
+            // bundle to get on that branch: the same modelled 404, in the same words
+            // — the family's sentence names the bundle however the lookup failed.
+            let version = record
+                .latest_on_branch(input.branch_name.as_deref())
+                .ok_or_else(|| {
+                    GetConfigurationBundleErrorModeled::ResourceNotFoundException(
+                        crate::state::configuration_bundle_not_found(),
+                    )
+                })?;
+            let fenced = version
+                .kms_key_arn
+                .clone()
+                .map(|kms_key_arn| (kms_key_arn, record.bundle_arn.clone()));
+            (record.get_output(version), fenced)
+        };
 
-        Ok(record.get_output(version))
+        // The same key fence a read of ONE version is held to: reporting a version wrapped
+        // under a customer managed key decrypts the components that key covers, so a caller
+        // the key no longer admits is refused rather than served them
+        // (`crate::state::customer_managed_key`).
+        if let Some(refused) =
+            crate::state::configuration_bundle_read_denial(&*self.engine, ctx, fenced).await
+        {
+            return Err(GetConfigurationBundleErrorModeled::AccessDeniedException(refused).into());
+        }
+
+        Ok(output)
     }
 }

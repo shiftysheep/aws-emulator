@@ -17,10 +17,11 @@
 //!    value for QueueName must be less than or equal to 127`, the service's own name for
 //!    that parameter and the bound the request broke.
 //! 3. A RESOURCE THAT IS NOT THERE. Once the request is acceptable, an identifier that
-//!    resolves to nothing is `ResourceNotFoundException` (404) carrying this service's
-//!    one not-found sentence, the fixed `Resource not found` — the same words for an
-//!    `InstanceId` that resolves to nothing and for a queue missing from an instance that
-//!    IS there. `instance_not_found_refusal` asserts that rule across the whole service;
+//!    resolves to nothing is `ResourceNotFoundException` (404) carrying the sentence of the
+//!    resource the operation addressed: an `InstanceId` that resolves to nothing is this
+//!    service's fixed `Resource not found`, which quotes nothing the request carried, while a
+//!    queue missing from an instance that IS there is the queue plane's own `Queue not found:
+//!    <QueueId>`. `instance_not_found_refusal` asserts that rule across the whole service;
 //!    the rows here pin it against the two refusals above, which is where the queue plane
 //!    used to answer the wrong one.
 
@@ -366,8 +367,8 @@ async fn the_minted_identifier_resolves_the_queue_it_names() {
         );
         assert_eq!(
             message_of(&gone.body),
-            "Resource not found",
-            "case {case:?}: a deleted queue is reported in this service's one not-found \
+            format!("Queue not found: {queue_id}"),
+            "case {case:?}: a deleted queue is reported in the queue plane's own not-found \
              sentence, got {}",
             gone.body
         );

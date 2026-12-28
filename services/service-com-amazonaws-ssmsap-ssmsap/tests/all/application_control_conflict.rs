@@ -27,6 +27,13 @@
 //! The rows span what the rule generalises over: WHICH control call runs into the gate,
 //! which call left the change owed (a registration still settling, a start, a stop, a
 //! refresh, a settings update), the application type and the form of the `ApplicationId`.
+//!
+//! The second rule this suite drives is which FORM that one wording takes: a refusal
+//! quotes the application's own `Status` only for a call that MOVES that status, and names
+//! the operation in flight for a call that leaves it where it is. Which side of it each
+//! call falls on is observed through `GetApplication` rather than assumed
+//! ([`moves_the_status`]), so the wording a client reads is tied to what the call it made
+//! actually does.
 
 use std::time::Instant;
 
@@ -114,7 +121,8 @@ impl Control {
                 "Application {application} is {status} and cannot be stopped until that completes"
             ),
             Self::Refresh => format!(
-                "Application {application} is {status} and cannot be refreshed until that completes"
+                "Application {application} has an operation in progress and it cannot be \
+                 refreshed until that operation completes"
             ),
             Self::SettingsUpdate => format!(
                 "Application {application} has an operation in progress and its settings \
@@ -199,7 +207,10 @@ impl InFlight {
 
     /// The `ApplicationStatus` the application reports while this call's change is owed:
     /// the transient status the call moved it to, or the one it already held for a call
-    /// that moves no status (`state::APPLICATION_STATUS_*`).
+    /// that moves no status (`state::APPLICATION_STATUS_*`) — a refresh re-runs the
+    /// application's discovery and a settings update changes what it is configured with,
+    /// so neither of them moves the `Status` and neither is refused in the wording that
+    /// quotes one (`tests/all/control_refusal_form.rs` pins that correspondence).
     fn status(self) -> &'static str {
         match self {
             Self::Registration => APPLICATION_STATUS_REGISTERING,
@@ -289,6 +300,173 @@ async fn reported_status(emulator: &Emulator, id: &str) -> (Reply, String) {
         .await;
     let status = reply.app_str("Status").to_string();
     (reply, status)
+}
+
+/// Which of the two forms this service words a refused control call with.
+///
+/// The two are told apart by their SHAPE alone, read off the message a client receives, so
+/// a row decides which form it was answered in without respelling either call's own words
+/// ([`Control::refusal`] pins those).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusalForm {
+    /// The application's own `Status` is quoted, followed by the move the call could not
+    /// make.
+    Transition,
+    /// The operation in flight is named instead, followed by the clause it blocks.
+    Outstanding,
+}
+
+impl RefusalForm {
+    /// The form `refusal` takes for `application`, which reports `status` right now, and
+    /// `None` for a sentence in neither form.
+    fn of(refusal: &str, application: &str, status: &str) -> Option<Self> {
+        if refusal.starts_with(&format!("Application {application} is {status} and cannot be "))
+            && refusal.ends_with(" until that completes")
+        {
+            return Some(Self::Transition);
+        }
+        if refusal
+            .starts_with(&format!("Application {application} has an operation in progress and "))
+            && refusal.ends_with(" until that operation completes")
+        {
+            return Some(Self::Outstanding);
+        }
+        None
+    }
+}
+
+/// Whether `control` MOVES the application's own `Status`, OBSERVED: `control` is run
+/// against `application`, which owes nothing, and what `GetApplication` reports for it
+/// before and during the window that call leaves owed is compared.
+///
+/// `None` when the window had already fallen due by the time the second read came back, in
+/// which case the two reads say nothing about the call.
+async fn moves_the_status(
+    emulator: &Emulator,
+    label: &str,
+    control: Control,
+    application: &str,
+) -> Option<bool> {
+    let (_, before) = reported_status(emulator, application).await;
+    let accepted_at = Instant::now();
+    let accepted = emulator
+        .send(control.path(), control.request(application))
+        .await;
+    let (_, during) = reported_status(emulator, application).await;
+    assert_eq!(
+        accepted.status, 200,
+        "case {label:?}: expected 200 from {} against an application that owes nothing, got \
+         {accepted:?}",
+        control.path()
+    );
+    (accepted_at.elapsed() < TRANSITION_SPAN).then_some(before != during)
+}
+
+/// RULE: a refused control call words the work in flight in the form that matches what the
+/// refused call itself does to the application's own `Status` — a call that MOVES that
+/// status quotes the status the application reports in that very window and the move it
+/// could not make, and a call that leaves the status where it is names the operation in
+/// flight and the clause it blocks, quoting no status at all.
+///
+/// Which side of that rule each call falls on is OBSERVED rather than assumed: every row
+/// first drives the call against an application that owes nothing and reads back whether
+/// the `Status` moved, and only then asks what the same call answers against an
+/// application with work under way on it.
+///
+/// The rows span the call left in flight (a start, a stop, a refresh, a settings update),
+/// which of the five calls is then refused, the application type and the form of the
+/// `ApplicationId`.
+#[tokio::test]
+async fn a_refusal_quotes_the_status_only_for_a_call_that_moves_it() {
+    for case in CASES {
+        let label = case.label;
+        // A registration that has not settled is a different condition — the application
+        // has not been registered successfully — which the suite's other test pins; the
+        // form of the in-flight refusal is what this one is about.
+        let Some((path, body)) = case.in_flight.request(case.id) else {
+            continue;
+        };
+        let emulator = Emulator::new();
+
+        // One application per control to observe that control on, plus the row's own,
+        // every one of them registered and waited out before anything is asked of it.
+        let observed: Vec<String> = (0..CONTROLS.len())
+            .map(|index| format!("{}-moves-{index}", case.id))
+            .collect();
+        for application in &observed {
+            register(&emulator, label, application, case.app_type).await;
+        }
+        register(&emulator, label, case.id, case.app_type).await;
+        settle().await;
+
+        let mut moves = Vec::new();
+        for (control, application) in CONTROLS.iter().zip(&observed) {
+            match moves_the_status(&emulator, label, *control, application).await {
+                Some(moved) => moves.push(moved),
+                // The clock outran the observation, so this row proves nothing.
+                None => break,
+            }
+        }
+        if moves.len() != CONTROLS.len() {
+            continue;
+        }
+
+        let left_in_flight = emulator.send(path, body).await;
+        assert_eq!(
+            left_in_flight.status, 200,
+            "case {label:?}: expected 200 from {path}, got {left_in_flight:?}"
+        );
+        let owed_at = Instant::now();
+
+        // Everything a client can do in that window, before any assertion gates on the
+        // clock: the status the application reports, and what each control call answers.
+        let (_, status) = reported_status(&emulator, case.id).await;
+        let mut refused = Vec::new();
+        for control in CONTROLS {
+            refused.push(
+                emulator
+                    .send(control.path(), control.request(case.id))
+                    .await,
+            );
+        }
+
+        // The transient assertions hold only while the clock still owes the change: past
+        // that instant it was due whether or not anybody called.
+        if owed_at.elapsed() >= TRANSITION_SPAN {
+            continue;
+        }
+
+        for ((control, moved), answered) in CONTROLS.iter().zip(&moves).zip(&refused) {
+            assert_eq!(
+                (answered.status, answered.code()),
+                (409, CONFLICT_EXCEPTION),
+                "case {label:?}: expected 409 {CONFLICT_EXCEPTION} from {} while a change is \
+                 owed, got {answered:?}",
+                control.path()
+            );
+            let refusal = message(answered);
+            let expected = if *moved {
+                RefusalForm::Transition
+            } else {
+                RefusalForm::Outstanding
+            };
+            assert_eq!(
+                RefusalForm::of(&refusal, case.id, &status),
+                Some(expected),
+                "case {label:?}: {} {} the application's Status, so its refusal must be in \
+                 the {expected:?} form, got {refusal:?}",
+                control.path(),
+                if *moved { "moves" } else { "leaves" }
+            );
+            if !*moved {
+                assert!(
+                    !refusal.contains(&status),
+                    "case {label:?}: a refusal from {} quotes no status, got {refusal:?}",
+                    control.path()
+                );
+            }
+        }
+    }
 }
 
 /// RULE: a change the clock still owes an application is an operation already under way on

@@ -693,18 +693,20 @@ fn listed_summary<'a>(answer: &'a Answer, id: &str) -> &'a Node {
         .unwrap_or_else(|| panic!("the listing carries no summary for {id}: {}", answer.raw))
 }
 
-/// A tenant's domain is `active` once CloudFront can SERVE it: the certificate it is served
-/// over has to exist, which is what the model's own status reasons are about — the one
-/// `inactive` reason is `domain-control-not-established`, and every `active` one names the
-/// certificate covering the name. So the domains a create has just associated are all
+/// A tenant's domain is `active` once CloudFront can SERVE it, which takes two things: the
+/// account's control of the name has to be established — the one `inactive` reason the model
+/// gives is `domain-control-not-established` — and the certificate it is served over has to
+/// exist, which is what every `active` reason names. The one proof of control anything here can
+/// read is this service's own DNS view, so the domains a create has just associated are all
 /// `inactive` while the certificate it asked CloudFront for is still being validated, and once
-/// that issuance falls due every one of them reads `active`, whatever the DNS record for it
-/// says: where the customer's record points is `VerifyDnsConfiguration`'s own question, which
-/// the rows above assert, and no part of the tenant's own status.
+/// that issuance falls due exactly the names this service RESOLVES to a CloudFront resource of
+/// the account read `active` — a name in a customer's zone, which nothing here resolves, stays
+/// `inactive`. WHERE a resolving record points is `VerifyDnsConfiguration`'s own question,
+/// which the rows above assert, and no part of the tenant's own status.
 ///
 /// The rows differ along what each domain resolves to (the tenant's own connection group,
 /// another connection group, a distribution's own edge domain, nothing at all), the case the
-/// name is written in, and its length — none of which decides the status; the four
+/// name is written in, and its length; the four
 /// serialization paths (the create, the read, a listing's summary and an update) are each
 /// asserted to report the one status.
 #[tokio::test]
@@ -761,11 +763,21 @@ async fn a_tenant_domain_is_active_once_the_certificate_that_covers_it_is_issued
         created.raw
     );
 
-    // Once the issuance the clock owes is due, every domain the certificate covers is served.
+    // Once the issuance the clock owes is due, every domain this service RESOLVES to a
+    // CloudFront resource of the account is served; the names it resolves nothing for stay
+    // inactive, their control never having been established.
     let read = awaited_active_domain(&router, &tenant_id, &own_endpoint_mixed).await;
+    let resolves: Vec<&String> = vec![&own_endpoint_mixed, &other_endpoint, &distribution_domain];
     let expected: Vec<(String, String)> = held
         .iter()
-        .map(|domain| (domain.clone(), DOMAIN_STATUS_ACTIVE.to_string()))
+        .map(|domain| {
+            let status = if resolves.contains(&domain) {
+                DOMAIN_STATUS_ACTIVE
+            } else {
+                DOMAIN_STATUS_INACTIVE
+            };
+            (domain.clone(), status.to_string())
+        })
         .collect();
     let reported = domains_of(read.root());
     assert_eq!(

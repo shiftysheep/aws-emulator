@@ -30,17 +30,19 @@
 //! ([`super::maintenance_window_executions::MaintenanceWindowExecutionRecord::occurrence`]) and
 //! the search for what a window still owes resumes past the last occurrence this store already
 //! holds a run for. A run is the record of an occurrence that has BEGUN, so an occurrence the
-//! clock has NOT reached opens none: a window whose next occurrence is still ahead holds no run
-//! at all, whatever has been registered with it, because neither the create nor a registration
-//! starts an occurrence of it — with ONE compression, the lead-in of the window's FIRST
-//! occurrence. The gap between creating a window and the first instant its `Schedule` names is
-//! the provisioning span of the work the window was created for, so an occurrence standing
-//! inside [`FIRST_RUN_LEAD`] of the create opens its run as soon as the window has work to run,
-//! at the instant it really started ([`first_run_owed_at`]). A first occurrence
-//! further ahead than that — hours or days out, as a daily or weekly body names — is sat out,
-//! and so is every occurrence after the first; the occurrences still ahead of the clock are read
-//! where a client reads what it is waiting for: the window's upcoming executions
-//! ([`crate::ops::describe_maintenance_window_schedule`]).
+//! clock has NOT reached opens none: a window that has already run holds no run of its NEXT
+//! occurrence until the clock reaches it, because neither the create nor a registration starts an
+//! occurrence of it — with ONE compression, the lead-in of the window's FIRST occurrence. The gap
+//! between creating a window and the first instant its `Schedule` names is the provisioning span
+//! of the work the window was created for, so that first occurrence opens its run as soon as the
+//! window has work to run, at the instant it really started ([`first_run_owed_at`]), however far
+//! ahead the schedule named it — a client that creates a window, registers a task and then waits
+//! for its first run cannot wait out a daily or weekly body. Every occurrence AFTER the first is
+//! waited out exactly as the schedule states it, and the occurrences still ahead of the clock are
+//! read where a client reads what it is waiting for: the window's upcoming executions
+//! ([`crate::ops::describe_maintenance_window_schedule`]). A window with nothing registered to
+//! run, a disabled one, one whose activation is still ahead or whose activation interval has
+//! closed, and one on a schedule naming no instant this emulator can place, open no run at all.
 //!
 //! HOW FAR a run has got is the CLOCK's and the WORK's, not a caller's: the progression is
 //! computed from the instant the run opened at, the priority groups its tasks fall into and
@@ -110,29 +112,6 @@ use crate::ops::types::Target;
 /// polling right after a run opens still sees it `PENDING` and then `IN_PROGRESS` before it
 /// settles.
 pub const RUN_STEP: Duration = Duration::from_secs(3);
-
-/// How far ahead of a window's CREATION its first occurrence may stand for the run of that
-/// occurrence to be opened as soon as the window has work to run, rather than at the instant
-/// the schedule named.
-///
-/// A window is created so that it will run, and the gap between creating it and the first
-/// instant its `Schedule` names is the provisioning span of the work it was created for: a
-/// client that creates a window, registers a task with it and then waits for
-/// `DescribeMaintenanceWindowExecutions` to report a run — the documented way to learn whether
-/// the window's work succeeded — is waiting for that FIRST run. This emulator brings that one
-/// occurrence forward to the instant the window really had work to run, the same way every
-/// other transition it owes is given a span of its own rather than the span the real thing
-/// takes, and bounds the compression at five minutes so it applies only to the lead-in of a
-/// window created to run NOW: a first occurrence standing further ahead than this — hours or
-/// days out, as a daily or weekly schedule names — is waited out exactly as stated, and so is
-/// every occurrence after the first, which is why a window that has already run waits for its
-/// next occurrence.
-///
-/// The compression never moves a run outside the window's own activation interval, and the
-/// occurrence a brought-forward run was opened FOR is still the instant the schedule named, so
-/// that occurrence opens exactly one run and the window's reported upcoming executions start
-/// past it.
-pub const FIRST_RUN_LEAD: Duration = Duration::from_secs(5 * 60);
 
 /// How many runs of ONE window this store keeps.
 ///
@@ -455,9 +434,20 @@ fn dispatch_progress(
     (EXECUTION_STATUS_SUCCESS, Some(ends_at))
 }
 
-/// When the run of `occurrence` — the FIRST occurrence of `window`, which the clock has not
-/// reached at `now` — is owed all the same, because that occurrence stands inside the lead-in
-/// this emulator compresses ([`FIRST_RUN_LEAD`]); `None` for an occurrence that is waited out.
+/// When the run of `window`'s FIRST occurrence — one the clock has not reached at `now` — is owed
+/// all the same, because the lead-in to it is the gap this emulator compresses; `None` for a
+/// window that is owed no run of it at all.
+///
+/// The gap between creating a window and the first instant its `Schedule` names is the
+/// provisioning span of the work the window was created for: a client that creates a window,
+/// registers a task with it and then waits for `DescribeMaintenanceWindowExecutions` to report a
+/// run — the documented way to learn whether the window's work succeeded — is waiting for that
+/// FIRST run, and it cannot wait out the hours or days a daily or weekly body names. So this
+/// emulator brings that one occurrence forward, the same way every other transition it owes is
+/// given a span of its own rather than the span the real thing takes. Only the FIRST occurrence is
+/// compressed: every one after it is waited out exactly as the `Schedule` states it, which is why
+/// a window that has already run waits for its next occurrence (the caller only asks about a
+/// window no run has been opened of).
 ///
 /// `work_from` is the instant the window first had work to run, which is when such a run opens:
 /// a window with nothing registered runs nothing, so the run of a brought-forward occurrence
@@ -467,16 +457,9 @@ fn dispatch_progress(
 /// (`CreateMaintenanceWindowRequest$StartDate`) is a wait the client asked for — so a run owed
 /// before that activation is owed AT it, and one owed while the window is still inactive is not
 /// owed at all.
-///
-/// The lead is measured from the window's own CREATION, so what it compresses is the gap between
-/// creating a window and the first instant it was created to run at, and nothing else: a first
-/// occurrence standing further ahead than the lead is waited out exactly as the `Schedule` states
-/// it, and so is every occurrence after the first (the caller only asks about a window no run has
-/// been opened of).
 #[must_use]
 fn first_run_owed_at(
     window: &super::maintenance_windows::MaintenanceWindowRecord,
-    occurrence: SystemTime,
     work_from: SystemTime,
     now: SystemTime,
 ) -> Option<SystemTime> {
@@ -487,11 +470,7 @@ fn first_run_owed_at(
         }
         opens_at = opens_at.max(active_from);
     }
-    window
-        .created_date
-        .checked_add(FIRST_RUN_LEAD)
-        .filter(|lead_ends| occurrence <= *lead_ends)
-        .map(|_| opens_at.min(now))
+    Some(opens_at.min(now))
 }
 
 /// Where the RUN itself stands at `now`, as `(status, when it ended)`.
@@ -796,12 +775,12 @@ impl ComAmazonawsSsmAmazonssmState {
     /// materialised.
     ///
     /// An occurrence the clock has NOT reached opens nothing: a run is the record of an
-    /// occurrence that has BEGUN, so a window whose next occurrence is still ahead has no run at
-    /// all — however often it is read and whatever is registered with it — and the instants it is
-    /// going to open at are reported as its upcoming executions instead
+    /// occurrence that has BEGUN, so a window that has already run has no run of its next
+    /// occurrence — however often it is read and whatever is registered with it — and the instants
+    /// it is going to open at are reported as its upcoming executions instead
     /// ([`super::maintenance_windows::MaintenanceWindowRecord::scheduled_executions`]). The ONE
-    /// exception is the window's FIRST occurrence when it stands inside the lead-in this emulator
-    /// compresses ([`FIRST_RUN_LEAD`]): the run of it is opened as soon as the window has work to
+    /// exception is the window's FIRST occurrence, whose lead-in this emulator compresses
+    /// ([`first_run_owed_at`]): the run of it is opened as soon as the window has work to
     /// run, at the instant it really starts. The occurrence each run was opened FOR is what it is
     /// recorded against
     /// ([`super::maintenance_window_executions::MaintenanceWindowExecutionRecord::occurrence`]),
@@ -860,9 +839,9 @@ impl ComAmazonawsSsmAmazonssmState {
                     .filter(|at| *at <= now)
                     .map(|at| (at, at.max(created_date)))
                     .collect();
-                // The window's FIRST occurrence, when the clock has not reached it and it stands
-                // inside the lead-in this emulator compresses, opens its run at the instant the
-                // window really had work to run ([`first_run_owed_at`]) — recorded against the
+                // The window's FIRST occurrence, when the clock has not reached it, opens its run
+                // at the instant the window really had work to run ([`first_run_owed_at`]) — the
+                // lead-in to it is the gap this emulator compresses — recorded against the
                 // occurrence it was brought forward from, so that occurrence opens no second run
                 // and the window's upcoming executions start past it.
                 if occurrences.is_empty() && last_opened.is_none() {
@@ -873,7 +852,7 @@ impl ComAmazonawsSsmAmazonssmState {
                         .unwrap_or(created_date);
                     if let Some((occurrence, opened_at)) = scheduled.first().copied().and_then(
                         |at| {
-                            first_run_owed_at(window, at, work_from, now)
+                            first_run_owed_at(window, work_from, now)
                                 .map(|opened_at| (at, opened_at))
                         },
                     ) {
@@ -944,7 +923,7 @@ impl ComAmazonawsSsmAmazonssmState {
     /// Open ONE run of `window_id` for the `occurrence` of its own schedule that owed it,
     /// dispatching `tasks`; `opened_at` is the instant the run really started — the occurrence
     /// itself for one the clock has reached, and the instant the window first had work to run
-    /// for a first occurrence brought forward ([`FIRST_RUN_LEAD`]).
+    /// for a first occurrence brought forward ([`first_run_owed_at`]).
     ///
     /// Every record the run is read back through is written here: the run, one task execution
     /// per task dispatched — carrying what that registered task states, so a read of the task
@@ -2126,48 +2105,56 @@ mod tests {
     }
 
     /// RULE: the lead-in this emulator compresses is the gap between a window's CREATION and the
-    /// first instant its schedule names, bounded by [`FIRST_RUN_LEAD`] — so the run of a first
-    /// occurrence standing inside the lead is owed before the clock reaches that occurrence, from
-    /// the instant the window first had work to run; one standing past the lead is owed nothing;
-    /// and a window the clock has not activated yet is owed nothing either, while one activated
-    /// after its work was registered is owed its run AT that activation. The rows differ along how
-    /// far the occurrence stands from the create and along the activation the window states.
+    /// first instant its schedule names, whatever that gap is — so the run of a window's first
+    /// occurrence is owed before the clock reaches that occurrence, from the instant the window
+    /// first had work to run. The one wait that still stands is the one the client asked for: a
+    /// window the clock has not activated yet is owed nothing, while one activated after its work
+    /// was registered is owed its run AT that activation. The rows differ along the activation the
+    /// window states and along where it stands against the work and the clock.
     #[test]
-    fn the_first_run_is_brought_forward_only_inside_the_lead() {
+    fn the_first_run_is_owed_from_the_instant_the_window_had_work() {
         let created = epoch(1_893_456_000);
-        let lead = FIRST_RUN_LEAD.as_secs();
         // The clock, and the instant the window's one task was registered at: both after the
-        // create, and both behind every occurrence a row names.
+        // create, and both behind every occurrence the window's own schedule names.
         let now = created + Duration::from_secs(10);
         let work_from = created + Duration::from_secs(5);
 
-        // (case, how far after the create the occurrence stands, the stated activation, how far
-        // after the create the run of it is owed from — `None` for a run that is not owed)
-        let rows: [(&str, u64, Option<&str>, Option<u64>); 7] = [
-            ("an occurrence a minute after the create", 60, None, Some(5)),
-            ("an occurrence a second short of the lead", lead - 1, None, Some(5)),
-            ("an occurrence exactly the lead away", lead, None, Some(5)),
-            ("an occurrence a second past the lead", lead + 1, None, None),
-            ("an occurrence a day past the lead", lead + 86_400, None, None),
+        // (case, the stated activation, how far after the create the run is owed from — `None` for
+        // a run that is not owed)
+        let rows: [(&str, Option<&str>, Option<u64>); 6] = [
+            ("a window stating no activation at all", None, Some(5)),
             (
                 // "StartDate allows you to delay activation of the maintenance window until the
                 // specified future date": a window that is not active yet runs nothing.
-                "an occurrence inside the lead of a window not active yet",
-                60,
+                "a window not active yet",
                 Some("2030-01-01T00:00:30Z"),
+                None,
+            ),
+            (
+                "a window active one second from now",
+                Some("2030-01-01T00:00:11Z"),
                 None,
             ),
             (
                 // The window became active after its work was registered, so the run of it is
                 // owed from that activation rather than from the registration before it.
-                "an occurrence inside the lead of a window activated after its work",
-                60,
+                "a window activated after its work was registered",
                 Some("2030-01-01T00:00:08Z"),
                 Some(8),
             ),
+            (
+                "a window activated before its work was registered",
+                Some("2030-01-01T00:00:02Z"),
+                Some(5),
+            ),
+            (
+                "a window activated at the instant the clock stands at",
+                Some("2030-01-01T00:00:10Z"),
+                Some(10),
+            ),
         ];
 
-        for (case, ahead, start_date, expected) in rows {
+        for (case, start_date, expected) in rows {
             let window = super::super::maintenance_windows::MaintenanceWindowRecord {
                 window_id: "mw-0123456789abcdef0".to_string(),
                 region: "us-west-2".to_string(),
@@ -2189,8 +2176,7 @@ mod tests {
                 modified_date: created,
                 version: 1,
             };
-            let occurrence = created + Duration::from_secs(ahead);
-            let reported = first_run_owed_at(&window, occurrence, work_from, now);
+            let reported = first_run_owed_at(&window, work_from, now);
             let expected = expected.map(|ahead| created + Duration::from_secs(ahead));
             assert_eq!(
                 reported, expected,

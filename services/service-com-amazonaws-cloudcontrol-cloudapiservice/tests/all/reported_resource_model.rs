@@ -40,8 +40,8 @@ const PARAMETER: &str = "AWS::SSM::Parameter";
 const TABLE: &str = "AWS::Timestream::Table";
 
 /// The model a read must report for the log group `name` while nothing has been configured on
-/// it: its identity, the class every group carries, the read-only ARN its schema declares, and
-/// the properties the type's read handler reports whatever has been set — no data protection
+/// it: its identity, the class every group carries, the two read-only ARNs its schema declares,
+/// and the properties the type's read handler reports whatever has been set — no data protection
 /// policy, no field index policy, and both of the group's switches off.
 fn plain_group_model(name: &str) -> Value {
     json!({
@@ -51,6 +51,11 @@ fn plain_group_model(name: &str) -> Value {
             "logs",
             super::emulator::SIGNING_REGION,
             &format!("log-group:{name}:*"),
+        ),
+        "LogGroupArn": engine::emulator_arn(
+            "logs",
+            super::emulator::SIGNING_REGION,
+            &format!("log-group:{name}"),
         ),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
@@ -233,7 +238,7 @@ async fn an_update_reports_the_model_it_submits_on_the_event_that_accepts_it() {
                 "DeletionProtectionEnabled": false,
                 "BearerTokenAuthenticationEnabled": false,
             }),
-            &["Arn"],
+            &["Arn", "LogGroupArn"],
         ),
         (
             "a parameter patched in the owning service's store",

@@ -87,15 +87,16 @@ pub mod intent_definitions;
 
 pub use intent_definitions::{
     duplicate_intent_type, intent_config_enabled, intent_definition_arn,
-    intent_definition_not_found, intent_search_key_matched_many,
+    intent_definition_not_found, intent_error_message, intent_search_key_matched_many,
     intent_search_key_matched_nothing, intent_type_catalog, intent_type_configured_twice,
     intent_type_of, ungenerated_intent, StoredIntentDefinition,
     INTENT_DEFINITION_NEEDS_AN_ENABLED_TYPE, INTENT_DEFINITION_TAGS_ON_UPDATE,
     INTENT_DOMAIN_DEFAULT, INTENT_ERROR_INSUFFICIENT_DATA, INTENT_ERROR_INTENT_NOT_ENABLED,
-    INTENT_ERROR_INTERNAL_SERVER_ERROR, INTENT_NOT_GENERATED, INTENT_TYPE_LAST_SEARCH_INTENT,
-    INTENT_TYPE_NOT_ENABLED, INTENT_TYPE_PRICE_SENSITIVITY,
-    INTENT_TYPE_UPGRADE_UPSELL_PROPENSITY, INTENT_TYPE_WEB_SESSION_SUMMARY,
-    INTENT_WITHOUT_RECENT_ACTIVITY,
+    INTENT_ERROR_INTERNAL_SERVER_ERROR, INTENT_ERROR_MESSAGES,
+    INTENT_ERROR_MESSAGE_INSUFFICIENT_DATA, INTENT_ERROR_MESSAGE_INTENT_NOT_ENABLED,
+    INTENT_ERROR_MESSAGE_INTERNAL_SERVER_ERROR, INTENT_TYPE_LAST_SEARCH_INTENT,
+    INTENT_TYPE_PRICE_SENSITIVITY, INTENT_TYPE_UPGRADE_UPSELL_PROPENSITY,
+    INTENT_TYPE_WEB_SESSION_SUMMARY,
 };
 
 /// The profile object type templates the service publishes: the catalog the template

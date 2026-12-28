@@ -239,15 +239,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // create is refused for it rather than accepted into a model that could only fail
             // later (see `crate::state::s3_access`). A request that names no role assumes
             // none, so there is nothing to read as and nothing to settle.
+            //
+            // WHICH of those answers refuses depends on how the container hosts its models:
+            // a multi-model container's model data is the prefix it loads models out of on
+            // demand, so a prefix holding no object yet backs a valid container and only the
+            // authorization answers refuse it. The reading is the model's own
+            // (`crate::state::model_data_locations`), so the deployment resolves exactly what
+            // this create did.
             let artifacts = crate::state::model_data_locations(
                 input.primary_container.as_ref(),
                 input.containers.as_deref(),
             );
-            if let Some(unreadable) = crate::state::first_unreadable_location_as_role(
+            if let Some(unreadable) = crate::state::first_unreadable_required_location_as_role(
                 ctx,
                 &region,
                 role_arn,
-                artifacts.iter().map(String::as_str),
+                artifacts
+                    .iter()
+                    .map(crate::state::DeclaredModelData::required_location),
             )
             .await
             {

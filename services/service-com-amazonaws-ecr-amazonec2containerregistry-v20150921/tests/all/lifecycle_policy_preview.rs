@@ -47,11 +47,31 @@ const PREVIEWED: &str = "lifecycle-preview";
 /// The images that repository holds, oldest push first: two tag families and two
 /// untagged images, so a rule can select on tag status, on a prefix and on a pattern.
 const IMAGES: [(&str, &str, Option<&str>); 5] = [
-    ("prod-1", r#"{"schemaVersion":2,"image":"prod-1"}"#, Some("prod-1")),
-    ("prod-2", r#"{"schemaVersion":2,"image":"prod-2"}"#, Some("prod-2")),
-    ("beta-9", r#"{"schemaVersion":2,"image":"beta-9"}"#, Some("beta-9")),
-    ("bare-a", r#"{"schemaVersion":2,"image":"bare-a"}"#, None),
-    ("bare-b", r#"{"schemaVersion":2,"image":"bare-b"}"#, None),
+    (
+        "prod-1",
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"prod-1"}"#,
+        Some("prod-1"),
+    ),
+    (
+        "prod-2",
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"prod-2"}"#,
+        Some("prod-2"),
+    ),
+    (
+        "beta-9",
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"beta-9"}"#,
+        Some("beta-9"),
+    ),
+    (
+        "bare-a",
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"bare-a"}"#,
+        None,
+    ),
+    (
+        "bare-b",
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"bare-b"}"#,
+        None,
+    ),
 ];
 
 /// One row of the preview table.

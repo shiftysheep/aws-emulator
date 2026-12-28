@@ -116,11 +116,11 @@ impl From<DeleteWorkspaceServiceAccountErrorModeled> for DeleteWorkspaceServiceA
 
 /// The modelled server fault for a request this emulator could not serve from its own
 /// state: the service's store was not mounted, which is not something the caller can fix.
+/// The sentence is the one statement of that cause ([`crate::state::ServerFault`]).
 fn server_unavailable() -> DeleteWorkspaceServiceAccountError {
-    DeleteWorkspaceServiceAccountErrorModeled::InternalServerException(InternalServerException {
-        message: "the grafana workspace store is unavailable".to_string(),
-        retry_after_seconds: None,
-    })
+    DeleteWorkspaceServiceAccountErrorModeled::InternalServerException(
+        crate::state::ServerFault::StoreUnavailable.payload(),
+    )
     .into()
 }
 

@@ -227,7 +227,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(ListThreatsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::THREAT_MODEL_JOB_NOT_FOUND.to_string(),
+                    // Addressed as the THREAT job (`threatJobId`), exactly as the create of a
+                    // threat addresses it, so the two answer the one sentence of that class.
+                    message: crate::state::THREAT_JOB_NOT_FOUND.to_string(),
                 },
             )
             .into());

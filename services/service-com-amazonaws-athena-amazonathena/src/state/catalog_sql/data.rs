@@ -1835,35 +1835,70 @@ pub fn iceberg_metadata(table: &glue_state::TableEntry) -> Result<Option<String>
 pub enum MetadataTable {
     /// `<table>$snapshots`: the table's COMMIT LOG, one row per snapshot its metadata holds.
     Snapshots,
+    /// `<table>$partitions`: one row per PARTITION the table's current snapshot holds, with
+    /// what that partition holds.
+    Partitions,
+    /// `<table>$history`: one row per snapshot, in the order the table reached them, saying
+    /// which of them the table's current state descends from.
+    History,
 }
 
-/// The `$` suffix each metadata table is addressed by, and the columns it reports — each as
-/// the name and the declared Athena type `<table>$snapshots` carries, which is what a read of
-/// it reports for the column.
+/// The `$` suffix each metadata table is addressed by.
+///
+/// Source: Athena's Iceberg table-metadata documentation, which exposes a table's metadata
+/// beside its data under these names.
+const METADATA_TABLES: &[(MetadataTable, &str)] = &[
+    (MetadataTable::Snapshots, "$snapshots"),
+    (MetadataTable::Partitions, "$partitions"),
+    (MetadataTable::History, "$history"),
+];
+
+/// The columns `<table>$snapshots` reports, each as the name and the declared Athena type it
+/// carries, which is what a read of it reports for the column.
 ///
 /// Source: Athena's documented `$snapshots` metadata table ("committed_at timestamp,
 /// snapshot_id bigint, parent_id bigint, operation varchar, manifest_list varchar, summary
 /// map<varchar, varchar>"), in the order it lists them.
-const METADATA_TABLES: &[MetadataTableEntry] = &[(
-    MetadataTable::Snapshots,
-    "$snapshots",
-    &[
-        ("committed_at", "timestamp"),
-        ("snapshot_id", "bigint"),
-        ("parent_id", "bigint"),
-        ("operation", "varchar"),
-        ("manifest_list", "varchar"),
-        ("summary", "map<varchar, varchar>"),
-    ],
-)];
+const SNAPSHOT_COLUMNS: MetadataColumns = &[
+    ("committed_at", "timestamp"),
+    ("snapshot_id", "bigint"),
+    ("parent_id", "bigint"),
+    ("operation", "varchar"),
+    ("manifest_list", "varchar"),
+    ("summary", "map<varchar, varchar>"),
+];
 
-/// One entry of [`METADATA_TABLES`]: which metadata table it is, the `$` suffix a relation
-/// addresses it by, and the columns it reports.
-type MetadataTableEntry = (MetadataTable, &'static str, MetadataColumns);
+/// The columns `<table>$history` reports, in the order it lists them.
+///
+/// Source: Athena's documented `$history` metadata table ("made_current_at timestamp,
+/// snapshot_id bigint, parent_id bigint, is_current_ancestor boolean").
+const HISTORY_COLUMNS: MetadataColumns = &[
+    ("made_current_at", "timestamp"),
+    ("snapshot_id", "bigint"),
+    ("parent_id", "bigint"),
+    ("is_current_ancestor", "boolean"),
+];
+
+/// The columns `<table>$partitions` reports BESIDE the partition itself, in the order it lists
+/// them: what each partition holds.
+///
+/// Source: Athena's documented `$partitions` metadata table, whose rows carry the partition
+/// structure followed by the records, the data files and the bytes that partition holds. The
+/// `partition` column in front of them is the TABLE's own — its fields are the fields of the
+/// table's partition spec, each typed by the transform that produced it
+/// ([`partition_structure`]) — so it is not stated here.
+const PARTITION_COLUMNS: MetadataColumns = &[
+    ("record_count", "bigint"),
+    ("file_count", "bigint"),
+    ("total_size", "bigint"),
+];
 
 /// The columns one metadata table reports, each as its name and the declared Athena type it
 /// carries.
 type MetadataColumns = &'static [(&'static str, &'static str)];
+
+/// The name of the column `<table>$partitions` reports a partition's own values in.
+const PARTITION_COLUMN: &str = "partition";
 
 impl MetadataTable {
     /// The TABLE a relation named `named` reports the metadata of, and which metadata table
@@ -1874,37 +1909,102 @@ impl MetadataTable {
     /// catalog holds it.
     #[must_use]
     pub fn addressed(named: &str) -> Option<(&str, Self)> {
-        METADATA_TABLES.iter().find_map(|(table, suffix, _)| {
+        METADATA_TABLES.iter().find_map(|(table, suffix)| {
             let base = named.strip_suffix(suffix)?;
             (!base.is_empty()).then_some((base, *table))
         })
     }
 
-    /// The columns this metadata table reports, each as its name and the Athena type it
-    /// carries.
-    fn columns(self) -> MetadataColumns {
-        METADATA_TABLES
-            .iter()
-            .find(|(table, _, _)| *table == self)
-            .map_or(&[], |(_, _, columns)| *columns)
+    /// The columns this metadata table reports for a table partitioned by `spec`, each as its
+    /// name and the type a data catalog would declare it with.
+    ///
+    /// Only `$partitions` reads the spec at all: its first column is the PARTITION, whose
+    /// fields are the spec's own, and a table that partitions nothing has no such column —
+    /// there is no partition structure for it to report.
+    fn columns(self, spec: &[PartitionField]) -> Vec<(String, String)> {
+        let stated = |columns: MetadataColumns| -> Vec<(String, String)> {
+            columns
+                .iter()
+                .map(|(name, declared)| ((*name).to_string(), (*declared).to_string()))
+                .collect()
+        };
+        match self {
+            Self::Snapshots => stated(SNAPSHOT_COLUMNS),
+            Self::History => stated(HISTORY_COLUMNS),
+            Self::Partitions => {
+                let mut columns = Vec::with_capacity(PARTITION_COLUMNS.len() + 1);
+                if !spec.is_empty() {
+                    columns.push((PARTITION_COLUMN.to_string(), partition_structure(spec)));
+                }
+                columns.extend(stated(PARTITION_COLUMNS));
+                columns
+            }
+        }
     }
 }
 
+/// One field of the partition spec of a table of the Iceberg open table format.
+pub use ::service_common::iceberg_partitioning::Field as PartitionField;
+
+/// The type the `partition` column of `<table>$partitions` carries: a RECORD whose fields are
+/// the fields of the table's partition spec, each named as the spec names it and typed by the
+/// transform that produces it — the `day` transform's field being a date, which is what Athena
+/// reports for a `day()` partition field.
+fn partition_structure(spec: &[PartitionField]) -> String {
+    let fields: Vec<String> = spec
+        .iter()
+        .map(|field| format!("{}:{}", field.name, field.reported_type()))
+        .collect();
+    format!("struct<{}>", fields.join(","))
+}
+
+/// The partition spec of the Iceberg table whose metadata lives at `metadata_location`, read
+/// out of that table's own metadata document.
+///
+/// What a table of this format is partitioned by is stated in its metadata and nowhere else,
+/// so this is where every reader and every writer of such a table in this service asks for it.
+pub fn partition_spec<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    metadata_location: &str,
+    relation: &Relation,
+) -> Result<Vec<PartitionField>, Failure> {
+    let Some(state) = s3_state::service_state(engine) else {
+        return Err(Failure::emulator(
+            "the object store is not reachable on this engine, so no statement can read what \
+             an Iceberg table is partitioned by",
+        ));
+    };
+    let mut budget = Budget::for_scan_cutoff(None);
+    let document = {
+        let store = state.lock();
+        iceberg_tables::metadata_document(&store, metadata_location, relation, &mut budget)?
+    };
+    Ok(::service_common::iceberg_partitioning::fields_of(&document))
+}
+
 /// The rows ONE metadata table of the Iceberg table `relation` holds, read out of that
-/// table's own metadata at `metadata_location`.
+/// table's own metadata at `metadata_location`, and the COLUMNS that table declares.
 ///
 /// The rows are what the metadata DOCUMENT states, never anything about the objects at the
 /// table's location: the commit log of such a table is its snapshot list, so a table nothing
 /// has committed to reports no row and a table with a commit per write reports one row each,
-/// oldest first.
+/// oldest first; its partitions are the partitions the data files of its current snapshot
+/// hold, which those files' own manifest entries state.
+///
+/// The columns are answered beside the rows because a metadata table's own columns are the
+/// TABLE's: the fields of the partition structure `$partitions` reports are the fields of that
+/// table's partition spec, so what a statement may read of it — and the type each of those
+/// readings has — is settled here.
 pub fn metadata_table(
     objects: &s3_state::ComAmazonawsS3Amazons3State,
     table: MetadataTable,
     metadata_location: &str,
     relation: &Relation,
     budget: &mut Budget,
-) -> Result<LocalTable, Failure> {
-    let columns = table.columns();
+) -> Result<(LocalTable, Vec<DeclaredColumn>), Failure> {
+    let document = iceberg_tables::metadata_document(objects, metadata_location, relation, budget)?;
+    let spec = ::service_common::iceberg_partitioning::fields_of(&document);
+    let columns = table.columns(&spec);
     let mut rows: Vec<Vec<::rusqlite::types::Value>> = Vec::new();
     match table {
         MetadataTable::Snapshots => {
@@ -1926,21 +2026,171 @@ pub fn metadata_table(
                 ]);
             }
         }
+        MetadataTable::History => {
+            let snapshots = iceberg_tables::snapshots(objects, metadata_location, relation, budget)?;
+            // WHICH SNAPSHOTS the table's current state descends from: the current snapshot and
+            // every snapshot it follows through its parents. A snapshot outside that line is one
+            // the table left behind — a commit that was rolled back, or a branch of its own.
+            let ancestors = ancestor_snapshots(&document, &snapshots, budget)?;
+            for snapshot in &snapshots {
+                budget.charge_row(relation, columns.len())?;
+                rows.push(vec![
+                    snapshot
+                        .committed_at
+                        .map_or(::rusqlite::types::Value::Null, |at| {
+                            ::rusqlite::types::Value::Text(epoch_millis_text(at))
+                        }),
+                    number_value(snapshot.snapshot_id),
+                    number_value(snapshot.parent_id),
+                    ::rusqlite::types::Value::Integer(i64::from(
+                        snapshot
+                            .snapshot_id
+                            .is_some_and(|id| ancestors.contains(&id)),
+                    )),
+                ]);
+            }
+        }
+        MetadataTable::Partitions => {
+            let files = iceberg_tables::committed_data_files(
+                objects,
+                metadata_location,
+                None,
+                relation,
+                budget,
+            )?;
+            for (partition, holds) in held_partitions(&spec, &files) {
+                budget.charge_row(relation, columns.len())?;
+                let mut row: Vec<::rusqlite::types::Value> = Vec::with_capacity(columns.len());
+                if !spec.is_empty() {
+                    row.push(::rusqlite::types::Value::Text(partition));
+                }
+                row.push(::rusqlite::types::Value::Integer(holds.records));
+                row.push(::rusqlite::types::Value::Integer(holds.files));
+                row.push(::rusqlite::types::Value::Integer(holds.bytes));
+                rows.push(row);
+            }
+        }
     }
-    Ok(LocalTable {
+    let declared: Vec<DeclaredColumn> = columns
+        .iter()
+        .map(|(name, data_type)| DeclaredColumn {
+            name: name.clone(),
+            data_type: data_type.clone(),
+            comment: None,
+        })
+        .collect();
+    let local = LocalTable {
         name: relation.local_name(),
         columns: columns
             .iter()
             .map(|(name, declared)| LocalColumn {
-                name: (*name).to_string(),
+                name: name.clone(),
                 declared: engine_type(declared),
-                // Every column of a metadata table is a scalar the engine's own declaration
-                // names, so none of them reports a type of its own.
+                // A column of a metadata table whose values are a STRUCTURE is held as the
+                // document those values are carried in, exactly as a catalog column of such a
+                // type is, and reported as that type by the analysis that resolved this
+                // relation (`super::super::catalog_sql`); every other one is a scalar the
+                // engine's own declaration names.
                 reported: None,
             })
             .collect(),
         rows,
-    })
+    };
+    Ok((local, declared))
+}
+
+/// What one PARTITION of a table holds, summed over the data files that hold it.
+#[derive(Debug, Default, Clone, Copy)]
+struct PartitionContents {
+    /// How many records those files hold.
+    records: i64,
+    /// How many data files they are.
+    files: i64,
+    /// How many bytes they are stored as.
+    bytes: i64,
+}
+
+/// The partitions `files` hold, each as the partition's own values — rendered as the document a
+/// reading INTO that structure reads ([`super::nested_values`]) — and what it holds, ordered by
+/// the partition's values.
+///
+/// A file states its partition as the values of the table's spec fields, so the files are
+/// grouped by those values: every data file of one partition contributes its records and its
+/// bytes to that partition's row, which is what makes the record count of a partition the
+/// number of rows the table holds in it.
+fn held_partitions(
+    spec: &[PartitionField],
+    files: &[iceberg_tables::DataFile],
+) -> Vec<(String, PartitionContents)> {
+    use ::std::collections::BTreeMap;
+
+    let mut held: BTreeMap<Vec<::service_common::iceberg_partitioning::Value>, PartitionContents> =
+        BTreeMap::new();
+    for file in files {
+        let values: Vec<::service_common::iceberg_partitioning::Value> = spec
+            .iter()
+            .map(|field| {
+                file.partition
+                    .iter()
+                    .find(|(name, _)| *name == field.name)
+                    .map_or(
+                        ::service_common::iceberg_partitioning::Value::Null,
+                        |(_, value)| value.clone(),
+                    )
+            })
+            .collect();
+        let holds = held.entry(values).or_default();
+        holds.records = holds.records.saturating_add(file.records);
+        holds.files = holds.files.saturating_add(1);
+        holds.bytes = holds.bytes.saturating_add(file.bytes);
+    }
+    held.into_iter()
+        .map(|(values, holds)| {
+            let document: ::serde_json::Map<String, ::serde_json::Value> = spec
+                .iter()
+                .zip(&values)
+                .map(|(field, value)| {
+                    let reported = field
+                        .displayed(value)
+                        .map_or(::serde_json::Value::Null, ::serde_json::Value::from);
+                    (field.name.clone(), reported)
+                })
+                .collect();
+            (
+                ::serde_json::Value::Object(document).to_string(),
+                holds,
+            )
+        })
+        .collect()
+}
+
+/// The snapshots the table's CURRENT snapshot descends from, itself included: the line its
+/// `current-snapshot-id` reaches by following each snapshot's parent.
+///
+/// The snapshots are indexed by their id once rather than searched per step, and the statement's
+/// own deadline is charged per step — the metadata document is an object a caller can write, so
+/// how long the line through it is is the document's and the walk has to be interruptible.
+fn ancestor_snapshots(
+    document: &::serde_json::Value,
+    snapshots: &[iceberg_tables::Snapshot],
+    budget: &mut Budget,
+) -> Result<HashSet<i64>, Failure> {
+    let parents: HashMap<i64, Option<i64>> = snapshots
+        .iter()
+        .filter_map(|snapshot| Some((snapshot.snapshot_id?, snapshot.parent_id)))
+        .collect();
+    let mut ancestors = HashSet::new();
+    let mut at = document
+        .get("current-snapshot-id")
+        .and_then(::serde_json::Value::as_i64);
+    while let Some(id) = at {
+        budget.charge_deadline()?;
+        if !ancestors.insert(id) {
+            break;
+        }
+        at = parents.get(&id).copied().flatten();
+    }
+    Ok(ancestors)
 }
 
 /// One number a metadata table reports, and the absent value where the metadata states none.

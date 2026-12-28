@@ -510,8 +510,8 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
         assert_eq!(
             (rewarded.status, rewarded.error_code(), rewarded.message()),
             (
-                409,
-                "ConflictException".to_string(),
+                400,
+                "ValidationException".to_string(),
                 format!(
                     "Cannot transition trajectory {trajectory_id} to reward_received from current \
                      status: failed"
@@ -526,7 +526,7 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
 }
 
 /// RULE: a seal the trajectory's current status does not admit is refused
-/// `409 ConflictException`, and WHICH sentence it carries follows from what the caller
+/// `400 ValidationException`, and WHICH sentence it carries follows from what the caller
 /// asked for: asking to make a trajectory the platform already failed eligible for reward
 /// submission is answered by naming that termination, while every other inadmissible seal
 /// is answered by the transition it asked for.
@@ -609,7 +609,7 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
             target,
             // A LATER seal: whichever identifier it carries, a trajectory already in a
             // terminal status admits no further seal (see
-            // `trajectory_lifecycle::every_later_seal_is_refused_by_the_transition_the_recorded_one_took`).
+            // `trajectory_lifecycle::a_later_seal_is_refused_whatever_identifier_it_carries`).
             "tok-later",
         )
         .await;
@@ -620,8 +620,8 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
         };
         assert_eq!(
             (refused.status, refused.error_code(), refused.message()),
-            (409, "ConflictException".to_string(), expected.clone()),
-            "case {case:?}: expected 409 ConflictException {expected:?}, got {} {:?} / {}",
+            (400, "ValidationException".to_string(), expected.clone()),
+            "case {case:?}: expected 400 ValidationException {expected:?}, got {} {:?} / {}",
             refused.status,
             refused.error_type,
             refused.text()

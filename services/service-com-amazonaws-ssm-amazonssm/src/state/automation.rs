@@ -22,11 +22,10 @@
 //!   step that choice names ([`runbook::holds`]) — the whole of what that action does;
 //! * `aws:sleep` waits out the span its `Duration` names, or until the instant its
 //!   `Timestamp` names, read with the one ISO 8601 reading this emulator has
-//!   (`service_common::iso8601_span`). That wait is the EXECUTION's own clock: nothing
-//!   outside it can change what it comes to, so a wait inside [`OWN_CLOCK_HORIZON`] is carried
-//!   as soon as the walk is asked ([`AutomationExecutionRecord::materialize_due`]) rather than
-//!   holding the automation back in host time, and a longer one — a wait a client watches —
-//!   leaves the step `InProgress` until that instant has passed;
+//!   (`service_common::iso8601_span`). That wait is the span the RUNBOOK asked for and it
+//!   keeps its value in host time: the step is reported `InProgress` until that instant has
+//!   passed ([`AutomationExecutionRecord::materialize_due`]), which is what leaves the
+//!   automation running for a caller to stop, signal or read it standing there;
 //! * `aws:changeInstanceState` brings the Amazon EC2 instances its `InstanceIds` name to
 //!   the state its `DesiredState` asks for, by calling THAT service — the instance is its
 //!   resource and the transition is its own — and the step is reported `InProgress` until
@@ -443,24 +442,20 @@ pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEP
 /// How many instants of its OWN one execution's walk is carried over in one pass
 /// ([`AutomationExecutionRecord::materialize_due`]).
 ///
-/// A step the execution's own clock decides costs at most two of them: the instant the step
-/// opens at, and the instant its own wait is due or its own window closes at. So the bound on
-/// how many steps one walk enters ([`MAX_STEP_ENTRIES`]) bounds these too, and a runbook whose
-/// steps are all its own to decide is carried to its end inside one pass however many of them
-/// it declares.
+/// The one instant such a pass carries is the pickup this emulator owes a start
+/// ([`AutomationExecutionRecord::next_instant_of_its_own`]), so the bound is well past what any
+/// pass asks for; it is what keeps the pass finite whatever a record holds.
 pub const MAX_OWN_CLOCK_INSTANTS: usize = MAX_STEP_ENTRIES * 2;
 
 /// How far ahead of the host's clock one execution's own clock may run
 /// ([`AutomationExecutionRecord::materialize_due`]).
 ///
-/// CHOSEN, and the one bound on the walk's own clock: longer than the spans a runbook bounds a
-/// STEP by — the pickup this emulator owes a start ([`PICKUP_DELAY`]) and the windows a
-/// `timeoutSeconds` gives a step, which Systems Manager's own runbooks state in seconds and
-/// tens of seconds — so an outcome those decide is reported as soon as it is decided, and
-/// shorter than the waits a runbook holds an automation at for a client to act on (a pause of
-/// minutes, a wait for an operator), which are spans a client WATCHES and so are spent in host
-/// time, leaving the automation running at that step for a caller to stop, signal or read it
-/// standing there.
+/// CHOSEN, and the one bound on the walk's own clock: longer than the pickup this emulator owes
+/// a start ([`PICKUP_DELAY`]), the one instant such a pass carries, so that transition is
+/// reported as soon as it is decided. Every span a RUNBOOK states — the wait an `aws:sleep`
+/// asks for, the window a `timeoutSeconds` gives a step, the pause a client acts on — is spent
+/// in host time whatever its length, leaving the automation running at that step for a caller
+/// to stop, signal or read it standing there.
 pub const OWN_CLOCK_HORIZON: Duration = Duration::from_secs(120);
 
 /// How many step execution records ONE execution holds.
@@ -568,19 +563,65 @@ pub fn is_step_execution_filter_key(key: &str) -> bool {
     crate::ops::types::STEP_EXECUTION_FILTER_KEY_VALUES.contains(&key)
 }
 
-/// Why a step-execution report's filter list cannot hold together because it names ONE
+/// The step-execution filter key naming the step a looped step execution belongs to, and the
+/// two that narrow by a position WITHIN that step's iterations — all three from the modelled
+/// `StepExecutionFilterKey` enum (`crate::ops::types::STEP_EXECUTION_FILTER_KEY_VALUES`).
+const PARENT_STEP_EXECUTION_ID_FILTER: &str = "ParentStepExecutionId";
+const PARENT_STEP_ITERATION_FILTER: &str = "ParentStepIteration";
+const PARENT_STEP_ITERATOR_VALUE_FILTER: &str = "ParentStepIteratorValue";
+
+/// How a step-execution report states that a filter narrowing by a position inside a parent
+/// step's iterations was named without the filter that names the parent step.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-step-filter-values-and-parent-iteration-key`): the sentence is entirely
+/// fixed text naming the two filters and which of them the other requires — it carries nothing
+/// of the request, because the rule is about the pair of keys and not about their values.
+pub fn dependent_step_filter_message(dependent: &str, required: &str) -> String {
+    format!("The {required} filter must be provided when the {dependent} filter is present.")
+}
+
+/// Why a step-execution report's filter keys cannot hold together because one of them narrows
+/// by a position inside a parent step's iterations while nothing names that parent step, or
+/// `None` when they can.
+///
+/// "The iteration number" and "the iterator value" a filter narrows by are positions WITHIN
+/// one looped step's iterations, so neither names a step execution until the parent step
+/// itself is named: the dependent filter is admitted only beside
+/// `ParentStepExecutionId`. The refusal names the pair
+/// ([`dependent_step_filter_message`]).
+pub fn dependent_step_filter_rejection<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    let named: Vec<&str> = keys.into_iter().collect();
+    if named.contains(&PARENT_STEP_EXECUTION_ID_FILTER) {
+        return None;
+    }
+    [
+        PARENT_STEP_ITERATION_FILTER,
+        PARENT_STEP_ITERATOR_VALUE_FILTER,
+    ]
+    .into_iter()
+    .find(|dependent| named.contains(dependent))
+    .map(|dependent| {
+        dependent_step_filter_message(dependent, PARENT_STEP_EXECUTION_ID_FILTER)
+    })
+}
+
+/// Why an Automation report's filter list cannot hold together because it names ONE
 /// filter key more than once, or `None` when every key it names is distinct.
 ///
-/// A filter list is a CONJUNCTION of filters on distinct properties of a step execution, and
-/// each filter's own values are the set that property may hold: two filters on the same key
-/// would be two answers to the same question, so the request is refused instead of being
-/// served under one reading of it. The refusal names the key the caller repeated, taken from
-/// the request, so the caller knows which filter to drop.
+/// A filter list is a CONJUNCTION of filters on distinct properties of what the report is
+/// about, and each filter's own values are the set that property may hold: two filters on the
+/// same key would be two answers to the same question, so the request is refused instead of
+/// being served under one reading of it. The refusal names the key the caller repeated, taken
+/// from the request, so the caller knows which filter to drop.
 ///
 /// The DEDUP is this crate's one reading of that rule
-/// ([`super::repeated_filter_key`]); only the sentence is this report's own, which is why it
-/// is worded here rather than shared with the managed-node describes' wording of it.
-pub fn duplicate_step_execution_filter_key<'a>(
+/// ([`super::repeated_filter_key`]); the sentence is the Automation reports' own — the
+/// execution report and the step report word it alike — which is why it is worded here rather
+/// than shared with the managed-node describes' wording of it.
+pub fn duplicate_automation_filter_key<'a>(
     keys: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
     super::repeated_filter_key(keys)
@@ -1616,33 +1657,30 @@ impl AutomationExecutionRecord {
     }
 
     /// Materialise everything this execution's own clock owes at `now` — the pickup its start
-    /// was answered with, and every step the walk can run from where it stands — and then
-    /// carry the walk over every LATER instant this execution alone decides.
+    /// was answered with, and every step the walk can run from where it stands.
     ///
     /// Owed whether or not anybody called, which is why a read may run it: nothing here
     /// depends on the request, only on the instant.
     ///
-    /// The spans an automation waits out are the EXECUTION's own: an `aws:sleep` step waits
-    /// out the span its `Duration` names and a step that declares a `timeoutSeconds` is held
-    /// to the window that opens when it does, and nothing outside the execution can change
-    /// what either of them comes to — the wait ends at the instant the runbook asked for and
-    /// the window closes at the instant it declared, whoever calls in between. So the walk is
-    /// carried over them as soon as it is asked ([`Self::next_instant_of_its_own`]): the step
-    /// that outlives its window ends `TimedOut` and the one that finishes inside it ends
-    /// `Success`, each at the instant of the execution's own clock that decided it, and the
-    /// outcome is reported when it is DECIDED rather than after the host has spent the span.
-    /// The alternative is to hold every such automation back in host time, which reports no
-    /// outcome at all to a client that reads the execution the way a client reads one — right
-    /// after starting it.
+    /// The ONE instant carried AHEAD of the host's clock is the pickup
+    /// ([`Self::next_instant_of_its_own`]), because that span is this emulator's own and not one
+    /// Systems Manager makes a caller see: a read taken right after a start reports the
+    /// execution running rather than an outcome nothing has decided yet.
     ///
-    /// What the execution is waiting for ANOTHER party to do is not carried: a step parked for
-    /// a host run ([`actions`]), one waiting on an Amazon EC2 instance ([`instance_state`]), an
-    /// `aws:pause`, an `aws:approve` and an `Interactive` execution's next step all wait for
-    /// something that happens outside this record, so their instants belong to the host clock
-    /// and stay there — the step is `InProgress` or `Waiting` until that party has acted, and
-    /// its own window closes in host time. Neither is a span of its own longer than
-    /// [`OWN_CLOCK_HORIZON`]: a wait that long is one a client WATCHES, so the automation is
-    /// left standing at that step in host time.
+    /// Every instant the RUNBOOK states is spent in HOST time: the span an `aws:sleep` names in
+    /// its `Duration` is the pause the runbook asked for, and the window a step's
+    /// `timeoutSeconds` gives it opens when the step does — so an execution standing at such a
+    /// step is still RUNNING when the next call reaches it, which is what lets a caller stop it,
+    /// signal it or read it standing there, and what a `StopAutomationExecution` of a running
+    /// automation is applied to. An automation whose wait the host's clock has since passed is
+    /// carried on at the instant it came due by the next call, or by the clock this store runs
+    /// for one ([`super::automation_bus_events`]).
+    ///
+    /// What the execution is waiting for ANOTHER party to do is not carried either: a step parked
+    /// for a host run ([`actions`]), one waiting on an Amazon EC2 instance ([`instance_state`]),
+    /// an `aws:pause`, an `aws:approve` and an `Interactive` execution's next step all wait for
+    /// something that happens outside this record — the step is `InProgress` or `Waiting` until
+    /// that party has acted, and its own window closes in host time.
     pub fn materialize_due(&mut self, now: SystemTime) {
         let carry_until = now.checked_add(OWN_CLOCK_HORIZON);
         let mut at = now;
@@ -1658,41 +1696,26 @@ impl AutomationExecutionRecord {
         }
     }
 
-    /// The soonest instant after `at` that THIS execution alone decides: the pickup it is owed,
-    /// the instant the wait its current step is sleeping out is due, or the instant that step's
-    /// own `timeoutSeconds` window closes at — and `None` when it is waiting for anything else,
-    /// or for nothing at all.
+    /// The soonest instant after `at` that this execution's own clock may be carried to AHEAD of
+    /// the host's: the pickup it is owed, and nothing else.
+    ///
+    /// The pickup is this emulator's own span ([`PICKUP_DELAY`]), so carrying the walk over it
+    /// reports what a start has already decided rather than skipping a wait a caller asked for.
+    /// Every instant the RUNBOOK states — the end of the wait an `aws:sleep` asks for, the close
+    /// of the window a step's `timeoutSeconds` gives it — is spent in host time, so this answers
+    /// `None` for an execution that has been picked up: it is left standing at the step it
+    /// reached until the host's clock reaches that instant too.
     fn next_instant_of_its_own(&self, at: SystemTime) -> Option<SystemTime> {
         if self.ended() || self.status == STATUS_WAITING {
             return None;
         }
-        let mut soonest: Option<SystemTime> = None;
-        let mut consider = |instant: Option<SystemTime>| {
-            if let Some(instant) = instant.filter(|instant| *instant > at) {
-                soonest = Some(soonest.map_or(instant, |held: SystemTime| held.min(instant)));
-            }
-        };
         // Nothing of the runbook has been entered yet: what the execution waits for is the
         // service picking it up ([`PICKUP_DELAY`]), which is this record's own instant — for a
         // rate-controlled parent too, whose children are released once it has been picked up.
         if self.status == STATUS_PENDING {
-            consider(self.runnable_at);
-            return soonest;
+            return self.runnable_at.filter(|instant| *instant > at);
         }
-        // A rate-controlled parent waits for its CHILDREN, each of which is carried over its
-        // own instants by this same walk ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]).
-        if !self.children.is_empty() {
-            return None;
-        }
-        let step = self.current.and_then(|index| self.steps.get(index))?;
-        // A step another party has still to act on waits in host time, however long its own
-        // window is: what it comes to is not this record's to decide.
-        if step.host_action.is_some() || step.instance_state.is_some() {
-            return None;
-        }
-        consider(step.due_at);
-        consider(step.timeout_at);
-        soonest
+        None
     }
 
     /// Everything this execution's clock owes AT `now`, with nothing carried past it: the

@@ -31,9 +31,14 @@
 //!   each accepts the same combinations;
 //! * an administrator manages the calling account exactly when its
 //!   `AccountScope` covers it, which `ListAdminsManagingAccount` reports;
+//! * an administrator manages the calling account just as well when its
+//!   `OrganizationalUnitScope` covers an organizational unit the caller's
+//!   organization holds that account in — the hierarchy being AWS Organizations'
+//!   own state, seeded in that service's store on the shared engine;
 //! * both operations are organisation-scoped, so with no administrator
 //!   association they are refused before they read or write anything.
 
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -44,9 +49,11 @@ use service_com_amazonaws_fms_awsfms_20180101::ops::types::{
 use service_com_amazonaws_fms_awsfms_20180101::state::{
     admin_scope_manages_policy_type, default_admin_scope, SECURITY_SERVICE_THIRD_PARTY_FIREWALL,
 };
+use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
 
 use crate::administrator_gated_operations::{associate_admin, error_message};
-use crate::policy_lifecycle::{call, call_in, emulator, error_code, ACCOUNT, REGION};
+use crate::management_account_only_calls::{record_member_account, with_organization};
+use crate::policy_lifecycle::{call, call_in, emulator, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// A second Region, to assert an answer does not depend on which Region the
 /// request addresses.
@@ -1389,6 +1396,340 @@ fn a_policy_type_scope_grants_what_either_of_its_members_names() {
                  {granted} for {:?}",
                 (case.manages)(policy_type),
                 case.scope
+            );
+        }
+    }
+}
+
+/// Where the caller's organization holds the CALLING account, which is what an
+/// administrator's `OrganizationalUnitScope` is read against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CallerPlacement {
+    /// Directly under the organization's root, so in no organizational unit at
+    /// all — where creating an organization puts its management account.
+    UnderTheRoot,
+    /// In the organizational unit directly under the root.
+    InTheUnit,
+    /// In a CHILD of that unit, so the unit above is on the account's path: a
+    /// unit holds "all accounts in the OU and in any of its child OUs".
+    InTheChildUnit,
+}
+
+/// The organizational units this suite builds the organization's hierarchy
+/// from. Their ids are MINTED by AWS Organizations, so a row names them by what
+/// they are rather than by a literal id.
+struct Hierarchy {
+    /// The unit directly under the organization's root.
+    unit: String,
+    /// A unit under [`Hierarchy::unit`].
+    child_unit: String,
+    /// A unit under the root that holds no account at all.
+    other_unit: String,
+}
+
+/// Create one organizational unit under `parent` in AWS Organizations, the way
+/// that service's own `CreateOrganizationalUnit` does — a minted id, the path
+/// under its parent and the edge from that parent — and report its id.
+///
+/// `pub(crate)` so the sibling suite that reads a policy's scope through an
+/// administrator's `OrganizationalUnitScope` builds its hierarchy with the same
+/// helper rather than keeping a second copy of it.
+pub(crate) fn create_unit(engine: &Arc<engine::InMemoryEngine>, parent: &str) -> String {
+    with_organization(engine, |store| {
+        let root_suffix = store
+            .root()
+            .expect("the organization has a root")
+            .suffix()
+            .to_string();
+        let organization = store
+            .organization
+            .as_ref()
+            .expect("the caller manages an organization")
+            .id
+            .clone();
+        let id = store
+            .mint_organizational_unit_id(&root_suffix)
+            .expect("a fresh organizational unit id");
+        let path = store
+            .path_under(parent, &id)
+            .expect("the parent has a path in the organization");
+        store.insert_organizational_unit(organizations::OrganizationalUnitRecord {
+            arn: format!("arn:aws:organizations::{ACCOUNT}:ou/{organization}/{id}"),
+            name: format!("unit-{id}"),
+            id: id.clone(),
+            parent_id: parent.to_string(),
+            path,
+            tags: Vec::new(),
+        });
+        id
+    })
+}
+
+/// Hold `account` under `parent` in the organization's hierarchy, as moving an
+/// account does: ONE account edge, under its new parent only. `pub(crate)` for
+/// the reason [`create_unit`] is.
+pub(crate) fn place_account(engine: &Arc<engine::InMemoryEngine>, account: &str, parent: &str) {
+    with_organization(engine, |store| {
+        for children in store.children.values_mut() {
+            children.retain(|child| {
+                !(child.id == account && child.child_type == organizations::CHILD_TYPE_ACCOUNT)
+            });
+        }
+        store
+            .children
+            .entry(parent.to_string())
+            .or_default()
+            .push(organizations::ChildRef {
+                id: account.to_string(),
+                child_type: organizations::CHILD_TYPE_ACCOUNT.to_string(),
+            });
+    });
+}
+
+/// Record the organization the caller manages in AWS Organizations with the
+/// three units of a [`Hierarchy`], and hold the calling account where
+/// `placement` says: who belongs to an organization, and which organizational
+/// unit holds which of its accounts, is that service's own state, so the
+/// hierarchy an `OrganizationalUnitScope` names is seeded THERE.
+fn seed_hierarchy(engine: &Arc<engine::InMemoryEngine>, placement: CallerPlacement) -> Hierarchy {
+    with_organization(engine, |store| {
+        store.clear_membership();
+        store.create_organization(organizations::DEFAULT_FEATURE_SET);
+    });
+    let root = with_organization(engine, |store| {
+        store
+            .root()
+            .expect("the organization has a root")
+            .id
+            .clone()
+    });
+    let unit = create_unit(engine, &root);
+    let child_unit = create_unit(engine, &unit);
+    let other_unit = create_unit(engine, &root);
+    let parent = match placement {
+        CallerPlacement::UnderTheRoot => root,
+        CallerPlacement::InTheUnit => unit.clone(),
+        CallerPlacement::InTheChildUnit => child_unit.clone(),
+    };
+    place_account(engine, ACCOUNT, &parent);
+    Hierarchy {
+        unit,
+        child_unit,
+        other_unit,
+    }
+}
+
+/// One row of the organizational-unit scope table: the `AdminScope` an
+/// administrator is onboarded with, and whether it manages the calling account
+/// at a given placement of that account.
+struct UnitScopeRow {
+    name: &'static str,
+    scope: Value,
+    manages: fn(CallerPlacement) -> bool,
+}
+
+/// The class the rule is read over: every form the model gives an
+/// `OrganizationalUnitScope` — all units enabled, a list of units, a list it
+/// excludes instead, and no unit scope at all — against each unit of the
+/// hierarchy a listed row can name (the one under the root, a child of it, and
+/// one holding nothing).
+fn unit_scope_rows(hierarchy: &Hierarchy) -> Vec<UnitScopeRow> {
+    let Hierarchy {
+        unit,
+        child_unit,
+        other_unit,
+    } = hierarchy;
+    vec![
+        UnitScopeRow {
+            // "A boolean value that indicates if the administrator can apply
+            // policies to all OUs within an organization. If true, the
+            // administrator can manage all OUs within the organization."
+            name: "all organizational units",
+            scope: json!({ "OrganizationalUnitScope": { "AllOrganizationalUnitsEnabled": true } }),
+            manages: |_| true,
+        },
+        UnitScopeRow {
+            // "If ExcludeSpecifiedOrganizationalUnits is set to false, then the
+            // Firewall Manager administrator can only apply policies to the OUs
+            // in this list" — and an OU holds the accounts in it and in any of
+            // its child OUs.
+            name: "the unit under the root listed",
+            scope: json!({
+                "OrganizationalUnitScope": { "OrganizationalUnits": [unit] },
+            }),
+            manages: |placement| {
+                matches!(
+                    placement,
+                    CallerPlacement::InTheUnit | CallerPlacement::InTheChildUnit
+                )
+            },
+        },
+        UnitScopeRow {
+            name: "the child unit listed",
+            scope: json!({
+                "OrganizationalUnitScope": { "OrganizationalUnits": [child_unit] },
+            }),
+            manages: |placement| placement == CallerPlacement::InTheChildUnit,
+        },
+        UnitScopeRow {
+            name: "a unit holding no account listed",
+            scope: json!({
+                "OrganizationalUnitScope": { "OrganizationalUnits": [other_unit] },
+            }),
+            manages: |_| false,
+        },
+        UnitScopeRow {
+            name: "two units listed",
+            scope: json!({
+                "OrganizationalUnitScope": { "OrganizationalUnits": [other_unit, child_unit] },
+            }),
+            manages: |placement| placement == CallerPlacement::InTheChildUnit,
+        },
+        UnitScopeRow {
+            // "If ExcludeSpecifiedOrganizationalUnits is set to true, then the
+            // Firewall Manager administrator can apply policies to all OUs in
+            // the organization except for the OUs in this list."
+            name: "the unit under the root excluded",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "OrganizationalUnits": [unit],
+                    "ExcludeSpecifiedOrganizationalUnits": true,
+                },
+            }),
+            manages: |placement| {
+                !matches!(
+                    placement,
+                    CallerPlacement::InTheUnit | CallerPlacement::InTheChildUnit
+                )
+            },
+        },
+        UnitScopeRow {
+            name: "the child unit excluded",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "OrganizationalUnits": [child_unit],
+                    "ExcludeSpecifiedOrganizationalUnits": true,
+                },
+            }),
+            manages: |placement| placement != CallerPlacement::InTheChildUnit,
+        },
+        UnitScopeRow {
+            name: "a unit holding no account excluded",
+            scope: json!({
+                "OrganizationalUnitScope": {
+                    "OrganizationalUnits": [other_unit],
+                    "ExcludeSpecifiedOrganizationalUnits": true,
+                },
+            }),
+            manages: |_| true,
+        },
+        UnitScopeRow {
+            // The control: a scope that configures no `OrganizationalUnitScope`
+            // and no `AccountScope` grants no account at all.
+            name: "no organizational unit scope at all",
+            scope: json!({ "RegionScope": { "AllRegionsEnabled": true } }),
+            manages: |_| false,
+        },
+    ]
+}
+
+/// The administrator accounts `ListAdminsManagingAccount` reports, walked page
+/// by page so the answer does not depend on the page bound.
+async fn managing_admins(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+) -> Vec<String> {
+    let mut accounts = Vec::new();
+    let mut request = json!({ "MaxResults": 2 });
+    loop {
+        let (status, body) = call(router, "ListAdminsManagingAccount", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected ListAdminsManagingAccount to answer 200, got {status} with \
+             {body:?}"
+        );
+        for account in body["AdminAccounts"].as_array().cloned().unwrap_or_default() {
+            accounts.push(account.as_str().unwrap_or_default().to_string());
+        }
+        match body["NextToken"].as_str() {
+            Some(token) => request = json!({ "MaxResults": 2, "NextToken": token }),
+            None => break,
+        }
+    }
+    accounts.sort();
+    accounts
+}
+
+/// An onboarded administrator manages the calling account when its
+/// `OrganizationalUnitScope` covers an organizational unit the organization
+/// holds that account in, just as it does when its `AccountScope` names the
+/// account: `AdminScope$OrganizationalUnitScope` "defines the Organizations
+/// organizational units (OUs) that the specified Firewall Manager administrator
+/// can apply policies to", and `ListAdminsManagingAccount` "only returns the
+/// managing administrators that have the requested account within their
+/// AdminScope".
+///
+/// Read over every form the model gives that member, crossed with where the
+/// organization holds the calling account — directly under its root, in the unit
+/// under the root, and in a child of that unit. The hierarchy is AWS
+/// Organizations' own state, so it is seeded in that service's store on the
+/// shared engine; every assertion is made over the awsJson1_1 wire.
+#[tokio::test]
+async fn an_administrator_manages_the_caller_when_its_organizational_unit_scope_covers_it() {
+    for placement in [
+        CallerPlacement::UnderTheRoot,
+        CallerPlacement::InTheUnit,
+        CallerPlacement::InTheChildUnit,
+    ] {
+        // One emulator per placement, with every row's administrator onboarded
+        // into the same organization: they differ only in the scope they hold,
+        // so one page of `ListAdminsManagingAccount` answers for all of them.
+        let (router, engine) = emulator_with_engine();
+        let hierarchy = seed_hierarchy(&engine, placement);
+        associate_admin(&router).await;
+
+        let rows = unit_scope_rows(&hierarchy);
+        let accounts: Vec<String> = (0..rows.len())
+            .map(|index| format!("9000000000{index:02}"))
+            .collect();
+        for (row, account) in rows.iter().zip(&accounts) {
+            let case = format!("{placement:?} / {}", row.name);
+            // An administrator "must be a member of the organization that was
+            // onboarded to Firewall Manager", which is Organizations' own state.
+            record_member_account(&engine, account);
+            put_admin_account(&router, &case, account, Some(&row.scope)).await;
+        }
+        // The scopes are in force once the onboarding the writes started has
+        // completed.
+        wait_out_the_onboarding();
+
+        let reported = managing_admins(&router, &format!("{placement:?}")).await;
+        let mut expected: Vec<String> = rows
+            .iter()
+            .zip(&accounts)
+            .filter(|(row, _)| (row.manages)(placement))
+            .map(|(_, account)| account.clone())
+            .collect();
+        // The default administrator's scope is the whole organization, so it
+        // manages the caller at every placement.
+        expected.push(ACCOUNT.to_string());
+        expected.sort();
+        assert_eq!(
+            reported, expected,
+            "case {placement:?}: expected the administrators managing the caller to be \
+             {expected:?}, got {reported:?}"
+        );
+
+        // Row by row, so a failure names the scope that answered wrongly.
+        for (row, account) in rows.iter().zip(&accounts) {
+            let manages = (row.manages)(placement);
+            assert_eq!(
+                reported.contains(account),
+                manages,
+                "case {placement:?} / {}: expected the administrator holding {} to manage the \
+                 caller {manages}, got the page {reported:?}",
+                row.name,
+                row.scope
             );
         }
     }

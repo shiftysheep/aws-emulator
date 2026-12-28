@@ -140,7 +140,7 @@ fn approval_step(name: &str) -> Value {
 }
 
 /// A `Parallel` step nesting `steps`.
-fn parallel_step(name: &str, steps: Vec<Value>) -> Value {
+pub(crate) fn parallel_step(name: &str, steps: Vec<Value>) -> Value {
     json!({
         "name": name,
         "executionBlockType": "Parallel",
@@ -188,7 +188,7 @@ async fn create_plan_covering(
 
 /// The `(hostedZoneId, recordName, region)` triples a response reports, in the order it
 /// reported them.
-fn reported_triples(body: &Value) -> Vec<(String, String, String)> {
+pub(crate) fn reported_triples(body: &Value) -> Vec<(String, String, String)> {
     body["healthChecks"]
         .as_array()
         .cloned()
@@ -207,7 +207,7 @@ fn reported_triples(body: &Value) -> Vec<(String, String, String)> {
 /// The triples `blocks` — `(hostedZoneId, recordName, [regions])` — are expected to
 /// yield: deduplicated and in ascending order, computed here independently of the
 /// handler.
-fn expected_triples(blocks: &[(&str, &str, &[&str])]) -> Vec<(String, String, String)> {
+pub(crate) fn expected_triples(blocks: &[(&str, &str, &[&str])]) -> Vec<(String, String, String)> {
     let mut expected: Vec<(String, String, String)> = blocks
         .iter()
         .flat_map(|(hosted_zone_id, record_name, regions)| {

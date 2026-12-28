@@ -95,17 +95,22 @@ fn one_flow(name: &str) -> Value {
     // same catalog entry: the module reads report what a version exposes, and a
     // selection outside it is refused.
     let selected: Vec<&str> = version.configurable_actions.to_vec();
+    let mut attached = json!({
+        "name": "Main",
+        "moduleVersionArn": format!(
+            "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
+            module.module_id, version.version,
+        ),
+        "failureMode": "OPEN",
+    });
+    // A version exposing none is attached while choosing none: "If it exposes
+    // none, omit this field" (same shape, member `selectedActions`).
+    if !selected.is_empty() {
+        attached["selectedActions"] = json!(selected);
+    }
     json!({
         "name": name,
-        "pipeline": { "sequential": { "modules": [{
-            "name": "Main",
-            "moduleVersionArn": format!(
-                "arn:aws:rtbfabric:{REGION}::modules/{}/versions/{}",
-                module.module_id, version.version,
-            ),
-            "selectedActions": selected,
-            "failureMode": "OPEN",
-        }] } },
+        "pipeline": { "sequential": { "modules": [attached] } },
     })
 }
 

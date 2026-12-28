@@ -2207,6 +2207,12 @@ impl ChannelRecord {
     /// of its own to change. Both are the modelled `ForbiddenException` (HTTP 403, `Code`
     /// `Forbidden`), each worded the way this service words that refusal
     /// ([`Self::read_refusal`] words the reporting side of the same two reasons).
+    ///
+    /// One function, so every write the model lists among a channel MEMBER's own
+    /// capabilities — moving the marker on its membership, giving that membership up by
+    /// leaving the channel — admits exactly the same callers and words each refusal the one
+    /// way; no role the channel confers widens it, because what such a write changes is the
+    /// caller's own membership and nothing else holds one.
     pub fn own_membership_refusal(&self, caller: &str) -> Option<&'static str> {
         if self.is_banned(caller) {
             return Some(BANNED_MESSAGE);
@@ -2533,6 +2539,26 @@ impl ChannelMessageRecord {
         self.message_attributes.clone()
     }
 
+    /// Whether storing `content`, `metadata` or `attributes` on this message would put back
+    /// a member a REDACTION dropped from it ([`Self::redact`]).
+    ///
+    /// A redaction destroys the three members it clears, so a message already redacted has
+    /// none of them for a later write to replace: a write that carries any of the three is
+    /// asking for exactly the content the redaction took away to be in the store again, and
+    /// a write that carries none of them asks for nothing the redaction removed. One
+    /// function, so every path that STORES a message's payload — the sender's edit and a
+    /// channel flow's callback alike — weighs the redaction the same way and none of them can
+    /// undo one the others refuse to undo.
+    #[must_use]
+    pub fn restores_redacted_payload(
+        &self,
+        content: Option<&str>,
+        metadata: Option<&str>,
+        attributes: Option<&HashMap<String, MessageAttributeValue>>,
+    ) -> bool {
+        self.redacted && (content.is_some() || metadata.is_some() || attributes.is_some())
+    }
+
     /// Redact this message: its content, metadata and attributes are dropped from the
     /// store and the message itself stays in the channel, so every later reader reports
     /// the message with `Redacted` true and none of what it carried.
@@ -2776,6 +2802,21 @@ pub const ABSENT_MEMBERSHIP_REFUSAL: &str = INSUFFICIENT_ACCESS_MESSAGE;
 /// asked, whatever its own error list declares.
 pub const ABSENT_MESSAGE_REFUSAL: &str = INSUFFICIENT_ACCESS_MESSAGE;
 
+/// The `Message` a write that would put back `Content`, `Metadata` or `MessageAttributes`
+/// on a message already REDACTED is refused with, beside the modelled `ConflictException`
+/// (HTTP 409, `Code` `Conflict`): a message whose payload a redaction destroyed is in a
+/// state no request carrying one of those members can be served in
+/// ([`ChannelMessageRecord::restores_redacted_payload`]).
+///
+/// The `Message` is the service's own sentence about THIS conflict, worded the way its
+/// sibling conflicts are ([`MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE`],
+/// [`CALLBACK_ID_CONFLICT_MESSAGE`]) — the error shape's documentation describes the error
+/// class, not what the service answers in the member. Fixed text: it names neither the
+/// message nor the members the request carried, so it is the same sentence for every caller
+/// and whichever operation asked.
+pub const REDACTED_MESSAGE_PAYLOAD_MESSAGE: &str =
+    "The specified channel message was redacted and its content cannot be restored.";
+
 /// The `Message` a `DeleteChannelFlow` naming a channel flow that is still associated
 /// with a channel is refused with, beside the modelled `ForbiddenException` (HTTP 403,
 /// `Code` `Forbidden`) rather than the `ConflictException` that operation also declares.
@@ -3013,6 +3054,14 @@ pub use tagging_refusal::{
     absent_tagged_resource_message, owned_resource_kinds, publish_live_resource,
     publish_owned_resource_kinds, tagging_refusal, withdrawal_for, TaggingAddressRefusal,
     ABSENT_TAGGED_RESOURCE_CODE,
+};
+
+/// The ONE refusal a request that would write or remove a tag key in the namespace the
+/// platform reserves for its OWN tags earns, read by every route of this crate that takes a
+/// caller's tag keys — see [`system_tag_keys`].
+mod system_tag_keys;
+pub use system_tag_keys::{
+    system_tag_mutation_refusal, SYSTEM_TAG_MUTATION_CODE, SYSTEM_TAG_MUTATION_REFUSED,
 };
 
 /// The automatic DELETION a channel's `ExpirationSettings` owe, and the sweep that

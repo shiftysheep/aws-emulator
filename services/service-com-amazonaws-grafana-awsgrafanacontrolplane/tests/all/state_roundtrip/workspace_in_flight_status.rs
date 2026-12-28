@@ -47,9 +47,13 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
      SignedHeaders=host, Signature=abc";
 
-/// One of the two values `LicenseType` admits, the one whose association carries no
-/// Grafana Labs token. Source: `smithy_query(query="shape", shape="LicenseType")`.
-const ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
+/// The `LicenseType` value this service supports, and a Grafana Labs token well within
+/// `GrafanaToken`'s published `@length(min: 1, max: 36)`: its association carries that
+/// token, and the other value the enum admits is one workspaces no longer support. Source:
+/// `smithy_query(query="shape", shape="LicenseType")` and
+/// `smithy_query(query="operation", operation="AssociateLicense")`.
+const ENTERPRISE: &str = "ENTERPRISE";
+const GRAFANA_TOKEN: &str = "glc-workspace-token-0001";
 
 /// How long a case waits for a status the clock owes a workspace before giving up, and how
 /// often it looks again. Nothing asserts on how long it actually took.
@@ -104,12 +108,27 @@ impl Answer {
 }
 
 async fn control(emulator: &Emulator, method: &str, uri: &str, body: Option<Value>) -> Answer {
+    control_with_headers(emulator, method, uri, body, &[]).await
+}
+
+/// Like [`control`], carrying the extra `headers` an operation's `@httpHeader` members
+/// travel in.
+async fn control_with_headers(
+    emulator: &Emulator,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Answer {
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "grafana.eu-west-1.amazonaws.com")
         .header("authorization", SIGNED_FOR_EU_WEST_1);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
     if !payload.is_empty() {
         builder = builder.header("content-type", "application/json");
     }
@@ -258,7 +277,7 @@ fn stored_status(emulator: &Emulator, id: &str, case: &str) -> String {
         .clone()
 }
 
-/// Put a Grafana Enterprise free-trial licence on the stored workspace `id`, so a removal
+/// Put the Grafana Enterprise licence on the stored workspace `id`, so a removal
 /// case starts from a workspace that HOLDS one — written straight into the store, because
 /// the case under test is the removal, not the association.
 fn hold_license(emulator: &Emulator, id: &str, case: &str) {
@@ -268,7 +287,7 @@ fn hold_license(emulator: &Emulator, id: &str, case: &str) {
         .workspaces
         .get_mut(id)
         .unwrap_or_else(|| panic!("case {case:?}: the store holds the workspace {id}"));
-    workspace.license_type = Some(ENTERPRISE_FREE_TRIAL.to_string());
+    workspace.license_type = Some(ENTERPRISE.to_string());
 }
 
 /// The change a row starts on its workspace: one accepted (202) call of the operation that
@@ -280,7 +299,7 @@ enum Change {
     Configuration { grafana_version: Option<&'static str> },
     /// `UpdateWorkspace`, which carries no version member at all.
     Workspace,
-    /// `AssociateLicense` for a Grafana Enterprise free trial.
+    /// `AssociateLicense` for the Grafana Enterprise licence the service supports.
     AssociateLicense,
     /// `DisassociateLicense`, on a workspace that holds that licence.
     DisassociateLicense,
@@ -312,11 +331,12 @@ async fn start(emulator: &Emulator, id: &str, change: &Change, case: &str) -> An
             .await
         }
         Change::AssociateLicense => {
-            control(
+            control_with_headers(
                 emulator,
                 "POST",
-                &format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+                &format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
                 None,
+                &[("grafana-token", GRAFANA_TOKEN)],
             )
             .await
         }
@@ -324,7 +344,7 @@ async fn start(emulator: &Emulator, id: &str, change: &Change, case: &str) -> An
             control(
                 emulator,
                 "DELETE",
-                &format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+                &format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
                 None,
             )
             .await
@@ -363,13 +383,13 @@ fn rows() -> Vec<Row> {
             expected_version: "9.4",
         },
         Row {
-            case: "a minor version move",
+            case: "a version move to the next version the service offers",
             created_version: "9.4",
             change: Change::Configuration {
-                grafana_version: Some("9.10"),
+                grafana_version: Some("10.4"),
             },
             expected_status: WORKSPACE_VERSION_UPDATING,
-            expected_version: "9.10",
+            expected_version: "10.4",
         },
         Row {
             case: "a major version move",
@@ -381,13 +401,13 @@ fn rows() -> Vec<Row> {
             expected_version: "12.4",
         },
         Row {
-            case: "a version move that only adds a component",
+            case: "a version move that skips the versions in between",
             created_version: "10.4",
             change: Change::Configuration {
-                grafana_version: Some("10.4.1"),
+                grafana_version: Some("13.2"),
             },
             expected_status: WORKSPACE_VERSION_UPDATING,
-            expected_version: "10.4.1",
+            expected_version: "13.2",
         },
         Row {
             case: "a version move off an unnumbered version",

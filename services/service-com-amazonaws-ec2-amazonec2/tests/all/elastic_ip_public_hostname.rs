@@ -15,11 +15,13 @@
 //!   that does announces the host on all of them: the instance's own `dnsName` and
 //!   `publicIpDnsNameOptions`, the interface's own `publicDnsName` and `publicIpDnsNameOptions`,
 //!   and the associations on the interface and on the private address the public one is bound to;
-//! * an ELASTIC IP the account allocated is not a hostname the VPC hands out: the account holds
-//!   that address whichever resource it is associated with, so a hostname is announced wherever
-//!   that association is — the instance's `dnsName` and the interface's
-//!   `association.publicDnsName` — whatever that attribute says, while the interface has no
-//!   Amazon-provided hostname at all (no `publicDnsName`, no `publicIpDnsNameOptions` on the
+//! * an ELASTIC IP the account allocated is named by that same attribute — "this name is only
+//!   available if you've enabled DNS hostnames for your VPC" (`Instance$PublicDnsName`) states
+//!   one condition for every public address a resource holds and no exception for an address the
+//!   account allocated — and it is named WHERE that association is: the instance's `dnsName` and
+//!   the interface's
+//!   `association.publicDnsName`, while the interface has no Amazon-provided hostname at all (no
+//!   `publicDnsName`, no `publicIpDnsNameOptions` on the
 //!   interface or on the instance, and no hostname beside the private address it is bound to).
 //!
 //! And the report follows the ADDRESS: an Elastic IP associated in place of another moves every
@@ -199,11 +201,15 @@ async fn allocate(router: &MultiServiceRouter, case: &str) -> (String, String) {
 }
 
 /// What a report must carry for the Elastic IP `public_ip`: that address on the instance and on
-/// its interface's association, the announced hostname on the instance's own `dnsName` and on
-/// that association, and no Amazon-provided hostname anywhere — no interface `publicDnsName`, no
-/// options on either, and no hostname beside the private address the public one is bound to.
-fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported) {
-    let hostname = announced_hostname();
+/// its interface's association, the hostname the VPC hands out for it on the instance's own
+/// `dnsName` and on that association (`named`, the EMPTY name for a VPC that hands none out),
+/// and no Amazon-provided hostname anywhere — no interface `publicDnsName`, no options on
+/// either, and no hostname beside the private address the public one is bound to.
+fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported, named: bool) {
+    let hostname = match named {
+        true => announced_hostname(),
+        false => "",
+    };
     assert_eq!(
         held.public_ip.as_deref(),
         Some(public_ip),
@@ -224,8 +230,8 @@ fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported) {
         assert_eq!(
             reported.as_deref(),
             Some(hostname),
-            "case {case:?}: expected {member} to announce the host this emulator is reached at \
-             ({hostname:?}) for {public_ip}, got {reported:?} in {held:?}"
+            "case {case:?}: expected {member} to be the hostname the VPC hands out for \
+             {public_ip} ({hostname:?}), got {reported:?} in {held:?}"
         );
     }
     assert_eq!(
@@ -317,7 +323,7 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
     )
     .await;
     let held = describe(&router, case, &instance_id).await;
-    assert_names_the_elastic_ip(case, &first_address, &held);
+    assert_names_the_elastic_ip(case, &first_address, &held, true);
     assert_ne!(
         held.public_ip.as_deref(),
         Some(assigned.as_str()),
@@ -344,7 +350,7 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
     )
     .await;
     let held = describe(&router, case, &instance_id).await;
-    assert_names_the_elastic_ip(case, &second_address, &held);
+    assert_names_the_elastic_ip(case, &second_address, &held, true);
     for stale in [&assigned, &first_address] {
         assert!(
             ![&held.public_ip, &held.association_public_ip]
@@ -407,12 +413,14 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
 }
 
 /// A VPC the caller created, which hands out no public hostnames: an Elastic IP associated by
-/// NETWORK INTERFACE id is still announced on the host this emulator is reached at, before and
-/// after the VPC's `enableDnsHostnames` attribute is turned on — such an address is not one of
-/// the hostnames that attribute hands out — while no Amazon-provided hostname is reported either
-/// way.
+/// NETWORK INTERFACE id carries the EMPTY hostname while that VPC's `enableDnsHostnames`
+/// attribute is off, the announced host once the attribute is turned on, and the empty name again
+/// once it is turned off — "this name is only available if you've enabled DNS hostnames for your
+/// VPC" (`Instance$PublicDnsName`) states that one condition for every public address a resource
+/// holds, the account's own Elastic IP included — while no Amazon-provided hostname is reported
+/// either way.
 #[tokio::test]
-async fn an_elastic_ips_hostname_does_not_depend_on_the_vpcs_dns_hostnames_attribute() {
+async fn an_elastic_ips_hostname_follows_the_vpcs_dns_hostnames_attribute() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "a VPC a caller created";
     let body = ok(&router, case, "CreateVpc", &[param("CidrBlock", "10.70.0.0/16")]).await;
@@ -464,13 +472,22 @@ async fn an_elastic_ips_hostname_does_not_depend_on_the_vpcs_dns_hostnames_attri
     )
     .await;
 
-    // (case, what the VPC's `enableDnsHostnames` attribute is set to first)
+    // (case, what the VPC's `enableDnsHostnames` attribute is set to first, whether the Elastic
+    // IP is then named)
     let rows = [
-        ("an Elastic IP in a VPC that hands out no public hostnames", None),
-        ("the same address once that VPC hands them out", Some("true")),
-        ("and once it does not again", Some("false")),
+        (
+            "an Elastic IP in a VPC that hands out no public hostnames",
+            None,
+            false,
+        ),
+        (
+            "the same address once that VPC hands them out",
+            Some("true"),
+            true,
+        ),
+        ("and once it does not again", Some("false"), false),
     ];
-    for (row, attribute) in rows {
+    for (row, attribute, named) in rows {
         if let Some(value) = attribute {
             ok(
                 &router,
@@ -484,6 +501,6 @@ async fn an_elastic_ips_hostname_does_not_depend_on_the_vpcs_dns_hostnames_attri
             .await;
         }
         let held = describe(&router, row, &instance_id).await;
-        assert_names_the_elastic_ip(row, &address, &held);
+        assert_names_the_elastic_ip(row, &address, &held, named);
     }
 }

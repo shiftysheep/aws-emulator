@@ -1307,39 +1307,45 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
 
     /// The stored cluster subnet group with this name, if any.
     ///
-    /// The name is compared as stored: a group's name is held in the documented
-    /// lower-case form (see [`normalized_subnet_group_name`]), so the caller's
-    /// spelling is folded before it is looked up.
+    /// A group's name is an identifier Amazon Redshift resolves without regard to
+    /// case, so every spelling of a stored name names THAT group; the record
+    /// itself keeps the spelling the create carried, which is the name every read
+    /// reports (see [`normalized_subnet_group_name`] for the one place the
+    /// folded form is still used — the sentence a refusal carries).
     pub fn subnet_group(&self, name: &str) -> Option<&ClusterSubnetGroup> {
-        let wanted = normalized_subnet_group_name(name);
-        self.subnet_groups
-            .iter()
-            .find(|g| g.cluster_subnet_group_name.as_deref() == Some(wanted.as_str()))
+        self.subnet_groups.iter().find(|g| {
+            g.cluster_subnet_group_name
+                .as_deref()
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
+        })
     }
 
     /// The POSITION of the stored cluster subnet group with this name, if any —
     /// the same match [`Self::subnet_group`] makes, for an operation that has to
     /// REMOVE the record it found.
     pub fn subnet_group_position(&self, name: &str) -> Option<usize> {
-        let wanted = normalized_subnet_group_name(name);
-        self.subnet_groups
-            .iter()
-            .position(|g| g.cluster_subnet_group_name.as_deref() == Some(wanted.as_str()))
+        self.subnet_groups.iter().position(|g| {
+            g.cluster_subnet_group_name
+                .as_deref()
+                .is_some_and(|stored| stored.eq_ignore_ascii_case(name))
+        })
     }
 
     /// Whether anything is using the cluster subnet group `name` — a resource of
     /// this control plane that was placed in it.
     ///
-    /// `name` is the STORED (folded) form. A cluster launched into the group, or
-    /// a Redshift-managed VPC endpoint deployed from it, is using it; that is
-    /// what makes the group undeletable while that resource exists.
+    /// The name is matched the way [`Self::subnet_group`] matches one, so a
+    /// resource that named the group in another case still counts as using it. A
+    /// cluster launched into the group, or a Redshift-managed VPC endpoint
+    /// deployed from it, is using it; that is what makes the group undeletable
+    /// while that resource exists.
     pub fn subnet_group_in_use(&self, name: &str) -> bool {
         let used_by_cluster = self.clusters.iter().any(|stored| {
             stored
                 .cluster
                 .cluster_subnet_group_name
                 .as_deref()
-                .is_some_and(|group| normalized_subnet_group_name(group) == name)
+                .is_some_and(|group| group.eq_ignore_ascii_case(name))
         });
         used_by_cluster
             || self.endpoint_accesses.iter().any(|stored| {
@@ -1347,7 +1353,7 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
                     .endpoint
                     .subnet_group_name
                     .as_deref()
-                    .is_some_and(|group| normalized_subnet_group_name(group) == name)
+                    .is_some_and(|group| group.eq_ignore_ascii_case(name))
             })
     }
 

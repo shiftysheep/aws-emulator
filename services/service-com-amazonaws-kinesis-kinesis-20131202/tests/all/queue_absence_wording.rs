@@ -23,9 +23,9 @@
 //!   quoting no part of the value;
 //! * a batch entry whose receipt handle is not one the queue holds a record under is reported
 //!   inside a 200 under `Failed`, with the `ErrorCode` of the four its own member documents that
-//!   is about the value the entry carried (`InvalidArgumentException`) and the sentence that
-//!   surface words the fault with — selected by how the value is WRITTEN and by which record path
-//!   the operation addresses, the same way for every batch of the surface, with the handle the
+//!   is about the value the entry carried (`InvalidArgumentException`) and the ONE fixed sentence
+//!   that surface words the fault with — the same for every batch of the surface, whatever the
+//!   value is written as and whichever record path the operation addresses, with the handle the
 //!   entry carried reported beside the message in its own member.
 //!
 //! The rows differ along what the rules generalise over: which operation the request reached
@@ -53,7 +53,7 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 
 /// The modelled parameter error the record surface refuses a value it cannot use with, and the
 /// `ErrorCode` a batch entry carries for a handle it cannot act on.
-const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
+pub(crate) const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 
 /// AWS's sentence for a `QueueARN` naming a queue that does not exist on the record surface —
 /// spelled out here, rather than borrowed from the crate, so the case pins the WORDING a client
@@ -61,45 +61,31 @@ const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 const ABSENT_QUEUE_MESSAGE: &str = "The specified queue does not exist.";
 
 /// The sentence a batch entry of the record surface carries for a receipt handle the queue holds
-/// no record under and never issued, where the value is written as no handle of this service at
-/// all and the operation addresses the queue's DEAD-LETTER records: the fault's CLASS and nothing
-/// of the request. Spelled out here rather than borrowed from the crate, so the case pins the
-/// WORDING a client matches on.
-const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
+/// no record under and never issued, when the value is NO receipt-handle token at all: the fault's
+/// CLASS and nothing of the request. Spelled out here rather than borrowed from the crate, so the
+/// case pins the WORDING a client matches on.
+pub(crate) const HANDLE_IS_INVALID_MESSAGE: &str = "The input receipt handle is invalid.";
 
-/// The sentence the same kind of value earns where the operation addresses the queue's OWN
-/// records. Fixed text as well, spelled out for the same reason.
-const UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE: &str = "The input receipt handle is invalid.";
-
-/// The sentence a value WRITTEN as one of the opaque tokens a receive hands a handle out as earns
-/// on either record path: that value quoted back, its one variable part.
-fn not_a_valid_handle_message(value: &str) -> String {
-    format!("The input receipt handle \"{value}\" is not a valid receipt handle.")
+/// The sentence the same fault earns when the value IS written as one of the tokens a receive
+/// hands a handle out in: the value is quoted back. Spelled out here for the same reason.
+pub(crate) fn unissued_token_message(handle: &str) -> String {
+    format!("The input receipt handle {handle:?} is not a valid receipt handle.")
 }
 
-/// Whether `value` is written as one of those tokens — non-empty and entirely in the alphabet the
-/// base64 encoding a handle is handed out under draws on — written out from the encoding itself
-/// rather than taken from the producer under test.
-fn written_as_a_handle_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
+/// The sentence `handle` earns when the addressed queue holds no record under it: selected on the
+/// FORM the value is written in — wholly in the alphabet a handle is handed out in (the ASCII
+/// alphanumerics with `+`, `/` and the padding `=`) or not — on either record path and on every
+/// batch operation of the surface, so every suite of this crate that reads an entry failure states
+/// the same words ([`crate::queue_entry_fault_invariance`]).
+pub(crate) fn unissued_handle_message(handle: &str) -> String {
+    let token = !handle.is_empty()
+        && handle
             .chars()
-            .all(|at| at.is_ascii_alphanumeric() || matches!(at, '+' | '/' | '='))
-}
-
-/// The whole sentence the entry of `operation` carrying `value` is reported in, by the rule the
-/// surface states: every batch of the surface — the two acknowledgements, the two visibility
-/// updates and the restore — quotes a value written as a token back and otherwise states the fixed
-/// sentence the record path that operation addresses words the fault with; the dead-letter
-/// operations are the four whose names say so.
-fn unissued_handle_message(operation: &str, value: &str) -> String {
-    if written_as_a_handle_token(value) {
-        return not_a_valid_handle_message(value);
-    }
-    if operation.contains("DeadLetter") {
-        UNISSUED_HANDLE_MESSAGE.to_string()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+    if token {
+        unissued_token_message(handle)
     } else {
-        UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE.to_string()
+        HANDLE_IS_INVALID_MESSAGE.to_string()
     }
 }
 
@@ -199,7 +185,7 @@ fn request(template: &Value, arn: &str) -> Value {
 
 /// One data stream in the on-demand capacity mode queues are supported on, waited for until the
 /// service reports it `ACTIVE`; answers its `StreamARN`.
-async fn on_demand_stream(emulator: &Emulator, case: &str, name: &str) -> String {
+pub(crate) async fn on_demand_stream(emulator: &Emulator, case: &str, name: &str) -> String {
     emulator
         .ok(
             case,
@@ -217,7 +203,12 @@ async fn on_demand_stream(emulator: &Emulator, case: &str, name: &str) -> String
 /// One queue on `stream_arn`, created over the wire and made `ACTIVE` in the STORE rather than
 /// waited for: the instant its create armed the transition for is brought forward, which is what
 /// the clock does for it on its own, so a case never waits a span out.
-async fn active_queue(emulator: &Emulator, case: &str, name: &str, stream_arn: &str) -> String {
+pub(crate) async fn active_queue(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+    stream_arn: &str,
+) -> String {
     let created = emulator
         .ok(
             case,
@@ -423,9 +414,10 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 /// the ARN's structure, where the value could not be read as an identifier at all, or where the
 /// name it carries is past the length a name of this service may be and so is no name to quote.
 ///
-/// The rows include an identifier that is malformed AND of another Region, which is answered for
-/// the identifier: the Region the request reached is a requirement on the REQUEST, held to once
-/// the value reads as a queue ARN at all.
+/// The rows include an identifier whose NAME is malformed AND that is of another Region, which is
+/// answered for the Region: a cross-region identifier addresses no queue this request could reach
+/// whatever name it carries, so the Region is read before that name. A value whose ARN STRUCTURE
+/// is wrong is answered for the structure instead, whatever Region it names.
 #[tokio::test]
 async fn a_malformed_queue_arn_is_refused_on_its_form() {
     let emulator = Emulator::new();
@@ -451,7 +443,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 engine::EMULATOR_ACCOUNT_ID,
                 &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1),
             ),
-            "queue name contains invalid characters.".to_string(),
+            format!("region must be '{REGION}'."),
         ),
         (
             "no Region at all",
@@ -517,12 +509,36 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
     }
 }
 
-/// The sentence is the PATH's and not one batch size's: a batch carrying one entry and one
-/// carrying the ten its member admits report the same `ErrorCode` and the same sentence in every
-/// slot, on every batch operation of the record surface.
+/// The value the slot at `position` of a batch below carries: one the queue holds no record under,
+/// drawn in turn from the two WRITTEN forms this surface tells apart — values carrying a character
+/// no encoded token does (a hyphen, a dot, a space, an underscore) and values written entirely in
+/// the alphabet such a token draws on — each made distinct by the position it sits in.
+///
+/// One batch therefore carries several spellings of each form beside each other, so no slot's report
+/// can turn on the spelling it carried, on the form a SIBLING slot carried, or on where in the batch
+/// it sat: each slot is reported for its own value ([`unissued_handle_message`]).
+fn unissued_slot_handle(position: usize) -> String {
+    match position % 6 {
+        0 => format!("unissued-handle-{position:02}"),
+        1 => format!("unissued.handle.{position:02}"),
+        2 => format!("unissued handle {position:02}"),
+        3 => format!("unissued_handle_{position:02}"),
+        4 => format!("dW5pc3N1ZWRoYW5kbGU{position:02}"),
+        _ => format!(
+            "{}{position:02}",
+            aws_smithy_types::base64::encode("f".repeat(32))
+        ),
+    }
+}
+
+/// The sentence is the PATH's and the VALUE's, and not one batch size's: a batch carrying one entry,
+/// a pair, and the ten its member admits report the same `ErrorCode` and the sentence each slot's own
+/// value earns, on every batch operation of the record surface.
 ///
 /// The rows span what the rule generalises over: the operation, the number of entries the batch
-/// carries (each bound its `@length` 1..10 publishes), and which slot of the batch is read back.
+/// carries (each bound its `@length` 1..10 publishes and a count between them), which slot of the
+/// batch is read back, and how the value in that slot is written
+/// ([`unissued_slot_handle`]).
 #[tokio::test]
 async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carries() {
     let emulator = Emulator::new();
@@ -531,8 +547,9 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
 
     // The bounds `Entries` publishes (`smithy_query(query="shape",
     // shape="UpdateQueueRecordsVisibilityRequestEntries")` -> `@length` 1..10), so the rows sit at
-    // each end of the range the member admits rather than at a count this corpus happened to send.
-    for count in [1_usize, 10] {
+    // each end of the range the member admits, and at a count between them, rather than at a count
+    // this corpus happened to send.
+    for count in [1_usize, 2, 10] {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/{count} unissued entries");
             let mut body = request(&template, &held);
@@ -540,7 +557,7 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
             let entries: Vec<Value> = (1..=count)
                 .map(|position| {
                     let mut built = entry.clone();
-                    built["ReceiptHandle"] = json!(format!("unissued-handle-{position:02}"));
+                    built["ReceiptHandle"] = json!(unissued_slot_handle(position));
                     built
                 })
                 .collect();
@@ -559,9 +576,10 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
             );
             for position in 1..=count {
                 let slot = &response["Failed"][position - 1];
+                let carried = unissued_slot_handle(position);
                 assert_eq!(
                     slot["ReceiptHandle"].as_str(),
-                    Some(format!("unissued-handle-{position:02}").as_str()),
+                    Some(carried.as_str()),
                     "case {case}: expected slot {position} to name the handle it carried, got \
                      {response}"
                 );
@@ -571,8 +589,7 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
                     "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
                      {response}"
                 );
-                let expected =
-                    unissued_handle_message(operation, &format!("unissued-handle-{position:02}"));
+                let expected = unissued_handle_message(&carried);
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
                     Some(expected.as_str()),
@@ -589,11 +606,10 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
 /// every batch operation of the surface, every way a handle names no record, and every way a
 /// handle can be written.
 ///
-/// WHICH sentence depends on the operation family: the two acknowledgements word the whole class in
-/// one fixed sentence, while the visibility updates and the restore quote a value written as one of
-/// the opaque tokens a receive hands a handle out as and state the fixed sentence of the record path
-/// they address for any other value. Which of several handles was rejected is read off the
-/// `ReceiptHandle` the entry reports beside it either way.
+/// Neither the operation family nor the record path it addresses changes that sentence: the FORM
+/// of the value is the whole of what selects it — a value written as one of the tokens a receive
+/// hands out is quoted back, any other value earns the fixed format sentence. Which of several
+/// handles was rejected is read off the `ReceiptHandle` the entry reports beside it either way.
 #[tokio::test]
 async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the_request() {
     let emulator = Emulator::new();
@@ -608,48 +624,60 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
     // complete encoded token, an unterminated group of the same alphabet, and a token of the very
     // form a receive mints. The sibling queue's identifier is a handle of neither queue, so it is
     // one of the rows too.
-    let handles: Vec<(&str, String)> = vec![
-        ("a handle the service never issued", "not-a-handle".to_string()),
+    let sibling_resource = resource_in(&sibling).to_string();
+    let minted_form = aws_smithy_types::base64::encode("f".repeat(64));
+    let handles: Vec<(&str, String, String)> = vec![
+        (
+            "a handle the service never issued",
+            "not-a-handle".to_string(),
+            HANDLE_IS_INVALID_MESSAGE.to_string(),
+        ),
         (
             "a handle carrying a character no encoded token does",
             "unissued_receipt_handle".to_string(),
+            HANDLE_IS_INVALID_MESSAGE.to_string(),
         ),
         (
             "a hex digest of the length a handle folds one into",
             "0".repeat(64),
+            unissued_token_message(&"0".repeat(64)),
         ),
         (
             "another queue's identifier used as a handle",
-            resource_in(&sibling).to_string(),
+            sibling_resource.clone(),
+            unissued_token_message(&sibling_resource),
         ),
         (
             // Written the way this service hands a handle out: a complete encoded token, whose
             // payload here is the text `not-a-receipt-handle`.
             "an encoded token no receive handed out",
             "bm90LWEtcmVjZWlwdC1oYW5kbGU=".to_string(),
+            unissued_token_message("bm90LWEtcmVjZWlwdC1oYW5kbGU="),
         ),
         (
             // The same alphabet and a payload that is text too, but the encoding is not
             // terminated.
             "an unterminated group of the same alphabet",
             "bm90LWlzc3VlZC1oZXJl".to_string(),
+            unissued_token_message("bm90LWlzc3VlZC1oZXJl"),
         ),
         (
             // A handle of the FORM this service mints: the encoding of a hex identifier, which a
             // receive hands out ([`crate::state::receipt_handle`]) — this one of a delivery no
             // queue made.
             "a handle of the form a receive hands out",
-            aws_smithy_types::base64::encode("f".repeat(64)),
+            minted_form.clone(),
+            unissued_token_message(&minted_form),
         ),
         (
             // A token's alphabet broken by a space, which no encoded token carries.
             "a token interrupted by a space",
             "AQEB not a token".to_string(),
+            HANDLE_IS_INVALID_MESSAGE.to_string(),
         ),
     ];
-    for (row, handle) in handles {
+    for (row, handle, expected) in handles {
         for (operation, template) in batch_operations() {
-            let expected = unissued_handle_message(operation, &handle);
             let case = format!("{operation}/{row}");
             let mut body = request(&template, &held);
             body["Entries"][0]["ReceiptHandle"] = json!(handle);
@@ -674,14 +702,6 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
                 failed["ErrorMessage"].as_str(),
                 Some(expected.as_str()),
                 "case {case}: expected {expected:?}, got {response}"
-            );
-            // The same requirement read the other way: the sentence names the value the entry
-            // presented exactly where the rule quotes it, and withholds it everywhere else.
-            assert_eq!(
-                expected.contains(handle.as_str()),
-                written_as_a_handle_token(&handle),
-                "case {case}: expected the rejected value quoted only where it is written as a \
-                 token, got {expected:?}"
             );
         }
     }

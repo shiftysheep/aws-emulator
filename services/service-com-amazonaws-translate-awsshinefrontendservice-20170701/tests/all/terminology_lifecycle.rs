@@ -775,15 +775,14 @@ async fn unsupported_language_pairs_are_refused() {
             status: 400,
         },
         Row {
-            // A pair Amazon Translate serves and this emulator holds no
-            // bilingual lexicon for. It is not a pair the SERVICE rejects, so
-            // it is answered as what it is — a translation nobody has written
-            // here — rather than with the text that was sent.
-            case: "a pair this emulator holds no lexicon for",
+            // A pair Amazon Translate serves that this service cannot translate.
+            // Its only refusal for a pair is the modelled one: the operation's
+            // contract binds no other error, and no other status, to a pair.
+            case: "a pair this service cannot translate",
             text: "a sentence to translate",
             source: "en",
-            target: "ja",
-            status: 501,
+            target: "ko",
+            status: 400,
         },
     ];
 
@@ -804,24 +803,7 @@ async fn unsupported_language_pairs_are_refused() {
             "case {:?}: expected HTTP {}, got {status} {body}",
             row.case, row.status
         );
-        if row.status == 501 {
-            assert_eq!(
-                error_code(&body),
-                "NotImplemented",
-                "case {:?}: got {body}",
-                row.case
-            );
-            assert_eq!(
-                message(&body),
-                format!(
-                    "this emulator holds no bilingual lexicon for {} into {}, so a \
-                     translation of that language pair is not implemented here",
-                    row.source, row.target
-                ),
-                "case {:?}: the refusal names the pair nothing is written for, got {body}",
-                row.case
-            );
-        } else if row.status == 400 {
+        if row.status == 400 {
             assert_eq!(
                 error_code(&body),
                 "UnsupportedLanguagePairException",
@@ -859,6 +841,135 @@ async fn unsupported_language_pairs_are_refused() {
                 row.case
             );
         }
+    }
+}
+
+/// Every language this service translates is answered with a translation, and
+/// the translation is written in that language's own script. The rows span the
+/// scripts the service's lexicons write — Devanagari, Japanese and Latin — and
+/// each script is asked for twice, with two sentences made of different content
+/// words, so what is checked is the rule rather than one sentence.
+#[tokio::test]
+async fn a_supported_pair_is_answered_in_the_target_languages_script() {
+    /// Devanagari, the script Hindi is written in: the Unicode block
+    /// `U+0900..=U+097F`.
+    fn devanagari(character: char) -> bool {
+        ('\u{0900}'..='\u{097F}').contains(&character)
+    }
+
+    /// The scripts Japanese is written in: the kana blocks `U+3040..=U+30FF`
+    /// and the CJK unified ideographs `U+4E00..=U+9FFF`.
+    fn japanese(character: char) -> bool {
+        matches!(character, '\u{3040}'..='\u{30FF}' | '\u{4E00}'..='\u{9FFF}')
+    }
+
+    /// The Latin script, including the accented letters of Latin-1 Supplement
+    /// the Western European languages write.
+    fn latin(character: char) -> bool {
+        character.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&character)
+    }
+
+    struct Row {
+        case: &'static str,
+        target: &'static str,
+        text: &'static str,
+        /// Whether a letter of the answer belongs to the target language's own
+        /// script.
+        script: fn(char) -> bool,
+    }
+
+    let rows = [
+        Row {
+            case: "English into Hindi",
+            target: "hi",
+            text: "The young farmer carries fresh milk to the market every morning.",
+            script: devanagari,
+        },
+        Row {
+            case: "English into Hindi, a second sentence",
+            target: "hi",
+            text: "The teacher reads a new book in the evening.",
+            script: devanagari,
+        },
+        Row {
+            case: "English into Japanese",
+            target: "ja",
+            text: "The young farmer carries fresh milk to the market every morning.",
+            script: japanese,
+        },
+        Row {
+            case: "English into Japanese, a second sentence",
+            target: "ja",
+            text: "The teacher reads a new book in the evening.",
+            script: japanese,
+        },
+        Row {
+            case: "English into Spanish",
+            target: "es",
+            text: "The young farmer carries fresh milk to the market every morning.",
+            script: latin,
+        },
+        Row {
+            case: "English into Spanish, a second sentence",
+            target: "es",
+            text: "The teacher reads a new book in the evening.",
+            script: latin,
+        },
+    ];
+
+    let router = router();
+    for row in &rows {
+        let (status, body) = call(
+            &router,
+            "TranslateText",
+            &json!({
+                "Text": row.text,
+                "SourceLanguageCode": "en",
+                "TargetLanguageCode": row.target,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200, got {status} {body}",
+            row.case
+        );
+        // The two codes are echoed as the request resolved them.
+        assert_eq!(
+            string_at(&body, "/SourceLanguageCode"),
+            "en",
+            "case {:?}: got {body}",
+            row.case
+        );
+        assert_eq!(
+            string_at(&body, "/TargetLanguageCode"),
+            row.target,
+            "case {:?}: got {body}",
+            row.case
+        );
+        let translated = string_at(&body, "/TranslatedText");
+        assert_ne!(
+            translated, row.text,
+            "case {:?}: the request's own text must not be answered back, got {body}",
+            row.case
+        );
+        // Every letter of the answer is a letter of the target language's
+        // script: the words of the text as that language writes them, not the
+        // words the request sent.
+        let foreign: Vec<char> = translated
+            .chars()
+            .filter(|character| character.is_alphabetic() && !(row.script)(*character))
+            .collect();
+        assert!(
+            foreign.is_empty(),
+            "case {:?}: expected only the target script, got {foreign:?} in {translated:?}",
+            row.case
+        );
+        assert!(
+            translated.chars().any(|character| (row.script)(character)),
+            "case {:?}: expected text in the target script, got {translated:?}",
+            row.case
+        );
     }
 }
 

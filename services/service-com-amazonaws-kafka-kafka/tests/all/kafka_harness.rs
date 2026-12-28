@@ -1617,6 +1617,10 @@ pub enum Owed<'a> {
     TopicActivation(&'a str, &'a str),
     /// A topic's removal from the registry, by the same pair.
     TopicRemoval(&'a str, &'a str),
+    /// A cluster's removal from the registry, by cluster ARN: the instant an
+    /// accepted `DeleteCluster` left owed, after which the cluster is no cluster of
+    /// this endpoint at all.
+    ClusterRemoval(&'a str),
 }
 
 /// Write the instant `owed` comes due `window` ahead of now: a window holds the
@@ -1672,6 +1676,13 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .unwrap_or_else(|| panic!("the cluster {cluster} holds the topic {topic}"));
             held.removal_due = Some(due);
         }
+        Owed::ClusterRemoval(arn) => {
+            let held = store
+                .clusters
+                .get_mut(arn)
+                .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
+            held.removal_due = Some(due);
+        }
     }
 }
 
@@ -1711,6 +1722,9 @@ pub fn owed_due(emulator: &Emulator, owed: Owed<'_>) -> SystemTime {
         Owed::TopicRemoval(arn, name) => topic(arn, name)
             .removal_due
             .unwrap_or_else(|| panic!("the topic {name} of {arn} is being removed")),
+        Owed::ClusterRemoval(arn) => cluster(arn)
+            .removal_due
+            .unwrap_or_else(|| panic!("the cluster {arn} is being removed")),
     }
 }
 

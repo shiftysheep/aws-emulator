@@ -52,6 +52,59 @@ impl StoredDomain {
     }
 }
 
+/// The id of one recordset entry of the zone `domain_name`: "the ID of the
+/// domain recordset entry" (`DomainEntry$id`), the value `UpdateDomainEntry` and
+/// `DeleteDomainEntry` address that entry by.
+///
+/// The id is the SERVICE's own handle on the RECORDSET — the name, the type and
+/// the target that make the entry what it is, in the zone that holds it — written
+/// as the NUMBER this service keys such a handle by: a decimal integer of
+/// [`DOMAIN_ENTRY_ID_DIGITS`] digits, the width the service writes one in. It is
+/// not an identifier of this emulator's record keeping: a value of the form this
+/// store keys its own records by would publish, in a member whose purpose is to
+/// address a DNS recordset, the id a caller already reads in the resource's ARN.
+///
+/// It is cut from a ONE-WAY digest of the recordset and of the handle `minted`
+/// the zone drew for the entry, so one entry keeps one id for as long as it is in
+/// the zone (an update of its values keeps the id it entered with), two entries
+/// of one zone do not collide — not even when a recordset an update moved an
+/// entry off is later created again, because the handle drawn for it differs —
+/// and nothing of the store can be read back out of it.
+pub fn domain_entry_id(
+    domain_name: &str,
+    name: &str,
+    entry_type: &str,
+    target: &str,
+    minted: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(DOMAIN_ENTRY_ID_LABEL);
+    for part in [domain_name, name, entry_type, target, minted] {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.to_ascii_lowercase().as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut key = [0_u8; 4];
+    key.copy_from_slice(&digest[..4]);
+    // Every id is written in the one width the service writes them in, so the
+    // digest is taken into the range those digits hold rather than published as
+    // whatever number its bytes happen to be.
+    let span = u64::from(u32::MAX) - DOMAIN_ENTRY_ID_FLOOR + 1;
+    (DOMAIN_ENTRY_ID_FLOOR + u64::from(u32::from_be_bytes(key)) % span).to_string()
+}
+
+/// Domain separation for the digest a domain entry's id is cut from
+/// ([`domain_entry_id`]), so no other value this store digests from the same
+/// strings can coincide with one.
+const DOMAIN_ENTRY_ID_LABEL: &[u8] = b"lightsail-domain-entry-id";
+
+/// How many decimal digits a domain entry's id carries: 10.
+const DOMAIN_ENTRY_ID_DIGITS: u32 = 10;
+
+/// The smallest number of [`DOMAIN_ENTRY_ID_DIGITS`] digits, which is where the
+/// ids a zone's entries carry start.
+const DOMAIN_ENTRY_ID_FLOOR: u64 = 10_u64.pow(DOMAIN_ENTRY_ID_DIGITS - 1);
+
 /// "An object that describes the state of the Route 53 domain delegation to a
 /// Lightsail DNS zone" (`Domain$registeredDomainDelegationInfo`), for a zone no
 /// Route 53 registered domain has been delegated to.
@@ -163,8 +216,9 @@ fn zone_start_of_authority(primary_name_server: &str) -> String {
 /// Every entry is at the zone APEX (its `name` is the zone's own name) and
 /// none of them is an alias (`isAlias` is false): an alias record points at
 /// another Amazon Web Services resource, and these point at name servers.
-/// `id` comes from `mint`, the store's own allocator, exactly as the id of an
-/// entry `CreateDomainEntry` appends does — the ids are what
+/// `id` is the service's own handle on the recordset the entry is
+/// ([`domain_entry_id`]), minted from the handle `mint` draws exactly as the id
+/// of an entry `CreateDomainEntry` appends is — the ids are what
 /// `UpdateDomainEntry` and `DeleteDomainEntry` address an entry by.
 pub fn provisioned_domain_entries(
     domain_name: &str,
@@ -179,7 +233,13 @@ pub fn provisioned_domain_entries(
         .map(|target| (DOMAIN_ENTRY_TYPE_NS, target.clone()))
         .chain(soa.map(|target| (DOMAIN_ENTRY_TYPE_SOA, target)))
         .map(|(entry_type, target)| DomainEntry {
-            id: Some(mint()),
+            id: Some(domain_entry_id(
+                domain_name,
+                domain_name,
+                entry_type,
+                &target,
+                &mint(),
+            )),
             name: Some(domain_name.to_string()),
             target: Some(target),
             is_alias: Some(false),

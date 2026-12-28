@@ -464,23 +464,27 @@ async fn a_sign_up_is_evaluated_by_the_pools_pre_sign_up_function() {
             vec![("email_verified", "false")],
         ),
         (
-            "a function that verifies the email address alone",
-            vec![("autoVerifyEmail", "yes")],
+            // A reply that asks for a verification bypasses the registrant's own confirmation
+            // too: the combination is what a verifying reply has to state at all
+            // (`crate::pre_sign_up_auto_verify_needs_auto_confirm`, the suite that owns that
+            // rule), so what this row varies is the VALUE the reply vouches for.
+            "a function that verifies the email address",
+            vec![("autoConfirmUser", "yes"), ("autoVerifyEmail", "yes")],
             false,
             false,
             true,
-            false,
-            "UNCONFIRMED",
+            true,
+            "CONFIRMED",
             vec![("email_verified", "true")],
         ),
         (
-            "a function that verifies the phone number alone",
-            vec![("autoVerifyPhone", "yes")],
+            "a function that verifies the phone number",
+            vec![("autoConfirmUser", "yes"), ("autoVerifyPhone", "yes")],
             true,
             false,
             true,
-            false,
-            "UNCONFIRMED",
+            true,
+            "CONFIRMED",
             vec![("email_verified", "false"), ("phone_number_verified", "true")],
         ),
         (
@@ -1163,6 +1167,11 @@ async fn a_function_that_verifies_an_attribute_the_registration_leaves_unset_reg
         }
         let mut statements: Vec<(&str, &str)> = vec![
             (asked, "yes"),
+            // A reply that asks for a verification bypasses the registrant's own confirmation
+            // too, which is the combination a verifying reply has to state at all
+            // (`crate::pre_sign_up_auto_verify_needs_auto_confirm`, the suite that owns that
+            // rule), so each row here is decided by the value the reply names alone.
+            ("autoConfirmUser", "yes"),
             ("expectSource", "PreSignUp_SignUp"),
             ("expectVersion", EVENT_VERSION),
             ("expectPool", user_pool_id.as_str()),

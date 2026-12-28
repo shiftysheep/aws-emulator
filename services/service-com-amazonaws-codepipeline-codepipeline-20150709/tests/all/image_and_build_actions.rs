@@ -301,7 +301,7 @@ pub(crate) fn declaration(name: &str, artifact_store: &str, stages: Vec<Value>) 
 
 /// A manifest whose bytes — and so whose digest — are the case's own.
 pub(crate) fn manifest_of(marker: &str) -> String {
-    json!({"schemaVersion": 2, "marker": marker}).to_string()
+    json!({"schemaVersion": 2, "layers": [{"size": 1}], "marker": marker}).to_string()
 }
 
 /// Poll until the pipeline's newest execution reaches a terminal status, and answer its

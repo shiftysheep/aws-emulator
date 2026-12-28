@@ -396,8 +396,12 @@ async fn a_created_oauth_provider_vends_caches_and_refuses_by_its_own_grant_list
         );
         assert_eq!(
             refused.text("message"),
-            format!("Grant type not allowed: {grant}"),
-            "case {grant:?}: the refusal must name the grant it refused, got {refused:?}"
+            format!(
+                "Grant type '{grant}' is not allowed for this credential provider. \
+                 Allowed: [{CLIENT_CREDENTIALS}]"
+            ),
+            "case {grant:?}: the refusal must name the refused grant and the allowed ones, \
+             got {refused:?}"
         );
         assert!(
             !refused.has("accessToken"),

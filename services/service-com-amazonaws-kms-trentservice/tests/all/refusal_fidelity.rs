@@ -730,34 +730,41 @@ async fn an_alias_identifier_is_refused_for_its_kind_before_anything_is_resolved
 }
 
 /// Rule 5, continued on `CreateAlias`'s own `AliasName`: each of the three rules the
-/// member's documentation states carries its OWN error code, and the name is judged
-/// BEFORE the target key is resolved — so a request whose target names no key at all is
-/// still refused for its name.
+/// member's documentation states carries its OWN error code, and the two that are about the
+/// VALUE are judged BEFORE the target key is resolved — so a request whose target names no
+/// key at all is still refused for its name. The third, the reserved `alias/aws/`
+/// namespace, is an AUTHORIZATION fault about the key the request named, so it is judged on
+/// the resolved key and a target that names none is reported as the missing key it is
+/// (`super::aws_managed_alias_catalogue` spans what that key's own manager then decides).
 #[tokio::test]
 async fn an_alias_name_rule_is_judged_before_the_target_key() {
     let router = router();
     let absent = "00000000-0000-0000-0000-000000000000";
 
     // (case, the AliasName, the error code, the sentence).
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
+    let rows: Vec<(&str, &str, &str, String)> = vec![
         (
             "a name with no alias/ prefix",
             "behavioural-noprefix",
             "ValidationException",
             "Alias must start with the prefix \"alias/\". Please see \
-             https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html",
+             https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html"
+                .to_string(),
         ),
         (
             "a name under the reserved namespace",
             "alias/aws/dynamodb",
-            "NotAuthorizedException",
-            "The alias name for a customer managed CMK cannot begin with alias/aws/.",
+            "NotFoundException",
+            format!(
+                "Key 'arn:aws:kms:{REGION}:{}:key/{absent}' does not exist",
+                engine::emulator_account_id()
+            ),
         ),
         (
             "the prefix with no name after it",
             "alias/",
             "InvalidAliasNameException",
-            "Alias must have a name after the prefix \"alias/\".",
+            "Alias must have a name after the prefix \"alias/\".".to_string(),
         ),
     ];
 

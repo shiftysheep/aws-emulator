@@ -15,10 +15,9 @@
 //! The rows differ along what the rule generalises over, how the grant that served the first put
 //! stopped being in force: replaced by a document covering another action of the destination's own
 //! service, replaced by one that denies the write outright, and deleted so the role's policy set is
-//! empty again. Each row's refusal carries the answer the destination's service gave the write — the
-//! explicit deny where a statement said no, and IAM's default deny wherever the role's
-//! identity-based policies cover the write nowhere, whether it still states some or holds none at
-//! all. Each row then has
+//! empty again. Each row's refusal carries this service's one fixed sentence for the kind of stream
+//! the destination names, whichever of those withheld the write — it reports nothing of the
+//! decision behind it. Each row then has
 //! the grant restored, which serves the identical put and applies the update, so the reading taken
 //! before the refusal is not a reading that could never move.
 //!
@@ -33,8 +32,7 @@ use crate::delivery_identity_authorization::statement;
 use crate::delivery_role_trust_spellings::trust;
 use crate::harness::error_code;
 use crate::subscription_filter_delivery_test_sentence::{
-    authorization_message, no_identity_policy_allows, role_arn, DELIVERY_ACTION, EXPLICIT_DENY,
-    INVALID_PARAMETER, SERVICE_PRINCIPAL,
+    role_arn, DELIVERY_ACTION, FIXED_SENTENCE, INVALID_PARAMETER, SERVICE_PRINCIPAL,
 };
 use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 
@@ -57,16 +55,14 @@ const GRANT_DOCUMENT: &str = "delivery";
 /// operation name under that service's IAM namespace.
 const UNRELATED_ACTION: &str = "kinesis:DescribeStream";
 
-/// How the row's role stops allowing the write once the first put has been served, and the reason
-/// clause the destination's service then closes its authorization answer with.
+/// How the row's role stops allowing the write once the first put has been served.
 enum Revocation {
     /// The grant document is REPLACED by one covering another action of that service, so the set in
-    /// force covers the write nowhere: IAM's default deny.
+    /// force covers the write nowhere.
     ReplacedByAnotherAction,
     /// It is replaced by one that DENIES the write, which refuses it whatever else is in force.
     ReplacedByADeny,
-    /// It is DELETED, leaving the policy set empty — a set holding no policy that allows the write,
-    /// which is IAM's default deny just as a document covering it nowhere is.
+    /// It is DELETED, leaving the policy set empty — a set holding no policy that allows the write.
     Deleted,
 }
 
@@ -99,15 +95,10 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The whole message the row's refusal carries.
-fn expected_message(row: &Row, role: &str, stream: &str) -> String {
-    match row.revocation {
-        Revocation::ReplacedByAnotherAction => {
-            authorization_message(role, stream, &no_identity_policy_allows())
-        }
-        Revocation::ReplacedByADeny => authorization_message(role, stream, EXPLICIT_DENY),
-        Revocation::Deleted => authorization_message(role, stream, &no_identity_policy_allows()),
-    }
+/// The whole message the row's refusal carries: one fixed sentence, whichever document withheld the
+/// write.
+fn expected_message() -> &'static str {
+    FIXED_SENTENCE
 }
 
 /// RULE: the probe is made by EVERY put against what is in force at that put, and a put nothing
@@ -197,10 +188,9 @@ async fn a_refused_update_leaves_the_stored_filter_and_the_destination_untouched
             }
         }
 
-        // The identical put, carrying a changed pattern, is now refused with the answer that judged
-        // the write — the destination service's authorization answer where a document in force did,
-        // and this service's own fixed text where the role states no permissions at all.
-        let expected = expected_message(row, &role, &stream);
+        // The identical put, carrying a changed pattern, is now refused with this service's own
+        // fixed sentence — the one it answers every test delivery it could not make with.
+        let expected = expected_message();
         let (status, answered) = aws
             .call(
                 "logs",
@@ -215,7 +205,7 @@ async fn a_refused_update_leaves_the_stored_filter_and_the_destination_untouched
                 error_code(&answered).as_str(),
                 answered["message"].as_str().unwrap_or_default(),
             ),
-            (400, INVALID_PARAMETER, expected.as_str()),
+            (400, INVALID_PARAMETER, expected),
             "case {case:?}: expected 400 ({INVALID_PARAMETER}, {expected:?}), got {status} \
              {answered}"
         );

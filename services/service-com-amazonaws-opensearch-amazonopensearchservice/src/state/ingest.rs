@@ -55,8 +55,21 @@ pub const WRITE_ACTION: &str = "ESHttpPost";
 /// past it is refused rather than evicting a document a reader may still be served.
 pub const INDEX_DOCUMENT_QUOTA: usize = 10_000;
 
-/// The most bytes ONE document may carry, for the same reason as [`INDEX_DOCUMENT_QUOTA`].
-pub const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
+/// The most BYTES one index's documents may hold together.
+///
+/// The budget that bounds what an index really RETAINS, beside the count above: a document may
+/// be as large as the request that carried it ([`MAX_DOCUMENT_BYTES`]), so a count alone would
+/// leave the heap one index holds set by the size of the documents a caller chose to send. With
+/// it the retained heap of one index is this constant whatever the mix of documents is — far
+/// below what the count times the per-document ceiling would admit — and a write past it is
+/// refused rather than growing the store. Comfortably above the largest single document, so a
+/// document the endpoint accepts is never refused by an index that holds nothing yet.
+pub const INDEX_SOURCE_QUOTA: usize = 128 * 1024 * 1024;
+
+/// The most bytes ONE document may carry: the documented maximum payload of a domain's own
+/// endpoint ([`crate::service::domain_rest::payload`]), since a document cannot be larger than
+/// the request that carried it — a client that sizes a batch against that figure is served.
+pub const MAX_DOCUMENT_BYTES: usize = crate::service::domain_rest::payload::MAX_PAYLOAD_BYTES;
 
 /// How much of a field's value a refusal quotes back, so a message naming the value a
 /// field could not be parsed from is bounded by this rather than by the document.
@@ -110,6 +123,9 @@ pub struct IndexedDocument {
     /// The document's `_version`: 1 for the write that created it, one more for each
     /// later write to the same id, which is how the engine numbers a document's versions.
     pub version: u64,
+    /// The BYTES the write that stored this revision carried it as, which is what the index's
+    /// own byte budget counts ([`INDEX_SOURCE_QUOTA`]).
+    pub bytes: usize,
     /// The document's `_seq_no`: "the sequence number assigned to the document for the
     /// indexing operation", taken from the index's own counter
     /// ([`super::Index::next_seq_no`]) by the write that last changed it. A reader feeds
@@ -324,15 +340,19 @@ pub(crate) fn index_into(
     domain: &mut Domain,
     write: &DocumentWrite<'_>,
 ) -> Result<Indexed, WriteRefusal> {
-    index_into_routed(domain, write, None)
+    index_into_routed(domain, write, None, None)
 }
 
 /// [`index_into`] for a write that named a `_routing` value, which is what decides the
-/// SHARD the document lands on ([`IndexedDocument::routing`]).
+/// SHARD the document lands on ([`IndexedDocument::routing`]) — and, where the write carries
+/// the version of the system that OWNS the document, the `_version` it is stored AT rather than
+/// the next number of the index's own count
+/// ([`crate::service::domain_rest::external_versioning`]).
 pub(crate) fn index_into_routed(
     domain: &mut Domain,
     write: &DocumentWrite<'_>,
     routing: Option<&str>,
+    version: Option<u64>,
 ) -> Result<Indexed, WriteRefusal> {
     // IAM has let the request reach the cluster; the CLUSTER decides next. On a domain with
     // fine-grained access control switched on, a principal that is neither the master
@@ -384,7 +404,11 @@ pub(crate) fn index_into_routed(
     // index carried when the write arrived, and recorded once the write has landed — a
     // document the index refused maps nothing.
     let introduced = super::dynamic_mapping::introduced(&index.schema, &document);
-    let indexed = store_document(index, write, document, routing)?;
+    // The fields the index would then MAP, against the ceiling its own settings put on them:
+    // a document that would take the mapping past that ceiling is refused before it is stored,
+    // so neither the field nor the document is added ([`within_total_fields_limit`]).
+    within_total_fields_limit(index, introduced.as_ref())?;
+    let indexed = store_document(index, write, document, routing, version)?;
     super::dynamic_mapping::record(index, introduced);
     Ok(indexed)
 }
@@ -812,6 +836,7 @@ fn store_document(
     write: &DocumentWrite<'_>,
     source: ::serde_json::Value,
     routing: Option<&str>,
+    version: Option<u64>,
 ) -> Result<Indexed, WriteRefusal> {
     let id = match write.document_id {
         Some(id) if !id.is_empty() => id.to_string(),
@@ -833,6 +858,26 @@ fn store_document(
             ),
         });
     }
+    // And the BYTES the index would then hold, against the budget one index's documents share
+    // ([`INDEX_SOURCE_QUOTA`]): the revision this write REPLACES is not counted, since it is
+    // the one being released. Summed over the documents held rather than tracked on the index,
+    // so the figure cannot drift from what the store really holds after a delete.
+    let bytes = write.document.len();
+    let held_bytes = index
+        .documents
+        .iter()
+        .filter(|(held_id, _)| *held_id != &id)
+        .map(|(_, document)| document.bytes)
+        .fold(0_usize, usize::saturating_add);
+    if held_bytes.saturating_add(bytes) > INDEX_SOURCE_QUOTA {
+        return Err(WriteRefusal::Rejected {
+            error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+            message: format!(
+                "index [{}] already holds the maximum of {INDEX_SOURCE_QUOTA} bytes of documents",
+                index.index_name
+            ),
+        });
+    }
     // Every write takes the next sequence number of the index it lands in, whether it
     // created the document or replaced one, which is what makes the pair a reader feeds
     // back as `if_seq_no`/`if_primary_term` move with each write.
@@ -843,7 +888,8 @@ fn store_document(
             id: id.clone(),
             source,
             indexed_at: write.now,
-            version: existing.unwrap_or(0).saturating_add(1),
+            version: version.unwrap_or_else(|| existing.unwrap_or(0).saturating_add(1)),
+            bytes,
             seq_no,
             primary_term: PRIMARY_TERM,
             published,
@@ -1006,6 +1052,106 @@ fn index_coerces(schema: &::aws_smithy_types::Document) -> bool {
         Some(Value::String(coerce)) => coerce != "false",
         _ => true,
     }
+}
+
+/// The setting bounding how many fields ONE index's mappings may hold, and that setting's own
+/// default: "index.mapping.total_fields.limit — the maximum number of fields in an index.
+/// Default is 1000".
+const TOTAL_FIELDS_LIMIT_SETTING: &str = "total_fields.limit";
+const TOTAL_FIELDS_LIMIT: u64 = 1_000;
+
+/// How many fields the index described by `schema` may map at all: its own
+/// `index.mapping.total_fields.limit`, and the setting's own default where it states none.
+///
+/// Read through the one reader of an index's settings ([`super::setting_text`]), so the
+/// setting is found whichever spelling and form it was written in.
+fn total_fields_limit(schema: &::aws_smithy_types::Document) -> u64 {
+    super::setting_text(
+        &super::index_settings(schema),
+        &format!("{MAPPING_SETTINGS_SECTION}.{TOTAL_FIELDS_LIMIT_SETTING}"),
+    )
+    .and_then(|stated| stated.trim().parse::<u64>().ok())
+    .unwrap_or(TOTAL_FIELDS_LIMIT)
+}
+
+/// How many fields the mappings `schema` carries declare, at every level: each field its
+/// `properties` name, and each field the `properties` of an object field under it name.
+///
+/// The walk is iterative and bounded by what one schema may hold at all
+/// ([`super::INDEX_SCHEMA_QUOTA`]), so neither the stack it costs nor the count it reaches is
+/// set by the document that produced the mappings.
+fn mapped_field_count(schema: &::aws_smithy_types::Document) -> u64 {
+    use ::aws_smithy_types::Document;
+
+    let properties = |node: &Document| match node {
+        Document::Object(members) => match members.get(MAPPING_PROPERTIES) {
+            Some(Document::Object(properties)) => Some(properties.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mappings = match schema {
+        Document::Object(root) => root.get(super::SCHEMA_MAPPINGS),
+        _ => None,
+    };
+    let Some(mappings) = mappings.and_then(properties) else {
+        return 0;
+    };
+    let mut counted = 0_u64;
+    let mut pending: Vec<Document> = mappings.into_values().collect();
+    while let Some(field) = pending.pop() {
+        counted = counted.saturating_add(1);
+        if counted >= u64::try_from(super::INDEX_SCHEMA_QUOTA).unwrap_or(u64::MAX) {
+            break;
+        }
+        if let Some(under) = properties(&field) {
+            pending.extend(under.into_values());
+        }
+    }
+    counted
+}
+
+/// Whether the mappings the index would be left with are within the fields it may map at all.
+///
+/// Checked BEFORE the document is stored, because the limit is what decides whether the
+/// document is taken: past it neither the field is mapped nor the document is written, which is
+/// what makes the setting a guard a client can rely on against a mapping explosion. A write
+/// that introduces no field is within the limit whatever the mappings already hold — the limit
+/// bounds what a change ADDS, so an index already at it still takes writes of the fields it
+/// maps.
+fn within_total_fields_limit(
+    index: &Index,
+    introduced: Option<&::aws_smithy_types::Document>,
+) -> Result<(), WriteRefusal> {
+    let Some(update) = introduced else {
+        return Ok(());
+    };
+    let merged = super::merged_index_schema(&index.schema, update);
+    match total_fields_refusal(&index.schema, &merged) {
+        Some(message) => Err(WriteRefusal::Rejected {
+            error_type: ILLEGAL_ARGUMENT_EXCEPTION,
+            message,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The sentence the engine refuses a change that would take an index's mappings past the fields
+/// it may hold with, or `None` where `merged` is within that limit.
+///
+/// The ONE reading of the limit, so the two changes that can add a field — a document the write
+/// path maps dynamically and an explicit mapping update
+/// ([`crate::service::domain_rest::index_mapping`]) — are bounded by one figure and refused by
+/// one sentence. `held` is the schema the limit itself is read from, since it is an index
+/// SETTING and a mapping update does not carry one.
+#[must_use]
+pub fn total_fields_refusal(
+    held: &::aws_smithy_types::Document,
+    merged: &::aws_smithy_types::Document,
+) -> Option<String> {
+    let limit = total_fields_limit(held);
+    (mapped_field_count(merged) > limit)
+        .then(|| format!("Limit of total fields [{limit}] has been exceeded"))
 }
 
 /// Whether a value of a field mapped with `mapped_type` can be parsed from `value`.

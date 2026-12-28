@@ -817,11 +817,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ManagedEncryptionAsk::default(),
         )
         .map_err(crate::scaffolded::Scaffolded::customer_key)?;
+        // Whether this read presents a customer-provided key AT ALL: none of the three members
+        // the key travels in. Read off the request rather than off the refusal below, so the
+        // status this read answers does not depend on a sentence's wording.
+        let presents_no_key = input.sse_customer_algorithm.is_none()
+            && input.sse_customer_key.is_none()
+            && input.sse_customer_key_md5.is_none();
         if let Err(refusal) = crate::state::checked_against(
             &object.encryption,
             presented_key,
             crate::state::KeyUse::Read,
         ) {
+            // A PART-SCOPED metadata read presenting NO key for a version stored under a
+            // customer-provided one is answered as a read of something that is not there: the
+            // part a `partNumber` addresses is a span of the object's REPRESENTATION, which
+            // only that key recovers, so without it the object has no part to describe — and
+            // this response carries no body in which to state the condition
+            // ([`crate::scaffolded::Scaffolded::metadata_read_refusal`] says why a metadata
+            // refusal is the status alone), so the status is the whole answer (recorded
+            // behaviour). A read of the WHOLE object is a statement about the object rather
+            // than about a span of it and keeps the refusal every reader of that condition
+            // answers — the sentence S3 publishes for a read presenting no key, which is what
+            // lets a caller tell the two apart (and what the malware scan of such an object
+            // reads to report it SKIPPED). A read presenting a key that is not the object's own
+            // is described either way, as the authorization refusal.
+            if input.part_number.is_some() && presents_no_key {
+                return Err(crate::scaffolded::Scaffolded::absent_metadata_read());
+            }
             return Err(crate::scaffolded::Scaffolded::customer_key_refusal(refusal));
         }
 

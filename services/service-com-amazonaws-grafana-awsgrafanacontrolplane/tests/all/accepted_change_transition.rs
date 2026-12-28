@@ -39,9 +39,14 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
      SignedHeaders=host, Signature=abc";
 
-/// One of the two values `LicenseType` admits, the one whose association carries no Grafana
-/// Labs token. Source: `smithy_query(query="shape", shape="LicenseType")`.
-const ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
+/// The `LicenseType` value this service supports, and a Grafana Labs token well within
+/// `GrafanaToken`'s published `@length(min: 1, max: 36)`: the full enterprise licence
+/// documents a token as required ("To upgrade, you must use ENTERPRISE for the licenseType,
+/// and pass in a valid Grafana Labs token"), and the other value the enum admits is one
+/// workspaces no longer support. Source: `smithy_query(query="shape", shape="LicenseType")`
+/// and `smithy_query(query="operation", operation="AssociateLicense")`.
+const ENTERPRISE: &str = "ENTERPRISE";
+const GRAFANA_TOKEN: &str = "glc-workspace-token-0001";
 
 /// How long a case waits for a status the clock owes a workspace before giving up, and how
 /// often it looks again. Nothing asserts on how long it actually took.
@@ -86,12 +91,27 @@ impl Answer {
 }
 
 async fn control(emulator: &Emulator, method: &str, uri: &str, body: Option<Value>) -> Answer {
+    control_with_headers(emulator, method, uri, body, &[]).await
+}
+
+/// Like [`control`], carrying the extra `headers` an operation's `@httpHeader` members
+/// travel in.
+async fn control_with_headers(
+    emulator: &Emulator,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Answer {
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "grafana.eu-west-1.amazonaws.com")
         .header("authorization", SIGNED_FOR_EU_WEST_1);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
     if !payload.is_empty() {
         builder = builder.header("content-type", "application/json");
     }
@@ -363,7 +383,7 @@ async fn drive(emulator: &Emulator, row: &Row) -> (String, SystemTime, SystemTim
             assert_accepted(&answered, case);
             assert_eq!(
                 answered.license_type(),
-                Some(ENTERPRISE_FREE_TRIAL),
+                Some(ENTERPRISE),
                 "case {case:?}: the association must put the licence on the workspace, got {:?}",
                 answered.license_type()
             );
@@ -382,7 +402,7 @@ async fn drive(emulator: &Emulator, row: &Row) -> (String, SystemTime, SystemTim
             let answered = control(
                 emulator,
                 "DELETE",
-                &format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+                &format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
                 None,
             )
             .await;
@@ -400,11 +420,12 @@ async fn drive(emulator: &Emulator, row: &Row) -> (String, SystemTime, SystemTim
 }
 
 async fn associate_license(emulator: &Emulator, id: &str) -> Answer {
-    control(
+    control_with_headers(
         emulator,
         "POST",
-        &format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+        &format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
         None,
+        &[("grafana-token", GRAFANA_TOKEN)],
     )
     .await
 }
@@ -515,7 +536,7 @@ async fn a_licence_call_leaves_an_in_flight_lifecycle_where_it_was() {
             control(
                 &emulator,
                 "DELETE",
-                &format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+                &format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
                 None,
             )
             .await
@@ -528,7 +549,7 @@ async fn a_licence_call_leaves_an_in_flight_lifecycle_where_it_was() {
         let expected_license = if removes {
             None
         } else {
-            Some(ENTERPRISE_FREE_TRIAL)
+            Some(ENTERPRISE)
         };
         assert_eq!(
             answered.license_type(),

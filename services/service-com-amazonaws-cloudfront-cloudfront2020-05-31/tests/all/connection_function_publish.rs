@@ -489,11 +489,12 @@ async fn a_publish_needs_the_current_version_of_the_stage_it_copies() {
 }
 
 /// The operation addresses the resource by "The connection function ID" the create minted, and
-/// resolves THAT resource before it weighs the version its `If-Match` states — so every other
-/// identifier, the name it was created under among them, names no entity at all: HTTP 404
-/// `EntityNotFound`, and nothing is published.
+/// weighs the version its `If-Match` states against the version THAT resource stands at — so
+/// every other identifier, the name it was created under among them, names a resource standing
+/// at no version for the header to name: HTTP 400 `InvalidIfMatchVersion`, and nothing is
+/// published.
 #[tokio::test]
-async fn an_id_no_connection_function_answers_to_names_no_entity() {
+async fn an_id_no_connection_function_answers_to_names_no_version() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "connection_function_unknown_id_store").await;
     let table = create_table(&kvs_arn);
@@ -528,19 +529,19 @@ async fn an_id_no_connection_function_answers_to_names_no_entity() {
     for (case, identifier) in unknown {
         let answer = publish_connection_function(&router, &identifier, &created.etag).await;
         assert_eq!(
-            answer.status, 404,
-            "case {case}: expected HTTP 404 publishing {identifier:?}, got {} with {}",
+            answer.status, 400,
+            "case {case}: expected HTTP 400 publishing {identifier:?}, got {} with {}",
             answer.status, answer.raw
         );
         assert_eq!(
             answer.error_code(),
-            "EntityNotFound",
-            "case {case}: expected EntityNotFound, got {}",
+            "InvalidIfMatchVersion",
+            "case {case}: expected InvalidIfMatchVersion, got {}",
             answer.raw
         );
         assert_eq!(
             answer.root().find_text("Message").unwrap_or_default(),
-            "The specified connection function does not exist.",
+            "The If-Match version is missing or not valid for the resource.",
             "case {case}: expected the sentence this refusal carries, got {}",
             answer.raw
         );

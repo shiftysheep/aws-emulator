@@ -1,46 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a workspace reports about its ONE Grafana Enterprise free trial, end to end over
-//! HTTP.
+//! What a workspace reports about a Grafana Enterprise free trial, end to end over HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! THE RULE UNDER TEST: `freeTrialConsumed` ("whether this workspace has already fully used
-//! its free trial for Grafana Enterprise") is the persisted fact that the one trial the
-//! workspace gets can no longer run — its span ran out, or the workspace gave the trial up
-//! by having it removed or written over — and a workspace that is CURRENTLY in its trial
-//! reports `false` beside the `freeTrialExpiration` that says when that trial ends ("If this
-//! workspace is currently in the free trial period for Grafana Enterprise, this value
-//! specifies when that free trial ends"). So no answer reports a trial as fully used beside
-//! an instant at which it is still to end, and the value a read publishes is the same fact
-//! the service gates a further trial on: a further `AssociateLicense` of the free trial is
-//! refused exactly when the read says the trial is used up.
+//! THE RULE UNDER TEST: Amazon Managed Grafana workspaces no longer support Grafana
+//! Enterprise free trials, so no call puts one on a workspace: every projection of every
+//! workspace reports `freeTrialConsumed` as `false` ("whether this workspace has already
+//! fully used its free trial for Grafana Enterprise" — nothing has used one) and reports no
+//! `freeTrialExpiration` at all ("if this workspace is currently in the free trial period
+//! for Grafana Enterprise, this value specifies when that free trial ends" — no workspace is
+//! in one), whatever licence it holds and however it got there. Reading a workspace does not
+//! change that pair, and no licence call ever does.
 //! Source: `smithy_query(query="doc",shape="WorkspaceDescription",member="freeTrialConsumed")`
-//! and the same for `freeTrialExpiration`.
+//! and the same for `freeTrialExpiration` and `licenseType`.
 //!
-//! The table spans what the rule generalises over: every state the one trial can be in —
-//! never started, never started while the workspace holds the full licence, running from the
-//! association that started it, running and named again, ended by the clock, removed while it
-//! ran, and written over by the full licence while it ran — and each row is read back through
-//! more than one projection of the workspace, so the pair is asserted wherever a
-//! `WorkspaceDescription` is published rather than on one operation.
-//!
-//! The trial's own span is far longer than any test, so the one case about the clock moves
-//! the stored end instant into the past and lets the next read materialise it; nothing waits
-//! for a trial to run out and nothing asserts on elapsed time. A licence call leaves a
-//! lifecycle the service has already accepted where it was, so a row reaches the trial state
-//! it is about without waiting between the calls that get it there.
+//! The table spans what the rule generalises over: every licence state a workspace can
+//! reach through the API — created and holding none, holding the full enterprise licence,
+//! holding it under a second token, and holding none again after the licence was removed —
+//! and each row is read back through more than one projection of the workspace, so the pair
+//! is asserted wherever a workspace is published rather than on one operation.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::{
-    service_state, FREE_TRIAL_PERIOD, LIFECYCLE_TRANSITION,
-};
+use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::LIFECYCLE_TRANSITION;
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -49,10 +37,9 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
      SignedHeaders=host, Signature=abc";
 
-/// The two values the model's `LicenseType` admits.
+/// The `LicenseType` value this service still supports.
 /// Source: `smithy_query(query="shape",shape="LicenseType")`.
 const ENTERPRISE: &str = "ENTERPRISE";
-const ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
 
 /// Grafana Labs tokens well within `GrafanaToken`'s published length bounds
 /// (`@length(min: 1, max: 36)`), so a licence call that must WRITE can name one the
@@ -67,10 +54,9 @@ const CLOCK_DEADLINE: Duration = LIFECYCLE_TRANSITION.saturating_mul(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The emulator under test: the router a client talks to, beside the one shared engine its
-/// handlers write through, so a case can reach the stored record the way the clock does.
+/// handlers write through.
 struct Emulator {
     router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
 }
 
 fn emulator() -> Emulator {
@@ -78,7 +64,7 @@ fn emulator() -> Emulator {
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    Emulator { router, engine }
+    Emulator { router }
 }
 
 /// What the emulator answered: the HTTP status and the JSON body.
@@ -88,16 +74,6 @@ struct Answer {
 }
 
 impl Answer {
-    /// The wire error code (`__type`), or the empty string on a success.
-    fn error_code(&self) -> &str {
-        self.body["__type"].as_str().unwrap_or_default()
-    }
-
-    /// The error message, or the empty string when the answer carries none.
-    fn message(&self) -> &str {
-        self.body["message"].as_str().unwrap_or_default()
-    }
-
     /// The `workspace` member a workspace operation answers with.
     fn workspace(&self) -> &Value {
         &self.body["workspace"]
@@ -121,11 +97,6 @@ impl Answer {
     /// That workspace's reported `status`.
     fn workspace_status(&self) -> &str {
         self.workspace()["status"].as_str().unwrap_or_default()
-    }
-
-    /// That workspace's reported `modified`, in epoch seconds.
-    fn modified(&self) -> Option<f64> {
-        self.workspace()["modified"].as_f64()
     }
 }
 
@@ -174,7 +145,7 @@ async fn control_with_headers(
     Answer { status, body }
 }
 
-/// A workspace created through the API, which each case puts into the trial state it is
+/// A workspace created through the API, which each case puts into the licence state it is
 /// about. It reports no trial of its own: a workspace is created having used none.
 async fn new_workspace(emulator: &Emulator) -> String {
     let created = control(
@@ -195,10 +166,10 @@ async fn new_workspace(emulator: &Emulator) -> String {
         created.status, created.body
     );
     assert_eq!(
-        created.free_trial_consumed(),
-        Some(false),
-        "a workspace that has never been given a free trial cannot report one as used up, \
-         got {:?}",
+        (created.free_trial_consumed(), created.free_trial_expiration()),
+        (Some(false), None),
+        "a workspace that has never been given a free trial cannot report one as used up \
+         or report when one ends, got {:?}",
         created.body
     );
     created.workspace()["id"]
@@ -274,56 +245,24 @@ async fn await_status(emulator: &Emulator, id: &str, status: &str) {
     }
 }
 
-/// Move the end of the free trial the stored workspace `id` is in to an instant already
-/// past, so the next read materialises a trial the clock has ended.
-///
-/// Written straight into the store because the trial's own span is far longer than any test:
-/// what is under test is that the record's end instant is what decides, not that a case can
-/// wait for it.
-fn end_free_trial_of(emulator: &Emulator, id: &str) {
-    let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
-    let mut store = state.lock();
-    let workspace = store
-        .workspaces
-        .get_mut(id)
-        .unwrap_or_else(|| panic!("the store holds the workspace {id} this case created"));
-    assert!(
-        workspace.free_trial_expiration.is_some(),
-        "the workspace {id} this case associated a free trial with must carry its end"
-    );
-    workspace.free_trial_expiration = Some(SystemTime::now() - Duration::from_secs(1));
-}
-
-/// How the one free trial of the workspace a row starts from got into the state the row is
-/// about.
+/// The licence state the workspace a row starts from is in, and how it got there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrialState {
-    /// Never associated at all.
-    NeverStarted,
-    /// Never associated, on a workspace holding the FULL enterprise licence instead.
-    NeverStartedUnderFullLicense,
-    /// Running, from the association that started it.
-    Running,
-    /// Running, and named by a further association while it ran.
-    RunningNamedAgain,
-    /// Ended by the clock reaching the instant the record carries.
-    EndedByTheClock,
-    /// Given up by a removal while it still had a span to run.
-    RemovedWhileRunning,
-    /// Given up by the full licence written over it while it still had a span to run.
-    ReplacedWhileRunning,
+enum LicenseState {
+    /// Created and never given a licence.
+    None,
+    /// Holding the full enterprise licence.
+    FullLicense,
+    /// Holding the full enterprise licence, re-associated under a second token.
+    FullLicenseRetokened,
+    /// Holding none again, the full licence having been removed.
+    FullLicenseRemoved,
 }
 
-/// One row of the table: a state the workspace's one trial can be in, and what the workspace
-/// must report about that trial.
+/// One row of the table: a licence state the workspace can reach, and the licence it holds
+/// there. What it reports about a free trial is the same in every row, which is the rule.
 struct TrialRow {
     case: &'static str,
-    state: TrialState,
-    /// Whether the workspace is CURRENTLY in its trial, which is what makes
-    /// `freeTrialExpiration` an instant a read reports.
-    in_trial: bool,
-    /// What `freeTrialConsumed` must report: the trial can no longer run.
-    consumed: bool,
+    state: LicenseState,
     /// The licence the workspace holds in this state.
     license: Option<&'static str>,
 }
@@ -331,63 +270,34 @@ struct TrialRow {
 fn trial_rows() -> Vec<TrialRow> {
     vec![
         TrialRow {
-            case: "a workspace that was never given a free trial",
-            state: TrialState::NeverStarted,
-            in_trial: false,
-            consumed: false,
+            case: "a workspace that was never given a licence",
+            state: LicenseState::None,
             license: None,
         },
         TrialRow {
-            case: "a workspace holding the full licence, never given a free trial",
-            state: TrialState::NeverStartedUnderFullLicense,
-            in_trial: false,
-            consumed: false,
+            case: "a workspace holding the full enterprise licence",
+            state: LicenseState::FullLicense,
             license: Some(ENTERPRISE),
         },
         TrialRow {
-            case: "a free trial running from the association that started it",
-            state: TrialState::Running,
-            in_trial: true,
-            consumed: false,
-            license: Some(ENTERPRISE_FREE_TRIAL),
-        },
-        TrialRow {
-            case: "a running free trial named again",
-            state: TrialState::RunningNamedAgain,
-            in_trial: true,
-            consumed: false,
-            license: Some(ENTERPRISE_FREE_TRIAL),
-        },
-        TrialRow {
-            case: "a free trial the clock has ended",
-            state: TrialState::EndedByTheClock,
-            in_trial: false,
-            consumed: true,
-            license: None,
-        },
-        TrialRow {
-            case: "a free trial removed while it was still running",
-            state: TrialState::RemovedWhileRunning,
-            in_trial: false,
-            consumed: true,
-            license: None,
-        },
-        TrialRow {
-            case: "a free trial the full licence was written over while it ran",
-            state: TrialState::ReplacedWhileRunning,
-            in_trial: false,
-            consumed: true,
+            case: "a workspace whose licence was re-associated under another token",
+            state: LicenseState::FullLicenseRetokened,
             license: Some(ENTERPRISE),
+        },
+        TrialRow {
+            case: "a workspace whose full licence was removed again",
+            state: LicenseState::FullLicenseRemoved,
+            license: None,
         },
     ]
 }
 
-/// Put the workspace `id`'s one trial into the state `state` names, through the operations
-/// that reach it (and, for the clock, through the stored end instant).
+/// Put the workspace `id` into the licence state `state` names, through the operations that
+/// reach it.
 ///
 /// A licence call leaves the lifecycle the create started exactly where it was, so these
 /// calls need no settled workspace between them and nothing here waits on the clock.
-async fn reach_trial_state(emulator: &Emulator, id: &str, case: &str, state: TrialState) {
+async fn reach_license_state(emulator: &Emulator, id: &str, case: &str, state: LicenseState) {
     let accepted = |answer: &Answer, what: &str| {
         assert_eq!(
             answer.status, 202,
@@ -396,53 +306,37 @@ async fn reach_trial_state(emulator: &Emulator, id: &str, case: &str, state: Tri
         );
     };
     match state {
-        TrialState::NeverStarted => {}
-        TrialState::NeverStartedUnderFullLicense => {
+        LicenseState::None => {}
+        LicenseState::FullLicense => {
             let answer = associate(emulator, id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN)).await;
             accepted(&answer, "full licence");
         }
-        TrialState::Running => {
-            let answer = associate(emulator, id, ENTERPRISE_FREE_TRIAL, None).await;
-            accepted(&answer, "free trial");
+        LicenseState::FullLicenseRetokened => {
+            let answer = associate(emulator, id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN)).await;
+            accepted(&answer, "full licence");
+            let again = associate(emulator, id, ENTERPRISE, Some(SECOND_GRAFANA_TOKEN)).await;
+            accepted(&again, "re-associated full licence");
         }
-        TrialState::RunningNamedAgain => {
-            let answer = associate(emulator, id, ENTERPRISE_FREE_TRIAL, None).await;
-            accepted(&answer, "free trial");
-            // A different token, so the repeat really writes the licence record again.
-            let again =
-                associate(emulator, id, ENTERPRISE_FREE_TRIAL, Some(FIRST_GRAFANA_TOKEN)).await;
-            accepted(&again, "repeated free trial");
-        }
-        TrialState::EndedByTheClock => {
-            let answer = associate(emulator, id, ENTERPRISE_FREE_TRIAL, None).await;
-            accepted(&answer, "free trial");
-            end_free_trial_of(emulator, id);
-        }
-        TrialState::RemovedWhileRunning => {
-            let answer = associate(emulator, id, ENTERPRISE_FREE_TRIAL, None).await;
-            accepted(&answer, "free trial");
-            let removed = disassociate(emulator, id, ENTERPRISE_FREE_TRIAL).await;
-            accepted(&removed, "removal of the free trial");
-        }
-        TrialState::ReplacedWhileRunning => {
-            let answer = associate(emulator, id, ENTERPRISE_FREE_TRIAL, None).await;
-            accepted(&answer, "free trial");
-            let replaced = associate(emulator, id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN)).await;
-            accepted(&replaced, "full licence written over the trial");
+        LicenseState::FullLicenseRemoved => {
+            let answer = associate(emulator, id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN)).await;
+            accepted(&answer, "full licence");
+            let removed = disassociate(emulator, id, ENTERPRISE).await;
+            accepted(&removed, "removal of the full licence");
         }
     }
 }
 
-/// THE RULE: `freeTrialConsumed` reports a trial that can no longer run, so a workspace
-/// currently IN its trial reports `false` beside the instant that trial ends, and every
-/// projection of the workspace reports the same pair.
+/// THE RULE: no workspace is ever in a Grafana Enterprise free trial or has ever used one,
+/// so every projection of every workspace reports `freeTrialConsumed` `false` and no
+/// `freeTrialExpiration`, in every licence state the workspace can reach — and reading the
+/// workspace does not move that pair.
 #[tokio::test]
-async fn a_running_free_trial_is_never_reported_as_fully_used() {
+async fn no_workspace_reports_a_free_trial_in_any_license_state() {
     for row in trial_rows() {
         // A fresh store per row: no row can pass on another's write.
         let emulator = emulator();
         let id = new_workspace(&emulator).await;
-        reach_trial_state(&emulator, &id, row.case, row.state).await;
+        reach_license_state(&emulator, &id, row.case, row.state).await;
         // The one wait of the row: `UpdateWorkspace` below refuses a workspace whose
         // lifecycle is still in flight, and the create started one.
         await_status(&emulator, &id, "ACTIVE").await;
@@ -458,27 +352,17 @@ async fn a_running_free_trial_is_never_reported_as_fully_used() {
         );
         assert_eq!(
             described.free_trial_consumed(),
-            Some(row.consumed),
-            "case {:?}: expected freeTrialConsumed {}, got {:?}",
+            Some(false),
+            "case {:?}: no workspace has used a free trial, so none reports one as fully \
+             used, got {:?}",
             row.case,
-            row.consumed,
             described.body
         );
         assert_eq!(
-            described.free_trial_expiration().is_some(),
-            row.in_trial,
-            "case {:?}: expected a reported freeTrialExpiration: {}, got {:?}",
-            row.case,
-            row.in_trial,
-            described.body
-        );
-        // THE PAIR: no answer reports a trial as fully used beside an instant at which it is
-        // still to end.
-        assert!(
-            described.free_trial_expiration().is_none()
-                || described.free_trial_consumed() == Some(false),
-            "case {:?}: a workspace reporting when its free trial ends is in that trial, so \
-             it cannot report the trial as fully used, got {:?}",
+            described.free_trial_expiration(),
+            None,
+            "case {:?}: no workspace is in a free trial, so none reports when one ends, \
+             got {:?}",
             row.case,
             described.body
         );
@@ -492,136 +376,51 @@ async fn a_running_free_trial_is_never_reported_as_fully_used() {
                 updated.free_trial_consumed(),
                 updated.free_trial_expiration(),
             ),
-            (
-                202,
-                Some(row.consumed),
-                described.free_trial_expiration(),
-            ),
+            (202, Some(false), None),
             "case {:?}: expected UpdateWorkspace to report the same trial pair as the \
-             describe ({:?} / {:?}), got {} with {:?}",
+             describe, got {} with {:?}",
             row.case,
-            described.free_trial_consumed(),
-            described.free_trial_expiration(),
             updated.status,
             updated.body
         );
 
-        // Reading the workspace does not move the trial on: a later read reports the same
-        // pair again.
+        // A THIRD projection: the summary `ListWorkspaces` pages reports the licence the
+        // workspace holds and nothing of a trial.
+        let listed = control(&emulator, "GET", "/workspaces", None).await;
+        let summary = listed.body["workspaces"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {:?}: ListWorkspaces answers a list", row.case))
+            .iter()
+            .find(|summary| summary["id"].as_str() == Some(id.as_str()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: ListWorkspaces must report the workspace {id}",
+                    row.case
+                )
+            })
+            .clone();
+        assert_eq!(
+            (
+                summary["licenseType"].as_str(),
+                summary["freeTrialExpiration"].as_f64(),
+            ),
+            (row.license, None),
+            "case {:?}: expected the summary to report the licence and no free trial, \
+             got {summary:?}",
+            row.case
+        );
+
+        // Reading the workspace does not move the pair on: a later read reports it again.
         let read_again = describe(&emulator, &id).await;
         assert_eq!(
             (
                 read_again.free_trial_consumed(),
                 read_again.free_trial_expiration(),
             ),
-            (Some(row.consumed), described.free_trial_expiration()),
+            (Some(false), None),
             "case {:?}: expected a later read to report the same trial pair, got {:?}",
             row.case,
             read_again.body
         );
-    }
-}
-
-/// THE RULE from the deciding side: the value a read publishes is the fact the service itself
-/// gates a further trial on, so a further `AssociateLicense` of the free trial is refused
-/// exactly when the read reports the trial as fully used — with the modelled 400
-/// `ValidationException` — and accepted, starting a trial that runs a full trial period, in
-/// every state the read reports it as not fully used.
-#[tokio::test]
-async fn a_further_free_trial_is_refused_exactly_when_the_read_says_it_is_used_up() {
-    for row in trial_rows() {
-        let emulator = emulator();
-        let id = new_workspace(&emulator).await;
-        reach_trial_state(&emulator, &id, row.case, row.state).await;
-
-        let before = describe(&emulator, &id).await;
-        let reported = before
-            .free_trial_consumed()
-            .expect("every workspace reports whether its free trial is used up");
-        assert_eq!(
-            reported, row.consumed,
-            "case {:?}: expected the read to report freeTrialConsumed {}",
-            row.case, row.consumed
-        );
-
-        let answered = associate(
-            &emulator,
-            &id,
-            ENTERPRISE_FREE_TRIAL,
-            Some(SECOND_GRAFANA_TOKEN),
-        )
-        .await;
-        if reported {
-            assert_eq!(
-                (answered.status, answered.error_code()),
-                (400, "ValidationException"),
-                "case {:?}: a workspace reporting its trial fully used must refuse a \
-                 further one, got {} with {:?}",
-                row.case,
-                answered.status,
-                answered.body
-            );
-            assert_eq!(
-                answered.message(),
-                format!("workspace {id} has already fully used its Grafana Enterprise free trial"),
-                "case {:?}: expected the refusal to name the workspace and the trial, got {:?}",
-                row.case,
-                answered.message()
-            );
-        } else {
-            assert_eq!(
-                answered.status, 202,
-                "case {:?}: a workspace reporting its trial not fully used must accept a \
-                 trial, got {} with {:?}",
-                row.case,
-                answered.status,
-                answered.body
-            );
-            // The trial it is now in is running, so it is still not reported as fully used,
-            // and the instant it ends is a trial period out from the call.
-            let after = describe(&emulator, &id).await;
-            assert_eq!(
-                (
-                    after.license_type().as_deref(),
-                    after.free_trial_consumed(),
-                ),
-                (Some(ENTERPRISE_FREE_TRIAL), Some(false)),
-                "case {:?}: expected the workspace to be in a running trial it has not \
-                 fully used, got {:?}",
-                row.case,
-                after.body
-            );
-            let expiration = after.free_trial_expiration().unwrap_or_else(|| {
-                panic!(
-                    "case {:?}: a workspace in a trial reports when that trial ends, got {:?}",
-                    row.case, after.body
-                )
-            });
-            if row.in_trial {
-                // The trial was already RUNNING, so this call named the trial the workspace
-                // is in: the instant it ends belongs to the association that started it.
-                assert_eq!(
-                    Some(expiration),
-                    before.free_trial_expiration(),
-                    "case {:?}: expected the running trial to keep ending where it was due \
-                     to, got {:?}",
-                    row.case,
-                    after.body
-                );
-            } else {
-                // The trial STARTED here, so it ends one trial period after this call.
-                let modified = answered
-                    .modified()
-                    .expect("every workspace reports when it was last modified");
-                let span = expiration - modified;
-                assert!(
-                    (span - FREE_TRIAL_PERIOD.as_secs_f64()).abs() < 1.0,
-                    "case {:?}: expected the trial to end {} seconds after the association \
-                     that started it, got {span}",
-                    row.case,
-                    FREE_TRIAL_PERIOD.as_secs()
-                );
-            }
-        }
     }
 }

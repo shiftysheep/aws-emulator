@@ -245,8 +245,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Whether IAM lets this caller search a registry's discoverable records is
         // decided BEFORE that registry is resolved, so an unauthorized caller is told
         // nothing about it — not even whether it exists. Each registry the request NAMES is
-        // a resource of its own, resolved to its ARN from whichever form
-        // `RegistryIdentifier` carried.
+        // a resource of its own, named by the ARN this service publishes for it, whichever
+        // form `RegistryIdentifier` carried.
         //
         // How many registries one request may name is the model's own bound:
         // `registryIds` is `@length{min:1,max:1}` ("Currently, you must specify exactly one
@@ -263,7 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 ctx,
                 Self::NAME,
-                &crate::state::authorization::resolved_registry_resource(ctx, registry_id),
+                &crate::state::authorization::resolved_registry_resource(
+                    &*self.engine,
+                    ctx,
+                    registry_id,
+                ),
             )
             .map_err(SearchDiscoverableRegistryRecordsErrorModeled::AccessDeniedException)?;
         }

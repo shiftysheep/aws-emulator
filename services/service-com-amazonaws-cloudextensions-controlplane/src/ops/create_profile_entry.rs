@@ -327,60 +327,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::extension_name(&extension.id).to_string());
 
         // The release the entry's policy selects, and the release it is pinned to when the
-        // policy names no selector to re-select from.
-        let selector = input
-            .version_policy
-            .as_ref()
-            .and_then(|policy| policy.version_selector.as_deref());
-        let manual = input
-            .version_policy
-            .as_ref()
-            .and_then(|policy| policy.update_strategy.as_deref())
-            .is_some_and(|strategy| strategy == crate::state::UPDATE_STRATEGY_MANUAL);
-        let (resolved_version, pinned_version) = match selector {
-            Some(selector) => {
-                // "When MANUAL, the value must correspond to a specific Extension
-                // version": a selector that leaves a segment open names a set of
-                // releases, which an entry that adopts no new release cannot track.
-                if manual
-                    && !crate::state::selector_prefix(selector)
-                        .is_some_and(|prefix| prefix.is_exact())
-                {
-                    return Err(CreateProfileEntryErrorModeled::ValidationException(
-                        crate::state::field_constraint(
-                            VERSION_SELECTOR_FIELD,
-                            Some(selector),
-                            MANUAL_SELECTOR_CONSTRAINT,
-                        ),
-                    )
-                    .into());
+        // policy names no selector to re-select from — the same selection an update of the
+        // entry's policy makes (`crate::state::selected_release`).
+        let (resolved_version, pinned_version) =
+            match crate::state::selected_release(extension, input.version_policy.as_ref()) {
+                Ok(selection) => selection,
+                Err(crate::state::PolicyRefusal::Field(refusal)) => {
+                    return Err(CreateProfileEntryErrorModeled::ValidationException(refusal).into())
                 }
-                match extension.highest_matching(selector) {
-                    Some(release) => (release.version.clone(), None),
-                    // A selector "constrains which versions are eligible", and this one
-                    // leaves none eligible, so there is no version for the Cloud
-                    // Extensions Runtime to run.
-                    None => {
-                        return Err(CreateProfileEntryErrorModeled::ValidationException(
-                            crate::state::field_constraint(
-                                VERSION_SELECTOR_FIELD,
-                                Some(selector),
-                                SELECTOR_MATCHES_NO_RELEASE_CONSTRAINT,
-                            ),
-                        )
-                        .into())
-                    }
-                }
-            }
-            None => match extension.latest() {
-                // An entry whose policy adopts no new release is pinned to the release it
-                // was created against; one that adopts them tracks the latest, so it
-                // stores no pin and re-resolves on every read.
-                Some(release) => (
-                    release.version.clone(),
-                    manual.then(|| release.version.clone()),
-                ),
-                None => {
+                // The catalog publishes no release of this extension, so there is no
+                // version for the Cloud Extensions Runtime to run.
+                Err(crate::state::PolicyRefusal::NoRelease) => {
                     return Err(CreateProfileEntryErrorModeled::ResourceNotFoundException(
                         crate::state::not_found(
                             crate::state::EXTENSION_RESOURCE_TYPE,
@@ -389,8 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into())
                 }
-            },
-        };
+            };
         let Some(release) = extension.version(&resolved_version) else {
             return Err(CreateProfileEntryErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),
@@ -408,79 +364,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The submitted settings "will be validated against the extension's settings'
         // definitions", so a member naming a setting the release does not declare has no
-        // definition to validate against and is refused.
+        // definition to validate against and is refused — and a value the definition it does
+        // have does not admit is refused too.
         if let Some(rejection) = crate::state::unknown_setting(release, input.settings.as_ref()) {
             return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
         }
-
-        // `approve` names "the path of a capability declared by the extension", so each
-        // path has to resolve to one of the release's declared capabilities — that
-        // declaration IS the specification this entry approves.
-        if let Some(unknown) = input
-            .approve
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .find(|path| release.capability_at(path).is_none())
+        if let Some(rejection) =
+            crate::state::setting_value_refusal(release, input.settings.as_ref())
         {
-            return Err(CreateProfileEntryErrorModeled::ValidationException(
-                crate::state::semantic_error(
-                    crate::state::PROBLEM_UNKNOWN_CAPABILITY,
-                    APPROVE_FIELD,
-                    Some(unknown),
-                ),
-            )
-            .into());
+            return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
         }
 
-        // The converse: a capability the release declares as mandatory ("Whether this
-        // capability is mandatory for the extension to function") has to be APPROVED, since
-        // "Capabilities must be explicitly approved by the deployer before the extension can
-        // use them". A binding that leaves one out would run an extension the deployer
-        // granted nothing it cannot work without, so the request is refused — once, naming
-        // every mandatory capability it left out.
-        let unapproved = release
-            .unapproved_required_capabilities(input.approve.as_deref().unwrap_or_default());
-        if !unapproved.is_empty() {
-            return Err(CreateProfileEntryErrorModeled::ValidationException(
-                crate::state::semantic_errors(
-                    crate::state::PROBLEM_REQUIRED_CAPABILITY_REQUIRES_APPROVAL,
-                    APPROVE_FIELD,
-                    unapproved.iter().map(String::as_str),
-                ),
-            )
-            .into());
+        // Both halves of the approval rule: every path `approve` names has to be one the
+        // release declares, and every capability the release declares as mandatory has to be
+        // approved — a binding that leaves one out would run an extension the deployer
+        // granted nothing it cannot work without.
+        if let Some(rejection) = crate::state::capability_approval_refusal(
+            release,
+            input.approve.as_deref().unwrap_or_default(),
+        ) {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
         }
 
         // `interfaces` is "keyed by the id of an interface the extension declares", and an
         // HTTP interface's `basePath` is "Set by the service; a request that sets it is
         // rejected."
-        for (id, options) in input.interfaces.as_ref().into_iter().flatten() {
-            if !release
-                .interfaces()
-                .iter()
-                .any(|declared| &declared.id == id)
-            {
-                return Err(CreateProfileEntryErrorModeled::ValidationException(
-                    crate::state::semantic_error(
-                        crate::state::PROBLEM_UNKNOWN_INTERFACE,
-                        &format!("{INTERFACES_FIELD}.{id}"),
-                        None,
-                    ),
-                )
-                .into());
-            }
-            let InterfaceOptions::Http(http) = options;
-            if http.base_path.is_some() {
-                return Err(CreateProfileEntryErrorModeled::ValidationException(
-                    crate::state::field_constraint(
-                        &format!("{INTERFACES_FIELD}.{id}.http.basePath"),
-                        None,
-                        BASE_PATH_CONSTRAINT,
-                    ),
-                )
-                .into());
-            }
+        if let Some(rejection) =
+            crate::state::interface_options_refusal(release, input.interfaces.as_ref())
+        {
+            return Err(CreateProfileEntryErrorModeled::ValidationException(rejection).into());
         }
 
         // Both uniqueness rules of a profile's entries, checked against the profile the
@@ -500,7 +412,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(CreateProfileEntryErrorModeled::ConflictException(
                 crate::state::dependency_state(
-                    crate::state::PROFILE_ENTRY_RESOURCE_TYPE,
+                    crate::state::PROFILE_ENTRY_DEPENDENCY,
                     &held.id,
                     crate::state::PROBLEM_EXTENSION_ALREADY_IN_PROFILE,
                 ),
@@ -562,29 +474,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The request member carrying the entry's name, as a refusal names it.
 const NAME_FIELD: &str = "name";
-
-/// The request member carrying the capability paths the entry approves.
-const APPROVE_FIELD: &str = "approve";
-
-/// The request member carrying the entry's per-interface options.
-const INTERFACES_FIELD: &str = "interfaces";
-
-/// The dotted path of the version selector, as `FieldConstraint$field` spells a nested
-/// member ("such as `versionPolicy.versionSelector`").
-const VERSION_SELECTOR_FIELD: &str = "versionPolicy.versionSelector";
-
-/// Why a selector that leaves a segment open is refused under the `MANUAL` update
-/// strategy.
-const MANUAL_SELECTOR_CONSTRAINT: &str =
-    "must correspond to a specific extension version when versionPolicy.updateStrategy \
-     is MANUAL";
-
-/// Why a selector no released version satisfies is refused.
-const SELECTOR_MATCHES_NO_RELEASE_CONSTRAINT: &str =
-    "must select a released version of the extension";
-
-/// Why a request that sets an interface's base path is refused.
-const BASE_PATH_CONSTRAINT: &str = "is set by the service and cannot be set by the request";
 
 /// The stored entry `entry_id` of the profile `profile_id`, as this operation's output.
 ///

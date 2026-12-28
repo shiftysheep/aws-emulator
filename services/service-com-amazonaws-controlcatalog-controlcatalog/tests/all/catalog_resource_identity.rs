@@ -27,6 +27,7 @@ use service_com_amazonaws_controlcatalog_controlcatalog::state::{
 };
 
 use crate::control_catalog::{drain, Emulator};
+use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
 
 /// Partitions a catalog ARN can be written in. Source: the modeled `DomainArn`,
 /// `ObjectiveArn` and `CommonControlArn` patterns, each
@@ -136,8 +137,11 @@ async fn the_common_control_filter_resolves_an_objective_in_any_partition() {
         )
         .await;
         assert!(
-            !baseline.is_empty(),
-            "case objective {arn}: every published objective has common controls under it"
+            baseline.is_empty() == serves_no_common_control_set(arn),
+            "case objective {arn}: every published objective has common controls under it, \
+             except the one `controlcatalog_published_asset_library`'s census names, got {} \
+             rows",
+            baseline.len()
         );
         for partition in PARTITIONS {
             let requested = in_partition(arn, partition);

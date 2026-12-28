@@ -123,18 +123,39 @@ async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 /// The statement names the account's own principal because that is who these calls are made
 /// for: AppConfig performs them FOR the caller, so the caller's own authority on the key is
 /// what they are decided by.
+///
+/// Beside it the document keeps the account's own `kms:PutKeyPolicy`, and nothing else:
+/// replacing a key's policy is a permission that policy grants ("Required permissions:
+/// kms:PutKeyPolicy (key policy)"), and the rows below replace the document on a key they
+/// created. It decides no row — a statement allowing that one action allows none of the
+/// data-plane actions a row is about — which is why the manageability statement the policy
+/// lockout safety check asks for (`kms:*`) is still not what these documents carry.
 fn key_policy(actions: &[&str], condition: Option<Value>) -> String {
+    let account_root = format!("arn:aws:iam::{}:root", engine::emulator_account_id());
     let mut statement = json!({
         "Sid": "AppConfigConfigurationData",
         "Effect": "Allow",
-        "Principal": {"AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id())},
+        "Principal": {"AWS": account_root.clone()},
         "Action": actions,
         "Resource": "*",
     });
     if let Some(condition) = condition {
         statement["Condition"] = condition;
     }
-    json!({"Version": "2012-10-17", "Statement": [statement]}).to_string()
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            statement,
+            {
+                "Sid": "AccountAdministersTheKeyPolicy",
+                "Effect": "Allow",
+                "Principal": {"AWS": account_root},
+                "Action": "kms:PutKeyPolicy",
+                "Resource": "*",
+            },
+        ],
+    })
+    .to_string()
 }
 
 /// Create a key holding `policy` and answer its ARN.

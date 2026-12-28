@@ -204,8 +204,13 @@ pub struct DbClusterRecord {
     /// `NetworkType`, for an Aurora cluster; `None` for a Multi-AZ DB cluster, whose
     /// member is "only for Aurora DB clusters".
     pub network_type: Option<String>,
-    /// `MonitoringInterval`.
-    pub monitoring_interval: i32,
+    /// `MonitoringInterval`: the Enhanced Monitoring collection period a request
+    /// configured, in seconds. `None` for a cluster no request ever named the member on:
+    /// the member is an `IntegerOptional` the model gives no default and the collection is
+    /// opt-in, so a cluster that carries no interval at all reports none rather than a zero
+    /// nothing asked for, which a client could not tell apart from a collection configured
+    /// to run every zero seconds.
+    pub monitoring_interval: Option<i32>,
     /// `MonitoringRoleArn`.
     pub monitoring_role_arn: Option<String>,
     /// `DatabaseInsightsMode`.
@@ -236,8 +241,11 @@ pub struct DbClusterRecord {
     pub serverless_v1_capacity: Option<ServerlessV1Capacity>,
     /// `AssociatedRoles`: the IAM roles the request associated with the cluster.
     pub associated_roles: Vec<DBClusterRole>,
-    /// `Domain` and `DomainIAMRoleName`, reported as the cluster's one domain membership.
-    pub domain: Option<String>,
+    /// The DOMAIN this cluster is a member of: the directory a join resolved and when that
+    /// membership comes into force ([`DomainJoin`]), and `None` for a cluster that joined
+    /// none — which is what reporting an EMPTY `DomainMemberships` list says. Reported as the
+    /// cluster's one domain membership, with [`Self::domain_iam_role_name`] beside it.
+    pub domain: Option<DomainJoin>,
     /// See [`Self::domain`].
     pub domain_iam_role_name: Option<String>,
     /// `GlobalClusterIdentifier`: the global database this cluster is a member of, resolved
@@ -1307,7 +1315,11 @@ impl DbClusterRecord {
             earliest_backtrack_time: self.earliest_backtrack_time(),
             enabled_cloudwatch_logs_exports: Some(self.enabled_cloudwatch_logs_exports.clone()),
             network_type: self.network_type.clone(),
-            monitoring_interval: Some(self.monitoring_interval),
+            // `MonitoringInterval` and `MonitoringRoleArn` are the Enhanced Monitoring
+            // configuration, both optional members the model gives no default: each is
+            // reported only once a request has configured it, and a cluster that never
+            // declared the collection carries neither member at all.
+            monitoring_interval: self.monitoring_interval,
             monitoring_role_arn: self.monitoring_role_arn.clone(),
             database_insights_mode: Some(self.database_insights_mode.clone()),
             // `PerformanceInsightsEnabled`, `PerformanceInsightsKMSKeyId` and
@@ -1331,15 +1343,14 @@ impl DbClusterRecord {
                 .map(|_| DEFAULT_SERVERLESS_V2_PLATFORM_VERSION.to_string()),
             scaling_configuration_info: self.scaling_configuration.clone(),
             associated_roles: Some(self.associated_roles.clone()),
+            // `DomainMemberships`: the Active Directory domain this cluster JOINED, with the
+            // status that join stands at and the role its Directory Service calls are made
+            // under ([`DomainJoin::to_wire`]), and EMPTY for a cluster that joined none — a
+            // membership is recorded by a join, never by the string a request carried.
             domain_memberships: Some(
                 self.domain
                     .iter()
-                    .map(|domain| DomainMembership {
-                        domain: Some(domain.clone()),
-                        status: Some("joined".to_string()),
-                        iam_role_name: self.domain_iam_role_name.clone(),
-                        ..DomainMembership::default()
-                    })
+                    .map(|join| join.to_wire(self.domain_iam_role_name.clone()))
                     .collect(),
             ),
             global_cluster_identifier: self.global_cluster_identifier.clone(),

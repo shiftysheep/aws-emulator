@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_principal_arn, caller_user_id, check_asset_references,
+            acting_identity_of, caller_principal_arn, check_asset_references,
             created_subscription_request_status, now_ms, record_approved_subscription, requester,
             stored_forms, AssetReferenceRefusal, IdempotencyKey, ResourceKind,
             SubscribedListingRef, SubscriptionRequest, ENTITY_TYPE_ASSET,
@@ -207,6 +207,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this service's store is locked: the lookup takes the locks of the stores
         // that own the answer (the token service's sessions and the account's IAM records).
         let principal_arn = caller_principal_arn(&*self.engine, ctx);
+        // The DataZone user that principal ACTS AS, which is the user of the role behind an
+        // assumed-role session; resolved before the store is locked for the same reason.
+        let acting_identity = acting_identity_of(&*self.engine, principal_arn.clone());
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -363,6 +366,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = created_subscription_request_status(domain, &asked_by, &listings);
 
         let id = store.mint_id(now);
+        // The DataZone user the ask is attributed to: the profile the domain holds for the
+        // principal making it, materialised now when it holds none for that principal yet.
+        let asker = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The id of the access the ask materialises when it resolves ITSELF: a request
         // recorded ACCEPTED is granted, whoever resolved it, so the subscription is minted
         // here under the same lock. A request awaiting a decision grants nothing yet, so
@@ -379,7 +385,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             metadata_forms,
             asset_scopes,
             asset_permissions,
-            created_by: caller_user_id(),
+            created_by: asker.clone(),
             created_at_ms: now,
             // Nothing has updated the request yet, so `updatedAt` — a REQUIRED output
             // member — is the instant it was made, and `updatedBy` is absent. True of a
@@ -447,7 +453,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stored_domain,
                 subscription_id,
                 &id,
-                caller_user_id(),
+                asker,
                 now,
             )
             .is_none()

@@ -26,8 +26,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::column_statistics_computation::emulator_with_s3;
-use crate::job_runs::already_past;
-use crate::ml_task_runs::set_due_instant;
+use crate::ml_task_runs::{set_due_instant, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, error_code, error_message, ok, s3_client};
 
@@ -159,7 +158,7 @@ async fn an_import_of_an_empty_object_is_refused() {
         .to_string();
     // The end the clock owes the run is made due through the store, so the read below reports
     // the run that came to rest without anything waiting for a span to pass.
-    set_due_instant(&engine, already_past());
+    set_due_instant(&engine, walk_already_past());
     let recorded = task_runs(&router, &transform).await;
     let run = recorded
         .iter()

@@ -256,6 +256,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `task` is "the Amazon Resource Name (ARN) or ID of the task the container is part
+        // of" and is REQUIRED: what the REQUEST carries in it is judged before the identifiers
+        // are compared with each other and before either of them is resolved — a value that
+        // carries no identifier at all, and a value whose SHAPE is no task identifier's,
+        // exactly as the stop of a task judges its own
+        // ([`crate::state::task_reference_shape_violation`], and `crate::ops::stop_task`). A
+        // caller that sent nothing, or sent something that names no task of any account, is
+        // told that rather than told the task could not be found: only one of those is worth
+        // retrying.
+        if let Some(message) = crate::state::task_reference_shape_violation(&input.task) {
+            return Err(ExecuteCommandErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The task has to be INSIDE the cluster the request names: a task ARN carries the
         // cluster that holds the task (`task/<cluster>/<id>`), so a `task` of another
         // cluster than the request's `cluster` names two scopes at once — and so names no

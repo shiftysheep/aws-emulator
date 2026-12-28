@@ -180,7 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            if !APPLICATION_STATUS_CHECK_FILTERS.contains(&name) {
+            if !is_answered_filter(name) {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "The filter '{name}' is invalid"
                 )));
@@ -348,10 +348,22 @@ const MAX_CHECKS_PER_PAGE: usize = 100;
 /// smithy_query(query="doc",shape="DescribeApplicationStatusChecksRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
 /// ```
 ///
-/// It documents this one and no `tag:` family, so a tag filter is as undocumented here as
-/// any other name — unlike `DescribeVpcs`, whose own doc lists one. Every entry must be
-/// answered by [`filter_values`].
+/// It documents this one, and the TAG family is answered beside it whether or not that list
+/// enumerates it ([`is_answered_filter`]). Every entry must be answered by [`filter_values`].
 const APPLICATION_STATUS_CHECK_FILTERS: [&str; 1] = ["aggregation"];
+
+/// Is `name` a filter this operation answers?
+///
+/// A describe narrows on the MEMBERS of the record it reports, so beside the one name its own
+/// documentation enumerates it answers the tag family over
+/// `ApplicationStatusCheckResponseObject$Tags` ("The tags assigned to the application status
+/// check", `smithy_query(query="shape",shape="ApplicationStatusCheckResponseObject")`) —
+/// resolved in ONE place for the whole crate ([`crate::state::is_tag_filter_name`]), where a
+/// `tag:` prefix with no key names no tag and is as unanswered as any other misspelling.
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact.
+fn is_answered_filter(name: &str) -> bool {
+    APPLICATION_STATUS_CHECK_FILTERS.contains(&name) || crate::state::is_tag_filter_name(name)
+}
 
 /// The values the EC2 filter `name` compares against one application status check — the
 /// per-operation half of [`crate::state::matches_every_filter`], which holds the AND/OR
@@ -365,6 +377,14 @@ fn filter_values<'a>(
     name: &str,
 ) -> Vec<::std::borrow::Cow<'a, str>> {
     use ::std::borrow::Cow;
+
+    // The tag family first, off the tags the reported check carries, through the one resolver
+    // the whole crate answers it with.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, check.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
 
     match name {
         // "`aggregation` – The aggregation setting. Valid values: `included` and

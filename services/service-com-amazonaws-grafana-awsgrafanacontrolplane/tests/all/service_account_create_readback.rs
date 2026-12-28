@@ -61,9 +61,13 @@ const WORKSPACE_TYPE: &str = "Workspace";
 const FIXTURE_GRAFANA_VERSION: &str = "9.4";
 const NEWER_GRAFANA_VERSION: &str = "10.4";
 
-/// One of the two values `LicenseType` admits, the one whose association carries no Grafana
-/// Labs token. Source: `smithy_query(query="shape", shape="LicenseType")`.
-const ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
+/// The `LicenseType` value this service supports, and a Grafana Labs token well within
+/// `GrafanaToken`'s published `@length(min: 1, max: 36)`: an association of the full
+/// enterprise licence carries that token, and the other value the enum admits is one
+/// workspaces no longer support. Source: `smithy_query(query="shape", shape="LicenseType")`
+/// and `smithy_query(query="operation", operation="AssociateLicense")`.
+const ENTERPRISE: &str = "ENTERPRISE";
+const GRAFANA_TOKEN: &str = "glc-workspace-token-0001";
 
 /// How long a row waits for something the clock owes a workspace before giving up, and how
 /// often it looks again. Nothing asserts on how long it actually took.
@@ -141,12 +145,27 @@ impl Answer {
 }
 
 async fn call(emulator: &Emulator, method: &str, uri: &str, body: Option<Value>) -> Answer {
+    call_with_headers(emulator, method, uri, body, &[]).await
+}
+
+/// Like [`call`], carrying the extra `headers` an operation's `@httpHeader` members travel
+/// in.
+async fn call_with_headers(
+    emulator: &Emulator,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Answer {
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "grafana.eu-west-1.amazonaws.com")
         .header("authorization", SIGNED_FOR_EU_WEST_1);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
     if !payload.is_empty() {
         builder = builder.header("content-type", "application/json");
     }
@@ -226,6 +245,7 @@ async fn fixture_workspace(emulator: &Emulator, started_by: StartedBy, case: &st
             "PUT",
             format!("/workspaces/{id}"),
             Some(json!({"workspaceDescription": "started-by-the-case"})),
+            Vec::new(),
         )),
         StartedBy::ConfigurationUpdate => Some((
             "PUT",
@@ -234,17 +254,21 @@ async fn fixture_workspace(emulator: &Emulator, started_by: StartedBy, case: &st
                 "configuration": "{\"started\":\"by-the-case\"}",
                 "grafanaVersion": NEWER_GRAFANA_VERSION,
             })),
+            Vec::new(),
         )),
+        // The full enterprise licence is the one the service supports, and it is associated
+        // with the Grafana Labs token the operation documents as required for it.
         StartedBy::LicenseAssociation => Some((
             "POST",
-            format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+            format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
             None,
+            vec![("grafana-token", GRAFANA_TOKEN)],
         )),
-        StartedBy::Delete => Some(("DELETE", format!("/workspaces/{id}"), None)),
+        StartedBy::Delete => Some(("DELETE", format!("/workspaces/{id}"), None, Vec::new())),
         StartedBy::Create => unreachable!("handled above"),
     };
-    if let Some((method, uri, body)) = started {
-        let accepted = call(emulator, method, &uri, body).await;
+    if let Some((method, uri, body, headers)) = started {
+        let accepted = call_with_headers(emulator, method, &uri, body, &headers).await;
         assert_eq!(
             accepted.status, 202,
             "case {case:?}: the change this row starts must be accepted, got {} with {:?}",

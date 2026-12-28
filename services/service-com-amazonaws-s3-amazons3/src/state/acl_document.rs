@@ -45,23 +45,44 @@ pub const ACL_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
 /// the published schema.
 pub const ACL_DOCUMENT_REPEATABLE_ELEMENTS: &[(&str, &str)] = &[("AccessControlList", "Grant")];
 
-/// The two tables above as the one schema an ACL document is walked against.
+/// The children of [`ACL_DOCUMENT_SCHEMA`]'s containers the published ACL REQUIRES.
 ///
-/// It REQUIRES no child: the model marks no member of this closure `@required` except the
-/// grantee's `Type`, which is an attribute rather than an element. What the ACL itself owes —
-/// an `Owner` container naming the resource's owner, and a grant that names both a grantee and
-/// a permission — is a rule about the ACL rather than about the shape of the document, which
-/// the operations judge through [`AclRejection`] and answer under the same code.
+/// Two: the `<Owner>` container and the `<AccessControlList>` the grants arrive in. An access
+/// control list states who holds which permission on a resource whose OWNER it names — the
+/// document S3's API reference prints for one carries both containers — so a document leaving
+/// either out describes no ACL S3 could hold, however well spelled what it does carry is. The
+/// model marks no member of this closure `@required`
+/// (`smithy_query(query="shape",shape="AccessControlPolicy")` reports every member optional), so
+/// this is the schema's own requirement rather than one the request walk can state, and the
+/// owner's is the same rule [`validate_acl_policy_owner`] states for an `<Owner>` that is there
+/// and names no account.
+///
+/// The GRANTS themselves are not required: a list naming no grant leaves the resource reachable
+/// through its owner's own permissions alone, which is an ACL S3 holds (recorded behaviour of
+/// such a put: the modelled 200 with an empty body).
+pub const ACL_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
+    ("AccessControlPolicy", "Owner"),
+    ("AccessControlPolicy", "AccessControlList"),
+];
+
+/// The three tables above as the one schema an ACL document is walked against.
+///
+/// What a container owes is [`ACL_DOCUMENT_REQUIRED_ELEMENTS`]. What the ACL itself owes beyond
+/// that — a grant that names both a grantee and a permission, and an owner that is the
+/// resource's — is a rule about the ACL rather than about the shape of the document, which the
+/// operations judge through [`AclRejection`] and answer under the same code.
 const ACL_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: ACL_DOCUMENT_SCHEMA,
-    required: &[],
+    required: ACL_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: ACL_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the ACL `document` for its SHAPE: an element the published schema
-/// does not declare where it arrived, a single member named twice, or bytes no XML reader can
-/// walk at all.
+/// does not declare where it arrived, a single member named twice, a container that names none
+/// of a child the published ACL requires inside it
+/// ([`ACL_DOCUMENT_REQUIRED_ELEMENTS`]), or bytes no XML reader can walk.
 ///
 /// The refusal such a document earns is the one S3 answers an ACL that does not validate —
 /// [`MALFORMED_ACL_CODE`] at [`ACL_REFUSAL_STATUS`], under that code's own FIXED published

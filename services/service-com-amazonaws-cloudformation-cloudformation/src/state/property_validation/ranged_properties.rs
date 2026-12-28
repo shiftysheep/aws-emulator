@@ -61,6 +61,25 @@ pub const KINESIS_STREAM_MAX_RETENTION_HOURS: i64 = 8_760;
 /// so no smaller count describes a stream that service could open.
 pub const KINESIS_STREAM_MIN_SHARD_COUNT: i64 = 1;
 
+/// The bounds the `AWS::InternetMonitor::Monitor` schema admits its `MaxCityNetworksToMonitor` and
+/// its `TrafficPercentageToMonitor` in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each property, which its registry schema carries as their
+/// `minimum`/`maximum` — the same bounds Amazon CloudWatch Internet Monitor publishes for the
+/// members the properties are passed to (`CreateMonitor$MaxCityNetworksToMonitor`,
+/// `@range(min: 1, max: 500000)`, and that call's `TrafficPercentageToMonitor`,
+/// `@range(min: 1, max: 100)`, from `smithy_query(query="operation", operation="CreateMonitor")`
+/// of the `com-amazonaws-internetmonitor-internetmonitor20210603` model).
+pub const INTERNETMONITOR_MIN_CITY_NETWORKS: i64 = 1;
+/// See [`INTERNETMONITOR_MIN_CITY_NETWORKS`].
+pub const INTERNETMONITOR_MAX_CITY_NETWORKS: i64 = 500_000;
+/// See [`INTERNETMONITOR_MIN_CITY_NETWORKS`]: a monitor observes at least one percent of the
+/// application's internet-facing traffic and at most all of it.
+pub const INTERNETMONITOR_MIN_TRAFFIC_PERCENTAGE: i64 = 1;
+/// See [`INTERNETMONITOR_MIN_CITY_NETWORKS`].
+pub const INTERNETMONITOR_MAX_TRAFFIC_PERCENTAGE: i64 = 100;
+
 /// How a resource type's schema SPELLS the bounds of one property, which is how a failure of
 /// one quotes the bound it broke.
 ///
@@ -383,6 +402,22 @@ pub const LAMBDA_FUNCTION_MAX_RETENTION_PERIOD_IN_DAYS: i64 = 90;
 /// member as a plain number, which is why this question cannot be left to the service that
 /// creates the resource.
 pub const RANGED_PROPERTIES: &[RangedProperty] = &[
+    // The two capped properties of an `AWS::InternetMonitor::Monitor`, each an integer the schema
+    // bounds at both ends ([`INTERNETMONITOR_MIN_CITY_NETWORKS`]).
+    RangedProperty {
+        resource_type: crate::state::provisioner::internetmonitor_monitors::INTERNETMONITOR_MONITOR,
+        property: &["MaxCityNetworksToMonitor"],
+        minimum: Some(INTERNETMONITOR_MIN_CITY_NETWORKS),
+        maximum: Some(INTERNETMONITOR_MAX_CITY_NETWORKS),
+        spelling: BoundSpelling::Whole,
+    },
+    RangedProperty {
+        resource_type: crate::state::provisioner::internetmonitor_monitors::INTERNETMONITOR_MONITOR,
+        property: &["TrafficPercentageToMonitor"],
+        minimum: Some(INTERNETMONITOR_MIN_TRAFFIC_PERCENTAGE),
+        maximum: Some(INTERNETMONITOR_MAX_TRAFFIC_PERCENTAGE),
+        spelling: BoundSpelling::Whole,
+    },
     // The `RuleOrder` of an `AWS::SecurityHub::AutomationRuleV2`, the priority a rule is
     // evaluated at, which the schema bounds at both ends as DECIMALS — the member being typed
     // as a number ([`SECURITYHUB_MIN_RULE_ORDER`]).

@@ -20,15 +20,18 @@
 //! the one sentence CloudFront states for a certificate it will not present, and nothing is
 //! written.
 //!
-//! WHEN that judgement is made is what the call ASKS. A call that asks CloudFront to obtain a
-//! certificate (`ManagedCertificateRequest`) is judged on the certificate it named first,
-//! because the validation it asks for says nothing about that certificate. A call that asks for
-//! none is judged on its DOMAIN first: CloudFront binds a domain only to one the account's
-//! control of which is proven, which an IMPORTED certificate is not (an import validates no
-//! domain at all), so such a create is refused about the domain — under the sentence about a
+//! WHEN that judgement is made is fixed, and does not depend on what else the call asks for: the
+//! certificate the call NAMED is judged FIRST, on its own account, because the Region it is held
+//! in, the status its holder reports and the names it covers are faults of the certificate itself
+//! — so a call that asks CloudFront to obtain a certificate as well is judged on the one it
+//! named exactly as a call that asks for none is. The DOMAIN is judged next: CloudFront binds a
+//! domain only to one the account's control of which is proven, which an IMPORTED certificate is
+//! not (an import validates no domain at all), so a create bringing a usable but imported
+//! certificate is refused about the domain — under the sentence about a
 //! domain "that was previously validated" where the certificate it names can be presented for
-//! the name, and under the sentence stating the request's domain name is not one where nothing
-//! it brings can serve the name at all.
+//! the name, under the sentence stating the request's domain name is not one where nothing
+//! it brings can serve the name at all, and under the sentence stating the REQUIREMENT where it
+//! brings no certificate at all.
 //!
 //! What the rows span: the Region the certificate is held in (the supported one and two
 //! others), the status the holder reports (issued, still waiting for its domain, a request it
@@ -76,6 +79,13 @@ const UNVALIDATED_DOMAIN_SENTENCE: &str = "The specified domain isn't valid. Spe
 /// The sentence a write that brings nothing able to serve the domain it claims is refused
 /// with: what is left unserved is the DOMAIN. A literal here for the same reason.
 const INVALID_DOMAIN_NAME_SENTENCE: &str = "The request contains an invalid domain name.";
+
+/// The sentence a write that brings NO certificate at all for the domain it claims is refused
+/// with: nothing has been brought for the name, so the refusal states the requirement the
+/// caller has to satisfy. A literal here for the same reason.
+const MISSING_CERTIFICATE_SENTENCE: &str =
+    "There must be at least one certificate in the distribution tenant or distribution, or \
+     there must be a managed certificate request";
 
 /// The `CertificateStatus` Certificate Manager reports for a certificate it has issued, and the
 /// two a request can land in here — values of the enum the model declares
@@ -359,6 +369,26 @@ const ROWS: &[Row] = &[
 ];
 
 impl Row {
+    /// The sentence a create of this row that asks CloudFront to obtain no certificate is
+    /// refused with, in the order the two stages are judged: the CERTIFICATE's own where
+    /// CloudFront cannot present what the row named, and otherwise the DOMAIN's — the
+    /// requirement where the row brings no certificate at all, the sentence about a domain
+    /// that was previously validated where what it brings can serve the name, and the one
+    /// stating the request's domain name is not one where it cannot.
+    fn refusal_sentence(&self) -> &'static str {
+        if !self.presentable {
+            return UNUSABLE_CERTIFICATE_SENTENCE;
+        }
+        if matches!(self.staged, Staged::None) {
+            return MISSING_CERTIFICATE_SENTENCE;
+        }
+        if self.serves {
+            UNVALIDATED_DOMAIN_SENTENCE
+        } else {
+            INVALID_DOMAIN_NAME_SENTENCE
+        }
+    }
+
     /// The one domain this row's tenant claims.
     fn domain(&self) -> String {
         format!("{}.{}", self.slug, self.zone)
@@ -515,14 +545,17 @@ fn reported_certificate(answer: &Answer) -> Option<String> {
 // The rule
 // ---------------------------------------------------------------------------
 
-/// A create that asks CloudFront to obtain no certificate is refused about its DOMAIN, because
-/// nothing it brings proves the account controls the name: every certificate below is one
-/// Certificate Manager imported, and an import validates no domain. WHICH refusal says what the
-/// call did bring for the name — the certificate sentence's counterpart about a domain that was
-/// previously validated where CloudFront can present it, and the one stating the request's
-/// domain name is not one where it cannot. Nothing is persisted either way.
+/// A create that asks CloudFront to obtain no certificate is judged on the CERTIFICATE it
+/// named first — a certificate CloudFront cannot present is refused with the certificate
+/// sentence whether or not the call also asks CloudFront to obtain one — and then on its
+/// DOMAIN, because nothing below proves the account controls the name: every certificate here
+/// is one Certificate Manager imported, and an import validates no domain. WHICH domain
+/// refusal says what the call did bring for the name — the requirement where it brings no
+/// certificate at all, the sentence about a domain that was previously validated where
+/// CloudFront can present what it brought, and the one stating the request's domain name is
+/// not one where it cannot. Nothing is persisted either way.
 #[tokio::test]
-async fn a_create_judges_the_domain_where_it_is_asked_to_obtain_no_certificate() {
+async fn a_create_judges_the_certificate_it_named_and_then_the_domain() {
     let emulator = Emulator::new();
     let signer = authority();
     let distribution_id = multi_tenant_distribution(&emulator.router, "ref-tcc-order").await;
@@ -542,11 +575,7 @@ async fn a_create_judges_the_domain_where_it_is_asked_to_obtain_no_certificate()
         )
         .await;
 
-        let expected = if row.serves {
-            UNVALIDATED_DOMAIN_SENTENCE
-        } else {
-            INVALID_DOMAIN_NAME_SENTENCE
-        };
+        let expected = row.refusal_sentence();
         assert_refused(&answer, case, "CreateDistributionTenant", expected);
 
         // Nothing was written: no tenant under the name the refused create named.

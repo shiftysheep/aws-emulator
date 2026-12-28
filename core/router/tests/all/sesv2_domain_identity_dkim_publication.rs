@@ -25,9 +25,10 @@
 //! can see at all. The domain names are this suite's own; the rule names none.
 //!
 //! `VerificationInfo$ErrorType` is "the reason for the failure describing why Amazon SES was
-//! not able to successfully verify the identity", so neither a verification still running on
-//! records nobody published nor one the search completed reports a reason: a failure is what
-//! there is a reason for.
+//! not able to successfully verify the identity" beside `LastCheckedTimestamp`, "the last time
+//! a verification ATTEMPT was made": a search that looked for the records and did not find
+//! them reports its reading (`TYPE_NOT_FOUND` for a name whose zone resolves), while one that
+//! found them reports none — nothing then failed to verify the identity.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -457,7 +458,7 @@ async fn a_domain_identity_is_verified_only_once_its_easy_dkim_records_are_publi
                 tokio::time::sleep(POLL).await;
             }
         } else {
-            // Nothing can complete this verification, so nothing is waited for: every read
+            // The verification cannot complete, so nothing is waited for there: every read
             // answers the same thing.
             for read_number in 1..=READS_WITHOUT_PUBLICATION {
                 let read = identity(&router, case, row.identity).await;
@@ -473,16 +474,35 @@ async fn a_domain_identity_is_verified_only_once_its_easy_dkim_records_are_publi
                     "case {case:?}: read {read_number} must report the verification still \
                      PENDING, got {read}"
                 );
-                // `VerificationInfo$ErrorType` is "the reason for the failure describing
-                // why Amazon SES was not able to successfully verify the identity", so
-                // while the verification is still running there is no failure to give a
-                // reason for, however many searches have come back without the records.
-                assert_eq!(
-                    read["VerificationInfo"].get("ErrorType"),
-                    None,
-                    "case {case:?}: read {read_number} must report no reason while the \
-                     verification is still running, got {read}"
+            }
+            // What IS waited for is the search Amazon SES makes on its own schedule: once
+            // one has looked for the records and not found them,
+            // `VerificationInfo$ErrorType` reports the reading it answered with — the
+            // queried hostname exists but carries no such record — beside a verification
+            // that is still running, since SES goes on searching for the rest of the window.
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let read = identity(&router, case, row.identity).await;
+                if read["VerificationInfo"]["ErrorType"] == json!("TYPE_NOT_FOUND") {
+                    assert_eq!(
+                        read["VerificationStatus"],
+                        json!("PENDING"),
+                        "case {case:?}: the failed search is reported while the verification \
+                         is still running, got {read}"
+                    );
+                    assert!(
+                        read["VerificationInfo"]["LastCheckedTimestamp"].is_number(),
+                        "case {case:?}: the reason reported is that of an attempt, so the \
+                         attempt is reported with it, got {read}"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "case {case:?}: a search that cannot find the records must report why, \
+                     last read {read}"
                 );
+                tokio::time::sleep(POLL).await;
             }
         }
     }

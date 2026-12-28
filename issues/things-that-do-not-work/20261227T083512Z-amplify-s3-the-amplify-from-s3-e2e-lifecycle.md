@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: amplify__s3.e2e-amplify-deploy-frontend-from-s3-lifecycle
+Issue-Key: amplify__s3.e2e-amplify-deploy-frontend-from-s3-lifecycle|phase#4|AssertionError|raise AssertionError(f"[phase {i}/{len(self.phases)} {name}] {exc}") from exc
+Issue-Finder-Service: com.amazonaws.amplify#Amplify
+Issue-Trace-Services: com.amazonaws.amplify#Amplify com.amazonaws.s3#AmazonS3
+Issue-Commit: f4ff03b27d63bb66cdf7b071dc0915b9dd0a1210
+
+# amplify__s3: the Amplify-from-S3 e2e lifecycle never starts — the source-bucket stack ends ROLLBACK_COMPLETE because its AWS::S3::Bucket resource fails to create
+
+> _Note: this issue was identified against the code base at commit `f4ff03b27d63bb66cdf7b071dc0915b9dd0a1210`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateStack
+
+## Description
+Cause 1 of 1: the seven-phase Amplify-deploy-from-S3 lifecycle check cannot get past its very first phase. Its `deploy` phase does a CreateStack whose template declares exactly two resources — an AWS::S3::Bucket with an explicit BucketName taken from a template Parameter (VersioningConfiguration Status=Enabled, BucketEncryption SSE-S3/AES256, all four PublicAccessBlockConfiguration flags true, DeletionPolicy/UpdateReplacePolicy Delete) and an AWS::S3::BucketPolicy over it carrying one SSL-enforcing Deny statement — plus one Output, SourceBucketName = Ref of the bucket. The stack settles at ROLLBACK_COMPLETE instead of CREATE_COMPLETE. Failing check: amplify__s3.e2e-amplify-deploy-frontend-from-s3-lifecycle.
+
+AWS: CloudFormation provisions AWS::S3::Bucket by calling S3 CreateBucket for the requested name in the stack's own region (CreateBucketConfiguration.LocationConstraint = that region outside us-east-1), then PutBucketVersioning, PutBucketEncryption and PutPublicAccessBlock, and the AWS::S3::BucketPolicy by PutBucketPolicy. Smithy (s3): CreateBucket is PUT /{Bucket} with success code 200 and models exactly two errors — BucketAlreadyExists (409) and BucketAlreadyOwnedByYou (409); a uniquely named bucket in the caller's own region is created, so neither applies. Smithy (cloudformation): StackStatus carries both CREATE_COMPLETE and ROLLBACK_COMPLETE and ResourceStatus carries CREATE_COMPLETE/CREATE_FAILED — the values the emulator reports are well-formed, the terminal state is the wrong one. Against real AWS the stack reaches CREATE_COMPLETE, DescribeStacks exposes Outputs.SourceBucketName, GetBucketVersioning answers Status 'Enabled' and GetBucketPolicy returns the one Deny statement.
+
+Emulator: _stack_settles polls DescribeStacks until terminal and gets StackStatus 'ROLLBACK_COMPLETE'; the check fails with AssertionError: [phase 1/7 deploy] stack <stack name> reached 'ROLLBACK_COMPLETE', not CREATE_COMPLETE. Because the rollback tears every resource down, the bucket does not exist, so none of the six phases after `deploy` (setup/seed, pre_invoke/reset, solve, post_invoke, cleanup, destroy) is reached and the whole Amplify-deploys-from-S3 path is left ungraded. Hypothesis (stated by neither the model nor this check's recording): this is the same AWS::S3::Bucket provisioning failure that sibling CloudFormation+S3 checks record verbatim as the bucket row's CREATE_FAILED reason — Resource handler returned message: "The authorization header is malformed; the region '<region the call was signed for>' is wrong; expecting '<region the emulator expected>' (Service: S3, Status Code: 400, Request ID: <id>, Extended Request ID: <id>) (SDK Attempt Count: <n>)" (RequestToken: <token>, HandlerErrorCode: InvalidRequest), in which the fixed text is "The authorization header is malformed; the region '...' is wrong; expecting '...'" and the two region names are values (the signing region from the request, the region the emulator insists on), with ids, token and attempt count per-run. Whatever the reason row says, the requirement is that CreateBucket for a uniquely named bucket in the request's own region succeeds and the stack reaches CREATE_COMPLETE.
+
+Why: a client that stands its Amplify frontend source bucket up with CloudFormation — the documented way — gets an empty rollback instead of a bucket, so there is nothing to seed, nothing to grant Amplify prefix-scoped read on, and no S3-sourced StartDeployment to run. Everything downstream of the bucket in that customer's estate is unreachable.
+
+Fix: the CloudFormation crate's AWS::S3::Bucket provisioning arm and the region/endpoint its in-process S3 client resolves and signs for — equivalently the S3 SigV4 credential-scope region gate that refuses a regional CreateBucket originated inside the emulator.
+
+Open issues that do NOT cover this check: 20261109T143214Z-amplify-s3-every-s3-sourced-deployment-check-stops.md owns the other amplify__s3 failures, but its cause is App.defaultDomain announcing an unreachable hosting host at the branch-URL step, which this check never reaches; and the several cloudformation__* issues reporting an AWS::S3::Bucket rollback (e.g. 20261227T075343Z-cloudformation-s3-a-stack-declaring-an-aws-s3.md, 20261227T074935Z-events-firehose-s3-every-cloudformation-deploy-in-this.md) report the same behavior behind other front doors and carry none of this check's replay key.
+
+## Evidence
+Behavioral suite replayed against the emulator built from this checkout: 43/57 passed; amplify__s3 scored 5/13 with 8 failures, of which this one is net-new (the other seven are OWNED by 20261109T143214Z-amplify-s3-every-s3-sourced-deployment-check-stops.md).
+
+Expected (AWS): CreateStack with the amplify-source-bucket template settles CREATE_COMPLETE; DescribeStacks exposes Outputs.SourceBucketName = the bucket name; GetBucketVersioning(Bucket=<that name>).Status == 'Enabled'; GetBucketPolicy returns a policy whose Statement list holds exactly one entry with Effect 'Deny'.
+
+Actual (emulator): AssertionError: [phase 1/7 deploy] stack <stack name> reached 'ROLLBACK_COMPLETE', not CREATE_COMPLETE — raised from check_amplify__s3_e2e_amplify_deploy_frontend_from_s3_lifecycle.py line 273 wrapping the assertion in _deploy_estate (`assert status == 'CREATE_COMPLETE'`). The stack name in the message is a per-run generated ctx.unique_name value and is not part of the requirement. No phase after `deploy` executed, so the remaining six phases report no verdict at all.
+
+## Steps to Reproduce
+1. Build and boot the emulator from this checkout and replay simparity-behavioral-aws-v1, re-running amplify__s3.e2e-amplify-deploy-frontend-from-s3-lifecycle.
+2. Or directly: CreateStack with TemplateBody = {"AWSTemplateFormatVersion":"2010-09-09","Parameters":{"BucketName":{"Type":"String"}},"Resources":{"FrontendSourceBucket":{"Type":"AWS::S3::Bucket","DeletionPolicy":"Delete","UpdateReplacePolicy":"Delete","Properties":{"BucketName":{"Ref":"BucketName"},"VersioningConfiguration":{"Status":"Enabled"},"BucketEncryption":{"ServerSideEncryptionConfiguration":[{"ServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]},"PublicAccessBlockConfiguration":{"BlockPublicAcls":true,"BlockPublicPolicy":true,"IgnorePublicAcls":true,"RestrictPublicBuckets":true}}},"FrontendSourceBucketPolicy":{"Type":"AWS::S3::BucketPolicy","Properties":{"Bucket":{"Ref":"FrontendSourceBucket"},"PolicyDocument":{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"*"},"Action":"s3:*","Resource":[{"Fn::GetAtt":["FrontendSourceBucket","Arn"]},{"Fn::Join":["",[{"Fn::GetAtt":["FrontendSourceBucket","Arn"]},"/*"]]}],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}}}},"Outputs":{"SourceBucketName":{"Value":{"Ref":"FrontendSourceBucket"}}}} and Parameters=[{ParameterKey:'BucketName',ParameterValue:'<unique lower-case name>'}].
+3. Poll DescribeStacks(StackName=<stack>) until terminal — observe StackStatus 'ROLLBACK_COMPLETE'.
+4. DescribeStackEvents(StackName=<stack>) — observe the FrontendSourceBucket logical id at CREATE_FAILED and read its ResourceStatusReason.
+5. Requirement: the bucket resource and the stack both reach CREATE_COMPLETE, Outputs.SourceBucketName is the bucket name, GetBucketVersioning answers Status 'Enabled', and GetBucketPolicy returns the single Deny statement — after which the check's seed/reset/solve/serve phases can run.

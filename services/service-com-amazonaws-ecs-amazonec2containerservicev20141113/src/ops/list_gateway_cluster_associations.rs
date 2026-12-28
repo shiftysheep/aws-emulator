@@ -5,9 +5,11 @@
 //! request asks and paginated. A `gateway` filter naming a gateway this account resolves
 //! none of is refused, as it is everywhere else on this surface, rather than reported as a
 //! gateway holding no associations. A `status` filter names the SET of statuses to report, and
-//! EVERY entry of it is held to `GatewayClusterAssociationStatus`: an entry outside that enum
-//! names no status an association is ever in, so the filter is refused rather than served as
-//! one this listing filtered by, wherever in the filter that entry sits.
+//! each VALUE it names is held to `GatewayClusterAssociationStatus`: an entry outside that enum
+//! names no status an association is ever in, so the filter states a set this listing cannot
+//! read and is refused `ClientException` (400) `Invalid status filter value: <the first entry it
+//! could not read as a status>` — whatever else the filter carries, a published status beside it
+//! included.
 //!
 //! ## Shape of an operation
 //!
@@ -170,10 +172,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The association status to filter the results by": a FILTER names the SET of statuses
         // to report, so how MANY entries name them does not matter and neither does a status named
         // twice — a filter naming only statuses no association is in selects nothing and is served
-        // as the empty listing it is. What EVERY value it carries has to be is one of the statuses
-        // the association's own enum publishes: a value outside it names no status an association
-        // is ever in, so the listing could never filter by it, and this surface answers that as
-        // the client action it is, naming the first such value
+        // as the empty listing it is. Each VALUE is held to the statuses an association is ever
+        // in: an entry outside that enum names none of them, so the filter states a set this
+        // listing cannot read and is answered as the client action it is, naming the first value
+        // it could not read as a status — whatever else the filter carries
         // ([`crate::state::gateway_status_filter_violation`], the one reading every listing of
         // this surface holds its own filter to).
         let filtered_statuses = input.status.as_deref();

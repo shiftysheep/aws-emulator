@@ -535,6 +535,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "A total of 8192 characters are allowed for overrides. This limit includes the JSON
+        // formatting characters of the override structure": how much the overrides WEIGH is
+        // a property of the request alone, so it is weighed here with the other bounds this
+        // operation's own members publish — before any reference the request carries is
+        // resolved against the account's state, and so before the networking an `awsvpc`
+        // placement names is looked up. A caller probing this limit is told which limit it
+        // crossed ([`crate::state::container_overrides_length_violation`]).
+        if let Some(message) =
+            crate::state::container_overrides_length_violation(input.overrides.as_ref())
+        {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "An optional tag specified when a task is started ... Up to 128 letters (uppercase
         // and lowercase), numbers, hyphens (-), forward slash (/), and underscores (_) are
         // allowed": the tag a client later filters `ListTasks` by, bounded at the length this
@@ -715,6 +733,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rules below are cross-field: each is keyed on the REGISTERED task
         // definition this call runs, which the model cannot express, so all of them are
         // checked here — before any task is stored, since AWS runs nothing when it refuses.
+        //
+        // How MANY constraints the placement is held to is the first of them: the maximum is
+        // over the constraints of the TASK — "you can specify up to 10 constraints for each
+        // task (including constraints in the task definition and those specified at runtime)"
+        // — so the revision's own entries are counted beside the request's
+        // ([`crate::state::requested_placement_constraints`]) and the combined list is weighed
+        // as soon as the revision is known. A bound on what the REQUEST asks for is answered
+        // before the capacity it would be placed on is resolved, so a caller past the limit is
+        // told the limit rather than told its cluster holds no host
+        // ([`crate::state::placement_policy_bound_violation`]).
+        let constraints = crate::state::requested_placement_constraints(
+            &definition.placement_constraints,
+            input.placement_constraints.as_deref(),
+        );
+        if let Some(message) =
+            crate::state::placement_policy_bound_violation(Some(&constraints), None)
+        {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         //
         // WHERE the tasks would run comes first: "Amazon ECS validates the task definition
         // parameters with those supported by the launch type", so a revision that was never
@@ -1057,31 +1099,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The policy BOTH halves of that choice are made under: the constraints that narrow
         // which container instances are candidates at all — the ones this request states and
-        // the ones the revision it places carries
-        // ([`crate::state::revision_placement_constraints`]), since a constraint list is a
-        // conjunction — and the strategy that orders the candidates left
+        // the ones the revision it places carries, combined and bounded above where the
+        // revision was resolved ([`crate::state::requested_placement_constraints`]), since a
+        // constraint list is a conjunction — and the strategy that orders the candidates left
         // ([`crate::state::PlacementPolicy`]).
-        let mut constraints = crate::state::revision_placement_constraints(
-            &definition.placement_constraints,
-        );
-        constraints.extend(input.placement_constraints.clone().unwrap_or_default());
-        // And the documented maximum is over the constraints a placement is held to
-        // ALTOGETHER — "up to 10 constraints for each task (including constraints in the task
-        // definition and those specified at runtime)" — so the combined list is weighed here
-        // too, where the revision's own entries are known, under the same sentence the
-        // request's own list is bounded by
-        // ([`crate::state::placement_policy_bound_violation`]). Nothing has been written yet:
-        // the run is refused whole.
-        if let Some(message) =
-            crate::state::placement_policy_bound_violation(Some(&constraints), None)
-        {
-            return Err(RunTaskErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
         let strategies = input.placement_strategy.clone().unwrap_or_default();
         let policy = crate::state::PlacementPolicy::of(&constraints, &strategies).for_group(&group);
         let constrained =

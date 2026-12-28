@@ -35,11 +35,10 @@ mod permissions;
 #[path = "state_roundtrip/workspace_license.rs"]
 mod workspace_license;
 
-/// The same contract driven through what the workspace record carries about its ONE Grafana
-/// Enterprise free trial: `freeTrialConsumed` reports the persisted fact that the trial can
-/// no longer run, so a workspace in a RUNNING trial reports it as not used up beside the
-/// instant that trial ends — and that reported value is the one the service itself gates a
-/// further trial on.
+/// The same contract driven through what the workspace record carries about a Grafana
+/// Enterprise free trial: workspaces no longer support one, so `freeTrialConsumed` reports
+/// `false` and `freeTrialExpiration` is reported by nothing, in every licence state a
+/// workspace can reach and through every projection of it.
 ///
 /// A CHILD module of this suite for the reason [`permissions`] is one: this crate still
 /// declares each suite by hand in `tests/all.rs`, which a fix may not edit.

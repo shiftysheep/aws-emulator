@@ -15,9 +15,10 @@
 //! * a resource that does not exist: the one fixed sentence [`resource_not_found`] for a
 //!   resource INSIDE an instance, for one in the phone-number inventory, and for an
 //!   instance identifier this account never held, except a FLOW, whose plane names the
-//!   `ContactFlowId` the request carried ([`contact_flow_not_found`]), and a PROMPT an
+//!   `ContactFlowId` the request carried ([`contact_flow_not_found`]), a PROMPT an
 //!   earlier delete retired, which the prompt plane names ([`prompt_not_found`], chosen
-//!   through [`super::InstanceRecord::missing_prompt_refusal`]); and
+//!   through [`super::InstanceRecord::missing_prompt_refusal`]), and a QUEUE, which the
+//!   queue plane names ([`queue_not_found`]); and
 //!   [`instance_not_found`] — which names the instance the request addressed, in the one of
 //!   the two
 //!   [`RetiredInstanceSentence`] forms the addressing operation states — for an operation
@@ -350,6 +351,26 @@ pub const INVALID_DATE_MESSAGE: &str = "Invalid date";
 /// the member's own name (see [`QUEUE_NAME_PARAMETER`]); `maximum` is the member's own
 /// modelled bound, so the sentence states the limit the request actually broke.
 pub fn value_above_maximum_length(parameter: &str, maximum: usize) -> InvalidParameterException {
+    at_most_sentence(parameter, &maximum)
+}
+
+/// The same sentence for a NUMBER above the `@range` maximum the model declares for its member,
+/// which is what the recorded refusal of an over-max page size carries: one bound report, one
+/// sentence, whether the bound is on a length or on a value.
+///
+/// `parameter` is the name the service publishes for that member and `maximum` is the modelled
+/// bound, so the sentence states the limit the request actually broke and never the value it
+/// carried. It is the upper end of the bound [`value_below_minimum`] reports the lower end of.
+pub fn value_above_maximum(parameter: &str, maximum: i32) -> InvalidParameterException {
+    at_most_sentence(parameter, &maximum)
+}
+
+/// The one spelling of that sentence, whichever kind of bound was broken: `The value for
+/// <parameter> must be less than or equal to <bound>`.
+fn at_most_sentence(
+    parameter: &str,
+    maximum: &dyn ::std::fmt::Display,
+) -> InvalidParameterException {
     InvalidParameterException {
         message: Some(format!(
             "The value for {parameter} must be less than or equal to {maximum}"
@@ -716,6 +737,24 @@ pub fn prompt_not_found(prompt_id: &str) -> ResourceNotFoundException {
     }
 }
 
+/// Connect's refusal for a `QueueId` the addressed instance does not hold: `Queue not found:
+/// <QueueId>`.
+///
+/// Fixed text (`Queue not found: `) plus one variable part — the `QueueId` the REQUEST carried,
+/// verbatim as the path label spelled it. The queue plane, like the flow and prompt planes
+/// ([`contact_flow_not_found`], [`prompt_not_found`]), names the resource it could not resolve
+/// rather than stating the service's fixed [`resource_not_found`] sentence, so every operation
+/// that resolves a queue — the read, the delete, the capacity and hours mutations and the
+/// quick-connect association and its listing — words its modelled 404 here and the service has
+/// exactly one spelling of it. The INSTANCE such an operation resolves first is another resource
+/// and keeps the fixed sentence: there the instance is the container rather than the addressed
+/// resource.
+pub fn queue_not_found(queue_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!("Queue not found: {queue_id}")),
+    }
+}
+
 /// Connect's refusal for an association whose two entity members do not describe one entity:
 /// the modelled `InvalidParameterException` (HTTP 400) carrying the fixed sentence `Invalid
 /// entityType provided`.
@@ -976,6 +1015,13 @@ pub fn max_results_above_maximum(maximum: i32) -> InvalidParameterException {
 pub const MAX_RESULT_100_MINIMUM: i32 = 1;
 /// See [`MAX_RESULT_100_MINIMUM`].
 pub const MAX_RESULT_100_MAXIMUM: i32 = 100;
+
+/// The modelled `@range` bounds of `com.amazonaws.connect#MaxResult500`, the shape the page size
+/// of the queue search targets (`smithy_query(query="shape",shape="MaxResult500")` -> range min 1
+/// max 500).
+pub const MAX_RESULT_500_MINIMUM: i32 = 1;
+/// See [`MAX_RESULT_500_MINIMUM`].
+pub const MAX_RESULT_500_MAXIMUM: i32 = 500;
 
 /// The parameter name Connect publishes for a queue's `Name` member: the member is
 /// `Name`, but the service calls it `QueueName` when it refuses one — so a refusal of
@@ -1269,6 +1315,83 @@ mod tests {
                 actual.as_deref(),
                 Some(expected.as_str()),
                 "member {member:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The planes that NAME the resource they could not resolve state fixed text plus the
+    /// identifier the request carried, whatever that identifier was — and each plane's sentence
+    /// is its own, so none of them is the service's fixed sentence.
+    #[test]
+    fn a_named_resource_not_found_quotes_the_identifier_the_request_carried() {
+        for id in [
+            "11111111-2222-3333-4444-555555555555",
+            "a892eeb4-5c5b-4143-aaf8-c5e69638191b",
+            "support",
+        ] {
+            for (kind, actual) in [
+                (
+                    format!("Queue not found: {id}"),
+                    queue_not_found(id).message,
+                ),
+                (
+                    format!("Prompt not found: {id}"),
+                    prompt_not_found(id).message,
+                ),
+                (
+                    format!("Cannot find flow with id: {id}"),
+                    contact_flow_not_found(id).message,
+                ),
+            ] {
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(kind.as_str()),
+                    "case {id:?}: expected {kind:?}, got {actual:?}"
+                );
+                assert_ne!(
+                    actual.as_deref(),
+                    Some(RESOURCE_NOT_FOUND_MESSAGE),
+                    "case {id:?}: a plane that names its resource does not state the fixed \
+                     sentence"
+                );
+            }
+        }
+    }
+
+    /// A bound refusal names the published parameter and the violated bound in ONE sentence,
+    /// whether the bound is on a length or on a value.
+    #[test]
+    fn a_bound_refusal_states_one_sentence_for_either_kind_of_bound() {
+        let cases: Vec<(&str, Option<String>, String)> = vec![
+            (
+                "a page size above its modelled range maximum",
+                value_above_maximum(crate::state::MAX_RESULTS_PARAMETER, MAX_RESULT_500_MAXIMUM)
+                    .message,
+                "The value for MaxResults must be less than or equal to 500".to_string(),
+            ),
+            (
+                "another modelled range maximum",
+                value_above_maximum(crate::state::MAX_RESULTS_PARAMETER, MAX_RESULT_100_MAXIMUM)
+                    .message,
+                "The value for MaxResults must be less than or equal to 100".to_string(),
+            ),
+            (
+                "a page size below its modelled range minimum",
+                value_below_minimum(crate::state::MAX_RESULTS_PARAMETER, MAX_RESULT_500_MINIMUM)
+                    .message,
+                "The value for MaxResults must be greater than or equal to 1".to_string(),
+            ),
+            (
+                "a name above its modelled length maximum",
+                value_above_maximum_length(QUEUE_NAME_PARAMETER, QUEUE_NAME_MAX_LENGTH).message,
+                "The value for QueueName must be less than or equal to 127".to_string(),
+            ),
+        ];
+        for (case, actual, expected) in cases {
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

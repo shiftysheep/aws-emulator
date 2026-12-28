@@ -3262,6 +3262,30 @@ pub fn shard_level_metric_catalog() -> Vec<&'static str> {
         .collect()
 }
 
+/// How a change to a stream's enhanced monitoring refuses a metric list that names the
+/// catch-all [`METRICS_NAME_ALL`] beside a metric of its own: FIXED text, interpolating
+/// nothing from the request.
+///
+/// The catch-all "enables every metric"
+/// (`EnableEnhancedMonitoringInput$ShardLevelMetrics`), so a list that carries it beside a
+/// named metric states two different sets at once and the service resolves neither: the
+/// request is a parameter that "can't be used" (`InvalidArgumentException`), and the stream's
+/// monitoring is left exactly as it was.
+pub const METRIC_LIST_ALL_WITH_OTHERS_MESSAGE: &str =
+    "Metric list cannot have ALL with other metric names.";
+
+/// Whether `requested` names the catch-all [`METRICS_NAME_ALL`] beside at least one metric of
+/// its own — the ambiguous list [`METRIC_LIST_ALL_WITH_OTHERS_MESSAGE`] refuses, whatever
+/// order the two arrive in and however many named metrics stand beside the catch-all.
+///
+/// A list of the catch-all ALONE names the whole catalog and is not ambiguous, and neither is
+/// one that names only metrics of their own.
+#[must_use]
+pub fn metric_list_mixes_all_with_named_metrics(requested: &[String]) -> bool {
+    requested.iter().any(|metric| metric == METRICS_NAME_ALL)
+        && requested.iter().any(|metric| metric != METRICS_NAME_ALL)
+}
+
 /// The shard-level metrics a request's `ShardLevelMetrics` names, in the catalog's order
 /// and without a repeat: [`METRICS_NAME_ALL`] stands for every metric, so a request naming
 /// it names the whole catalog. The member targets the modelled `MetricsName` enum, whose

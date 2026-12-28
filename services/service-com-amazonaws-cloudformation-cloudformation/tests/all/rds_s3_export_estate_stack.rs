@@ -30,6 +30,13 @@
 //! Every wait here is on the CONDITION the next step needs, looked at again until it holds or a
 //! deadline far beyond this emulator's own spans passes, so a loaded host cannot decide any
 //! outcome.
+//!
+//! Two further tests span the same rule along two axes the rows cannot: the REGION the estate is
+//! deployed in ([`a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_was_deployed_in`]),
+//! and whether the front door VERIFIES the signature of every request
+//! ([`a_deployed_export_estate_is_decided_the_same_way_on_a_verifying_front_door`]) — which is how
+//! the emulator is run, and the one configuration in which Amazon S3 judges the credential scope
+//! of the deployment's own in-process calls at all.
 
 use std::time::{Duration, Instant};
 
@@ -38,8 +45,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call_in, settled_stack as settled_stack_in, REGION};
 use crate::stack_lifecycle::{
-    create_stack, member, rds, rds_in, router, settled_stack, xml_blocks, xml_text, xml_texts,
-    xml_unescape,
+    create_stack, form_encode, member, rds, rds_in, router, settled_stack, xml_blocks, xml_text,
+    xml_texts, xml_unescape,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::{resource_status, status};
 
@@ -918,6 +925,379 @@ async fn a_deployed_export_estate_is_decided_the_same_way_in_whatever_region_it_
             &RUNNING_EXPORT_STATUSES,
         )
         .await;
+        let reported = xml_text(&settled, "Status").unwrap_or_default();
+        assert_ne!(
+            reported, EXPORT_FAILED,
+            "case {case:?}: an export to the bucket the stack created, under the role and key it \
+             created, must not fail; it reported {settled}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The same estate over a front door that VERIFIES every request's signature
+// ---------------------------------------------------------------------------
+
+/// The emulator as it SERVES a client: every request's signature verified, and every call below
+/// carrying the signature this process's own key pair produces.
+///
+/// The axis the tests above cannot see. Several of the judgements the chain passes through are
+/// taken only for a request whose credential this process can READ — Amazon S3 holds a request's
+/// SigV4 credential-scope Region against the Region of the endpoint it reached only then
+/// (`service::refuses_the_addressed_region`), so with verification OFF that whole seam is skipped
+/// and the deployment's own in-process hops into the object store are never judged at all. The
+/// estate is exactly the one the rows above declare: what differs is that the front door
+/// authenticates, which is how the emulator is run.
+struct Verifying {
+    router: MultiServiceRouter,
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
+}
+
+impl Verifying {
+    /// The services the rows above deploy into, on one engine, behind a verifying front door,
+    /// with a callback into that same router so this suite signs the way an in-process call does.
+    fn new() -> Self {
+        let (mut router, _engine) = crate::harness::router_with_engine();
+        router.set_request_authentication(true);
+        let callback = ::smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+        Self { router, callback }
+    }
+
+    /// One awsQuery call to `signing_name` in `region`, signed with this emulator's own key pair
+    /// — the signature its verifier recomputes, which is what a verifying front door serves.
+    async fn query(
+        &self,
+        signing_name: &str,
+        version: &str,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
+        let mut body = format!("Action={action}&Version={version}");
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(&form_encode(name));
+            body.push('=');
+            body.push_str(&form_encode(value));
+        }
+        let host = format!("{signing_name}.{region}.amazonaws.com");
+        let mut request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/"))
+            .header("host", host.as_str())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body.into_bytes())
+            .expect("a well-formed request");
+        ::service_common::in_process_sigv4::sign_callback_request(
+            &mut request,
+            signing_name,
+            region,
+            &self.callback,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("signing {action} for {region} must succeed: {error}"));
+        let (parts, payload) = request.into_parts();
+        let response = self
+            .router
+            .dispatch(::http::Request::from_parts(
+                parts,
+                bytes::Bytes::from(payload),
+            ))
+            .await;
+        let status = response.status().as_u16();
+        (status, String::from_utf8_lossy(response.body()).to_string())
+    }
+
+    /// One CloudFormation call (`version: 2010-05-15`).
+    async fn cloudformation(
+        &self,
+        region: &str,
+        action: &str,
+        params: &[(&str, &str)],
+    ) -> (u16, String) {
+        self.query("cloudformation", "2010-05-15", region, action, params)
+            .await
+    }
+
+    /// One Amazon RDS call (`version: 2014-10-31`).
+    async fn rds(&self, region: &str, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+        self.query("rds", "2014-10-31", region, action, params).await
+    }
+
+    /// Read the stack again until it reports a status no operation is still in flight in, and
+    /// answer the body that reported it. The wait is on that CONDITION, under
+    /// [`CONDITION_DEADLINE`].
+    async fn settled_stack(&self, case: &str, region: &str, stack: &str) -> String {
+        let deadline = Instant::now() + CONDITION_DEADLINE;
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            let (code, body) = self
+                .cloudformation(region, "DescribeStacks", &[("StackName", stack)])
+                .await;
+            assert_eq!(
+                code, 200,
+                "case {case:?}: DescribeStacks must answer 200 on a verifying front door, got \
+                 {code} {body}"
+            );
+            let reported = xml_text(&body, "StackStatus").unwrap_or_default();
+            // Every status of an operation still in flight ends in this suffix
+            // (`smithy_query(query="shape",shape="StackStatus")` — `CREATE_IN_PROGRESS`,
+            // `ROLLBACK_IN_PROGRESS`, `REVIEW_IN_PROGRESS` and their siblings), and no terminal
+            // one does.
+            if !reported.ends_with("_IN_PROGRESS") {
+                return body;
+            }
+            if seen.last().map(String::as_str) != Some(reported.as_str()) {
+                seen.push(reported);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the deploy to reach a terminal status, saw {seen:?}"
+            );
+            tokio::time::sleep(CONDITION_POLL).await;
+        }
+    }
+
+    /// The `(LogicalResourceId, ResourceStatus)` pairs the stack reports, for a failure message
+    /// that names the resource that did not come up.
+    async fn resource_statuses(&self, region: &str, stack: &str) -> Vec<(String, String)> {
+        let (_, body) = self
+            .cloudformation(region, "DescribeStackResources", &[("StackName", stack)])
+            .await;
+        xml_blocks(&body, "member")
+            .iter()
+            .map(|entry| {
+                (
+                    xml_text(entry, "LogicalResourceId").unwrap_or_default(),
+                    xml_text(entry, "ResourceStatus").unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// Read the Amazon RDS `action` again until the `tag` of its answer leaves `running`, and
+    /// answer the body that reported it.
+    async fn read_until_settled(
+        &self,
+        region: &str,
+        case: &str,
+        action: &str,
+        params: &[(&str, &str)],
+        tag: &str,
+        running: &[&str],
+    ) -> String {
+        let deadline = Instant::now() + CONDITION_DEADLINE;
+        let mut seen: Vec<String> = Vec::new();
+        loop {
+            let (code, body) = self.rds(region, action, params).await;
+            assert_eq!(
+                code, 200,
+                "case {case:?}: {action} must answer 200, got {code} {body}"
+            );
+            let reported = xml_text(&body, tag).unwrap_or_default();
+            if !running.contains(&reported.as_str()) {
+                return body;
+            }
+            if seen.last().map(String::as_str) != Some(reported.as_str()) {
+                seen.push(reported);
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected {action} to report a settled {tag}, saw {seen:?}"
+            );
+            tokio::time::sleep(CONDITION_POLL).await;
+        }
+    }
+}
+
+/// The SAME rule as the rows above — the estate settles with every declared resource created, and
+/// `StartExportTask` is decided on the call — over a front door that VERIFIES every request's
+/// signature, in each of the Regions [`REGIONS`] names.
+///
+/// What it adds: with verification ON, the deployment's own calls into the services that own the
+/// declared resources are the only ones in this tree whose credential scope Amazon S3 judges, so
+/// a hop addressed at one Region's endpoint while signed for another is refused for its
+/// authorization header rather than served — and the resource that hop was creating fails, taking
+/// the stack to a rollback the deploying client reads instead of its outputs. A chain that
+/// settles on a router that waves signatures through and rolls back on the one a client really
+/// talks to leaves that client exactly where an un-settling stack does, so the verifying front
+/// door is asserted rather than assumed.
+///
+/// Two worker threads: the declared instance brings its own data plane up in this process, so the
+/// suite must not be the only thing the runtime can poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deployed_export_estate_is_decided_the_same_way_on_a_verifying_front_door() {
+    for (offset, region) in REGIONS.iter().enumerate() {
+        let region = *region;
+        let case = region;
+        // Past every index the tests above use, so a name says which case deployed it.
+        let names = Names::of(ROWS.len() + 1 + REGIONS.len() + offset);
+        let emulator = Verifying::new();
+        let row = &Row {
+            case,
+            encrypted_instance: false,
+            encrypted_bucket: false,
+            subnet_group: false,
+            managed_policy: false,
+            alias: false,
+        };
+
+        // ---- the estate: the stack settles, and every declared resource was created ----
+        let (code, created) = emulator
+            .cloudformation(
+                region,
+                "CreateStack",
+                &[
+                    ("StackName", &names.stack),
+                    ("TemplateBody", &template(row, &names)),
+                    ("Capabilities.member.1", NAMED_IAM),
+                ],
+            )
+            .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateStack must answer 200 on a verifying front door, got {code} \
+             {created}"
+        );
+        let described = emulator.settled_stack(case, region, &names.stack).await;
+        let reached = xml_text(&described, "StackStatus").unwrap_or_default();
+        assert_eq!(
+            reached,
+            status::CREATE_COMPLETE,
+            "case {case:?}: expected the deploy to complete, got {reached:?} with the resources \
+             {:?} and the reasons {:?}",
+            emulator.resource_statuses(region, &names.stack).await,
+            xml_texts(&described, "StackStatusReason")
+        );
+        for (logical, reported) in emulator.resource_statuses(region, &names.stack).await {
+            assert_eq!(
+                reported,
+                resource_status::CREATE_COMPLETE,
+                "case {case:?}: expected {logical} to be created, got {reported:?}"
+            );
+        }
+
+        // ---- the DB instance the stack reports created is available in that Region ----
+        let outputs = outputs_of(case, &described);
+        let key_arn = outputs.get("ExportKmsKeyArn").cloned().unwrap_or_default();
+        let role_arn = outputs.get("ExportRoleArn").cloned().unwrap_or_default();
+        let (code, instance) = emulator
+            .rds(
+                region,
+                "DescribeDBInstances",
+                &[("DBInstanceIdentifier", &names.instance)],
+            )
+            .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected Amazon RDS to hold the deployed instance, got {code} \
+             {instance}"
+        );
+        assert_eq!(
+            xml_text(&instance, "DBInstanceStatus").as_deref(),
+            Some("available"),
+            "case {case:?}: expected the deployed instance to be available once the stack reports \
+             it created, got {instance}"
+        );
+
+        // ---- the manual snapshot the export reads settles ----
+        let (code, taken) = emulator
+            .rds(
+                region,
+                "CreateDBSnapshot",
+                &[
+                    ("DBInstanceIdentifier", &names.instance),
+                    ("DBSnapshotIdentifier", &names.snapshot),
+                ],
+            )
+            .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: CreateDBSnapshot must answer 200, got {code} {taken}"
+        );
+        let snapshot = emulator
+            .read_until_settled(
+                region,
+                case,
+                "DescribeDBSnapshots",
+                &[("DBSnapshotIdentifier", &names.snapshot)],
+                "Status",
+                &[SNAPSHOT_CREATING],
+            )
+            .await;
+        assert_eq!(
+            xml_text(&snapshot, "Status").as_deref(),
+            Some(SNAPSHOT_AVAILABLE),
+            "case {case:?}: expected the manual snapshot to settle available, got {snapshot}"
+        );
+        let snapshot_arn = xml_text(&snapshot, "DBSnapshotArn").unwrap_or_default();
+
+        // ---- an export to a destination the object store holds nothing under is refused ----
+        let absent = format!("{}-absent", names.bucket);
+        let task = format!("{}-absent-task", names.stack);
+        let (code, refused) = emulator
+            .rds(
+                region,
+                "StartExportTask",
+                &[
+                    ("ExportTaskIdentifier", &task),
+                    ("SourceArn", &snapshot_arn),
+                    ("S3BucketName", &absent),
+                    ("IamRoleArn", &role_arn),
+                    ("KmsKeyId", &key_arn),
+                ],
+            )
+            .await;
+        assert_eq!(
+            code, INVALID_BUCKET_STATUS,
+            "case {case:?}: expected the export to a destination nobody holds to be refused, got \
+             {code} {refused}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Code").as_deref(),
+            Some(INVALID_BUCKET_CODE),
+            "case {case:?}: expected the fault that reports an impossible destination, got \
+             {refused}"
+        );
+        assert_eq!(
+            xml_text(&refused, "Message")
+                .map(|message| xml_unescape(&message))
+                .as_deref(),
+            Some(invalid_bucket_sentence(&absent).as_str()),
+            "case {case:?}: expected the sentence that fault carries for the bucket the request \
+             named, got {refused}"
+        );
+
+        // ---- and the same export to the bucket the stack created is accepted and settles ----
+        let control = format!("{}-task", names.stack);
+        let (code, accepted) = emulator
+            .rds(
+                region,
+                "StartExportTask",
+                &[
+                    ("ExportTaskIdentifier", &control),
+                    ("SourceArn", &snapshot_arn),
+                    ("S3BucketName", &names.bucket),
+                    ("IamRoleArn", &role_arn),
+                    ("KmsKeyId", &key_arn),
+                ],
+            )
+            .await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected the export to the stack's own destination, created in this \
+             same Region, to be accepted, got {code} {accepted}"
+        );
+        let settled = emulator
+            .read_until_settled(
+                region,
+                case,
+                "DescribeExportTasks",
+                &[("ExportTaskIdentifier", &control)],
+                "Status",
+                &RUNNING_EXPORT_STATUSES,
+            )
+            .await;
         let reported = xml_text(&settled, "Status").unwrap_or_default();
         assert_ne!(
             reported, EXPORT_FAILED,

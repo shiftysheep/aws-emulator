@@ -203,13 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which source the caller asked for decides what is reported: the group's own
         // parameters (`customer`/`user`, and the default when the caller names no source),
         // the family's published defaults (`engine`/`engine-default`), the published
-        // parameters whose value the SERVICE supplies (`service`/`system`, which for this
-        // engine is every one of them — `docdb::DOCDB_PUBLISHED_PARAMETER_SOURCE` states
-        // why, and it is the source each of those rows reports), or nothing for a value
-        // naming no source at all. A default group has no caller-set parameters, so its own
-        // set IS the family's published defaults.
-        let published: Vec<String> = docdb::published_parameters(&family)
-            .unwrap_or_default()
+        // parameters whose value the SERVICE supplies (`service`/`system`), or nothing for a
+        // value naming no source at all. A published entry carries the source its value comes
+        // from (`docdb::docdb_published_parameter_source`, which states why each of this
+        // engine's entries carries the source it does), and that source is what each reported
+        // row states. A default group has no caller-set parameters, so its own set IS the
+        // family's published defaults.
+        let published: Vec<String> = docdb::docdb_family_parameters(&family)
             .iter()
             .map(|spec| spec.name.to_string())
             .collect();

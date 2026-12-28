@@ -72,14 +72,20 @@ Writable.prototype.end = function (chunk, encoding, callback) {
     }
     this.writableEnded = true;
     var self = this;
+    // A stream's COMPLETION events are emitted asynchronously, the way node emits them: a
+    // caller that registers for `finish` after calling `end()` — which is what awaiting the
+    // event does — still receives it, because the event has not been emitted yet when the
+    // call returns.
     var finish = function () {
-        self.writableFinished = true;
-        self.writable = false;
-        self.emit('finish');
-        self.emit('close');
-        if (typeof done === 'function') {
-            done();
-        }
+        Promise.resolve().then(function () {
+            self.writableFinished = true;
+            self.writable = false;
+            self.emit('finish');
+            self.emit('close');
+            if (typeof done === 'function') {
+                done();
+            }
+        });
     };
     if (typeof this._final === 'function') {
         this._final(function () { finish(); });
@@ -364,6 +370,13 @@ function finished(stream, callback) {
             }
             resolve(undefined);
         };
+        // A stream that is ALREADY over is answered at once: nothing more will be emitted on
+        // it, so waiting for an event of it would be waiting for nothing.
+        if (stream.writableFinished === true || stream.readableEnded === true
+            || stream.destroyed === true) {
+            settle();
+            return;
+        }
         stream.on('error', settle);
         stream.on('end', function () { settle(); });
         stream.on('finish', function () { settle(); });
@@ -424,6 +437,37 @@ pub(super) const STREAM_PROMISES_SOURCE: &str = r##"
 'use strict';
 
 module.exports = require('stream').promises;
+"##;
+
+/// `stream/web`: the WHATWG stream types, as the module a program imports them from.
+///
+/// They are the GLOBALS the runtime installs ([`::service_common::node_guest_modules::
+/// web_globals`]), reflected back as a module: a program that reads `TransformStream` off the
+/// global object and one that imports it from here hold the same class, which is what makes a
+/// stream built one way usable by code written the other.
+pub(super) const STREAM_WEB_SOURCE: &str = r##"
+'use strict';
+
+var NAMES = [
+    'ReadableStream',
+    'ReadableStreamDefaultController',
+    'ReadableStreamDefaultReader',
+    'WritableStream',
+    'WritableStreamDefaultController',
+    'WritableStreamDefaultWriter',
+    'TransformStream',
+    'TransformStreamDefaultController',
+    'ByteLengthQueuingStrategy',
+    'CountQueuingStrategy',
+    'TextDecoderStream',
+    'TextEncoderStream'
+];
+
+for (var index = 0; index < NAMES.length; index += 1) {
+    if (globalThis[NAMES[index]] !== undefined) {
+        exports[NAMES[index]] = globalThis[NAMES[index]];
+    }
+}
 "##;
 
 /// `string_decoder`: text assembled from byte chunks without splitting a character.

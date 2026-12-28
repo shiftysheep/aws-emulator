@@ -10,10 +10,10 @@
 //! The operation is documented "This gets the invoice profile associated with a set of
 //! accounts. The accounts must be linked accounts under the requester management account
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so the
-//! rule under test is: a profile is reported for an account the requester may be answered
-//! for — the account the request is SIGNED FOR, which is inside its own organization
-//! whatever this service holds, plus every account this service's state LINKS into that
-//! organization — and any
+//! rule under test is: a profile is reported for exactly those accounts this service's
+//! state LINKS into the requester's organization — the account the request is SIGNED FOR
+//! included, that account being the organization's MANAGEMENT account and so no linked
+//! account of it until a configuration links it — and any
 //! other account id refuses the request whole with the modelled 403.
 //! The tables below span every way an account enters (and
 //! leaves) that organization in this service's state, the request shapes a batch takes (one
@@ -172,8 +172,8 @@ struct Fixture {
     /// Named only as a `BillSourceAccounts` entry, which the model documents as possibly
     /// belonging to ANOTHER organization.
     bill_source_only: String,
-    /// The account the caller authenticates as, which a rule also names as a linked
-    /// account — which adds nothing, since the identity admits it anyway.
+    /// The account the caller authenticates as, which a rule names as a linked account —
+    /// which is what admits it, the identity granting it nothing.
     own_as_linked_account: String,
     /// The receiver of an invoice unit that was deleted again.
     receiver_of_a_deleted_unit: String,
@@ -204,8 +204,8 @@ async fn fixture(router: &MultiServiceRouter) -> Fixture {
     )
     .await;
 
-    // The caller's own account travels through this fixture as a LINKED account, so the rows
-    // using it exercise the link rather than the identity that admits it anyway.
+    // The caller's own account travels through this fixture as a LINKED account, which is
+    // the only thing that admits it: the identity a request is signed for grants no account.
     create_unit(
         router,
         "own-unit",
@@ -412,9 +412,9 @@ async fn assert_refused(
     );
 }
 
-/// The account the caller authenticates as is readable whatever shape the batch takes and
-/// wherever in request order the account sits, and an account the organization does not
-/// contain is still what the 403 is reserved for.
+/// The account the caller authenticates as, once a configuration LINKS it, is readable
+/// whatever shape the batch takes and wherever in request order the account sits, and an
+/// account the organization does not contain is still what the 403 is reserved for.
 #[tokio::test]
 async fn the_requesters_own_account_is_reported_whatever_the_request_shape() {
     let router = emulator();
@@ -489,12 +489,12 @@ async fn the_requesters_own_account_is_reported_whatever_the_request_shape() {
     .await;
 }
 
-/// The account the caller authenticates as is reported whatever a configuration names — it is
-/// inside its own organization whatever this service holds — while every other
-/// account id waits for a configuration to name it, and an account id no configuration names is
-/// refused throughout.
+/// The account the caller authenticates as is reported exactly where a configuration LINKS
+/// it — the identity a request is signed for grants it nothing, a management account being
+/// no linked account of its own organization — like every other account id, and an account
+/// id no configuration names is refused throughout.
 #[tokio::test]
-async fn the_own_account_is_reported_whatever_a_configuration_names() {
+async fn the_own_account_is_reported_exactly_where_a_configuration_links_it() {
     let own = management_account().to_string();
     let other = account(21);
 
@@ -509,22 +509,26 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
         let router = emulator();
         arrange_own_account(&router, how, &own, &other).await;
 
-        // The caller's own account is reported in every arrangement, the bare one included.
-        let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-        assert_eq!(
-            status, 200,
-            "case {label} ({own}): the account the request is signed for must be reported, got \
-             {status} {body}"
-        );
-        assert_eq!(
-            reported_accounts(&body),
-            vec![own.clone()],
-            "case {label} ({own}): expected one profile for that account, got {body}"
-        );
+        // The caller's own account is reported exactly where the arrangement links it: the
+        // bare organization links nothing, so it is refused there like any other id.
+        if how == OwnAccountInState::NotNamed {
+            assert_refused(&router, &label, std::slice::from_ref(&own), &own).await;
+        } else {
+            let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
+            assert_eq!(
+                status, 200,
+                "case {label} ({own}): a linked account must be reported, got {status} {body}"
+            );
+            assert_eq!(
+                reported_accounts(&body),
+                vec![own.clone()],
+                "case {label} ({own}): expected one profile for that account, got {body}"
+            );
+        }
 
         if how == OwnAccountInState::NotNamed {
-            // The bare organization names no OTHER account, so the ordinary id is refused:
-            // nothing but a stored link admits one.
+            // The bare organization names no OTHER account either, so the ordinary id is
+            // refused: nothing but a stored link admits one.
             assert_refused(&router, &label, std::slice::from_ref(&other), &other).await;
         } else {
             // Every one of these configurations names ANOTHER account beside the caller's
@@ -550,12 +554,12 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
 /// Every way this service's state can name an account, applied to the caller's OWN
 /// account by [`arrange_own_account`]: its `InvoiceReceiver` and `LinkedAccounts` sources
 /// (`smithy_query(query="shape", shape="InvoiceUnitRule")`), current and superseded, plus
-/// the bare organization that names it nowhere — where it is reported all the same, the
-/// identity a request is signed with admitting its own account.
+/// the bare organization that names it nowhere — where it is refused like any other id,
+/// the identity a request is signed with admitting no account of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnAccountInState {
     /// No invoice units at all — the organization as a fresh emulator holds it, which links
-    /// no account whatsoever, so the caller's own id is the whole of the readable set.
+    /// no account whatsoever, so the readable set is EMPTY, the caller's own id included.
     NotNamed,
     /// An invoice unit's `InvoiceReceiver`.
     AsInvoiceReceiver,

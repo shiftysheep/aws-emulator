@@ -8,11 +8,15 @@
 //! (`/performance-monitors`), its own name space, its own `targets` and its own ARN
 //! resource type ([`PERFORMANCE_MONITOR_RESOURCE`]) — so it lives in its own store
 //! beside [`super::Monitor`] rather than sharing one. What the two DO share is
-//! stated once in the parent module and reached from here: the status a freshly
-//! created resource reports until the clock owes it the terminal one
-//! ([`MonitorStatus`], [`PROVISIONING_DELAY`]), the set semantics of a resource
+//! stated once in the parent module and reached from here: the statuses this
+//! service's monitors report ([`MonitorStatus`]), the set semantics of a resource
 //! list ([`MonitorResource`], [`SetEntry`]), and the `clientToken` window an update
 //! recognises a replay through ([`super::update_tokens`]).
+//!
+//! What the two do NOT share is the status a create answers with: a monitor is
+//! created `PENDING` and reaches `ACTIVE` on the clock
+//! ([`super::PROVISIONING_DELAY`]), while a performance monitor is served `ACTIVE`
+//! by its own create and so has no status owed to the clock at all.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::SystemTime;
@@ -95,7 +99,11 @@ pub struct PerformanceMonitor {
     pub created_at: SystemTime,
     /// `modifiedAt`.
     pub modified_at: SystemTime,
-    /// When the clock owes this monitor its terminal status.
+    /// The instant this monitor reached `ACTIVE`, which for a performance monitor is
+    /// the instant it was created: this resource is SERVED active, so no status is
+    /// owed to the clock after the create ([`MonitorStatus`]). It is the instant a
+    /// coverage report of this monitor's scope names as the one its coverage was last
+    /// determined at.
     pub active_at: SystemTime,
     /// The `clientToken`s of the updates already applied to this monitor, each with
     /// the fingerprint of the change it carried
@@ -107,17 +115,6 @@ pub struct PerformanceMonitor {
 }
 
 impl PerformanceMonitor {
-    /// Materialize the status change the clock has already made due, exactly as
-    /// [`super::Monitor`] does: reaching `ACTIVE` is a change to the monitor, so
-    /// `modifiedAt` moves to the instant that change fell due — the stored due
-    /// instant, never "now", so two readers see one value.
-    pub(super) fn settle(&mut self, now: SystemTime) {
-        if self.monitor_status == MonitorStatus::Pending && now >= self.active_at {
-            self.monitor_status = MonitorStatus::Active;
-            self.modified_at = self.active_at;
-        }
-    }
-
     /// What `token` means for this monitor, given the change `fingerprint` the
     /// request carries — the one replay rule every update of this service follows
     /// ([`replay_of`]).

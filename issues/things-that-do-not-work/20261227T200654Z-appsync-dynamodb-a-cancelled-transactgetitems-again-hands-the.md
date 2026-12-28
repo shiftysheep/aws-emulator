@@ -1,0 +1,56 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: appsync__dynamodb.appsync-js-cancelled-transact-get-still-hands-items-and-reasons-to-response appsync__dynamodb.appsync-vtl-transact-get-mistyped-key-cancels-whole-read-rejected
+Issue-Key: appsync__dynamodb.appsync-js-cancelled-transact-get-still-hands-items-and-reasons-to-response|run#38|AssertionError|assert reasons[0] == {"type": "None", "message": "None"}, (
+Issue-Key: appsync__dynamodb.appsync-vtl-transact-get-mistyped-key-cancels-whole-read-rejected|run#45|AssertionError|assert result["cancellationReasons"] == reasons, (
+Issue-Finder-Service: com.amazonaws.dynamodb#DynamoDB_20120810
+Issue-Trace-Services: com.amazonaws.appsync#AWSDeepdishControlPlaneService com.amazonaws.dynamodb#DynamoDB_20120810
+Issue-Commit: c6907a0c85de63b6e875b376a29c8575a663d7f2
+
+# appsync__dynamodb: a cancelled TransactGetItems again hands the resolver an extra `item: null` on every cancellationReasons entry (regression of a fixed issue)
+
+> _Note: this issue was identified against the code base at commit `c6907a0c85de63b6e875b376a29c8575a663d7f2`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+TransactGetItems
+
+## Description
+THIS BUNDLE CONTAINS 1 CAUSE. It must be closed before this issue is submitted. Neither of the 2 failing checks is marked ALREADY FILED or OWNED by the suite report.
+
+Cause 1 of 1: when an AppSync AMAZON_DYNAMODB resolver's TransactGetItems is cancelled, every entry of the result's cancellationReasons list is materialised with a third member `item` valued null, instead of carrying only the two members a TransactGetItems cancellation reason has.
+Failing check ids: appsync__dynamodb.appsync-js-cancelled-transact-get-still-hands-items-and-reasons-to-response, appsync__dynamodb.appsync-vtl-transact-get-mistyped-key-cancels-whole-read-rejected.
+
+AWS: recorded behavior only — the AppSync resolver result for a DynamoDB TransactGetItems is a data-plane payload and is not modelled in the appsync Smithy model (the model is control-plane only: it binds no TransactGetItems operation and no cancellationReasons shape). The documented contract is the AppSync DynamoDB TransactGetItems resolver reference (js-aws-appsync-resolver-reference-dynamodb-transact-get-items and its VTL equivalent): a cancelled transaction hands the response stage a result holding exactly the keys `items` (null) and `cancellationReasons`, one reason per submitted request item in request order, and each reason object carries exactly `type` and `message` as strings — the strings "None"/"None" for a request item that was not itself at fault, and the DynamoDB reason code plus its sentence for the offending one (here `ValidationError` / `The provided key element does not match the schema`). The fixed part of the requirement is that a TransactGetItems reason has NO per-item payload member at all, because TransactGetItems never returns item attributes with a cancellation — unlike TransactWriteItems with returnValuesOnConditionCheckFailure, whose reasons do carry `item` (null when nothing is returned). The variable parts are the per-position code and sentence DynamoDB produced. Everything around the reason shape is already correct here and must stay so: errorType `DynamoDB:TransactionCanceledException`, message `Transaction cancelled, please refer cancellation reasons for specific reasons [<code>, <code>, ...]` (one code per request item, in order) with the ` (Service: DynamoDb, Status Code: 400, Request ID: <id>)` suffix, `items` null, and a later well-typed read returning the items with `cancellationReasons` null.
+Emulator: every reason object is emitted with an extra `item` member set to null. APPSYNC_JS path: the first (well-typed) request item's reason is {'type': 'None', 'message': 'None', 'item': None} where AWS gives {'type': 'None', 'message': 'None'}. VTL path: the whole list comes back as [{'type': 'None', 'message': 'None', 'item': None}, {'type': 'ValidationError', 'message': 'The provided key element does not match the schema', 'item': None}, {'type': 'None', 'message': 'None', 'item': None}] where AWS gives the same three reasons with two members each. HTTP 200, errorType, cancellation message, null items, reason ordering and per-position codes are all correct; only the extra null member diverges.
+Why: a resolver that forwards or serialises ctx.result.cancellationReasons emits a third key the real service never sends. A client typed against the two-member shape, one that compares a reason to an expected object, or one that branches on `'item' in reason` to tell a cancelled read from a TransactWriteItems condition-check failure, takes the wrong branch for every cancelled TransactGetItems.
+Fix: the AppSync DynamoDB data-source integration's cancellation mapping — the component that converts DynamoDB's TransactionCanceledException CancellationReasons into the resolver context's cancellationReasons, shared by the APPSYNC_JS runtime and the VTL 2018-05-29 response path. A TransactGetItems reason must be built with only `type` and `message`; the always-present `item` member belongs to the TransactWriteItems path only.
+Regression history (read both before fixing, so the two paths are not flipped again): fixed issue 20261222T151304Z-appsync-dynamodb-a-cancelled-transactgetitems-hands-the-resolver.md claimed EXACTLY these two check ids for exactly this symptom, and they reproduce now; fixed issue 20261226T192500Z-appsync-dynamodb-cancellationreasons-entries-omit-the-item-member.md then required the OPPOSITE for TransactWriteItems (every reason must carry `item`, null when no item is returned, grounded in appsync__dynamodb.appsync-transact-write-cancellation-reasons-carry-stored-item-rejected and appsync__dynamodb.transact-write-condition-on-each-operation-type-cancels-whole-write-rejected, both of which pass in this run). The fix must therefore be per-operation, not a single shared reason builder: TransactGetItems reasons = {type, message}; TransactWriteItems reasons = {type, message, item}. No open issue carries either of these replay keys; the open appsync__dynamodb issue 20261225T144844Z (BatchWriteItem 25-item refusal wording) is unrelated.
+Traces: the 2 failing check ids above, as examples.
+
+## Evidence
+Behavioral suite replay against the emulator built from this checkout: 2759/2829 passed (97.5%); the `### appsync__dynamodb` heading answers 234/236, so this is a fidelity defect, not a service that is down. Both grounding checks carry verdict 'mismatch' and neither is marked ALREADY FILED or OWNED.
+
+[mismatch] appsync__dynamodb.appsync-js-cancelled-transact-get-still-hands-items-and-reasons-to-response (check line 249)
+  assert reasons[0] == {"type": "None", "message": "None"}
+  AssertionError: the well-typed first request item's reason was {'type': 'None', 'message': 'None', 'item': None}
+  Setup: table keyed `label` (S), PAY_PER_REQUEST; appsync-trusted role with dynamodb:GetItem; API_KEY GraphQL API with `type Query { inspect(name: ID!, mistype: Boolean!): AWSJSON }`; AMAZON_DYNAMODB data source; APPSYNC_JS 1.0.0 resolver whose request emits operation TransactGetItems with two transactItems, the second keyed by the NUMBER 7 on the string-keyed table when mistype is true; the response handler returns ctx.error.type, ctx.error.message, the sorted keys of ctx.result, ctx.result.items and ctx.result.cancellationReasons.
+  Legs that PASSED and must keep passing: the committed read returns errorType null, detail null, fields ['cancellationReasons','items'], items [{label:'amber',shade:5},{}] and reasons null; the mistyped read reports errorType 'DynamoDB:TransactionCanceledException' with message head 'Transaction cancelled, please refer cancellation reasons for specific reasons [None, ValidationError]', fields ['cancellationReasons','items'], items null, and a two-entry reason list.
+  Not reached (so not claimed either way): the reasons[1] assertion and the re-read that must again equal the committed result.
+
+[mismatch] appsync__dynamodb.appsync-vtl-transact-get-mistyped-key-cancels-whole-read-rejected (check line 172)
+  assert result["cancellationReasons"] == reasons
+  AssertionError: the cancellation reasons were [{'type': 'None', 'message': 'None', 'item': None}, {'type': 'ValidationError', 'message': 'The provided key element does not match the schema', 'item': None}, {'type': 'None', 'message': 'None', 'item': None}], expected [{'type': 'None', 'message': 'None'}, {'type': 'ValidationError', 'message': 'The provided key element does not match the schema'}, {'type': 'None', 'message': 'None'}]
+  Setup: table keyed `row` (S) with three rows; UNIT resolver whose VTL request template (version 2018-05-29) builds one TransactGetItems request item per row, sending the row at index oddRow as {"N":"7"}; the response template appends $ctx.error and emits $util.toJson($ctx.result).
+
+Fixed text vs values: 'None', 'ValidationError', 'The provided key element does not match the schema', 'DynamoDB:TransactionCanceledException' and the 'Transaction cancelled, please refer cancellation reasons for specific reasons [...]' head are fixed text; the bracketed code list, the row/label values, table and API names, api keys, hosts and request ids are this run's values filling the template. The only divergence is the presence of the `item` key.
+
+## Steps to Reproduce
+1. Build and boot the emulator from this checkout.
+2. CreateTable keyed `label` (S), BillingMode PAY_PER_REQUEST; wait table_exists; read TableArn. CreateRole trusted by Service appsync.amazonaws.com; PutRolePolicy granting dynamodb:GetItem on that ARN.
+3. CreateGraphqlApi(authenticationType='API_KEY'); StartSchemaCreation with `type Query { inspect(name: ID!, mistype: Boolean!): AWSJSON } schema { query: Query }`; poll GetSchemaCreationStatus to SUCCESS. CreateDataSource(type='AMAZON_DYNAMODB', serviceRoleArn, dynamodbConfig); CreateResolver on Query.inspect, runtime APPSYNC_JS 1.0.0, whose request returns {operation:'TransactGetItems', transactItems:[{table, key:{label:<arg>}},{table, key:{label: 7}}]} when mistype is true and whose response returns ctx.error.type/.message, the sorted keys of ctx.result, ctx.result.items and ctx.result.cancellationReasons. CreateApiKey.
+4. PutItem {label:'amber', shade:5}; POST the GraphQL endpoint with mistype=true.
+5. Inspect result.cancellationReasons: each reason comes back as {'type': ..., 'message': ..., 'item': None}. Required: EXACTLY two members per reason, {'type','message'}, with no `item` key at all.
+6. Repeat on the VTL path: a UNIT resolver with a 2018-05-29 request template building three TransactGetItems request items (one key sent as {"N":"7"}) and a response template emitting $util.toJson($ctx.result); assert the three reasons each carry only type and message.
+7. Regression guard: a TransactWriteItems cancellation must STILL carry `item` on every reason (null when no item is returned) — see fixed issue 20261226T192500Z and its two still-passing checks.
+8. Or replay the 2 check ids in trace_ids.

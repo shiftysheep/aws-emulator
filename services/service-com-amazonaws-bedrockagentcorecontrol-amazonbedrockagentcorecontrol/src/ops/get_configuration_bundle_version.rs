@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetConfigurationBundleVersionErrorModeled::InternalServerException(
@@ -181,31 +181,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let store = state.lock();
+        let (output, fenced) = {
+            let store = state.lock();
 
-        // The store is keyed by the `bundleId` a create minted; an id naming no
-        // stored bundle is the family's modelled 404 rather than an empty
-        // envelope.
-        let record = store
-            .configuration_bundles
-            .get(&input.bundle_id)
-            .ok_or_else(|| {
+            // The store is keyed by the `bundleId` a create minted; an id naming no
+            // stored bundle is the family's modelled 404 rather than an empty
+            // envelope.
+            let record = store
+                .configuration_bundles
+                .get(&input.bundle_id)
+                .ok_or_else(|| {
+                    GetConfigurationBundleVersionErrorModeled::ResourceNotFoundException(
+                        crate::state::configuration_bundle_not_found(),
+                    )
+                })?;
+
+            // "Gets a specific version of a configuration bundle by its version
+            // identifier": the version the request names, on whatever branch it was
+            // committed to, never the latest one as a substitute. A `versionId`
+            // this bundle holds no commit for — including one another bundle
+            // minted — is the same modelled 404, in the family's own words.
+            let version = record.version(&input.version_id).ok_or_else(|| {
                 GetConfigurationBundleVersionErrorModeled::ResourceNotFoundException(
                     crate::state::configuration_bundle_not_found(),
                 )
             })?;
+            let fenced = version
+                .kms_key_arn
+                .clone()
+                .map(|kms_key_arn| (kms_key_arn, record.bundle_arn.clone()));
+            (record.version_output(version), fenced)
+        };
 
-        // "Gets a specific version of a configuration bundle by its version
-        // identifier": the version the request names, on whatever branch it was
-        // committed to, never the latest one as a substitute. A `versionId`
-        // this bundle holds no commit for — including one another bundle
-        // minted — is the same modelled 404, in the family's own words.
-        let version = record.version(&input.version_id).ok_or_else(|| {
-            GetConfigurationBundleVersionErrorModeled::ResourceNotFoundException(
-                crate::state::configuration_bundle_not_found(),
-            )
-        })?;
+        // A version wrapped under a CUSTOMER MANAGED key reports the components that key
+        // covers, so serving it decrypts that material for the caller making this read: a
+        // caller the key no longer admits — including one fenced out by a key whose policy
+        // confines it to another bundle — is refused here, while `ListConfigurationBundles`
+        // keeps listing the bundle, because a listing reports nothing the key wraps
+        // (`crate::state::customer_managed_key`).
+        if let Some(refused) =
+            crate::state::configuration_bundle_read_denial(&*self.engine, ctx, fenced).await
+        {
+            return Err(
+                GetConfigurationBundleVersionErrorModeled::AccessDeniedException(refused).into(),
+            );
+        }
 
-        Ok(record.version_output(version))
+        Ok(output)
     }
 }

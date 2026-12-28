@@ -298,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None if named_id => {
                 return Err(PutEvidenceErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::evidence::evidence_not_found_message(&evidence_id),
+                        message: crate::state::evidence::evidence_not_found_message(),
                     },
                 )
                 .into())

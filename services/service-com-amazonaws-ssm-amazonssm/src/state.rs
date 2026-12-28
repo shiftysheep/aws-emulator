@@ -525,6 +525,10 @@ pub mod maintenance_window_targets;
 /// the service puts there instead of the ones it was handed, and how a read addresses one.
 pub mod maintenance_window_tasks;
 
+/// What an idempotency token has already run, remembered by the SERVICE rather than by the
+/// resource that call minted.
+pub mod idempotency;
+
 /// Which invocation parameters a task registered with a maintenance window may state: the
 /// block that matches its task type, and the members of that block the model documents as JSON
 /// documents.
@@ -3293,6 +3297,11 @@ pub struct ComAmazonawsSsmAmazonssmState {
     pub maintenance_window_tasks:
         BTreeMap<(String, String), maintenance_window_tasks::MaintenanceWindowTaskRecord>,
 
+    /// What each idempotency token has already run, keyed by `(region, operation, token)`.
+    /// A token is the SERVICE's memory of one call rather than a property of the resource that
+    /// call minted, so it outlives that resource. See [`idempotency`].
+    pub idempotent_calls: BTreeMap<(String, String, String), idempotency::IdempotentCall>,
+
     /// Every execution of a maintenance window this service has recorded, keyed by
     /// `(region, window execution id)`: a window runs at the endpoint of the Region it was
     /// created in and each of its runs is identified there by the id that run was executed
@@ -3438,6 +3447,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             minted_maintenance_window_run_ids: 0,
             maintenance_window_targets: BTreeMap::new(),
             maintenance_window_tasks: BTreeMap::new(),
+            idempotent_calls: BTreeMap::new(),
             maintenance_window_executions: BTreeMap::new(),
             maintenance_window_execution_tasks: BTreeMap::new(),
             maintenance_window_execution_task_invocations: BTreeMap::new(),

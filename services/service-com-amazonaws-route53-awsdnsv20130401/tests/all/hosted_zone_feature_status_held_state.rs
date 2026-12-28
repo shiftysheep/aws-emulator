@@ -2,9 +2,9 @@
 
 //! End-to-end coverage of ONE rule about the feature statuses a hosted-zone projection
 //! reports: a projection reports the accelerated-recovery status THIS ZONE is in — the
-//! status an accepted `UpdateHostedZoneFeatures` left — and NOTHING for a zone that holds no
-//! setting of the feature: one no features request has ever touched, and a private zone,
-//! which the feature cannot be configured on at all. The zone's own read
+//! status an accepted `UpdateHostedZoneFeatures` left, or the OFF status while no request
+//! has ever asked for a setting — and NOTHING for a private zone, which the feature cannot
+//! be configured on at all. The zone's own read
 //! and a ROW of the account-wide listing agree about that status; a row carries the slimmer
 //! container Route 53 answers a listing with around it.
 //!
@@ -76,20 +76,21 @@ impl ZoneRow {
     }
 
     /// The status a projection of this row's zone reports while nothing has configured the
-    /// feature on it: NOTHING, on a public zone as on a private one, because the member
-    /// reports a setting the zone holds and such a zone holds none.
+    /// feature on it: the OFF status on a public zone, whose feature is off until something
+    /// asks for it, and nothing at all on a private one, which the feature does not apply to.
     fn fresh_status(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 
     /// The status a single-zone projection must report for this row's zone in `state`: the
-    /// status of the SETTING an accepted update left, and nothing at all for a zone holding
-    /// no setting — a private zone, whose updates are refused, among them.
+    /// status the zone IS IN — the setting an accepted update left, or the off status while
+    /// no update has configured one — and nothing at all for a private zone, whose updates
+    /// are refused because the feature does not apply to it.
     fn single_zone_status(&self, state: &HeldState) -> Option<&'static str> {
         if self.private {
             return None;
         }
-        state.held
+        Some(state.held.unwrap_or(ACCELERATED_RECOVERY_DISABLED))
     }
 
     /// The status a ROW of the account-wide listing must report for this row's zone in
@@ -338,9 +339,9 @@ async fn every_reader_reports_only_the_status_the_zone_holds() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_zone_reports_no_status_until_a_toggle_and_the_settled_one_after() {
+async fn a_zone_reports_the_off_status_until_a_toggle_and_the_settled_one_after() {
     // The point of the rule, on ONE zone: its own read and the account-wide listing's
-    // slimmer row report the SAME status at every stop — no status at all while the zone
+    // slimmer row report the SAME status at every stop — the off status while the zone
     // holds no setting, the on status once an accepted enable has settled, and the off
     // status once an accepted disable has. The rows span the zones the feature can be
     // configured on.

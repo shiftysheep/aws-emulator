@@ -5,8 +5,8 @@
 //!
 //! The rule asserted here, over a table spanning the class: **a handle that does not READ as the
 //! composite identifier — one of the parts the identifier composes is outside the form or the
-//! width the model declares for the thing that part names, or the Region it names is not the one
-//! serving the request — is answered `400 InvalidParameterValueException` with `Invalid durable
+//! width the model declares for the thing that part names — is answered `400
+//! InvalidParameterValueException` with `Invalid durable
 //! execution arn: '<the value sent>'`, fixed text followed by the value the request carried;
 //! while a handle that DOES read as the identifier and names a PARTITION this endpoint does not
 //! serve addresses an execution of another partition and is answered that same status and code
@@ -25,11 +25,11 @@
 //! part carries the bare name AWS documents a 64-character limit on.
 //!
 //! The rows differ along what the rule generalises over: which part of the handle is at fault
-//! (the execution's id, the function's name, the version digits, the partition, the Region), how
+//! (the execution's id, the function's name, the version digits, the partition), how
 //! far past its bound it reaches (one character, and padded until the whole value sits at and
 //! just below the member's own maximum), WHICH part the padding goes into, the spelling of the
-//! foreign field (another real partition, a token that is no partition, another real Region, a
-//! token that is no Region), the qualifier form carried beside it, and the operation driven. The
+//! foreign partition (another real partition, a token that is no partition), the qualifier form
+//! carried beside it, and the operation driven. The
 //! recorded case — a handle padded in its trailing id to exactly 1024 characters — is ONE row.
 //!
 //! Every row drives a real HTTP request through the router, so what is asserted is the wire
@@ -307,14 +307,7 @@ async fn create_active(
 
 /// The rows, derived from one live handle's own parts.
 fn rows(base: &Handle) -> Vec<Row> {
-    // A Region and a partition this endpoint does not serve, each spelled as the member's
-    // pattern admits.
-    let foreign_region = if REGION == "us-west-2" {
-        "us-east-1"
-    } else {
-        "us-west-2"
-    };
-    let mut unreadable: Vec<(String, Handle)> = vec![
+    let unreadable: Vec<(String, Handle)> = vec![
         // The RECORDED case: every part inside the member's `@pattern` and the whole value at
         // the member's own `@length` maximum, so the framework hands it to the handler, where
         // the id it ends in is far wider than an execution id may be.
@@ -354,9 +347,10 @@ fn rows(base: &Handle) -> Vec<Row> {
     ];
     // …and the handles that DO read as the identifier, of a PARTITION this one does not serve:
     // each spelling of a foreign partition, under each qualifier form a started execution can
-    // carry. A foreign REGION is read off the handle's own text and joins the quoted-value rows
-    // above — the recorded refusal of one (corpus `simparity-wire-aws-v1`, fixture
-    // `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`) carries the handle.
+    // carry. A foreign REGION is no handle refusal at all — the Region is part of the FUNCTION
+    // the handle carries, so such a handle names a function this endpoint does not hold and is
+    // answered with that function's not-found (`durable_execution_arn_qualifier_forms.rs`
+    // asserts it).
     let mut not_here: Vec<(String, Handle)> = Vec::new();
     for qualifier in ["$LATEST", "1"] {
         for partition in ["aws-cn", "aws-us-gov", "not-a-partition"] {
@@ -364,16 +358,6 @@ fn rows(base: &Handle) -> Vec<Row> {
                 format!("a handle of the {partition} partition qualified by {qualifier}"),
                 Handle {
                     partition: partition.to_string(),
-                    qualifier: qualifier.to_string(),
-                    ..base.clone()
-                },
-            ));
-        }
-        for region in [foreign_region, "xx-fake-9"] {
-            unreadable.push((
-                format!("a handle of the {region} Region qualified by {qualifier}"),
-                Handle {
-                    region: region.to_string(),
                     qualifier: qualifier.to_string(),
                     ..base.clone()
                 },

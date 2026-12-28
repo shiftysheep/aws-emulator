@@ -183,12 +183,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, DomainUnit, DomainUnitOwner, IdempotencyKey,
+            acting_identity_arn, now_ms, DomainUnit, DomainUnitOwner, IdempotencyKey,
             DOMAIN_STATUS_AVAILABLE,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDomainUnitErrorModeled::InternalServerException(InternalServerException {
@@ -226,7 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replay);
         }
 
-        let created_by = caller_user_id();
         // A `parentDomainUnitIdentifier` this domain holds no unit under is answered the way
         // DataZone answers any reference to a domain unit the caller is not shown: the
         // service will not separate "not permitted" from "does not exist", so both halves of
@@ -304,6 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the unit, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let unit = DomainUnit {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),

@@ -160,9 +160,9 @@ const REFUSED: u16 = 400;
 const XML_DECLARATION: &str = "<?xml";
 
 /// The path segment every route of this service is bound under: each route's
-/// `http.uri` begins with it (`smithy_query(query="digest")`). A refusal the
-/// Storage Lens surface answers names the resource path the request addressed
-/// UNDER it, which is what [`addressed_resource`] takes off.
+/// `http.uri` begins with it (`smithy_query(query="digest")`). The routes under
+/// it are read apart by what follows it, which is what [`under_api_version`]
+/// takes off.
 const API_VERSION_PREFIX: &str = "/v20180820/";
 
 /// The resource a Storage Lens CONFIGURATION is addressed as, under
@@ -296,13 +296,15 @@ fn multi_region_access_point_name(path: &str) -> Option<(&str, &str)> {
 /// The escapes are the wire's rather than part of the identifier, so each label is
 /// percent-decoded the way the codec that deserializes it would decode it
 /// ([`::service_common::percent_decode_path_label`]) before it is read — and the
-/// path the refusal names is built from the identifier as read, under the service
-/// root ([`addressed_resource`]), exactly as the tagging surface names the ARN it
-/// could not address ([`unparsable_tagged_resource_path`]).
+/// path the refusal echoes is built from the identifier as read, as the stage
+/// that refused the target echoes one ([`echoed_target`]): a label this service
+/// could not read as the identity AT ALL — one longer than the identity may be —
+/// leaves the request's own URI path to fix, while a label it read and then found
+/// in no form it assigns leaves the resource path that label addresses.
 fn unparsable_path_identifier(req: &RtRequest, path: &str) -> Option<String> {
     let decoded = ::service_common::percent_decode_path_label;
-    let named = |prefix: &str, label: &str, after: &str| {
-        format!("{}{}{after}", addressed_resource(prefix), decoded(label))
+    let named = |reading: Reading, prefix: &str, label: &str, after: &str| {
+        format!("{}{}{after}", reading.echoed(prefix), decoded(label))
     };
     let labelled = |prefix: &'static str| -> Option<(&str, &str)> {
         let rest = path.strip_prefix(prefix)?;
@@ -313,11 +315,18 @@ fn unparsable_path_identifier(req: &RtRequest, path: &str) -> Option<String> {
         return (!crate::state::path_identifiers::addressable_access_grants_location_id(&decoded(
             location_id,
         )))
-        .then(|| named(ACCESS_GRANTS_LOCATION_PATH, location_id, after));
+        .then(|| {
+            named(
+                Reading::Form,
+                ACCESS_GRANTS_LOCATION_PATH,
+                location_id,
+                after,
+            )
+        });
     }
     if let Some((grant_id, after)) = labelled(ACCESS_GRANTS_GRANT_PATH) {
         return (!crate::state::path_identifiers::addressable_access_grant_id(&decoded(grant_id)))
-            .then(|| named(ACCESS_GRANTS_GRANT_PATH, grant_id, after));
+            .then(|| named(Reading::Form, ACCESS_GRANTS_GRANT_PATH, grant_id, after));
     }
     if req.method().eq_ignore_ascii_case("GET") {
         if let Some(token) = path
@@ -327,12 +336,19 @@ fn unparsable_path_identifier(req: &RtRequest, path: &str) -> Option<String> {
             return (!crate::state::path_identifiers::addressable_async_request_token(&decoded(
                 token,
             )))
-            .then(|| named(ASYNC_REQUEST_PATH, token, ""));
+            .then(|| named(Reading::Length, ASYNC_REQUEST_PATH, token, ""));
         }
     }
     let (name, after) = multi_region_access_point_name(path)?;
     (!crate::state::path_identifiers::addressable_multi_region_access_point_name(&decoded(name)))
-        .then(|| named(MULTI_REGION_ACCESS_POINT_PATH, name, after))
+        .then(|| {
+            named(
+                Reading::Length,
+                MULTI_REGION_ACCESS_POINT_PATH,
+                name,
+                after,
+            )
+        })
 }
 
 /// The members a request's own ADDRESS is read from, as a refusal names them:
@@ -537,6 +553,13 @@ const VALIDATION_ENVELOPE_MARKER: &str = "validation error";
 
 /// The path component of a request URI, without the scheme, the authority or
 /// the query.
+///
+/// This is also what the `URI` element of a refusal this service answers about
+/// the request TARGET carries: that element echoes the path the client sent, its
+/// leading separator and this service's API version segment included, so a
+/// caller correlating the refusal with the request it made matches the echo
+/// against its own request target, and an SDK resolving the echo against the
+/// endpoint reaches the resource the request addressed.
 fn request_path(uri: &str) -> &str {
     let after_authority = match uri.split_once("://") {
         None => uri,
@@ -587,20 +610,74 @@ fn without_element(document: &str, name: &str) -> String {
     }
 }
 
-/// The resource path a request addressed: its path without this service's API
-/// version segment, which is how a Storage Lens refusal names the URI it could
-/// not parse.
-fn addressed_resource(path: &str) -> &str {
+/// `path` with this service's API version segment taken off: the resource path
+/// the request addressed under the service root, which is how the routes under
+/// it are READ apart (see [`storage_lens_config_id`]) and what the refusals that
+/// are about the RESOURCE a path addresses echo ([`Reading::Form`]).
+fn under_api_version(path: &str) -> &str {
     path.strip_prefix(API_VERSION_PREFIX).unwrap_or(path)
+}
+
+/// Which reading of a path segment refused the request target, which is what
+/// decides the path the refusal echoes in its `URI` member.
+///
+/// This service reads the identity a path segment carries in two stages, and
+/// answers the two apart (`crate::state::access_point_name_within_addressable_length`
+/// beside `crate::state::addressable_access_point_name`), so the two refusals
+/// echo two different paths — as the wire corpus `simparity-wire-aws-v1` records
+/// S3 Control answering a `CreateAccessPoint` whose name is one character past
+/// the addressable length beside one within that length carrying a character a
+/// name may not:
+///
+/// * [`Reading::Length`] — the segment is LONGER than the identity it carries may
+///   be, so there was no identity to read and what the caller has to change is
+///   the target it sent: the refusal echoes the request's own URI path as
+///   received ([`request_path`]), its leading separator and the API version
+///   segment included.
+/// * [`Reading::Form`] — the segment was read, and the identity in it is in no
+///   form this service addresses a resource by, so what the caller has to change
+///   is the resource it named: the refusal echoes the resource path that segment
+///   addresses under the service root ([`under_api_version`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Length,
+    Form,
+}
+
+impl Reading {
+    /// The path a refusal this reading answered echoes, for a request whose path
+    /// (or whose route prefix, for a refusal that rebuilds the path around the
+    /// identity as read) is `path`.
+    fn echoed(self, path: &str) -> &str {
+        match self {
+            Self::Length => path,
+            Self::Form => under_api_version(path),
+        }
+    }
 }
 
 /// The Storage Lens configuration id `path` addresses, or `None` for a path
 /// that addresses no configuration — the Storage Lens listing route, which
 /// names no id, and every other resource of this service included.
 fn storage_lens_config_id(path: &str) -> Option<&str> {
-    let rest = addressed_resource(path).strip_prefix(STORAGE_LENS_CONFIGURATION_RESOURCE)?;
+    let rest = under_api_version(path).strip_prefix(STORAGE_LENS_CONFIGURATION_RESOURCE)?;
     let config_id = rest.split('/').next().unwrap_or_default();
     (!config_id.is_empty()).then_some(config_id)
+}
+
+/// Which reading of `config_id` leaves it an id the wire cannot ADDRESS a
+/// Storage Lens configuration by, and `None` for one it can carry.
+///
+/// The same two readings every identity in a path is held to ([`Reading`]): an
+/// id longer than a configuration id may be is a segment this service could not
+/// read as one at all, while one within that length carrying a character an id
+/// is not written in was read and names no configuration
+/// ([`crate::state::addressable_storage_lens_config_id`]).
+fn unaddressable_config_id(config_id: &str) -> Option<Reading> {
+    if !crate::state::storage_lens_config_id_within_addressable_length(config_id) {
+        return Some(Reading::Length);
+    }
+    (!crate::state::addressable_storage_lens_config_id(config_id)).then_some(Reading::Form)
 }
 
 /// Which document a failure travels in.
@@ -962,13 +1039,15 @@ fn refused_as_unreadable(refusal: &str) -> bool {
 /// [`crate::state::valid_access_point_name`]). `None` for a path that names no
 /// access point at all.
 ///
-/// Both refusals name the resource the request ADDRESSED, under the service root
-/// ([`addressed_resource`]) — the path without this service's API version
-/// segment and without a leading separator — whatever the segment's length and
-/// whichever of the two rules it broke. That member exists so a caller can read
-/// the resource it addressed back out of the refusal, so it carries the
-/// resource-relative path the caller would have sent, never the raw request
-/// target the stage prefix is part of.
+/// Which path each refusal echoes is the stage that answered it: a segment
+/// LONGER than a name may be is a target this service could not read at all, so
+/// that refusal echoes the request's own URI path as received
+/// ([`request_path`]) — its leading separator, the API version segment and the
+/// route under it — which is the target the caller has to change. A segment it
+/// did read, and then refused over the characters it carries or the name's own
+/// rules, echoes the resource path that segment addresses under the service root
+/// ([`under_api_version`]): what the caller has to change there is the resource
+/// it named, not the target it sent.
 ///
 /// On the SCOPE sub-resource neither rule is the name's
 /// ([`addresses_access_point_scope`]): the access point it addresses is one of a
@@ -989,7 +1068,15 @@ fn access_point_name_refusal(path: &str) -> Option<(u16, &'static str, &'static 
     if addresses_access_point_scope(path) {
         return None;
     }
-    let named = addressed_resource(path);
+    if !crate::state::access_point_name_within_addressable_length(name) {
+        return Some((
+            crate::state::INVALID_URI_STATUS,
+            crate::state::INVALID_URI_CODE,
+            crate::state::INVALID_URI_MESSAGE,
+            Reading::Length.echoed(path),
+        ));
+    }
+    let named = Reading::Form.echoed(path);
     if !crate::state::addressable_access_point_name(name) {
         return Some((
             crate::state::INVALID_URI_STATUS,
@@ -1460,14 +1547,16 @@ impl ErasedOperation for Dispatch {
             // ([`bucket_address_unparsable`]) — the path is refused here, before
             // an operation is named and so before the request's BODY is read,
             // because what the caller has to change is the resource it
-            // addressed.
+            // addressed. A bucket addressed in neither documented FORM was read
+            // and names no bucket, so the refusal echoes the resource path that
+            // address addresses under the service root (see [`Reading`]).
             if bucket_address_unparsable(req, path) {
                 return error_response(
                     Envelope::Wrapped,
                     crate::state::INVALID_URI_STATUS,
                     crate::state::INVALID_URI_CODE,
                     crate::state::INVALID_URI_MESSAGE,
-                    &[("URI", addressed_resource(path))],
+                    &[("URI", Reading::Form.echoed(path))],
                 );
             }
             // The same stage for the generic tagging space: those three routes
@@ -1491,17 +1580,15 @@ impl ErasedOperation for Dispatch {
             // ([`crate::state::addressable_storage_lens_config_id`]) is not a
             // path this service can parse, so it is answered here — before an
             // operation is named, and so before any configuration is read,
-            // written or deleted — naming the resource path the caller
-            // addressed.
-            if storage_lens_config_id(path)
-                .is_some_and(|id| !crate::state::addressable_storage_lens_config_id(id))
-            {
+            // written or deleted — echoing the path that reading leaves the
+            // caller to change (see [`Reading`]).
+            if let Some(reading) = storage_lens_config_id(path).and_then(unaddressable_config_id) {
                 return error_response(
                     Envelope::Wrapped,
                     crate::state::INVALID_URI_STATUS,
                     crate::state::INVALID_URI_CODE,
                     crate::state::INVALID_URI_MESSAGE,
-                    &[("URI", addressed_resource(path))],
+                    &[("URI", reading.echoed(path))],
                 );
             }
             // The same stage for every other identifier this service's paths
@@ -1722,15 +1809,23 @@ mod tests {
     fn the_two_rules_an_access_point_name_is_held_to_are_answered_apart() {
         let shortest = *crate::state::ACCESS_POINT_NAME_LEN.start();
         let longest = *crate::state::ACCESS_POINT_NAME_LEN.end();
+        let too_long = Some((
+            crate::state::INVALID_URI_STATUS,
+            crate::state::INVALID_URI_CODE,
+            crate::state::INVALID_URI_MESSAGE,
+            Reading::Length,
+        ));
         let unparseable = Some((
             crate::state::INVALID_URI_STATUS,
             crate::state::INVALID_URI_CODE,
             crate::state::INVALID_URI_MESSAGE,
+            Reading::Form,
         ));
         let invalid_name = Some((
             crate::state::REQUEST_INVALID_STATUS,
             crate::state::REQUEST_INVALID_CODE,
             crate::state::INVALID_ACCESS_POINT_NAME_MESSAGE,
+            Reading::Form,
         ));
         // Each published bound and one past it, plus one row per rule the name
         // is held to: parsing the path reads the characters a segment carries
@@ -1742,8 +1837,8 @@ mod tests {
             ("one character", "a".to_string(), invalid_name),
             ("one inside the longest", "a".repeat(longest - 1), None),
             ("at the longest", "b".repeat(longest), None),
-            ("one past the longest", "c".repeat(longest + 1), unparseable),
-            ("far past the longest", "d".repeat(longest * 4), unparseable),
+            ("one past the longest", "c".repeat(longest + 1), too_long),
+            ("far past the longest", "d".repeat(longest * 4), too_long),
             ("digits and hyphens", "ap-7-9".to_string(), None),
             ("an upper-case letter", "Reports-ap".to_string(), unparseable),
             ("an underscore", "reports_ap".to_string(), unparseable),
@@ -1757,8 +1852,8 @@ mod tests {
             // The bound the MODEL states for the member the name arrives in
             // (`smithy_query(query="shape", shape="AccessPointName")`: len
             // 3..255), which the general purpose routes are far inside.
-            ("at the modelled maximum", "e".repeat(255), unparseable),
-            ("one past the modelled maximum", "f".repeat(256), unparseable),
+            ("at the modelled maximum", "e".repeat(255), too_long),
+            ("one past the modelled maximum", "f".repeat(256), too_long),
         ];
         for (case, name, refusal) in cases {
             for path in [
@@ -1766,21 +1861,25 @@ mod tests {
                 format!("/v20180820/accesspoint/{name}/policy"),
             ] {
                 let answered = access_point_name_refusal(&path);
-                let stated = answered.map(|(status, code, message, _)| (status, code, message));
+                let stated = answered.map(|(status, code, message, named)| {
+                    let reading = match named == path {
+                        true => Reading::Length,
+                        false => Reading::Form,
+                    };
+                    (status, code, message, reading)
+                });
                 assert_eq!(
                     stated,
                     refusal,
                     "case {case:?} ({} characters) at {path:?}: expected {refusal:?}",
                     name.chars().count()
                 );
-                // The `URI` member names the resource the request addressed,
-                // under the service root: the path without the API-version
-                // segment and without a leading separator, whatever the
-                // segment's length and whichever rule it broke.
-                let expected_uri = stated.map(|_| {
-                    path.strip_prefix("/v20180820/")
-                        .expect("the path carries the API version segment")
-                });
+                // The `URI` member echoes the path the reading that refused the
+                // name leaves the caller to change: the request path as received
+                // where the segment was too long to carry a name at all, the
+                // resource path under the service root where the name was read
+                // and then refused.
+                let expected_uri = refusal.map(|(.., reading)| reading.echoed(&path));
                 assert_eq!(
                     answered.map(|(.., named)| named),
                     expected_uri,
@@ -2218,7 +2317,7 @@ mod tests {
                     400,
                     "InvalidURI",
                     "Couldn't parse the specified URI.",
-                    &[("URI", "storagelens/a.b")],
+                    &[("URI", "/v20180820/storagelens/a.b")],
                 ),
             ),
             ("a document already in the flat form", already_flat),

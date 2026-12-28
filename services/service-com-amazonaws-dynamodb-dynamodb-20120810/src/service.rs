@@ -464,9 +464,10 @@ impl StatedEnumSets {
 /// and the form that operation's clause about it takes.
 ///
 /// The form follows the OPERATION, exactly as the form of a clause about a declared bound
-/// does ([`CLAUSE_FORMS`]): the legacy combining member of every SINGLE-ITEM WRITE and of the
-/// KEYED read is recorded naming the member path and the rejected value, while the table WALK
-/// that narrows its result with it is recorded as the requirement alone. Nothing in the model
+/// does ([`CLAUSE_FORMS`]): the legacy combining member of the KEYED read, of the keyed UPDATE
+/// and of the keyed DELETE is recorded naming the member path and the rejected value, while the
+/// table WALK that narrows its result with it and the single-item PUT are recorded as the
+/// requirement alone. Nothing in the model
 /// distinguishes them — one member, one trait, two sentences — so this is the only place the
 /// difference is recorded, and an operation later observed to state another form is a row
 /// here.
@@ -474,7 +475,6 @@ impl StatedEnumSets {
 /// `tests/all/enum_refusal_envelope.rs` read the forms back side by side.
 const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
     ("DeleteItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
-    ("PutItem", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     ("Query", COMBINING_MEMBER, CheckedEnumClause::PathAndValue),
     (
         "UpdateItem",
@@ -486,11 +486,11 @@ const CHECKED_ENUM_CLAUSE_OVERRIDES: &[(&str, &str, CheckedEnumClause)] = &[
 /// The overrides the clauses of `operation` take ([`CHECKED_ENUM_CLAUSE_OVERRIDES`]), as the
 /// members-and-forms the refusal of that operation reads them off.
 ///
-/// The single-item writes are recorded in the value-echoing form beside the keyed read: a
-/// request whose combining member carries a value outside its set is answered
+/// The keyed read, the keyed update and the keyed delete are recorded in the value-echoing
+/// form: a request whose combining member carries a value outside its set is answered
 /// `Value '<v>' at 'conditionalOperator' …` over the set that form publishes, so a caller reads
-/// out of the message which value of which member was refused. The table WALK is the surface
-/// recorded stating the requirement alone.
+/// out of the message which value of which member was refused. The table WALK and the
+/// single-item PUT are the surfaces recorded stating the requirement alone.
 fn checked_enum_overrides(operation: &str) -> Vec<(&'static str, CheckedEnumClause)> {
     CHECKED_ENUM_CLAUSE_OVERRIDES
         .iter()

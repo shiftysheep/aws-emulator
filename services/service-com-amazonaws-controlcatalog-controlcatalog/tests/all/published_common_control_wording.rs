@@ -16,7 +16,7 @@
 //! resolves, so both are visible only by matching an element on its `Arn` and reading the
 //! record.
 //!
-//! Each test is a TABLE rather than one entry picked by hand. The wording rows span six
+//! Each test is a TABLE rather than one entry picked by hand. The wording rows span seven
 //! objectives and three owning domains, and differ in the LENGTH and the form of the
 //! published paragraph (one sentence, two, three, and a single long sentence); the set rows
 //! differ in the SIZE of the published set (two, three and seven). Rows the issues this
@@ -186,6 +186,16 @@ const PUBLISHED_WORDING: &[PublishedWording] = &[
         description: "Enable users to access multiple applications and resources using a \
                       single set of login credentials using identify federation or single \
                       sign-on solutions.",
+    },
+    // A record of the authentication objective — a seventh objective of the same domain —
+    // whose published paragraph is a single sentence naming the two subjects it covers.
+    // This is the shape of row a paraphrase hides behind: the subject is recognisable in a
+    // rewrite, so only a character-for-character read of the paragraph shows it.
+    PublishedWording {
+        identifier: "ae752lw2nxmap2m7cr6j3pygu",
+        name: "Secure session management",
+        description: "Manage user sessions securely, including the length of time a \
+                      session can remain active, and how often users must re-authenticate.",
     },
 ];
 

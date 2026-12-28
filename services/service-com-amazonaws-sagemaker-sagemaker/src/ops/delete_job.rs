@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Releases a model-customization job: the record `CreateJob` wrote and `DescribeJob`
+//! replays, and the registration the job runtime data plane resolves its ARN against — so
+//! the release is observable in both, and the name is free for a new create.
 //!
 //! ## Shape of an operation
 //!
@@ -137,18 +132,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The pair the request names must BOTH match: `JobCategory` is part of a job's
+        // identity (it is the segment its ARN carries before the name), so a name held under
+        // another category names no job to delete.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteJob"))
+        // A pair nothing created names no job, so the delete is REFUSED with the not-found
+        // failure this operation models rather than answered 200: a caller reading a 200 here
+        // would be told a job it never created had just been released.
+        let Some(job) = store.job_mut(&input.job_category, &input.job_name) else {
+            return Err(DeleteJobErrorModeled::ResourceNotFound(ResourceNotFound {
+                // Worded by the job slice's one helper, so the reader, the stop and the
+                // delete of a job state the same fact the same way.
+                message: Some(crate::state::job_not_found(
+                    &input.job_name,
+                    &input.job_category,
+                )),
+            })
+            .into());
+        };
+        // Whatever the clock already owed this job is materialised BEFORE the deletion is
+        // weighed, so a job whose work has ended is deletable here even though no read has
+        // reported it yet: it was due at that instant whether or not anybody called.
+        let settled = job.settle_status(now);
+        let arn = job.arn.clone();
+        let status = job.status.clone();
+        // "If the job is currently running, you must stop it before deleting it by calling
+        // StopJob" (this operation's own doc): a job that has not reached a terminal status
+        // is still running, so the delete is refused with the modelled `ResourceInUse` and the
+        // job SURVIVES it — `StopJob` still stops it and a later read still replays it.
+        if !job.is_terminal() {
+            let refusal = DeleteJobErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::job_not_deletable(&input.job_name, &status)),
+            });
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(refusal.into());
+        }
+        store.jobs.remove(&input.job_name);
+        drop(store);
+        // LOCK ORDER (`crate::state::job_directory`): this service's own store first, the
+        // shared directory second — the order `CreateJob` takes. The job is gone, so the
+        // directory no longer claims the data plane can resolve its ARN.
+        if let Some(directory) = crate::state::job_directory(&*self.engine) {
+            directory
+                .lock()
+                .forget(&input.job_category, &input.job_name);
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteJobOutput {})
     }
 }

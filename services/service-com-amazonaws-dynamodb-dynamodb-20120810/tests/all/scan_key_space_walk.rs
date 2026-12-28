@@ -14,13 +14,15 @@
 //!    segment order answer exactly the unsegmented scan, every item once, and paging inside
 //!    one segment carries on along that run. Where a partition falls follows its key alone,
 //!    so neither the order items were written in nor how many of them there are moves it;
-//! 2. a scan is charged ONE rounding over the page it read — a read unit per started 4 KB of
-//!    the summed size of what the source held for the rows it evaluated, halved where the
-//!    read is eventually consistent — billed on the arm of the source that served it: the
-//!    index's own arm where the scan named one, and the table's otherwise. What a row costs
-//!    is what its source HELD for it, so a walk of an all-projected index costs what the
-//!    table's own walk over the same rows costs while a walk of a keys-only one fits inside
-//!    the minimum a read takes. The rule belongs to the walk and not to the operation that
+//! 2. a scan is charged one rounding per PARTITION of the source it swept — a scan names no
+//!    partition, so it reads every partition the source is spread over, each of those reads
+//!    costing a read unit per started 4 KB of the summed size of what the source held for
+//!    the rows evaluated there, never fewer than one unit and halved where the read is
+//!    eventually consistent — billed on the arm of the source that served it: the index's
+//!    own arm where the scan named one, and the table's otherwise. What a row costs is what
+//!    its source HELD for it, so a walk of an all-projected index costs what the table's own
+//!    walk over the same rows costs while a walk of a keys-only one costs the minimum each
+//!    of its partitions takes. The rule belongs to the walk and not to the operation that
 //!    drives it, so a PartiQL `SELECT` that walks an index is charged the same way.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
@@ -38,6 +40,12 @@ use crate::scan_segment_partitions::{item_keys, seed_shapes, SHAPES};
 /// unit represents one strongly consistent read per second ... for an item up to 4 KB" —
 /// the Developer Guide's "Read/write capacity mode").
 const READ_UNIT_BYTES: usize = 4 * 1024;
+
+/// How many partitions a source of an on-demand table is spread over: "tables with
+/// on-demand capacity are pre-warmed to serve up to 4,000 write request units and 12,000
+/// read request units" (the Developer Guide's "On-demand capacity mode"), and one partition
+/// serves at most 3,000 read and 1,000 write units (its "Partitions and data distribution").
+const PARTITIONS: usize = 4;
 
 #[tokio::test]
 async fn the_segments_of_a_parallel_scan_are_runs_of_the_scans_own_walk() {
@@ -284,6 +292,13 @@ fn read_units(bytes: usize, consistent: bool) -> f64 {
     }
 }
 
+/// The units a SWEEP of a source is charged when the rows it found all sit in ONE partition
+/// of it: that partition rounded over `bytes`, and the one unit each of the other partitions
+/// the walk read takes.
+fn swept_units(bytes: usize, consistent: bool) -> f64 {
+    read_units(bytes, consistent) + read_units(0, consistent) * (PARTITIONS - 1) as f64
+}
+
 /// Create [`CHARGED`] and seed one row per [`WIDTHS`] entry, answering the bytes a walk of
 /// every one of them is charged over.
 async fn seed_charged(router: &MultiServiceRouter) -> usize {
@@ -339,7 +354,10 @@ async fn seed_charged(router: &MultiServiceRouter) -> usize {
             json!({
                 "TableName": CHARGED,
                 "Item": {
-                    "pk": {"S": format!("c{row}")},
+                    // One partition key for every row, so a sweep of the table — and of each
+                    // of its local indexes, which share that key — finds them all in ONE
+                    // partition of the source and nothing in the others.
+                    "pk": {"S": "c"},
                     "sk": {"N": row.to_string()},
                     "gk": {"S": "g"},
                     "lk": {"N": row.to_string()},
@@ -386,7 +404,7 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
             select: None,
             consistent: false,
             member: "Table",
-            units: read_units(charged, false),
+            units: swept_units(charged, false),
         },
         Charge {
             case: "the table itself, strongly consistent",
@@ -394,7 +412,7 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
             select: None,
             consistent: true,
             member: "Table",
-            units: read_units(charged, true),
+            units: swept_units(charged, true),
         },
         Charge {
             // A global secondary index does not serve a strongly consistent read, so a walk
@@ -405,7 +423,7 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
             select: None,
             consistent: false,
             member: "GlobalSecondaryIndexes",
-            units: read_units(charged, false),
+            units: swept_units(charged, false),
         },
         Charge {
             case: "a local secondary index projecting every attribute",
@@ -413,7 +431,7 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
             select: None,
             consistent: false,
             member: "LocalSecondaryIndexes",
-            units: read_units(charged, false),
+            units: swept_units(charged, false),
         },
         Charge {
             case: "the same local index read strongly consistently",
@@ -421,18 +439,19 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
             select: None,
             consistent: true,
             member: "LocalSecondaryIndexes",
-            units: read_units(charged, true),
+            units: swept_units(charged, true),
         },
         Charge {
-            // A keys-only index holds only the keys, so the whole walk of it fits inside the
-            // one read unit a read takes at least — what the index HOLDS for a row is what
+            // A keys-only index holds only the keys, so the partition holding its entries
+            // fits inside the one read unit a read takes at least, as each of the partitions
+            // the walk found nothing in does — what the index HOLDS for a row is what
             // reading that row costs.
             case: "a keys-only local secondary index asked only for what it projects",
             index: Some("ByLocalKeys"),
             select: Some("ALL_PROJECTED_ATTRIBUTES"),
             consistent: false,
             member: "LocalSecondaryIndexes",
-            units: read_units(0, false),
+            units: swept_units(0, false),
         },
     ];
 
@@ -491,9 +510,9 @@ async fn a_scan_is_charged_over_the_rows_it_read_on_the_arm_that_served_it() {
 async fn a_walk_that_evaluated_no_row_is_charged_the_minimum_a_read_takes() {
     let router = emulator();
     // A table with an index of each kind and NO items, so every walk over it evaluates
-    // nothing: the per-row charge has no row to apply to, and what is left is the one unit
-    // a read takes at least — half of it where the request asked to read eventually
-    // consistently, whichever of the three walks it is.
+    // nothing: each partition of the source was still read, and a read is never charged less
+    // than the one unit it takes at least — half of it where the request asked to read
+    // eventually consistently, whichever of the three walks it is.
     ok(
         &router,
         "CreateTable",
@@ -522,9 +541,9 @@ async fn a_walk_that_evaluated_no_row_is_charged_the_minimum_a_read_takes() {
     // Each row: the index the walk names, whether it asked for a strongly consistent read,
     // and the units it must report.
     for (index, consistent, expected) in [
-        (None, false, 0.5),
-        (None, true, 1.0),
-        (Some("ByGlobal"), false, 0.5),
+        (None, false, swept_units(0, false)),
+        (None, true, swept_units(0, true)),
+        (Some("ByGlobal"), false, swept_units(0, false)),
     ] {
         let mut request = json!({
             "TableName": "WalkEmpty",
@@ -553,7 +572,7 @@ async fn a_walk_that_evaluated_no_row_is_charged_the_minimum_a_read_takes() {
 async fn a_statement_that_walks_an_index_is_charged_the_way_the_scan_of_it_is() {
     let router = emulator();
     let charged = seed_charged(&router).await;
-    let expected = read_units(charged, false);
+    let expected = swept_units(charged, false);
 
     // The same walk through the PartiQL surface: a `SELECT` with no key predicate walks
     // its source the way `Scan` does, so it is charged once over the rows that walk read,

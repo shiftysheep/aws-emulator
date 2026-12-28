@@ -27,7 +27,7 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState,
+    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY,
     DRIVEN_MOVE_SETTLEMENT_DELAY, OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -284,17 +284,46 @@ fn complete_now(
 
 // ---------------------------------------------------------------------------
 // RULE: the span a chosen move of this service is owed in is long enough for the
-// calls a client makes next to land inside it. A span of a millisecond is read
+// calls a client makes next to land inside it — a span of a millisecond is read
 // past by every one of them, which leaves the transitional status the accepting
-// call reported unreadable and the refusals that status carries unservable.
+// call reported unreadable and the refusals that status carries unservable — and
+// short enough that the PROBE a client makes after the accepting call finds the
+// move settled, since a span that outlasts that probe costs the flow a whole poll
+// interval of that client's own per move.
 // ---------------------------------------------------------------------------
+
+/// The shortest span that still outlasts the calls a client makes next: those calls are
+/// answered in single-digit milliseconds, so this is more than an order of magnitude
+/// above them.
+///
+/// WRITTEN OUT rather than named, so raising or lowering the constants this suite guards
+/// cannot keep it green.
+const SHORTEST_READABLE_SPAN: Duration = Duration::from_millis(100);
+
+/// The longest span a client's next probe still finds settled: a client that has just
+/// made the accepting call probes for the terminal status, and the gap before that probe
+/// is a client's own, so this is the second a slow one takes to come back. See
+/// [`SHORTEST_READABLE_SPAN`] for why it is written out.
+const LONGEST_UNPOLLED_SPAN: Duration = Duration::from_secs(1);
 
 #[test]
 fn the_span_a_driven_move_is_owed_in_outlasts_a_request() {
     assert!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY >= Duration::from_secs(1),
+        DRIVEN_MOVE_SETTLEMENT_DELAY >= SHORTEST_READABLE_SPAN,
         "a move a client drives a flow through must stay owed for longer than the calls \
-         that flow makes next, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+         that flow makes next ({SHORTEST_READABLE_SPAN:?}), got \
+         {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+    );
+    assert!(
+        DRIVEN_MOVE_SETTLEMENT_DELAY <= LONGEST_UNPOLLED_SPAN,
+        "and no longer than the probe a client makes after the accepting call \
+         ({LONGEST_UNPOLLED_SPAN:?}): a span that outlasts it costs the flow a whole poll \
+         interval per move, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+    );
+    assert_eq!(
+        DRIVEN_MOVE_SETTLEMENT_DELAY, CLUSTER_ACTIVATION_DELAY,
+        "and it is the span this service owes the other moves a client waits on, got \
+         {DRIVEN_MOVE_SETTLEMENT_DELAY:?} against {CLUSTER_ACTIVATION_DELAY:?}"
     );
     assert!(
         DRIVEN_MOVE_SETTLEMENT_DELAY <= OWED_MOVE_SETTLEMENT_WINDOW,

@@ -389,6 +389,11 @@ pub use annotations::*;
 mod policy_scenarios;
 pub use policy_scenarios::*;
 
+/// The FORMAL LOGIC of an Automated Reasoning policy's rules: reading a rule's expression and
+/// enumerating the worlds — the assignments of the policy's own variables — that satisfy it.
+mod policy_logic;
+pub use policy_logic::*;
+
 /// The RESULT ASSETS of an Automated Reasoning policy build workflow: the artifacts a completed
 /// build has published, the catalogue that lists them, and the quality report one of them is.
 mod build_result_assets;
@@ -400,10 +405,27 @@ pub use build_result_assets::*;
 mod policy_check;
 pub use policy_check::*;
 
+/// DECIDING one rule of an Automated Reasoning policy under the values a check's claims
+/// assign: three-valued, because a check's claims assign some of the policy's concepts and
+/// leave the rest open.
+mod policy_decision;
+pub use policy_decision::*;
+
+/// Reading the prose an Automated Reasoning policy test carries as statements about that
+/// policy's own concepts — the claims a check decides and the premises it decides them under.
+mod policy_translation;
+pub use policy_translation::*;
+
 /// What a build-workflow start's `clientRequestToken` is bound to: the start it accepted,
 /// and the digest of the request it accepted it under.
 mod build_workflow_requests;
 pub use build_workflow_requests::*;
+
+/// What a CREATE's `@idempotencyToken` is bound to: the request it was first used with, so a
+/// replay carrying another one is told its token is already bound rather than answered with
+/// the resource the first request minted.
+mod create_request_bindings;
+pub use create_request_bindings::*;
 
 /// The stored record of each model, endpoint and job resource, with the lifecycle its own
 /// clock owes it.

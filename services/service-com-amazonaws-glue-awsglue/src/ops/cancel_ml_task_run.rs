@@ -202,22 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // A run with no task left to stop is refused rather than reported as cancelled: the
-        // call would change nothing, and the status it answered would say the run stopped
-        // when it had already ended some other way.
-        if !run.is_cancellable() {
-            return Err(CancelMLTaskRunErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(
-                        crate::state::messages::ML_TASK_RUN_CANNOT_BE_CANCELLED.to_string(),
-                    ),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+        // "You can cancel a machine learning task run at any time": a run the service is still
+        // working through is ASKED to stop, and a run with no task left to stop — one already
+        // being torn down, and one that has already ended — is reported in the status it
+        // stands in, with nothing changed. The cancel stops what there is to stop rather than
+        // refusing an address it resolved.
+        if run.is_cancellable() {
+            run.cancel(now);
         }
-
-        run.cancel(now);
         let status = run.status.clone();
         ::tracing::info!(
             operation = "CancelMLTaskRun",

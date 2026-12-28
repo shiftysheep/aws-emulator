@@ -5,18 +5,17 @@
 //! Every case goes through the router, so it exercises routing, deserialization, the
 //! handler, the persisted state and serialization — the same path a client takes. The
 //! rule under test: a pull through cache rule is whatever `CreatePullThroughCacheRule`
-//! stored for one `ecrRepositoryPrefix` — the upstream registry (named by the request,
-//! or resolved from the URL syntax the model documents per registry), its URL, the
-//! upstream repository prefix (`ROOT` when the request omits it), the credential and
-//! role ARNs and the creation instant — and `DescribePullThroughCacheRules` reports
-//! exactly those records; a second rule for the same prefix is refused and changes
+//! stored for one `ecrRepositoryPrefix` — its upstream registry URL, the upstream
+//! repository prefix, the credential and role ARNs and the creation instant — and
+//! `DescribePullThroughCacheRules` reports exactly those records, inventing no member the
+//! record holds no value for; a second rule for the same prefix is refused and changes
 //! nothing, and so is a rule whose upstream registry ECR cannot cache from — a URL
 //! addressing no supported registry, or an upstream that authenticates its callers with no
 //! credential on the request to reach it with.
 
 use serde_json::{json, Value};
 
-use crate::wire::{at, call, emulator, ok, refused, REGISTRY_ID};
+use crate::wire::{at, call, carries, emulator, ok, refused, REGISTRY_ID};
 
 /// A Secrets Manager secret ARN that satisfies `CredentialArn`'s modelled pattern
 /// (`^arn:aws(-\w+)*:secretsmanager:[a-zA-Z0-9-:]+:secret:ecr\-pullthroughcache\/...$`).
@@ -56,11 +55,9 @@ fn invalid_upstream_url_message(url: &str) -> String {
 struct Case<'a> {
     name: &'a str,
     prefix: &'a str,
-    /// `upstreamRegistry` as the request carries it; `None` leaves the member out, so the
-    /// create's own answer reports none — while a READ of the rule reports the registry it
-    /// caches from either way ([`reported_upstream_registry`]), because that member is "the name
-    /// of the upstream source registry associated with the pull through cache rule" and not an
-    /// echo of the request.
+    /// `upstreamRegistry` as the request carries it; `None` leaves the member out. No answer
+    /// about a rule carries the member back, whether the create named one or not, so the row's
+    /// value is only ever part of the request ([`assert_rule`]).
     upstream_registry: Option<&'a str>,
     upstream_registry_url: &'a str,
     /// `upstreamRepositoryPrefix` as the request carries it; `None` leaves the member out,
@@ -193,59 +190,16 @@ fn create_request(case: &Case<'_>) -> Value {
     request
 }
 
-/// The `UpstreamRegistry` each `upstreamRegistryUrl` AWS publishes one fixed host for names,
-/// written out from that member's own documentation (`smithy_query(query="doc",
-/// shape="CreatePullThroughCacheRuleRequest", member="upstreamRegistryUrl",
-/// model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")`)
-/// rather than read from the crate, so this suite asserts the rule and not the implementation.
-const DOCUMENTED_UPSTREAM_REGISTRY_URLS: &[(&str, &str)] = &[
-    ("public.ecr.aws", "ecr-public"),
-    ("ecr-premium.aws.com", "ecr-public-premium"),
-    ("registry-1.docker.io", "docker-hub"),
-    ("ghcr.io", "github-container-registry"),
-    ("registry.gitlab.com", "gitlab-container-registry"),
-    ("registry.k8s.io", "k8s"),
-    ("quay.io", "quay"),
-];
-
-/// The `upstreamRegistry` a READ of `case`'s rule reports: the value the create named, and the
-/// registry its `upstreamRegistryUrl` names where the create named none.
-///
-/// The two upstreams that member documents with a caller-chosen label — Microsoft Azure
-/// Container Registry (`<custom>.azurecr.io`) and Amazon ECR
-/// (`<accountId>.dkr.ecr.<region>.amazonaws.com`) — are named by that documented arrangement
-/// rather than by one host, and a URL the documentation names no registry for (Chainguard's) is
-/// reported only where the create named the registry itself.
-fn reported_upstream_registry(case: &Case<'_>) -> Value {
-    if let Some(named) = case.upstream_registry {
-        return json!(named);
-    }
-    let url = case.upstream_registry_url;
-    if let Some((_, registry)) = DOCUMENTED_UPSTREAM_REGISTRY_URLS
-        .iter()
-        .find(|(host, _)| *host == url)
-    {
-        return json!(registry);
-    }
-    if url.ends_with(".azurecr.io") {
-        return json!("azure-container-registry");
-    }
-    if url.contains(".dkr.ecr.") {
-        return json!("ecr");
-    }
-    Value::Null
-}
-
 /// Assert that `rule` — a create response or a described rule — reports what the row says.
 ///
-/// `upstream_registry` is what THAT answer carries for the member: the create answers only what
-/// its request named, while a read of the rule reports the registry the rule caches from.
-fn assert_rule(case: &Case<'_>, label: &str, rule: &Value, upstream_registry: Value) {
+/// `upstreamRegistry` is absent from every answer about a rule, whichever operation answered
+/// and whether the create named a registry or left the member out, and so is `updatedAt` while
+/// nothing has updated the rule.
+fn assert_rule(case: &Case<'_>, label: &str, rule: &Value) {
     let expectations = [
         ("/ecrRepositoryPrefix", json!(case.prefix)),
         ("/upstreamRegistryUrl", json!(case.upstream_registry_url)),
         ("/registryId", json!(REGISTRY_ID)),
-        ("/upstreamRegistry", upstream_registry),
         (
             "/upstreamRepositoryPrefix",
             case.upstream_repository_prefix
@@ -275,6 +229,15 @@ fn assert_rule(case: &Case<'_>, label: &str, rule: &Value, upstream_registry: Va
         case.name,
         at(rule, "/createdAt")
     );
+    // Asked of the KEY, which is what a client branching on an optional member's presence
+    // reads: neither member is carried at all, rather than carried empty.
+    for withheld in ["upstreamRegistry", "updatedAt"] {
+        assert!(
+            !carries(rule, withheld),
+            "case {:?}: {label} carries no {withheld}, got {rule:?}",
+            case.name
+        );
+    }
 }
 
 /// Every rule the registry currently holds, in the order `DescribePullThroughCacheRules`
@@ -326,7 +289,7 @@ async fn a_created_rule_is_what_describe_reports() {
             &create_request(&case),
         )
         .await;
-        assert_rule(&case, "the create response", &created, Value::Null);
+        assert_rule(&case, "the create response", &created);
 
         // The round trip: the rule read back through the reporting operation, asked for
         // by the prefix the create was given.
@@ -345,12 +308,7 @@ async fn a_created_rule_is_what_describe_reports() {
             "case {:?}: exactly the one rule created for this prefix, got {rules:?}",
             case.name
         );
-        assert_rule(
-            &case,
-            "the described rule",
-            &rules[0],
-            reported_upstream_registry(&case),
-        );
+        assert_rule(&case, "the described rule", &rules[0]);
         assert_eq!(
             at(&rules[0], "/createdAt"),
             at(&created, "/createdAt"),
@@ -358,18 +316,17 @@ async fn a_created_rule_is_what_describe_reports() {
             case.name,
             at(&rules[0], "/createdAt")
         );
-        // Nothing has updated the rule since it was created, and `updatedAt` is "the date and
-        // time, in JavaScript date format, when the pull through cache rule was last updated"
-        // (smithy_query shape=PullThroughCacheRule, member updatedAt) — a member every read of a
-        // rule carries — so the instant a rule nothing has updated reports there is the one it
-        // was created at.
-        assert_eq!(
-            at(&rules[0], "/updatedAt"),
-            at(&created, "/createdAt"),
-            "case {:?}: a rule nothing has updated reports the instant it was created, got {:?}",
-            case.name,
-            at(&rules[0], "/updatedAt")
-        );
+        // The described rule is field for field the rule the create answered: the record is
+        // one, so the two answers cannot disagree about any member either shape carries.
+        for (member, value) in created.as_object().into_iter().flatten() {
+            assert_eq!(
+                &rules[0][member],
+                value,
+                "case {:?}: the described rule must report {member} as the create did, got {:?}",
+                case.name,
+                rules[0][member]
+            );
+        }
     }
 
     // And a describe that names no prefix reports every rule, exactly once each.

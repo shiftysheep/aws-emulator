@@ -171,10 +171,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ONE wording every operation that resolves a `GlossaryId` words a miss with,
         // built once here because both the resolve below and the write that follows it
-        // report the same miss.
+        // report the same miss. RECORDED: this operation's refusal carries that wording as
+        // the SENTENCE alone, where the catalog's reads and creates carry the catalog's own
+        // refusal document around it ([`crate::state::catalog_refusal_document`] names which
+        // operations answer which way).
         let missing = || -> UpdateGlossaryError {
             UpdateGlossaryErrorModeled::EntityNotFoundException(EntityNotFoundException {
-                message: Some(crate::state::glossary_not_found_message(&input.identifier)),
+                message: Some(crate::state::glossary_not_found_sentence(&input.identifier)),
                 from_federation_source: None,
             })
             .into()

@@ -354,6 +354,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut successful: Vec<AssociationDescription> = Vec::new();
         let mut failed: Vec<FailedCreateAssociation> = Vec::new();
+        // Every entry is ADMITTED before any association is created: an entry the REQUEST is at
+        // fault for could never be created whatever the store held, so the call is refused in
+        // whole with the modelled error for it and nothing is written — a caller reading a 200
+        // never has to clean up associations a refusal left behind
+        // ([`crate::state::association_create::AssociationCreateRejection::refuses_the_whole_request`]).
+        let mut admitted = Vec::with_capacity(input.entries.len());
         for (entry, output_bucket_is_absent) in
             input.entries.iter().zip(output_buckets_are_absent)
         {
@@ -394,7 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // An entry carries no tag set: `Tags` is a member of the single create only, so
             // an association this batch creates starts with none.
-            match store.create_one_association(
+            match store.admit_association_create(
                 crate::state::association_create::AssociationCreate {
                     instance_id: entry.instance_id.as_deref(),
                     tags: ::std::collections::BTreeMap::new(),
@@ -405,19 +411,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &region,
                 now,
             ) {
-                // The description of what was persisted, which is what `Successful` reports
-                // ("Information about the associations that succeeded").
-                Ok(description) => successful.push(description),
+                // The create this entry asks for, with everything it needs resolved: it is
+                // persisted below, once every entry beside it has been admitted too.
+                Ok(create) => admitted.push(create),
                 // An entry this service could not create is reported rather than refusing
                 // the request: the entry as it was sent, "a description of the failure" and
                 // "the source of the failure". The entries beside it are unaffected,
                 // because a refused create persists nothing.
-                Err(rejection) => failed.push(FailedCreateAssociation {
-                    entry: Some(entry.clone()),
-                    message: Some(rejection.message()),
-                    fault: Some(rejection.fault().to_string()),
-                }),
+                Err(rejection) if !rejection.refuses_the_whole_request() => {
+                    failed.push(FailedCreateAssociation {
+                        entry: Some(entry.clone()),
+                        message: Some(rejection.message()),
+                        fault: Some(rejection.fault().to_string()),
+                    })
+                }
+                // An entry the REQUEST is at fault for: the call is refused in whole, as the
+                // modelled error of that refusal's class, and nothing is written.
+                Err(rejection) => return Err(entry_refusal(rejection)),
             }
+        }
+
+        for create in admitted {
+            // The description of what was persisted, which is what `Successful` reports
+            // ("Information about the associations that succeeded").
+            successful.push(store.persist_admitted_association(create, &region, now));
         }
 
         Ok(CreateAssociationBatchOutput {
@@ -426,5 +443,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             successful: Some(successful),
             failed: Some(failed),
         })
+    }
+}
+
+/// How THIS operation reports a refusal the REQUEST is at fault for: as the modelled error of
+/// that refusal's class, carrying the refusal's description where the model gives that error a
+/// message member and the error code alone where it gives it none — the same mapping the single
+/// create makes, for the errors this operation's model declares.
+///
+/// The two refusals this operation models no error for — the store's own total guard and a
+/// `ScheduleOffset` named without `ApplyOnlyAtCronInterval`, a combination of members that
+/// cannot hold together — travel as a 400 `ValidationException`, the way the single create
+/// answers them.
+fn entry_refusal(
+    rejection: crate::state::association_create::AssociationCreateRejection,
+) -> CreateAssociationBatchError {
+    use crate::state::association_create::AssociationCreateRejection as Rejection;
+
+    let message = Some(rejection.message());
+    match rejection {
+        Rejection::InvalidDocument { .. } => {
+            CreateAssociationBatchErrorModeled::InvalidDocument(InvalidDocument { message }).into()
+        }
+        Rejection::InvalidDocumentVersion { .. } => {
+            CreateAssociationBatchErrorModeled::InvalidDocumentVersion(InvalidDocumentVersion {
+                message,
+            })
+            .into()
+        }
+        Rejection::UnsupportedPlatformType { .. } => {
+            CreateAssociationBatchErrorModeled::UnsupportedPlatformType(UnsupportedPlatformType {
+                message,
+            })
+            .into()
+        }
+        Rejection::InvalidParameters { .. } => {
+            CreateAssociationBatchErrorModeled::InvalidParameters(InvalidParameters { message })
+                .into()
+        }
+        Rejection::InvalidSchedule { .. } => {
+            CreateAssociationBatchErrorModeled::InvalidSchedule(InvalidSchedule { message }).into()
+        }
+        Rejection::InvalidOutputLocation => {
+            CreateAssociationBatchErrorModeled::InvalidOutputLocation(InvalidOutputLocation {})
+                .into()
+        }
+        Rejection::InvalidTargetMaps => {
+            CreateAssociationBatchErrorModeled::InvalidTargetMaps(InvalidTargetMaps { message })
+                .into()
+        }
+        Rejection::AssociationLimitExceeded => {
+            CreateAssociationBatchErrorModeled::AssociationLimitExceeded(
+                AssociationLimitExceeded {},
+            )
+            .into()
+        }
+        Rejection::AssociationAlreadyExists
+        | Rejection::StoreFull
+        | Rejection::ScheduleOffsetWithoutCronInterval => {
+            crate::scaffolded::Scaffolded::validation(rejection.message())
+        }
     }
 }

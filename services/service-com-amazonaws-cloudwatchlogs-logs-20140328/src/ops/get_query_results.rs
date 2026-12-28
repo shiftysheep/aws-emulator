@@ -108,10 +108,12 @@
 //!
 //! "GetQueryResults does not start running a query": the status it reports is the one the
 //! query has already reached on the clock ([`crate::state::QueryRecord`]), and only a query
-//! that is running or complete has results to report — "If the value of the Status field in
-//! the output is Running, this operation returns only partial results. If you see a value of
-//! Scheduled or Running for the status, you can retry the operation later to see the final
-//! results."
+//! that is running or complete has results to report. The run itself is owed by the instant the
+//! START armed, so a poll that arrives before that instant waits out what remains of it and
+//! then answers from the run it was going to report anyway
+//! ([`crate::state::query_settlement`]) — "returns the results FROM the specified query". The
+//! transient statuses stay the query's own: `DescribeQueries` reports a query as `Scheduled` or
+//! `Running` for the whole of that span, and `StopQuery` stops it there.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -272,6 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(query_results_key_unusable(message));
         }
+        // "Returns the results FROM the specified query": what this read reports is what the
+        // query's RUN produced, and the start armed the instant that run is due at — so a poll
+        // that arrives before it waits out what remains of that span and then answers from the
+        // run, rather than handing back a transient status with no rows and no outcome. The
+        // wait is over the clock the start set and nothing else: a query that has already
+        // ended, and an id this store holds no query under, are answered at once
+        // ([`crate::state::query_settlement`]).
+        crate::state::query_settlement::await_settled(&state, &input.query_id).await;
+
         // Everything the results are computed from is read out of the store HERE, while it
         // is locked, and the query then runs with it released: reading one caller's results
         // is bounded work over the records it read, and every other request of this service

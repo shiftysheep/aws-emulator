@@ -33,14 +33,13 @@ use super::*;
 /// domains orders them the way their engine versions are ordered.
 ///
 /// WHICH build a domain is PROVISIONED with is therefore a property of its engine version,
-/// read from this table. Which build it can be UPDATED onto is not: the `R<YYYYMMDD>` in a
-/// label is the DATE the service published that build, and a publication covers every
-/// engine version the service still supports — which is why one date appears under several
-/// version labels on the real service — so the build currently published for every
-/// supported line is the newest date this catalog carries, offered to a domain under its
-/// own version's label ([`available_service_software_release`]). The two readings are
-/// deliberately different: the table says what each release was provisioned with, and its
-/// newest date says what the service is publishing now.
+/// read from this table — and so is which build it can be UPDATED onto, because a release of
+/// the service software is built FOR one engine version: a build published under another
+/// version's row is not one this domain's nodes can take. A domain is provisioned with the
+/// build this table holds for the line it runs, which is the build currently published for
+/// that line, so a domain the service has just created has NO release to be moved onto
+/// ([`available_service_software_release`]) until a later build is published for its own
+/// line.
 pub const SERVICE_SOFTWARE_RELEASES: [(&str, &str); 36] = [
     ("Elasticsearch_1.5", "R20210727"),
     ("Elasticsearch_2.3", "R20210928"),
@@ -132,49 +131,30 @@ fn service_software_label(engine_version: &str, build: &str) -> String {
     build.to_string()
 }
 
-/// The newest `R<YYYYMMDD>` build the service has published, which is the build currently
-/// published for EVERY engine version it supports ([`SERVICE_SOFTWARE_RELEASES`] states why:
-/// the date in a label is the service's publication date, and a publication covers every
-/// supported version).
+/// The service software release a domain running `running_build` on `engine_version` can be
+/// MOVED ONTO, or `None` when nothing later than that build is published for the line it
+/// runs.
 ///
-/// A build is dated, and every label in the catalog carries the eight digits of its date
-/// behind the same `R`, so the newest build is the greatest label — the same ordering the
-/// catalog's own relation is stated in. Folded over the catalog from its first row rather
-/// than reduced to an `Option`, because the catalog is a non-empty const: there is no empty
-/// case to answer for.
+/// A release of the service software is built FOR one engine version, so the only release a
+/// domain can be moved onto is a build published for the line its nodes run: the build this
+/// service publishes for that line ([`current_service_software_build`]), under the label that
+/// line carries. A domain whose running build is BEHIND it is one "you're able to update your
+/// service software version" on (`ServiceSoftwareOptions$UpdateAvailable`), which is
+/// `DeploymentStatus`'s `ELIGIBLE`; a domain already running it — which is every domain the
+/// service has just provisioned, since that is the build it comes up on — has no release to
+/// take and reports `COMPLETED`.
+///
+/// Which release that is, is what the deployment surface then works on:
+/// `StartServiceSoftwareUpdate` deploys the release this answers, `CancelServiceSoftwareUpdate`
+/// calls off a deployment of it that has not begun, and the rollback window a landed
+/// deployment opens is what `RollbackServiceSoftwareUpdate` undoes it inside.
 #[must_use]
-pub fn newest_service_software_build() -> &'static str {
-    SERVICE_SOFTWARE_RELEASES
-        .iter()
-        .fold(SERVICE_SOFTWARE_RELEASES[0].1, |newest, (_, build)| {
-            newest.max(*build)
-        })
-}
-
-/// The service software release a domain running `engine_version` can be MOVED ONTO, or
-/// `None` when it is already running the newest build the service has published.
-///
-/// The service goes on publishing service software builds for the engine versions it
-/// supports, so the build a domain is PROVISIONED with ([`current_service_software_build`])
-/// is the one current for its release rather than the newest one there is: a domain for whose
-/// line a later build has been published is one "you're able to update your service software
-/// version" on (`ServiceSoftwareOptions$UpdateAvailable`), which is `DeploymentStatus`'s
-/// `ELIGIBLE`, and a domain already on the newest build has no release to take and reports
-/// `COMPLETED`. The build it would take is the newest published one
-/// ([`newest_service_software_build`]) under the label its OWN engine version carries,
-/// because a release of the service software is built for an engine version — which is the
-/// whole difference between this and [`service_software_release`]: the same publication,
-/// named for the version that would run it.
-///
-/// This is what makes the deployment surface reachable at all: `StartServiceSoftwareUpdate`
-/// deploys the release this answers, `CancelServiceSoftwareUpdate` calls off a deployment of
-/// it that has not begun, and the rollback window a landed deployment opens is what
-/// `RollbackServiceSoftwareUpdate` undoes it inside.
-#[must_use]
-pub fn available_service_software_release(engine_version: &str) -> Option<String> {
-    let running = current_service_software_build(engine_version);
-    let published = newest_service_software_build();
-    (published > running).then(|| service_software_label(engine_version, published))
+pub fn available_service_software_release(
+    engine_version: &str,
+    running_build: &str,
+) -> Option<String> {
+    let published = current_service_software_build(engine_version);
+    (published > running_build).then(|| service_software_label(engine_version, published))
 }
 
 /// A service software deployment in flight on a domain: the release it is moving the
@@ -428,15 +408,14 @@ impl ServiceSoftware {
     /// ([`service_software_release`]), nothing is deploying, and there is no earlier
     /// release to roll back to.
     ///
-    /// Whether a release is available for it to be moved onto follows from the catalog
-    /// rather than from the age of the domain ([`available_service_software_release`]): the
-    /// service keeps publishing builds for the versions it supports, so a domain provisioned
-    /// with the build current for its release is eligible for a later one from the moment it
-    /// comes up, and one already on the newest published build is not.
+    /// Which release it can be MOVED ONTO follows from the build it was provisioned with
+    /// ([`available_service_software_release`]): the service provisions a domain with the
+    /// build it currently publishes for that domain's own line, so a domain it has just
+    /// created is already running that build and has nothing later to take.
     pub fn initial(engine_version: &str) -> Self {
-        Self {
-            current_version: service_software_release(engine_version),
-            available_version: available_service_software_release(engine_version),
+        let mut software = Self {
+            current_version: String::new(),
+            available_version: None,
             deployment: None,
             pending_update: None,
             rollback_to: None,
@@ -444,7 +423,25 @@ impl ServiceSoftware {
             // No automated deployment is scheduled on a domain this emulator holds,
             // so no release of it is ever updated without a caller asking.
             optional_deployment: true,
-        }
+        };
+        software.provisioned_onto(engine_version);
+        software
+    }
+
+    /// Re-provision this record onto `engine_version`, as a landed engine version upgrade
+    /// leaves it: the nodes come up on the build the service publishes for the line they
+    /// now run, and which release they can be moved onto next follows from that build
+    /// ([`available_service_software_release`]).
+    ///
+    /// The one statement of what provisioning a domain's nodes puts in this record, shared
+    /// with [`Self::initial`], so a created domain and an upgraded one report their service
+    /// software the same way.
+    pub(super) fn provisioned_onto(&mut self, engine_version: &str) {
+        self.current_version = service_software_release(engine_version);
+        self.available_version = available_service_software_release(
+            engine_version,
+            current_service_software_build(engine_version),
+        );
     }
 
     /// Whether a deployment is being applied right now.
@@ -1050,6 +1047,64 @@ mod tests {
         let mut software = ServiceSoftware::initial("OpenSearch_2.11");
         software.available_version = Some("OpenSearch_2_19_R20260127".to_string());
         software
+    }
+
+    /// A build label dated before every build the catalog publishes — what a domain
+    /// provisioned long before its line's current build was published still runs. Every
+    /// label is `R` followed by the eight digits of a calendar date, so "earlier" is the
+    /// label order the catalog's own relation is stated in.
+    const BUILD_BEFORE_EVERY_PUBLICATION: &str = "R20000101";
+
+    /// RULE: a release of the service software is built FOR one engine version, so the only
+    /// release a domain can be moved onto is a build published for the line its nodes run —
+    /// a domain the service has just provisioned comes up on that build and is offered
+    /// nothing, however much later a build published for ANOTHER line is, and one still
+    /// running an earlier build of its own line is offered the published one.
+    ///
+    /// Every published release is a row, so the rule is asserted on every line the service
+    /// carries rather than on the one a report happened to cite.
+    #[test]
+    fn only_a_build_published_for_a_domains_own_line_is_offered_to_it() {
+        let newest = SERVICE_SOFTWARE_RELEASES
+            .iter()
+            .map(|(_, build)| *build)
+            .max()
+            .expect("the published catalog is not empty");
+
+        for (engine_version, published) in SERVICE_SOFTWARE_RELEASES {
+            let provisioned = ServiceSoftware::initial(engine_version);
+            assert_eq!(
+                provisioned.current_version,
+                service_software_label(engine_version, published),
+                "case {engine_version}: expected the build published for its own line"
+            );
+            assert_eq!(
+                (
+                    provisioned.available_version.as_deref(),
+                    provisioned.update_available()
+                ),
+                (None, false),
+                "case {engine_version}: expected a just-provisioned domain to have no release \
+                 to move onto, not even the newest build the catalog carries ({newest}), got \
+                 {provisioned:?}"
+            );
+            assert_eq!(
+                available_service_software_release(engine_version, published),
+                None,
+                "case {engine_version}: expected nothing later than {published} to be published \
+                 for this line"
+            );
+            assert_eq!(
+                available_service_software_release(
+                    engine_version,
+                    BUILD_BEFORE_EVERY_PUBLICATION
+                )
+                .as_deref(),
+                Some(service_software_label(engine_version, published).as_str()),
+                "case {engine_version}: expected a domain behind its line to be offered \
+                 {published} under its own label"
+            );
+        }
     }
 
     /// The furthest instant past `from` this clock can represent, settled by halving the

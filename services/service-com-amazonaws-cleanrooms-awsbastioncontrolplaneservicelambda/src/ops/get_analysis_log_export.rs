@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // not found.
             None => Err(GetAnalysisLogExportErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: st::analysis_log_export_not_found_message(&membership_id, &export_id),
+                    message: st::analysis_log_export_not_found_message(&export_id, &membership_id),
                     resource_id: export_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
                 },

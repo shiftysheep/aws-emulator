@@ -145,6 +145,10 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
     ),
     ("LAMBDA_MODEL", "com-amazonaws-lambda-awsgirapiservice"),
     ("ATHENA_MODEL", "com-amazonaws-athena-amazonathena"),
+    (
+        "AUTOSCALING_MODEL",
+        "com-amazonaws-autoscaling-autoscaling-2011-01-01",
+    ),
 ];
 
 /// Put the WIRE FACTS of every model `state::execution::aws_api` reads into this crate, each
@@ -158,7 +162,11 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
 /// reader here, and a build that embedded them would put tens of megabytes of text no call
 /// consults into the emulator.
 fn embed_service_models() {
-    let dropped = smithy_model_embed::dropped_for_wire_facts();
+    // What a call is BOUND from, and nothing else: this seam lays a request out from the called
+    // service's shape tree and reads the answer back by it, while the service that ANSWERS the
+    // call is the one that holds a value to its own constraints and words the refusal
+    // (`smithy_model_embed::dropped_for_bound_calls`, which names both halves).
+    let dropped = smithy_model_embed::dropped_for_bound_calls();
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let mut rendered = String::from("use super::model_text::ModelText;\n");
     for (constant, service) in SERVICE_MODELS {

@@ -47,7 +47,7 @@ const PENDING_JOB: &str = "job-awaiting-its-dataset";
 
 /// A run id of the shape this service mints, for the row that addresses a (job, run)
 /// pair. No run is ever started in that row, so the id names no run.
-const PROBE_RUN_ID: &str = "db_000000000000000000000001";
+const PROBE_RUN_ID: &str = "jr_000000000000000000000001";
 
 /// One request: its method, its URI and the body it carries.
 type Request = (&'static str, String, Option<Value>);
@@ -301,8 +301,8 @@ async fn a_compound_identifier_names_both_halves_of_the_pair() {
 
     // Run ids are minted by the service, so no id is held until a run is started.
     for run_id in [
-        "db_000000000000000000000001",
-        "db_000000000000000000009999",
+        "jr_000000000000000000000001",
+        "jr_000000000000000000009999",
         "not-an-id-this-service-mints",
     ] {
         let refused = emulator
@@ -387,7 +387,7 @@ fn run_id_forms() -> Vec<(&'static str, String)> {
     vec![
         (
             "an id of the shape this service mints",
-            "db_000000000000000000000001".to_string(),
+            "jr_000000000000000000000001".to_string(),
         ),
         (
             "an id of no shape this service mints",

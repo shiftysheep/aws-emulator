@@ -37,11 +37,11 @@ const MAX_SEARCHES: usize = 10;
 ///
 /// The emulator's OWN bound, and the one the slot count leaves open: each slot answers at
 /// most its index's own result window, so without this the bytes one request is answered
-/// with would be that window times a count the body chose. The cap is the one a request body
-/// is read under ([`super::MAX_REQUEST_BODY_BYTES`]), so a multi-search answers at most what
-/// this cluster would take in; a request that reaches it is refused rather than answered
-/// with part of the batch.
-const MAX_ANSWER_BYTES: usize = super::MAX_REQUEST_BODY_BYTES;
+/// with would be that window times a count the body chose. It bounds what this surface
+/// RENDERS at once, which is why it is its own figure rather than the ceiling a request body
+/// is read under; a request that reaches it is refused rather than answered with part of the
+/// batch.
+const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 
 /// The member the answer carries the per-slot results in, in the order the body named them.
 const RESPONSES: &str = "responses";

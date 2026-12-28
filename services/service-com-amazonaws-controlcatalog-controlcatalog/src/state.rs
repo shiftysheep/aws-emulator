@@ -103,6 +103,23 @@ pub fn catalog_published_control_arns() -> &'static BTreeSet<String> {
     })
 }
 
+/// The ARN of every common control a published mapping row names by the identifier the
+/// catalog publishes it under, rather than through an entry of the published ontology.
+///
+/// A COMMON_CONTROL row names its target by the identifier the CATALOG assigns it: read from
+/// the published ontology where this crate holds that entry, and otherwise recorded verbatim
+/// in the published mapping table (see [`published_control_mappings`]). These are the ARNs of
+/// the second kind — common controls `ListCommonControls` does not reach, because this crate
+/// holds no record of them, named in a mapping row exactly as the catalog publishes them.
+/// Reading them apart here is what lets a caller — a test, or the seed's own invariants —
+/// tell such a published identifier from one derived here ([`catalog_id`]), which would join
+/// to nothing.
+pub fn mapping_only_common_control_arns() -> Vec<String> {
+    published_control_mappings::recorded_common_control_identifiers()
+        .map(|identifier| catalog_arn("common-control", identifier))
+        .collect()
+}
+
 /// A catalog domain — the top of the catalog hierarchy.
 #[derive(Debug, Clone)]
 pub struct Domain {
@@ -1303,12 +1320,13 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
         "a recorded published mapping set must name a published control"
     );
     // A recorded row names its target by the identifier the catalog publishes for it, so
-    // a COMMON_CONTROL row resolves in the taxonomy `ListCommonControls` serves rather
-    // than under an identifier derived here.
+    // a COMMON_CONTROL row resolves in the taxonomy `ListCommonControls` serves wherever
+    // this crate holds that entry, and otherwise carries the identifier the catalog
+    // publishes the common control under rather than one derived here.
     debug_assert!(
         published_control_mappings::every_recorded_common_control_row_names_a_published_entry(),
-        "a recorded COMMON_CONTROL mapping row must name a common control the catalog \
-         publishes its own identifier for"
+        "a recorded COMMON_CONTROL mapping row recorded by slug must name a common control \
+         the catalog publishes its own identifier for"
     );
     // `ControlRelationType` is a modeled enum, so a recorded relation is one of its values.
     debug_assert!(
@@ -1331,9 +1349,16 @@ fn seed_catalog() -> ComAmazonawsControlcatalogControlcatalogState {
                 item: (*item).to_string(),
             }
         }
-        published_control_mappings::PublishedMapping::CommonControl(slug) => {
+        published_control_mappings::PublishedMapping::CommonControl(common_control) => {
             MappingDetails::CommonControl {
-                common_control_arn: common_control_arn(slug),
+                common_control_arn: match common_control {
+                    published_control_mappings::PublishedCommonControlRef::Slug(slug) => {
+                        common_control_arn(slug)
+                    }
+                    published_control_mappings::PublishedCommonControlRef::Identifier(
+                        identifier,
+                    ) => catalog_arn("common-control", identifier),
+                },
             }
         }
         published_control_mappings::PublishedMapping::RelatedControl {
@@ -1493,6 +1518,8 @@ mod tests {
             );
         }
         let published_control_arns = catalog_published_control_arns();
+        let published_common_control_arns: BTreeSet<String> =
+            mapping_only_common_control_arns().into_iter().collect();
         for (key, mapping) in &state.control_mappings {
             // A mapping names its control by an ARN the CATALOG publishes: the ARN of a
             // control this catalog serves a record for, or one recorded in the published
@@ -1504,9 +1531,15 @@ mod tests {
                 mapping.control_arn
             );
             match &mapping.mapping {
+                // A COMMON_CONTROL row names its target by the identifier the CATALOG
+                // assigns it: the ARN of an entry this catalog serves, or one recorded in
+                // the published mapping table because the catalog publishes the row without
+                // this crate holding the common control's own entry.
                 MappingDetails::CommonControl { common_control_arn } => assert!(
-                    state.common_controls.contains_key(common_control_arn),
-                    "mapping {key}: common control {common_control_arn} is not in the catalog"
+                    state.common_controls.contains_key(common_control_arn)
+                        || published_common_control_arns.contains(common_control_arn),
+                    "mapping {key}: common control {common_control_arn} is named by no \
+                     identifier the catalog publishes"
                 ),
                 MappingDetails::RelatedControl { control_arn, .. } => {
                     let related = control_arn.as_deref().unwrap_or_default();

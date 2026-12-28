@@ -5,11 +5,11 @@
 //!
 //! RULE under test: **a route addressed by a resource identifier reports the identifier it cannot
 //! READ for a value written in a FORM the addressed kind is issued none of — a kind OTHER than the
-//! addressed one's namespace letter over a body of the issued width — because no record of the
+//! addressed one's namespace letter over a body of the issued width, or the UUID this service's
+//! key groups, policy kinds and key value stores are keyed by — because no record of the
 //! addressed
 //! kind could ever have answered to such a value; every other value it cannot resolve is the
-//! resource reported ABSENT, the UUID this service's key groups, policy kinds and key value stores
-//! are keyed by among them, since it claims no namespace of the addressed kind's mint at all.** The
+//! resource reported ABSENT.** The
 //! public key
 //! routes model `AccessDenied` (403) and `NoSuchPublicKey` (404) and no argument error at all over
 //! an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and no `@length`
@@ -31,10 +31,10 @@
 //! belongs to (the whole catalogue, so no row is the only evidence and the entries the sibling
 //! suites cite are not the only ones covered), and — as the boundary either side — a value of the
 //! public key's OWN issued form that was never minted and a value that only LOOKS like a published
-//! policy's identifier, both of which are the store's to answer for like the published ones, and a
+//! policy's identifier, both of which are the store's to answer for, and a
 //! value written
 //! exactly as another kind of the ENTITY mint has its identifier issued, which these routes report
-//! they cannot read.
+//! they cannot read like the published ones.
 //!
 //! Both sentences are fixed text, so no row may see its value echoed back, and the key this
 //! account really holds is read back afterwards under the version its create handed out: these are
@@ -116,13 +116,14 @@ fn assert_refusal(answer: &Answer, case: &str, expected: &str, id: &str) {
 }
 
 /// RULE: see the module docs — every identifier AWS publishes for a managed cache policy is drawn
-/// as a UUID, which claims no namespace of this service's entity mint, so each of the four routes
+/// as a UUID, the form this service's other mint keys its records by, so each of the four routes
 /// addressed by a public
-/// key `Id` resolves it against the KEY store and reports the key that is ABSENT; a value written
-/// exactly as another kind of that mint has its identifier issued is the identifier those routes
-/// report they cannot READ.
+/// key `Id` reads it as an identifier issued elsewhere and reports the identifier it cannot READ,
+/// as it does for a value written exactly as another kind of the entity mint has its identifier
+/// issued; a value of neither issued form is the KEY store's to answer for and is the key that is
+/// ABSENT.
 #[tokio::test]
-async fn an_identifier_aws_publishes_for_another_kind_is_a_key_store_miss() {
+async fn an_identifier_aws_publishes_for_another_kind_is_read_as_that_kinds() {
     let router = emulator();
 
     // The one key the account holds: the positive control, and the record every refusal below must
@@ -178,7 +179,7 @@ async fn an_identifier_aws_publishes_for_another_kind_is_a_key_store_miss() {
         rows.push((
             format!("the id AWS publishes for {}", policy.name),
             policy.id.to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ));
     }
     rows.push((
@@ -189,7 +190,7 @@ async fn an_identifier_aws_publishes_for_another_kind_is_a_key_store_miss() {
         ),
         NO_SUCH_PUBLIC_KEY,
     ));
-    // The one form these routes report they cannot read: another kind of the
+    // The one other form these routes report they cannot read: another kind of the
     // ENTITY mint's own namespace letter over a body of the issued width, composed from the mint's
     // constants.
     rows.push((

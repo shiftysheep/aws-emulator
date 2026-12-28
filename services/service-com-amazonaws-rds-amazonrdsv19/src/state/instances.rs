@@ -393,7 +393,10 @@ pub struct DbInstanceRecord {
     /// (`com.amazonaws.rds#ReplicaMode`), so a request carrying anything but one of its two
     /// values is refused before a handler runs and the stored text is one of those two.
     pub replica_mode: Option<String>,
-    pub domain: Option<String>,
+    /// The DOMAIN this instance is a member of: the directory a join resolved and when that
+    /// membership comes into force ([`DomainJoin`]), and `None` for an instance that joined
+    /// none — which is what reporting an EMPTY `DomainMemberships` list says.
+    pub domain: Option<DomainJoin>,
     /// The CA the instance's server certificate is issued under.
     pub ca_certificate_identifier: String,
     /// `MonitoringInterval`: "the interval, in seconds, between points when Enhanced
@@ -1708,14 +1711,14 @@ impl DbInstanceRecord {
                 ca_identifier: Some(self.ca_certificate_identifier.clone()),
                 valid_till: Some(self.certificate_valid_till()),
             }),
+            // `DomainMemberships`: the Active Directory domain this instance JOINED, with the
+            // status that join stands at ([`DomainJoin::to_wire`]), and EMPTY for an instance
+            // that joined none — a membership is recorded by a join, never by the string a
+            // request carried.
             domain_memberships: Some(
                 self.domain
                     .iter()
-                    .map(|domain| DomainMembership {
-                        domain: Some(domain.clone()),
-                        status: Some("joined".to_string()),
-                        ..DomainMembership::default()
-                    })
+                    .map(|join| join.to_wire(None))
                     .collect(),
             ),
             copy_tags_to_snapshot: Some(self.copy_tags_to_snapshot),

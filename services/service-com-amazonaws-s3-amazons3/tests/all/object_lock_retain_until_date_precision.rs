@@ -3,18 +3,15 @@
 //! What a read REPORTS as the end of an object version's Object Lock retention period.
 //!
 //! The rule under test: **the `x-amz-object-lock-retain-until-date` a read answers names the
-//! instant the addressed version is locked to — the sub-second component of that instant
-//! included — in the one fixed width S3 reports an instant in,
-//! `YYYY-MM-DDTHH:MM:SS.sssZ`.** `ObjectLockRetainUntilDate` is bound to that response header
-//! with `timestampFormat: date-time`
-//! (`smithy_query(query="operation",operation="GetObject,HeadObject")` reports the binding,
-//! and the trait is on the member's target shape), so the header carries an ISO-8601
-//! date-time; the width is the same one every instant this service writes into a document
-//! carries, which is what a client reading S3's fixed-width timestamp parses, and the
-//! fraction is the instant's own milliseconds rather than three zeros, because a client that
-//! set a retention deadline compares the deadline reported back against the one it asked for.
-//! A precision finer than a millisecond is resolution no answer of this service carries, so
-//! it is dropped rather than rounded.
+//! instant the addressed version is locked to, in the `date-time` form the model binds that
+//! header with — RFC 3339 at one-second resolution, `YYYY-MM-DDTHH:MM:SSZ`.**
+//! `ObjectLockRetainUntilDate` is bound to that response header with `timestampFormat:
+//! date-time` (`smithy_query(query="operation",operation="GetObject,HeadObject")` reports the
+//! binding, and the trait is on the member's target shape), so the header carries that format
+//! and nothing else: not HTTP's own date format, which the framework renders an unmarked
+//! timestamp in, and not the fixed-width millisecond form this service writes the instants its
+//! XML DOCUMENTS carry — the instants a retention runs to are whole seconds, so a finer
+//! component is resolution no such header states.
 //!
 //! The rows differ along what the rule generalises over: the sub-second component the call
 //! spells the date with (none, a tenth, milliseconds, the last millisecond before the next
@@ -62,16 +59,11 @@ fn iso8601(seconds: i64, nanos: u32) -> String {
         .expect("the test's own instant must render as an ISO8601 date-time")
 }
 
-/// The same instant as S3 REPORTS one: the fixed width every instant it sends carries,
-/// whose fraction is the MILLISECONDS of the instant itself.
-fn reported_iso8601(seconds: i64, nanos: u32) -> String {
-    format!(
-        "{}.{:03}Z",
-        iso8601(seconds, 0)
-            .strip_suffix('Z')
-            .expect("a rendered date-time ends in Z"),
-        nanos / 1_000_000
-    )
+/// The same instant as a read REPORTS one: the `date-time` form the header is bound with, at
+/// the one-second resolution a retention date is reported at — the sub-second the call spelled
+/// is resolution no such header states.
+fn reported_iso8601(seconds: i64, _nanos: u32) -> String {
+    iso8601(seconds, 0)
 }
 
 /// `HEAD /<bucket>/<key>` — `HeadObject` of the key's current version.
@@ -136,8 +128,8 @@ async fn locked_version(
     )
 }
 
-/// RULE: both readers report the instant the version is locked to, in the fixed width S3
-/// reports an instant in, however finely the call spelled the date and however it placed it.
+/// RULE: both readers report the instant the version is locked to, in the `date-time` form the
+/// header is bound with, however finely the call spelled the date and however it placed it.
 #[tokio::test]
 async fn a_read_reports_the_instant_the_version_is_locked_to() {
     let router = router();
@@ -212,8 +204,8 @@ async fn a_read_reports_the_instant_the_version_is_locked_to() {
 
 /// RULE (the derived date): a retention the BUCKET's default rule places is counted from the
 /// object's own creation instant as the service records it — the whole second every answer
-/// reports that instant at — so the date reported for it carries the `.000` fraction of a
-/// recorded instant rather than the sub-second the clock was read at.
+/// reports that instant at — so the date reported for it names that second rather than the
+/// sub-second the clock was read at.
 #[tokio::test]
 async fn a_default_retention_runs_from_the_second_the_object_was_written_at() {
     let router = router();

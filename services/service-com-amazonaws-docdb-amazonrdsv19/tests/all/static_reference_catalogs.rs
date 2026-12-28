@@ -781,8 +781,7 @@ async fn published_parameters_report_metadata_scoped_to_the_group_family() {
                 ],
             )
             .await;
-        let published =
-            state::published_parameters(family).expect("every published family has a catalogue");
+        let published = state::docdb_family_parameters(family);
         assert_eq!(
             count(&reported, "Parameter"),
             published.len(),
@@ -797,7 +796,7 @@ async fn published_parameters_report_metadata_scoped_to_the_group_family() {
                     text(&block, "AllowedValues"),
                     text(&block, "ApplyType"),
                     text(&block, "DataType"),
-                    text(&block, "ParameterValue"),
+                    opt_text(&block, "ParameterValue"),
                     text(&block, "MinimumEngineVersion"),
                 ),
                 (
@@ -805,7 +804,10 @@ async fn published_parameters_report_metadata_scoped_to_the_group_family() {
                     spec.allowed_values.to_string(),
                     spec.apply_type.to_string(),
                     spec.data_type.to_string(),
-                    spec.default_value.to_string(),
+                    // The value the published list PINS, and NO member at all where it pins
+                    // none: an empty value would say the engine runs the setting at the empty
+                    // value.
+                    spec.published_default().map(str::to_string),
                     state::minimum_engine_version_in_family(family, spec),
                 ),
                 "case {case:?}: expected the metadata the family publishes, got {block}"

@@ -501,6 +501,47 @@ pub fn invalid_cron_schedule_message(expression: &str) -> String {
     format!("Schedule expression {expression} is not a valid cron expression.")
 }
 
+/// How a State Manager association write states a `cron(...)` expression whose occurrence
+/// pattern is not one an association is applied on.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-create-association-schedule-below-half-hour-and-unsupported-forms` step `task#3`): a
+/// create naming a cron expression whose day-of-week field states a RANGE of days is refused
+/// 400 `InvalidSchedule` with this sentence — fixed text around the expression the request
+/// submitted, verbatim, followed by the patterns State Manager does apply an association on.
+///
+/// The recording discloses that sentence only as far as its first clauses, which are
+/// reproduced here character for character. Its LAST form is the one the Amazon Web Services
+/// Systems Manager User Guide's cron-and-rate reference names third for State Manager — a
+/// specific date, which is the `at(...)` form this service reads — so the sentence is completed
+/// from that documented list rather than from a wording nobody published: what this service
+/// answers is the documented statement of the rule, and the undisclosed remainder of the
+/// recorded sentence, if any, is not reproduced here.
+///
+/// A different claim from [`invalid_cron_schedule_message`], which is what a body the cron
+/// PARSE would not read is refused with: this expression is a cron expression the service reads
+/// perfectly well, and what it states is an occurrence pattern State Manager does not schedule.
+pub fn cron_not_accepted_message(expression: &str) -> String {
+    format!(
+        "Schedule expression {expression} is currently not accepted. Supported expressions are \
+         every half, 1, 2, 4, 8 or 12 hour(s), every specified day and time of the week, or a \
+         specific date."
+    )
+}
+
+/// Whether a `cron(...)` expression states SEVERAL days of the week rather than one.
+///
+/// The patterns State Manager applies an association on are an interval of hours, one specified
+/// day and time of the week, or a specific date ([`cron_not_accepted_message`], which is the
+/// service's own statement of them): a day-of-week field naming a range (`MON-FRI`), a list
+/// (`MON,WED`) or a step over the week states several days, so it is none of those patterns.
+/// Every other field, and a day-of-week naming one day, every day or an ordinal weekday of the
+/// month, is left where it is — those are the patterns above.
+fn cron_states_several_days(expression: &str) -> bool {
+    super::maintenance_windows::stated_cron_day_of_week(expression)
+        .is_some_and(|field| field.contains(['-', ',', '/']))
+}
+
 /// Why `expression` is not a schedule an association can be applied on, or `None` when it
 /// is one.
 ///
@@ -535,6 +576,14 @@ pub fn schedule_rejection(expression: &str) -> Option<String> {
         } else {
             UNSUPPORTED_SCHEDULE_FORM.to_string()
         });
+    }
+    // A cron expression this service READS may still state an occurrence pattern State Manager
+    // does not apply an association on ([`cron_states_several_days`]), which is a bound on a
+    // schedule the service can read rather than a grammar fault — so it is stated in the words
+    // the service states that bound in ([`cron_not_accepted_message`]), as the sub-minimum rate
+    // below is in its own.
+    if cron_states_several_days(expression) {
+        return Some(cron_not_accepted_message(expression));
     }
     super::maintenance_windows::stated_rate_period(expression)
         .is_some_and(|period| period < MIN_ASSOCIATION_RATE)

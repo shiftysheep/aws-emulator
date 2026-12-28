@@ -160,8 +160,12 @@ pub(crate) async fn update_repository_creation_template(
 
 /// The instants that registry's own clock recorded for the template, as the text a published
 /// return value carries one as: an awsJson timestamp is a VALUE on the wire while a
-/// CloudFormation attribute is text, so each is read as the instant it denotes and rendered
-/// through the one reading of that direction this tree has ([`instant_text`]).
+/// CloudFormation attribute is text, so each is read as the instant it denotes and rendered at
+/// the width that registry documents for the member it came from — "the date and time, in
+/// JavaScript date format", which is ISO 8601 with three fractional digits
+/// ([`millisecond_instant_text`]) — rather than at the width the wire number happened to round
+/// to. A client comparing the attribute the stack published against its own read of the template
+/// then reads one instant spelled one way.
 ///
 /// A member that registry does not report contributes no attribute, so the resource keeps what
 /// the naming rules computed for it.
@@ -171,7 +175,7 @@ fn reported_instants(answered: &Value) -> BTreeMap<String, String> {
         return attributes;
     };
     for (attribute, member) in TEMPLATE_INSTANT_ATTRIBUTES {
-        if let Some(instant) = reported.get(*member).and_then(instant_text) {
+        if let Some(instant) = reported.get(*member).and_then(millisecond_instant_text) {
             attributes.insert((*attribute).to_string(), instant);
         }
     }
@@ -443,6 +447,78 @@ mod tests {
                 "case {case:?}: expected the call to carry {expected}, got {built:?}"
             );
         }
+    }
+
+    /// RULE: the instants this type publishes are rendered at the width that registry documents
+    /// for the members they came from — ISO 8601 with THREE fractional digits, whatever the
+    /// fraction is.
+    ///
+    /// The rows differ along what the rule generalises over: the fraction the wire value carries
+    /// (none, a tenth, hundredths, thousandths whose last digit is zero, a fraction finer than a
+    /// millisecond), whether the answer carried the instant as a number or as text a service
+    /// already rendered, and which of the two members it came in.
+    #[test]
+    fn the_published_instants_keep_three_fractional_digits() {
+        // (case, the value the answer carried, the text the attribute must publish)
+        let rows: &[(&str, Value, &str)] = &[
+            (
+                "a whole second",
+                serde_json::json!(1_767_000_000.0),
+                "2025-12-29T09:20:00.000Z",
+            ),
+            (
+                "a tenth of a second",
+                serde_json::json!(1_767_000_000.1),
+                "2025-12-29T09:20:00.100Z",
+            ),
+            (
+                "hundredths of a second",
+                serde_json::json!(1_767_000_000.07),
+                "2025-12-29T09:20:00.070Z",
+            ),
+            (
+                "thousandths whose last digit is zero",
+                serde_json::json!(1_767_000_000.72),
+                "2025-12-29T09:20:00.720Z",
+            ),
+            (
+                "thousandths of a second",
+                serde_json::json!(1_767_000_000.123),
+                "2025-12-29T09:20:00.123Z",
+            ),
+            (
+                "a fraction finer than a millisecond",
+                serde_json::json!(1_767_000_000.123_456),
+                "2025-12-29T09:20:00.123Z",
+            ),
+            (
+                "an instant the answer already rendered as text",
+                serde_json::json!("2025-12-29T09:20:00.72Z"),
+                "2025-12-29T09:20:00.720Z",
+            ),
+        ];
+        for (case, carried, expected) in rows {
+            for (attribute, member) in TEMPLATE_INSTANT_ATTRIBUTES {
+                let answered = serde_json::json!({
+                    REPOSITORY_CREATION_TEMPLATE_MEMBER: {*member: carried.clone()},
+                });
+                let published = reported_instants(&answered);
+                assert_eq!(
+                    published.get(*attribute).map(String::as_str),
+                    Some(*expected),
+                    "case {case:?} ({attribute}): expected {expected:?}, got {published:?}"
+                );
+            }
+        }
+
+        // A member that registry does not report publishes no attribute at all, so the rows
+        // above are about the rendering and not about the attribute always being there.
+        let answered = serde_json::json!({REPOSITORY_CREATION_TEMPLATE_MEMBER: {}});
+        assert_eq!(
+            reported_instants(&answered),
+            BTreeMap::new(),
+            "case \"an answer reporting no instant\": expected no attribute published"
+        );
     }
 
     /// RULE: a declaration this module cannot apply in full is refused rather than registered

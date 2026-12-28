@@ -98,16 +98,20 @@ fn attachable_module_version(at: usize) -> (String, Vec<String>) {
 
 /// `count` modules of a pipeline, each with the two members `FlowModule` requires
 /// (`smithy_query(query="shape", shape="FlowModule")`) and the capabilities the
-/// version it attaches exposes.
+/// version it attaches exposes — stated only where the version exposes any: "If
+/// it exposes none, omit this field" (same shape, member `selectedActions`).
 fn pipeline_modules(from: usize, count: usize) -> Vec<Value> {
     (0..count)
         .map(|at| {
             let (module_version_arn, selected_actions) = attachable_module_version(from + at);
-            json!({
+            let mut module = json!({
                 "name": format!("Module-{}", from + at),
                 "moduleVersionArn": module_version_arn,
-                "selectedActions": selected_actions,
-            })
+            });
+            if !selected_actions.is_empty() {
+                module["selectedActions"] = json!(selected_actions);
+            }
+            module
         })
         .collect()
 }

@@ -216,14 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with the modelled `ResourceInUse`, never overwritten: otherwise the caller reads
         // a 200 for a job it did not create and loses the one it did. Checked before the
         // store's bound, so the per-name rule answers the same whatever the store holds.
-        if store.inference_recommendations_jobs.contains_key(&input.job_name) {
+        if let Some(existing) = store.inference_recommendations_jobs.get(&input.job_name) {
             return Err(CreateInferenceRecommendationsJobErrorModeled::ResourceInUse(
                 ResourceInUse {
-                    message: Some(format!(
-                        "Inference recommendations job names must be unique within an Amazon \
-                         Web Services account and Region, and \"{}\" already exists.",
-                        input.job_name
-                    )),
+                    // The one sentence every job family answers a held name with, over the
+                    // ARN of the job already holding it (`crate::state::job_name`).
+                    message: Some(crate::state::job_name_in_use(&existing.arn)),
                 },
             )
             .into());

@@ -179,6 +179,61 @@ const MAX_COMPOSITE_ALARMS: usize = 500;
 /// (`PutCompositeAlarm` documentation)
 const MAX_RULE_PARENTS: usize = 150;
 
+/// The request member holding how long the suppression waits for that alarm to reach `ALARM`.
+const ACTIONS_SUPPRESSOR_WAIT_PERIOD: &str = "ActionsSuppressorWaitPeriod";
+
+/// The request member holding how long it goes on after that alarm leaves `ALARM`.
+const ACTIONS_SUPPRESSOR_EXTENSION_PERIOD: &str = "ActionsSuppressorExtensionPeriod";
+
+/// The ARN namespace a CloudWatch alarm is named under, and the resource TYPE its ARN carries:
+/// `arn:aws:cloudwatch:<region>:<account>:alarm:<AlarmName>` ([`crate::state::alarm_arn`]).
+const ALARM_ARN_VENDOR: &str = "cloudwatch";
+const ALARM_ARN_RESOURCE_TYPE: &str = "alarm";
+
+/// How CloudWatch states that the suppressor names something that is not an alarm.
+///
+/// Wholly fixed text, naming the two forms the member accepts rather than the value that was
+/// submitted: what has to change is that the member names an alarm at all.
+const SUPPRESSOR_NOT_AN_ALARM: &str =
+    "ActionsSuppressor must be a valid CloudWatch Alarm ARN or an Alarm name";
+
+/// Why the `ActionsSuppressor` this request carries names no alarm, or `None` when it names one
+/// (or when the request carries none).
+///
+/// "ActionsSuppressor can be an AlarmName or an Amazon Resource Name (ARN) from an existing
+/// alarm." (`PutCompositeAlarmInput$ActionsSuppressor`) — two forms, and only two: a value
+/// written as an ARN names a RESOURCE, so it has to be the ARN of a CloudWatch alarm
+/// ([`crate::state::alarm_arn`]'s own vendor and resource type), while a value that is no ARN at
+/// all is the alarm's name. An ARN of any other resource names something whose state is no alarm
+/// state, so the suppression it configures could never be evaluated.
+///
+/// Read through the ONE ARN parse this emulator has (`service_common::arn`), so what counts as
+/// an ARN here is what counts as one wherever else this service reads one.
+fn suppressor_refusal(suppressor: Option<&str>) -> Option<String> {
+    let suppressor = suppressor?;
+    let arn = ::service_common::arn::parse(suppressor)?;
+    (arn.vendor != ALARM_ARN_VENDOR || arn.resource_type() != ALARM_ARN_RESOURCE_TYPE)
+        .then(|| SUPPRESSOR_NOT_AN_ALARM.to_string())
+}
+
+/// How CloudWatch states a suppression period stated with no suppressor for it to measure.
+///
+/// Fixed text apart from the member, which is the period that was stated: what has to change is
+/// that the request names the alarm the period is measured against, so the value the period
+/// carried is not part of the sentence.
+fn period_without_suppressor_refusal(member: &str) -> String {
+    format!("{member} requires an ActionSuppressor")
+}
+
+/// How it states a suppressor whose request leaves one of its two periods out.
+///
+/// Fixed text apart from the member the request did not state: the period is required of every
+/// suppressor ("required only when ActionsSuppressor is specified"), and a member that carries
+/// no value has nothing of the request to quote back.
+fn missing_period_refusal(member: &str) -> String {
+    format!("{member} must not be null")
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -288,27 +343,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "ActionsSuppressor can be an AlarmName or an Amazon Resource Name (ARN) from an
+        // existing alarm." (`PutCompositeAlarmInput$ActionsSuppressor`) — the member names the
+        // ALARM whose `ALARM` state withholds this one's actions, so a value naming a resource
+        // of another kind names nothing whose state could ever suppress anything. A value
+        // written as an ARN is therefore read as one ([`::service_common::arn::parse`]) and has
+        // to name a CloudWatch alarm; a value that is no ARN at all is the alarm's NAME, which
+        // the suppression reads the same way an alarm rule reads a reference.
+        if let Some(message) = suppressor_refusal(input.actions_suppressor.as_deref()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
         // "WaitPeriod is required only when ActionsSuppressor is specified." / "ExtensionPeriod
         // is required only when ActionsSuppressor is specified."
         // (`PutCompositeAlarmInput$ActionsSuppressorWaitPeriod` /
-        // `$ActionsSuppressorExtensionPeriod`) — required, so a suppressor without them is a
-        // combination the service cannot act on.
-        if input.actions_suppressor.is_some() {
-            for (member, period) in [
-                (
-                    "ActionsSuppressorWaitPeriod",
-                    input.actions_suppressor_wait_period,
-                ),
-                (
-                    "ActionsSuppressorExtensionPeriod",
-                    input.actions_suppressor_extension_period,
-                ),
-            ] {
-                if period.is_none() {
-                    return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                        "{member} is required when ActionsSuppressor is specified"
-                    )));
+        // `$ActionsSuppressorExtensionPeriod`) — each period is measured against the SUPPRESSOR's
+        // own state, so one stated without a suppressor measures nothing and one left out leaves
+        // the suppression nothing to count: a request stating either side alone is refused
+        // before the write, so no composite alarm is created and one this call would have
+        // replaced keeps the suppression it already had.
+        for (member, period) in [
+            (
+                ACTIONS_SUPPRESSOR_WAIT_PERIOD,
+                input.actions_suppressor_wait_period,
+            ),
+            (
+                ACTIONS_SUPPRESSOR_EXTENSION_PERIOD,
+                input.actions_suppressor_extension_period,
+            ),
+        ] {
+            match (input.actions_suppressor.is_some(), period.is_some()) {
+                (false, true) => {
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        period_without_suppressor_refusal(member),
+                    ))
                 }
+                (true, false) => {
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        missing_period_refusal(member),
+                    ))
+                }
+                _ => {}
             }
         }
 
@@ -317,6 +392,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same action values the metric alarm writer's do — so a value that is not one
         // names nothing this alarm could execute and the write is refused before it is made.
         if let Some(message) = crate::state::malformed_action_arn_error(input.action_lists()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // An action is carried out by the service that owns the resource it names, so the VENDOR
+        // field of that ARN has to be one an alarm action belongs to
+        // ([`crate::state::unsupported_action_vendor_error`]), the same set the metric alarm
+        // writer judges its own action lists by; the types a composite alarm in particular does
+        // not take are refused by their own rule below.
+        if let Some(message) = crate::state::unsupported_action_vendor_error(input.action_lists()) {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 

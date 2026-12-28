@@ -43,6 +43,22 @@ const BUCKET: &str = "agentcore-harness-skills";
 /// The key the skill's instructions stand at, under the directory a skill URI names.
 const SKILL_KEY: &str = "skills/harbor-lookout/SKILL.md";
 
+/// A SECOND skill directory, whose URI stands over two documents rather than one: what a load
+/// of it answers carries both.
+const TIDE_PREFIX: &str = "skills/tide-tables/";
+
+/// The two objects that directory holds, and what each one says.
+const TIDE_KEYS: [(&str, &str); 2] = [
+    (
+        "skills/tide-tables/SKILL.md",
+        "Read the tide table before stating a draught, and name the window it came from.",
+    ),
+    (
+        "skills/tide-tables/REFERENCE.md",
+        "The tide table is published every six hours and is authoritative for the harbour.",
+    ),
+];
+
 /// The instructions that object holds — long enough that a turn composed over them is counted
 /// differently from one composed without them.
 const SKILL_TEXT: &str = "When asked about a harbour, state the berth, the draught and the \
@@ -184,6 +200,17 @@ impl Emulator {
         );
     }
 
+    /// Stage one more object of the bucket `given_skill` created, at `key`.
+    async fn given_object(&self, key: &str, body: &str) {
+        let stored = self
+            .s3("PUT", &format!("/{BUCKET}/{key}"), body.as_bytes())
+            .await;
+        assert_eq!(
+            stored, 200,
+            "seeding s3://{BUCKET}/{key}: expected 200 from PutObject, got {stored}"
+        );
+    }
+
     /// Record the role `name` as `iam:CreateRole` records it, with `document` as its one inline
     /// policy when the row attaches any, and hand back its ARN.
     fn given_role(&self, name: &str, document: Option<Value>) -> String {
@@ -314,7 +341,12 @@ fn frames(case: &str, body: &[u8]) -> Vec<Frame> {
 
 /// The skill list naming the directory the staged object stands under.
 fn staged_skill() -> Value {
-    json!([{"s3": {"uri": format!("s3://{BUCKET}/skills/harbor-lookout/")}}])
+    skill_at("skills/harbor-lookout/")
+}
+
+/// The skill list naming the directory `prefix` of the bucket this suite stages its objects in.
+fn skill_at(prefix: &str) -> Value {
+    json!([{"s3": {"uri": format!("s3://{BUCKET}/{prefix}")}}])
 }
 
 /// The IAM actions the two calls a fetch makes are authorized for: the listing of the bucket the
@@ -607,4 +639,190 @@ async fn a_fetched_skill_is_instruction_the_turn_is_composed_over() {
         "case \"a harness carrying one fetched skill\": expected the fetched instructions to be \
          counted with the prompt (more than {bare_tokens} input tokens), got {skilled_tokens}"
     );
+}
+
+/// Every `contentBlockDelta.delta.toolResult[].text` chunk the stream carried, in the order the
+/// stream carried them — what a client reading the turn's tool results joins.
+fn tool_result_texts(frames: &[Frame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter(|(_, member, _)| member == "contentBlockDelta")
+        .filter_map(|(_, _, payload)| payload["delta"]["toolResult"].as_array().cloned())
+        .flatten()
+        .filter_map(|block| block["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Every `contentBlockStart.start.toolUse` block the stream carried: the id the call is reported
+/// under, the tool it called, the kind of call it is, and the arguments its delta carried (the
+/// deltas of one stream stand in the order their blocks opened in).
+fn tool_calls(frames: &[Frame]) -> Vec<(String, String, String, Value)> {
+    let inputs: Vec<Value> = frames
+        .iter()
+        .filter(|(_, member, _)| member == "contentBlockDelta")
+        .filter_map(|(_, _, payload)| payload["delta"]["toolUse"]["input"].as_str())
+        .map(|input| serde_json::from_str::<Value>(input).unwrap_or(Value::Null))
+        .collect();
+    frames
+        .iter()
+        .filter(|(_, member, _)| member == "contentBlockStart")
+        .filter_map(|(_, _, payload)| {
+            let call = payload["start"]["toolUse"].as_object()?;
+            Some((
+                call.get("toolUseId")?.as_str()?.to_string(),
+                call.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                call.get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ))
+        })
+        .enumerate()
+        .map(|(index, (tool_use_id, name, kind))| {
+            (
+                tool_use_id,
+                name,
+                kind,
+                inputs.get(index).cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect()
+}
+
+/// The ids the tool RESULTS of the stream answer, each with the status its call ended in.
+fn tool_results(frames: &[Frame]) -> Vec<(String, String)> {
+    frames
+        .iter()
+        .filter(|(_, member, _)| member == "contentBlockStart")
+        .filter_map(|(_, _, payload)| {
+            let result = payload["start"]["toolResult"].as_object()?;
+            Some((
+                result.get("toolUseId")?.as_str()?.to_string(),
+                result
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// RULE: a skill the runtime FETCHED is reported to the caller as the load that read it — the
+/// stream carries a `toolUse` block of the kind `HarnessToolUseType` declares for a tool the
+/// server runs itself, naming the tool and the skill URI it was asked for, and the `toolResult`
+/// answering that id carries the document(s) the fetch read as its `text` blocks — so the skill's
+/// own body reaches the turn rather than only the prompt the turn is composed over. A skill
+/// nothing was read under is reported by no load at all.
+///
+/// The rows span what the rule generalises over: how many documents stand under the skill's URI,
+/// and whether the skill is configured on the harness or declared by the invocation; the last row
+/// is the control, an invocation running with no skill.
+#[tokio::test]
+async fn a_fetched_skill_reaches_the_caller_as_the_result_of_the_load_that_read_it() {
+    let emulator = Emulator::assembled();
+    emulator.given_skill().await;
+    for (key, body) in TIDE_KEYS {
+        emulator.given_object(key, body).await;
+    }
+    let role_arn = emulator.given_role("harness-skill-loaded", Some(policy("Allow")));
+
+    /// One row: the skill an invocation runs with, and the documents its load must answer with.
+    struct Row {
+        case: &'static str,
+        /// The directory the skill names, or `None` for an invocation running with no skill.
+        prefix: Option<&'static str>,
+        /// Whether the skill is the invocation's own rather than the harness's.
+        declared: bool,
+        /// The text of every document standing under that directory.
+        documents: Vec<&'static str>,
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a skill directory of one document, configured on the harness",
+            prefix: Some("skills/harbor-lookout/"),
+            declared: false,
+            documents: vec![SKILL_TEXT],
+        },
+        Row {
+            case: "a skill directory of two documents, declared by the invocation",
+            prefix: Some(TIDE_PREFIX),
+            declared: true,
+            documents: TIDE_KEYS.iter().map(|(_, body)| *body).collect(),
+        },
+        Row {
+            case: "an invocation running with no skill",
+            prefix: None,
+            declared: false,
+            documents: Vec::new(),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+        let configured = row
+            .prefix
+            .filter(|_| !row.declared)
+            .map(skill_at);
+        let harness_arn = emulator
+            .given_harness(&format!("harnessSkillLoad{index}"), &role_arn, configured)
+            .await;
+        let mut body = said();
+        if row.declared {
+            if let Some(prefix) = row.prefix {
+                body["skills"] = skill_at(prefix);
+            }
+        }
+        let served = emulator.invoke(case, &harness_arn, body).await;
+
+        let texts = tool_result_texts(&served);
+        let calls = tool_calls(&served);
+        let results = tool_results(&served);
+        if row.documents.is_empty() {
+            assert!(
+                texts.is_empty() && calls.is_empty(),
+                "case {case:?}: expected no skill load to be reported, got the calls {calls:?} \
+                 answered by {texts:?}"
+            );
+            continue;
+        }
+        let expected_uri = format!("s3://{BUCKET}/{}", row.prefix.unwrap_or_default());
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(_, name, kind, input)| (name.as_str(), kind.as_str(), input.clone()))
+                .collect::<Vec<(&str, &str, Value)>>(),
+            vec![(
+                "skills",
+                "server_tool_use",
+                json!({"uri": expected_uri.clone()})
+            )],
+            "case {case:?}: expected one load of the skills tool for {expected_uri:?}, got \
+             {calls:?}"
+        );
+        assert_eq!(
+            results
+                .iter()
+                .map(|(id, status)| (id.as_str(), status.as_str()))
+                .collect::<Vec<(&str, &str)>>(),
+            vec![(calls[0].0.as_str(), "success")],
+            "case {case:?}: expected the result to answer the load under its own id, got \
+             {results:?}"
+        );
+        assert_eq!(
+            texts.len(),
+            row.documents.len(),
+            "case {case:?}: expected one text block per document read, got {texts:?}"
+        );
+        for document in &row.documents {
+            assert!(
+                texts.iter().any(|text| text == document),
+                "case {case:?}: expected the document {document:?} to reach the turn as a tool \
+                 result, got {texts:?}"
+            );
+        }
+    }
 }

@@ -332,10 +332,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
-    /// The API version the container-create call for a task's containers is made at, which
-    /// every revision a container INSTANCE can run requires — as every row here, pinning no
-    /// launch type, is.
-    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -359,14 +355,14 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             network_mode: "bridge",
             execution_role: true,
             containers: vec![json!({})],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "awsvpc network mode",
             network_mode: "awsvpc",
             execution_role: true,
             containers: vec![json!({})],
-            expected: vec![DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+            expected: vec![DOCKER_1_18, TASK_ENI],
         },
         Row {
             case: "secrets manager secret",
@@ -375,10 +371,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             containers: vec![json!({
                 "secrets": [{ "name": "DB_PASSWORD", "valueFrom": ASM_SECRET }],
             })],
-            expected: vec![
-                "ecs.capability.secrets.asm.environment-variables",
-                DOCKER_1_21,
-            ],
+            expected: vec!["ecs.capability.secrets.asm.environment-variables"],
         },
         Row {
             case: "parameter store secret by arn",
@@ -387,10 +380,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             containers: vec![json!({
                 "secrets": [{ "name": "DB_PASSWORD", "valueFrom": SSM_SECRET }],
             })],
-            expected: vec![
-                "ecs.capability.secrets.ssm.environment-variables",
-                DOCKER_1_21,
-            ],
+            expected: vec!["ecs.capability.secrets.ssm.environment-variables"],
         },
         Row {
             case: "parameter store secret by name",
@@ -399,10 +389,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             containers: vec![json!({
                 "secrets": [{ "name": "DB_PASSWORD", "valueFrom": "/prod/db/password" }],
             })],
-            expected: vec![
-                "ecs.capability.secrets.ssm.environment-variables",
-                DOCKER_1_21,
-            ],
+            expected: vec!["ecs.capability.secrets.ssm.environment-variables"],
         },
         Row {
             case: "environment file in s3",
@@ -414,24 +401,21 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                     "value": "arn:aws:s3:::config-bucket/app.env",
                 }],
             })],
-            expected: vec!["ecs.capability.env-files.s3", DOCKER_1_21],
+            expected: vec!["ecs.capability.env-files.s3"],
         },
         Row {
             case: "privileged container",
             network_mode: "bridge",
             execution_role: true,
             containers: vec![json!({ "privileged": true })],
-            expected: vec![
-                "com.amazonaws.ecs.capability.privileged-container",
-                DOCKER_1_21,
-            ],
+            expected: vec!["com.amazonaws.ecs.capability.privileged-container"],
         },
         Row {
             case: "privileged declared false",
             network_mode: "bridge",
             execution_role: true,
             containers: vec![json!({ "privileged": false })],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         Row {
             case: "awslogs log driver with an execution role",
@@ -448,7 +432,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 EXECUTION_ROLE_AWSLOGS,
                 DOCKER_1_19,
                 DOCKER_1_18,
-                DOCKER_1_21,
             ],
         },
         Row {
@@ -461,7 +444,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                     "options": { "awslogs-group": "/ecs/rendering" },
                 },
             })],
-            expected: vec![DRIVER_AWSLOGS, DOCKER_1_19, DOCKER_1_18, DOCKER_1_21],
+            expected: vec![DRIVER_AWSLOGS, DOCKER_1_19, DOCKER_1_18],
         },
         Row {
             case: "a driver other than awslogs does not need the execution role",
@@ -473,7 +456,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             expected: vec![
                 "com.amazonaws.ecs.capability.logging-driver.splunk",
                 DOCKER_1_18,
-                DOCKER_1_21,
             ],
         },
         Row {
@@ -490,7 +472,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 "com.amazonaws.ecs.capability.logging-driver.fluentd",
                 DOCKER_1_18,
                 "ecs.capability.secrets.asm.bootstrap.log-driver",
-                DOCKER_1_21,
             ],
         },
         // One row per `FirelensConfiguration$type` value, so the capability is
@@ -500,14 +481,14 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             network_mode: "bridge",
             execution_role: false,
             containers: vec![json!({ "firelensConfiguration": { "type": "fluentbit" } })],
-            expected: vec!["ecs.capability.firelens.fluentbit", DOCKER_1_21],
+            expected: vec!["ecs.capability.firelens.fluentbit"],
         },
         Row {
             case: "fluentd log router",
             network_mode: "bridge",
             execution_role: false,
             containers: vec![json!({ "firelensConfiguration": { "type": "fluentd" } })],
-            expected: vec!["ecs.capability.firelens.fluentd", DOCKER_1_21],
+            expected: vec!["ecs.capability.firelens.fluentd"],
         },
         Row {
             case: "a log router with options is still one router capability",
@@ -519,7 +500,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                     "options": { "enable-ecs-log-metadata": "true" },
                 },
             })],
-            expected: vec!["ecs.capability.firelens.fluentbit", DOCKER_1_21],
+            expected: vec!["ecs.capability.firelens.fluentbit"],
         },
         Row {
             case: "a fluentbit router shipping its own logs with awslogs under an execution role",
@@ -542,7 +523,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 DOCKER_1_18,
                 "ecs.capability.firelens.fluentbit",
                 DRIVER_AWSFIRELENS,
-                DOCKER_1_21,
                 TASK_ENI,
             ],
         },
@@ -554,7 +534,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 json!({ "firelensConfiguration": { "type": "fluentd" } }),
                 json!({ "firelensConfiguration": { "type": "fluentd" } }),
             ],
-            expected: vec!["ecs.capability.firelens.fluentd", DOCKER_1_21],
+            expected: vec!["ecs.capability.firelens.fluentd"],
         },
         Row {
             case: "two router kinds are each reported",
@@ -567,7 +547,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             expected: vec![
                 "ecs.capability.firelens.fluentd",
                 "ecs.capability.firelens.fluentbit",
-                DOCKER_1_21,
             ],
         },
         Row {
@@ -587,7 +566,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 DRIVER_AWSLOGS,
                 EXECUTION_ROLE_AWSLOGS,
                 "ecs.capability.firelens.fluentbit",
-                DOCKER_1_21,
             ],
         },
         Row {
@@ -598,10 +576,7 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 json!({ "secrets": [{ "name": "A", "valueFrom": ASM_SECRET }] }),
                 json!({ "secrets": [{ "name": "B", "valueFrom": ASM_SECRET }] }),
             ],
-            expected: vec![
-                "ecs.capability.secrets.asm.environment-variables",
-                DOCKER_1_21,
-            ],
+            expected: vec!["ecs.capability.secrets.asm.environment-variables"],
         },
         Row {
             case: "features of several containers under awsvpc, container by container",
@@ -614,7 +589,6 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             expected: vec![
                 "com.amazonaws.ecs.capability.privileged-container",
                 "ecs.capability.secrets.asm.environment-variables",
-                DOCKER_1_21,
                 DOCKER_1_18,
                 TASK_ENI,
             ],

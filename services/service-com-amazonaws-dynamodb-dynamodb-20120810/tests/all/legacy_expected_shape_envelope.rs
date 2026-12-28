@@ -10,11 +10,11 @@
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
 //! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
-//! same on every write that carries the map, and the FORM follows WHICH part of the entry it is
-//! about: a refusal about the COMPARISON an entry names is a violation counted inside the
-//! `<N> validation error(s) detected: ` envelope — `Expected` is the member a write states its
-//! CONDITION through — while a refusal about the EXPECTATION it states (`Value` beside
-//! `Exists`) reports no member the model constrains and is stated BARE, on all three writes.
+//! same on every write that carries the map, and so is the FORM: `Expected` is the member a
+//! write states its CONDITION through, so a clause about the COMPARISON an entry names and a
+//! clause about the EXPECTATION it states (`Value` beside `Exists`) are both violations of that
+//! member's parameters, counted inside the `<N> validation error(s) detected: ` envelope on all
+//! three writes.
 //! The same clauses, raised by the same checks about the
 //! legacy filter of a READ, are stated bare: a read narrows a result rather than stating an
 //! intent.
@@ -25,7 +25,7 @@
 //!   expectation of absence, an entry stating neither member, the two pairs that state one half
 //!   of the condition twice, a comparison with nothing to compare, and operands naming no
 //!   comparison;
-//! * both families, so the two forms are read side by side;
+//! * both families, so both are read side by side;
 //! * all three conditional writes, each carrying the payload its own model requires, so one
 //!   clause set is read on every write that can carry the map;
 //! * the ATTRIBUTE the entry is keyed by, which is the clause's only variable part — one row
@@ -121,40 +121,28 @@ impl Write {
     }
 }
 
-/// The whole message a write states a clause about the COMPARISON an `Expected` entry names
-/// in: `Expected` is the member each of them states its condition through, so such a clause is
-/// counted by every one of them. A clause about what an entry EXPECTS reports no member the
-/// model constrains and is stated bare instead ([`Family`]).
+/// The whole message a write states a clause about an `Expected` entry in: `Expected` is the
+/// member each of them states its condition through, so such a clause is counted by every one
+/// of them, whichever part of the entry it is about ([`Family`]).
 fn counted(clause: &str) -> String {
     format!("{ENVELOPE}{clause}")
 }
 
 /// Which part of an `Expected` entry a clause is about, kept as a column of the table below so
-/// each row states which of the two families it exercises — and which form that family is
-/// stated in.
+/// each row states which of the two families it exercises — both of which are counted in the
+/// write's envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
-    /// The members an expectation is stated through: `Value` beside `Exists`. Stated BARE.
+    /// The members an expectation is stated through: `Value` beside `Exists`.
     Expectation,
-    /// The comparison an entry names, and the operands it names it over. COUNTED.
+    /// The comparison an entry names, and the operands it names it over.
     Comparison,
-}
-
-impl Family {
-    /// The whole message this family's `clause` is stated in.
-    fn stated(self, clause: &str) -> String {
-        match self {
-            Self::Expectation => clause.to_string(),
-            Self::Comparison => counted(clause),
-        }
-    }
 }
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — and the family decides the FORM: a clause
-/// about the comparison an entry names is counted in that write's validation envelope, and a
-/// clause about what the entry expects is stated bare.
+/// entry was keyed by as the one variable part — and every one of them is counted in that
+/// write's validation envelope.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
@@ -231,7 +219,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = family.stated(&clause);
+            let expected = counted(&clause);
             let stated = crate::probe::refusal(
                 &router,
                 &case,

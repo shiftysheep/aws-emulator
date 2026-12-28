@@ -24,8 +24,9 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. This service DOES take it, for one thing alone: the ORDER
-//!   the clauses about one member are stated in ([`stated_refusal`]).
+//!   before any handler ran. This service DOES take it, for two things: the ORDER
+//!   the clauses about one member are stated in, and the sentence a value outside an
+//!   enumerated type's set is refused with ([`stated_refusal`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -266,10 +267,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 /// when the refusal is not a constraint refusal at all (an unauthenticated caller keeps the
 /// framework's own code and wording).
 ///
-/// The clause, the member path, the requirement, the value it quotes and the
+/// The clause, the member path, the value it quotes and the
 /// `N validation error(s) detected: ` envelope are all the FRAMEWORK's, and the expression a
 /// `@pattern` requirement quotes is the one the model declares, anchors included — so a
-/// refusal of this service reads exactly as the walk renders it, with ONE difference:
+/// refusal of this service reads exactly as the walk renders it, with TWO differences:
 ///
 /// * the clauses about ONE member state its EXPRESSION requirement before the bounds on it,
 ///   with the members themselves left where the walk that found them reported them. A value
@@ -277,12 +278,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///   also outside the expression — and this service states the expression first: what a
 ///   caller is told first is the FORM the value has to take, the bound being one part of that
 ///   form, where the framework's own walk emits the bound it checked first.
+/// * a value outside an ENUMERATED type's set is refused with the requirement on the member —
+///   that it hold a valid value of its type — where the framework's own sentence lists the
+///   values the type admits. This service states the requirement and nothing of the set,
+///   whatever member carries the value and however deeply the request nests it.
 ///
 /// The ordering is [`::service_common::validation_message::in_pattern_first_order`], the
-/// tree's one home for it, and the wording
-/// [`::service_common::validation_message::aws_validation_refusal_with`], so this service
-/// cannot order or word one refusal differently from another front door that states the same
-/// order. Only WHICH order and WHICH `@pattern` rendering this service states is chosen here.
+/// tree's one home for it, the enumerated-type sentence
+/// [`::service_common::validation_message::enum_validity_clause`], and the wording around
+/// both [`::service_common::validation_message::aws_validation_refusal_restating_with`], so
+/// this service cannot order or word one refusal differently from another front door that
+/// states the same order and the same sentence. Only WHICH order, WHICH enumerated-type
+/// sentence and WHICH `@pattern` rendering this service states is chosen here.
 fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -293,7 +300,9 @@ fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
             .cloned()
             .collect(),
     );
-    ::service_common::validation_message::aws_validation_refusal_with(&stated, |pattern| {
-        pattern.to_string()
-    })
+    ::service_common::validation_message::aws_validation_refusal_restating_with(
+        &stated,
+        |pattern| pattern.to_string(),
+        ::service_common::validation_message::enum_validity_clause,
+    )
 }

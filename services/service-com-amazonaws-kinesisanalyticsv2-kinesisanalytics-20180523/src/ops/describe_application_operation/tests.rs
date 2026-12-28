@@ -590,8 +590,9 @@ async fn the_reader_refuses_what_it_cannot_resolve() {
             json!({"ApplicationName": "operation-reads", "OperationId": absent_id}),
             "ResourceNotFoundException",
             format!(
-                "Application operation '{absent_id}' does not exist for application \
-                 operation-reads."
+                "Application operation '{absent_id}' does not exist for app \
+                 'operation-reads' under account {}",
+                engine::emulator_account_id()
             ),
         ),
         (
@@ -618,4 +619,136 @@ async fn the_reader_refuses_what_it_cannot_resolve() {
             "case {case}: expected the refusal to be worded as the API words it, got {refused}"
         );
     }
+}
+
+/// THE RULE: an `OperationId` an existing application's log holds no record of is refused
+/// with the sentence naming the id the request asked for and the application it was looked
+/// for in, both single-quoted, and the account the lookup was resolved in, named as the
+/// `accountId` it is and unquoted, with no closing period — whatever the id and the
+/// application name look like.
+///
+/// The rows differ along what the rule generalises over: the FORM of the `OperationId` (a
+/// dotted version-like id, a uuid, a value carrying a space, and both published bounds of
+/// `OperationId`'s `@length` 1..64 —
+/// `smithy_query(query="shape",shape="OperationId")`) and the form of the
+/// `ApplicationName` (the separators its `^[a-zA-Z0-9_.-]+$` pattern admits, and both
+/// published bounds of its `@length` 1..128 —
+/// `smithy_query(query="shape",shape="ApplicationName")`). None of them is the value the
+/// account is read from: that comes from the emulator's state, the same for every row.
+#[tokio::test]
+async fn an_absent_operation_is_refused_naming_the_app_and_the_account() {
+    let router = router();
+
+    // (case, application name, operation id the application holds no record of)
+    let rows: [(&str, String, String); 6] = [
+        (
+            "dotted id",
+            "operation-miss".to_string(),
+            "1.1".to_string(),
+        ),
+        (
+            "uuid id",
+            "operation_miss.dotted-name".to_string(),
+            "0000ffff-1111-2222-3333-444455556666".to_string(),
+        ),
+        // `OperationId` carries no pattern, so a value with a space is a lookup miss and not
+        // a malformed value.
+        (
+            "spaced id",
+            "operation-miss-spaced".to_string(),
+            "op 42".to_string(),
+        ),
+        // The shortest id and the shortest application name the model admits.
+        ("shortest", "a".to_string(), "1".to_string()),
+        // The longest id the model admits, and the longest application name.
+        (
+            "longest id",
+            "operation-miss-long-id".to_string(),
+            "o".repeat(64),
+        ),
+        (
+            "longest name",
+            format!("app-{}", "n".repeat(124)),
+            "7".to_string(),
+        ),
+    ];
+
+    for (case, application, operation_id) in &rows {
+        create(&router, case, application, RUNTIME).await;
+        let (status, refused) = call(
+            &router,
+            "DescribeApplicationOperation",
+            &json!({"ApplicationName": application, "OperationId": operation_id}),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case}: expected the absent operation to be refused with 400 \
+             ResourceNotFoundException, got {status} {refused}"
+        );
+        let expected = format!(
+            "Application operation '{operation_id}' does not exist for app '{application}' \
+             under account {}",
+            engine::emulator_account_id()
+        );
+        assert_eq!(
+            error_message(&refused),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            error_message(&refused)
+        );
+    }
+}
+
+/// An `OperationId` one application's log DOES hold is still a miss for another application,
+/// and the refusal names the application the request asked about — not the one the id
+/// belongs to — beside the account.
+#[tokio::test]
+async fn the_refusal_names_the_application_the_request_asked_about() {
+    let router = router();
+    let owner = "operation-owner";
+    let other = "operation-other";
+    create(&router, "cross", owner, RUNTIME).await;
+    create(&router, "cross", other, RUNTIME).await;
+
+    // One recorded operation of `owner`: the id below is real, just not `other`'s.
+    let (status, started) = call(
+        &router,
+        "StartApplication",
+        &json!({"ApplicationName": owner}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case cross: StartApplication got {status} {started}"
+    );
+    let operation_id = started["OperationId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case cross: expected an OperationId, got {started}"))
+        .to_string();
+
+    let (status, refused) = call(
+        &router,
+        "DescribeApplicationOperation",
+        &json!({"ApplicationName": other, "OperationId": operation_id}),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (400, "ResourceNotFoundException"),
+        "case cross: expected another application's id to name no operation, got {status} \
+         {refused}"
+    );
+    let expected = format!(
+        "Application operation '{operation_id}' does not exist for app '{other}' under \
+         account {}",
+        engine::emulator_account_id()
+    );
+    assert_eq!(
+        error_message(&refused),
+        expected,
+        "case cross: expected {expected:?}, got {:?}",
+        error_message(&refused)
+    );
 }

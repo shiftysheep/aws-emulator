@@ -7,7 +7,8 @@
 //! operation ADDRESSED: an operation whose addressed resource is an instance this account
 //! held until a delete retired it names that instance — `Instance <instanceId> not found`,
 //! whose one variable part is the identifier the request carried — the flow plane names the
-//! flow the request addressed — `Cannot find flow with id: <ContactFlowId>` — while an
+//! flow the request addressed — `Cannot find flow with id: <ContactFlowId>` — the queue plane
+//! names the queue it addressed — `Queue not found: <QueueId>` — while an
 //! operation that could not resolve an instance identifier this account was never given, any
 //! other resource INSIDE an
 //! instance, or a phone number, states the fixed `Resource not found`, with no variable part
@@ -44,6 +45,13 @@ fn instance_not_found(instance_id: &str) -> String {
 /// resolve, with the identifier the request carried as its only variable part.
 fn flow_not_found(contact_flow_id: &str) -> String {
     format!("Cannot find flow with id: {contact_flow_id}")
+}
+
+/// The sentence the QUEUE plane carries for a `QueueId` the instance does not hold: like the
+/// flow plane, it names the resource it could not resolve, with the identifier the request
+/// carried as its only variable part.
+fn queue_not_found(queue_id: &str) -> String {
+    format!("Queue not found: {queue_id}")
 }
 
 /// The `Message` member of an answered error — the member name the model gives it.
@@ -160,7 +168,7 @@ async fn the_not_found_sentence_follows_the_resource_the_operation_addressed() {
             method: "GET",
             uri: format!("/queues/{live_id}/{ABSENT_ID}"),
             body: None,
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: queue_not_found(ABSENT_ID),
         },
         Row {
             operation: "DescribeContactFlow (a live instance, an absent flow)",

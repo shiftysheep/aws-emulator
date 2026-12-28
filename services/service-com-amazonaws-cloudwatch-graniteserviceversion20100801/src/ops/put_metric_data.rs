@@ -426,6 +426,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(value_is_invalid(&dimension.value, &value_path));
                 }
             }
+            // A dimension name is one COORDINATE of the metric's identity and carries one value
+            // ([`crate::state::repeated_dimension_name`]), so a datum naming one twice states two
+            // values for one coordinate and identifies no series this store could hold. Refused
+            // before anything is ingested, with the whole batch, so neither a later read of the
+            // series nor the metric inventory ever shows it.
+            if crate::state::repeated_dimension_name(datum.dimensions.as_deref().unwrap_or_default())
+                .is_some()
+            {
+                return Err(invalid_parameter_value(
+                    REPEATED_DIMENSION_NAME.to_string(),
+                ));
+            }
             let storage_resolution = storage_resolution(datum, &path)?;
 
             // The three ways a datum may carry observations are alternatives, so a datum
@@ -706,6 +718,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// into it with `InvalidParameterValue`, so a client cannot forge a series an AWS service is
 /// supposed to own.
 const RESERVED_NAMESPACE_PREFIX: &str = "AWS/";
+
+/// How CloudWatch states a datum whose dimensions name one dimension twice.
+///
+/// Wholly fixed text: what is wrong is that a name is REPEATED, and both values the datum gave
+/// that name are values the caller stated, so there is nothing of the request the sentence
+/// carries — a caller branching on it reads the same sentence whichever dimension it doubled.
+const REPEATED_DIMENSION_NAME: &str = "No metric may specify the same dimension name twice.";
 
 /// The prefix a dimension NAME may not open with: "Dimension names must contain only ASCII
 /// characters, must include at least one non-whitespace character, and cannot start with a

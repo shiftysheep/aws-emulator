@@ -45,9 +45,7 @@ use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireRespo
 use aws_smithy_schema::Schema;
 use serde_json::Value;
 use service_common::json_wire_values::{member_by_wire_name, reads_as};
-use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, OperationContext, OperationError, Service,
-};
+use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 /// One parameter of this surface a refusal names, and how a value for it is read.
 struct NamedParameter {
@@ -218,25 +216,10 @@ impl ErasedOperation for UnparsableParameters {
             // answers with the status, the `Message` member and the absence of any error
             // shape that every other refusal of this surface answers with, and cannot drift
             // from the one the handler words for a list it DID read.
-            let refusal: crate::ops::update_connectivity_info::UpdateConnectivityInfoError =
-                crate::state::LegacyRefusal::bad_request(
-                    crate::state::unparsable_parameter_message(&named),
-                )
-                .into();
-            let protocol = svc
-                .override_protocol()
-                .unwrap_or_else(|| definition.wire_protocol(req).protocol());
-            protocol
-                .serialize_error(
-                    refusal.as_serializable(),
-                    refusal.variant_schema(),
-                    refusal.shape_name(),
-                    refusal.http_status(),
-                )
-                // The protocol writes one string member into its own envelope, so this cannot
-                // fail; a codec that somehow could not is answered in the envelope the
-                // framework renders a malformed request in.
-                .unwrap_or_else(|error| definition.framework_error_response(error, req))
+            crate::state::LegacyRefusal::bad_request(crate::state::unparsable_parameter_message(
+                &named,
+            ))
+            .answered(svc, req)
         })
     }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The tags a DataBrew resource carries, read back through `ListTagsForResource`, end to
-//! end over HTTP.
+//! The tags a DataBrew resource carries, written and removed through the tag plane and read
+//! back through `ListTagsForResource`, end to end over HTTP.
 //!
 //! The rule under test: `ListTagsForResource` reports the tag map stored for the resource
 //! its `ResourceArn` addresses — whichever KIND of DataBrew resource that ARN names — so
@@ -10,6 +10,16 @@
 //! `smithy_query(query="operation", operation="ListTagsForResource")` on this crate's
 //! `smithy-model/`). The listing is a READ: a second call reports the same set.
 //!
+//! The WRITE half of that rule: the tag plane writes onto the resource's own map, so a key
+//! `TagResource` assigns is reported by that resource's tag listing and by the resource's
+//! own read, and a key `UntagResource` removes is gone from both — for every kind that
+//! carries an ARN. Tagging ASSIGNS the keys it names and leaves the rest of the set alone;
+//! untagging removes the keys it names and leaves the rest of the set alone. Each of those
+//! two answers carries no document (`TagResourceResponse` and `UntagResourceResponse`
+//! declare no member), so a served write is `204 No Content`. The RESULTANT set is bounded
+//! by the same `MAX_TAGS_PER_RESOURCE` the model puts on one request's map, and a write past
+//! it is refused on the member and stores nothing.
+//!
 //! Two refusal classes keep that rule from over-reaching, and are asserted here too:
 //!
 //! * a `ResourceArn` that addresses no DataBrew resource at all — another vendor's ARN, a
@@ -17,9 +27,10 @@
 //!   is a bad INPUT: HTTP 400 `ValidationException` naming the member, since there is no
 //!   resource for a not-found to be about;
 //! * an ARN that DOES address a DataBrew resource this account does not hold is HTTP 404
-//!   `ResourceNotFoundException`, worded in the sentence DataBrew states a miss of that
-//!   KIND with — including an ARN naming a stored resource of ANOTHER kind, which this
-//!   account holds nothing of the addressed kind under.
+//!   `ResourceNotFoundException`, worded in the tag plane's own FIXED sentence — the
+//!   refusal is about the ARN, so it names neither the kind nor the name that ARN carries —
+//!   including an ARN naming a stored resource of ANOTHER kind, which this account holds
+//!   nothing of the addressed kind under.
 //!
 //! The tables span what the rule generalises over: every kind of resource a DataBrew ARN
 //! addresses (dataset, job, project, recipe, ruleset, schedule), how many tags the
@@ -49,6 +60,44 @@ fn tags_path(arn: &str) -> String {
 /// `ListTagsForResource`: `GET /tags/{ResourceArn}`, which carries no body.
 async fn list_tags(emulator: &Emulator, arn: &str) -> Reply {
     emulator.call("GET", &tags_path(arn), None).await
+}
+
+/// `TagResource`: `POST /tags/{ResourceArn}` carrying the map to assign (model:
+/// `TagResourceRequest$Tags`, required).
+async fn tag_resource(emulator: &Emulator, arn: &str, tags: &Value) -> Reply {
+    emulator
+        .call("POST", &tags_path(arn), Some(json!({ "Tags": tags })))
+        .await
+}
+
+/// `UntagResource`: `DELETE /tags/{ResourceArn}?tagKeys=..`, one `tagKeys` parameter per
+/// key, because `UntagResourceRequest$TagKeys` is bound `@httpQuery("tagKeys")`.
+async fn untag_resource(emulator: &Emulator, arn: &str, keys: &[&str]) -> Reply {
+    let query = keys
+        .iter()
+        .map(|key| format!("tagKeys={}", query_value(key)))
+        .collect::<Vec<_>>()
+        .join("&");
+    emulator
+        .call("DELETE", &format!("{}?{query}", tags_path(arn)), None)
+        .await
+}
+
+/// One value as a URI query parameter: a tag key may hold a space or non-ASCII text, which
+/// a query string cannot carry raw.
+fn query_value(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, ::percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// The tag set `arn`'s own listing reports, asserted to be served first.
+async fn tags_of(emulator: &Emulator, case: &str, arn: &str) -> BTreeMap<String, String> {
+    let listed = list_tags(emulator, arn).await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: expected the tag listing of {arn} served, got {} {:?}",
+        listed.status, listed.body
+    );
+    reported_tags(&listed)
 }
 
 /// The tags a reply reports, as a key-ordered map, so a case compares SETS rather than
@@ -83,35 +132,25 @@ fn expected_tags(tags: Option<&Value>) -> BTreeMap<String, String> {
 }
 
 /// Every kind of resource a DataBrew ARN addresses, as the resource-TYPE token its ARN
-/// carries and the sentence DataBrew words a miss of that kind with.
-///
-/// The not-found sentences are the forms this service states for each kind, pinned by its
-/// own lookup suites (`resource_not_found_message.rs`, `schedule_refusal_wording.rs`,
-/// `project_not_found_wording.rs`): the capitalised bare-kind sentence by default, the
-/// definite article with the kind in lower case for a project, the kind sentence without
-/// its period for a ruleset, and the bare predicate for a schedule.
-const KINDS: [(&str, &str); 6] = [
-    ("dataset", "Dataset {name} wasn't found."),
-    ("job", "Job {name} wasn't found."),
-    ("project", "The project {name} wasn't found."),
-    ("recipe", "Recipe {name} wasn't found."),
-    ("ruleset", "Ruleset {name} wasn't found"),
-    ("schedule", "Schedule {name} not found"),
-];
+/// carries (`smithy_query(query="shape", shape="Arn")` and the resource ARNs the creates
+/// of this service mint).
+const KINDS: [&str; 6] = ["dataset", "job", "project", "recipe", "ruleset", "schedule"];
 
 /// The ARN of a DataBrew resource of `kind` named `name`, in this account and Region.
 fn resource_arn(kind: &str, name: &str) -> String {
     format!("{ARN_PREFIX}{kind}/{name}")
 }
 
-/// The sentence a miss of `kind`'s `name` is refused with.
-fn not_found_message(kind: &str, name: &str) -> String {
-    let (_, sentence) = KINDS
-        .iter()
-        .find(|(candidate, _)| *candidate == kind)
-        .expect("the row names a kind of this table");
-    sentence.replace("{name}", name)
-}
+/// The sentence the tag plane refuses an ARN addressing no held resource with: entirely
+/// FIXED text, naming neither the kind nor the name the ARN carried, with no terminating
+/// period (`crate::state` `NotFoundForm::AddressedResourceFixed`).
+const ADDRESSED_RESOURCE_MISSING_MESSAGE: &str = "Resource was not found";
+
+/// The status a SERVED tag write or tag removal answers with: `204 No Content`, because
+/// `TagResourceResponse` and `UntagResourceResponse` declare no member at all
+/// (`smithy_query(query="shape", shape="TagResourceResponse,UntagResourceResponse")`), so
+/// there is no document for a 200 to promise.
+const TAG_MUTATION_SUCCESS_STATUS: u16 = 204;
 
 /// The body a dataset create carries, with nothing but the members `CreateDataset`
 /// requires.
@@ -237,7 +276,7 @@ fn tag_maps() -> Vec<(&'static str, Option<Value>)> {
 async fn list_tags_for_resource_reports_the_set_each_kind_was_created_with() {
     let emulator = Emulator::new();
 
-    for (kind, _) in KINDS {
+    for kind in KINDS {
         for (index, (case, tags)) in tag_maps().into_iter().enumerate() {
             let name = format!("{kind}-{index}");
             let arn = given_resource(&emulator, kind, &name, tags.as_ref()).await;
@@ -282,7 +321,7 @@ async fn both_arn_resource_forms_address_the_same_resource() {
     let emulator = Emulator::new();
     let tags = json!({"owner": "analytics"});
 
-    for (kind, _) in KINDS {
+    for kind in KINDS {
         let name = format!("{kind}-form");
         let slash_form = given_resource(&emulator, kind, &name, Some(&tags)).await;
         let colon_form = format!("{ARN_PREFIX}{kind}:{name}");
@@ -304,28 +343,28 @@ async fn both_arn_resource_forms_address_the_same_resource() {
     }
 }
 
-/// An ARN that addresses a DataBrew resource this account does not hold is refused about
-/// THAT resource: 404, `ResourceNotFoundException`, and the sentence DataBrew words a miss
-/// of that kind with.
+/// An ARN that addresses a DataBrew resource this account does not hold is refused by the
+/// tag plane's own refusal: 404, `ResourceNotFoundException`, and the FIXED sentence that
+/// names neither the kind nor the name the ARN carried.
 ///
 /// Each kind is asked for twice: once for a name nothing was created under, and once for
 /// the name of a stored resource of ANOTHER kind, which this account holds nothing of the
 /// addressed kind under.
 #[tokio::test]
-async fn an_arn_addressing_no_stored_resource_is_refused_about_that_resource() {
+async fn an_arn_addressing_no_stored_resource_is_refused_about_the_arn() {
     let emulator = Emulator::new();
     // One stored resource per kind, so the "another kind holds this name" rows address a
     // name the account really holds — of the wrong kind.
     let held = "shared-name";
-    for (kind, _) in KINDS {
+    for kind in KINDS {
         given_resource(&emulator, kind, &format!("{kind}-{held}"), None).await;
     }
 
-    for (kind, _) in KINDS {
+    for kind in KINDS {
         let absent = format!("{kind}-nothing-here");
         let other_kind = KINDS
             .iter()
-            .map(|(candidate, _)| *candidate)
+            .copied()
             .find(|candidate| *candidate != kind)
             .expect("the table holds more than one kind");
         let wrong_kind = format!("{other_kind}-{held}");
@@ -346,9 +385,18 @@ async fn an_arn_addressing_no_stored_resource_is_refused_about_that_resource() {
             );
             assert_eq!(
                 listed.error_message(),
-                not_found_message(kind, name),
+                ADDRESSED_RESOURCE_MISSING_MESSAGE,
                 "case {kind} / {name:?}: unexpected refusal wording, got {:?}",
                 listed.body
+            );
+            // The sentence carries nothing the request supplied: neither the name the ARN
+            // named nor the kind it addressed appears in it.
+            assert!(
+                !listed.error_message().contains(name.as_str())
+                    && !listed.error_message().to_lowercase().contains(kind),
+                "case {kind} / {name:?}: the tag plane's refusal names nothing from the \
+                 request, got {:?}",
+                listed.error_message()
             );
         }
     }
@@ -403,24 +451,449 @@ async fn an_arn_that_addresses_no_databrew_resource_is_refused_as_invalid() {
     // A stored dataset, so a refusal cannot be read as "the account holds nothing at all".
     given_resource(&emulator, "dataset", "orders", Some(&json!({"owner": "analytics"}))).await;
 
+    let assigned = json!({"stage": "released"});
     for (case, value) in cases {
-        let listed = list_tags(&emulator, &value).await;
+        // Every operation the model binds at `/tags/{ResourceArn}` refuses the same value
+        // the same way: the member is what is wrong, whichever of them reads it.
+        for (operation, refused) in [
+            ("ListTagsForResource", list_tags(&emulator, &value).await),
+            (
+                "TagResource",
+                tag_resource(&emulator, &value, &assigned).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&emulator, &value, &["stage"]).await,
+            ),
+        ] {
+            assert_eq!(
+                refused.status, 400,
+                "case {operation} / {case:?}: expected 400 for {value}, got {} {:?}",
+                refused.status, refused.body
+            );
+            assert_eq!(
+                refused.error_type.as_deref(),
+                Some("ValidationException"),
+                "case {operation} / {case:?}: expected the validation code, got {:?}",
+                refused.error_type
+            );
+            assert_eq!(
+                refused.error_message(),
+                NOT_A_RESOURCE_MESSAGE,
+                "case {operation} / {case:?}: unexpected refusal wording, got {:?}",
+                refused.body
+            );
+        }
+    }
+}
+
+/// The tag maps a WRITE assigns, as (the map the create stored, the map `TagResource`
+/// assigns): rows differ along how many keys are written, what a key and a value hold, and
+/// whether the written key is one the resource already carries.
+///
+/// `TagKey` is `len 1..128` and `TagValue` is `len 0..256`
+/// (`smithy_query(query="shape", shape="TagMap,TagKey,TagValue")`), so both published
+/// bounds of each are written, beside an empty value and non-ASCII text. An EMPTY map is no
+/// row: `TagMap` is `len 1..200`, so a request carrying one is refused on the member before
+/// any handler runs.
+fn written_tag_maps() -> Vec<(&'static str, Option<Value>, Value)> {
+    vec![
+        (
+            "one key onto a resource the create stored none for",
+            None,
+            json!({"stage": "released"}),
+        ),
+        (
+            "several keys at once",
+            None,
+            json!({"stage": "released", "owner": "analytics", "cost-center": "4711"}),
+        ),
+        (
+            "a key beside the ones the create stored",
+            Some(json!({"owner": "analytics"})),
+            json!({"stage": "released"}),
+        ),
+        (
+            "a key the create already stored, which takes the written value",
+            Some(json!({"stage": "draft", "owner": "analytics"})),
+            json!({"stage": "released"}),
+        ),
+        (
+            "a value that is empty, which TagValue admits at len 0..256",
+            Some(json!({"owner": "analytics"})),
+            json!({"draft": ""}),
+        ),
+        (
+            "a key and a value holding a space and non-ASCII text",
+            None,
+            json!({"owner name": "données brutes"}),
+        ),
+        (
+            "the modelled key and value bounds",
+            None,
+            json!({
+                "k": "v",
+                ("k".repeat(128)): "v".repeat(256),
+            }),
+        ),
+    ]
+}
+
+/// The union of the set the create stored and the set the write assigned: the written value
+/// wins for a key both carry, which is what "assign these tags" means.
+fn union(created_with: Option<&Value>, written: &Value) -> BTreeMap<String, String> {
+    let mut union = expected_tags(created_with);
+    union.extend(expected_tags(Some(written)));
+    union
+}
+
+/// A tag written after a resource was created is reported by that resource's tag listing —
+/// for every kind of resource a DataBrew ARN addresses, and whatever the written map holds.
+///
+/// The listing is asked TWICE per row, because a read must not change what a later caller
+/// sees.
+#[tokio::test]
+async fn a_tag_written_after_the_create_is_reported_by_the_listing_for_every_kind() {
+    let emulator = Emulator::new();
+
+    for kind in KINDS {
+        for (index, (case, created_with, written)) in written_tag_maps().into_iter().enumerate() {
+            let case = format!("{kind} / {case}");
+            let name = format!("{kind}-written-{index}");
+            let arn = given_resource(&emulator, kind, &name, created_with.as_ref()).await;
+
+            let tagged = tag_resource(&emulator, &arn, &written).await;
+            assert_eq!(
+                tagged.status,
+                TAG_MUTATION_SUCCESS_STATUS,
+                "case {case:?}: expected TagResource served with no content, got {} {:?}",
+                tagged.status,
+                tagged.body
+            );
+            assert!(
+                tagged.member("Tags").is_null(),
+                "case {case:?}: a tag write answers no document of its own, got {:?}",
+                tagged.body
+            );
+
+            let expected = union(created_with.as_ref(), &written);
+            let reported = tags_of(&emulator, &case, &arn).await;
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the written set back, got {reported:?}"
+            );
+            let again = tags_of(&emulator, &case, &arn).await;
+            assert_eq!(
+                again, expected,
+                "case {case:?}: a second read must report the same set, got {again:?}"
+            );
+        }
+    }
+}
+
+/// `UntagResource` removes exactly the keys it names, for every kind: the rest of the set
+/// stays, a key the resource does not carry removes nothing, and a resource left with no
+/// key at all reports no `Tags` member.
+#[tokio::test]
+async fn untagging_removes_only_the_keys_it_names() {
+    let emulator = Emulator::new();
+
+    for kind in KINDS {
+        let case = format!("{kind} / untag");
+        let name = format!("{kind}-untagged");
+        let arn = given_resource(&emulator, kind, &name, None).await;
+        let written = json!({
+            "stage": "released",
+            "owner": "analytics",
+            "owner name": "données brutes",
+        });
+        let tagged = tag_resource(&emulator, &arn, &written).await;
         assert_eq!(
-            listed.status, 400,
-            "case {case:?}: expected 400 for {value}, got {} {:?}",
-            listed.status, listed.body
+            tagged.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: the tags to be removed must be written first, got {} {:?}",
+            tagged.status,
+            tagged.body
         );
+
+        // One key of several: the other two stay.
+        let untagged = untag_resource(&emulator, &arn, &["stage"]).await;
         assert_eq!(
-            listed.error_type.as_deref(),
-            Some("ValidationException"),
-            "case {case:?}: expected the validation code, got {:?}",
-            listed.error_type
+            untagged.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected UntagResource served with no content, got {} {:?}",
+            untagged.status,
+            untagged.body
         );
+        let reported = tags_of(&emulator, &case, &arn).await;
         assert_eq!(
-            listed.error_message(),
-            NOT_A_RESOURCE_MESSAGE,
-            "case {case:?}: unexpected refusal wording, got {:?}",
+            reported,
+            expected_tags(Some(
+                &json!({"owner": "analytics", "owner name": "données brutes"})
+            )),
+            "case {case:?}: only the named key may be removed, got {reported:?}"
+        );
+
+        // A key the resource does not carry: served, and the set is unchanged.
+        let absent_key = untag_resource(&emulator, &arn, &["no-such-key"]).await;
+        assert_eq!(
+            absent_key.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: removing a key the resource does not carry removes nothing, got \
+             {} {:?}",
+            absent_key.status,
+            absent_key.body
+        );
+        let unchanged = tags_of(&emulator, &case, &arn).await;
+        assert_eq!(
+            unchanged, reported,
+            "case {case:?}: the set must be unchanged, got {unchanged:?}"
+        );
+
+        // The remaining keys, named together: the resource carries no tag at all, which is
+        // reported by leaving the member out.
+        let emptied = untag_resource(&emulator, &arn, &["owner", "owner name"]).await;
+        assert_eq!(
+            emptied.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected UntagResource served with no content, got {} {:?}",
+            emptied.status,
+            emptied.body
+        );
+        let listed = list_tags(&emulator, &arn).await;
+        assert!(
+            listed.is_absent("Tags"),
+            "case {case:?}: a resource carrying no tag must report no Tags member, got {:?}",
             listed.body
         );
     }
+}
+
+/// The tag plane writes onto the resource's OWN map: a key `TagResource` assigns is reported
+/// by the resource's own read as well as by its tag listing, and a key `UntagResource`
+/// removes is gone from both.
+///
+/// Two kinds whose read reports `Tags` are driven, so the assertion is not about one
+/// resource's reader: a recipe (whose read reports the map as it stands) and a dataset
+/// (whose read leaves an empty map out).
+#[tokio::test]
+async fn a_written_tag_is_reported_by_the_resources_own_read() {
+    let emulator = Emulator::new();
+
+    for (kind, read_uri) in [
+        ("recipe", "/recipes/tagged-read?recipeVersion=LATEST_WORKING"),
+        ("dataset", "/datasets/tagged-read"),
+    ] {
+        let case = format!("{kind} / the resource's own read");
+        let arn = given_resource(&emulator, kind, "tagged-read", None).await;
+
+        let tagged = tag_resource(&emulator, &arn, &json!({"stage": "released"})).await;
+        assert_eq!(
+            tagged.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected TagResource served with no content, got {} {:?}",
+            tagged.status,
+            tagged.body
+        );
+        let described = emulator.call("GET", read_uri, None).await;
+        assert_eq!(
+            described.status, 200,
+            "case {case:?}: expected the resource's own read served, got {} {:?}",
+            described.status, described.body
+        );
+        assert_eq!(
+            reported_tags(&described),
+            expected_tags(Some(&json!({"stage": "released"}))),
+            "case {case:?}: the resource's own read must report the written tag, got {:?}",
+            described.member("Tags")
+        );
+
+        let untagged = untag_resource(&emulator, &arn, &["stage"]).await;
+        assert_eq!(
+            untagged.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: expected UntagResource served with no content, got {} {:?}",
+            untagged.status,
+            untagged.body
+        );
+        let described = emulator.call("GET", read_uri, None).await;
+        assert!(
+            reported_tags(&described).is_empty(),
+            "case {case:?}: the removed key must be gone from the resource's own read, got {:?}",
+            described.member("Tags")
+        );
+        assert!(
+            tags_of(&emulator, &case, &arn).await.is_empty(),
+            "case {case:?}: the removed key must be gone from the tag listing too"
+        );
+    }
+}
+
+/// A tag WRITE addressed at an ARN this account holds no resource under is refused exactly
+/// as the tag READ is — 404, `ResourceNotFoundException`, and the tag plane's own fixed
+/// sentence — and it stores nothing: the ARN still holds no resource afterwards.
+#[tokio::test]
+async fn a_write_addressing_no_stored_resource_is_refused_about_the_arn() {
+    let emulator = Emulator::new();
+
+    for kind in KINDS {
+        let name = format!("{kind}-never-created");
+        let arn = resource_arn(kind, &name);
+
+        for (operation, refused) in [
+            (
+                "TagResource",
+                tag_resource(&emulator, &arn, &json!({"stage": "released"})).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&emulator, &arn, &["stage"]).await,
+            ),
+        ] {
+            assert_eq!(
+                (refused.status, refused.error_type.as_deref()),
+                (404, Some("ResourceNotFoundException")),
+                "case {operation} / {kind}: expected 404 ResourceNotFoundException for {arn}, \
+                 got {} {:?}",
+                refused.status,
+                refused.body
+            );
+            assert_eq!(
+                refused.error_message(),
+                ADDRESSED_RESOURCE_MISSING_MESSAGE,
+                "case {operation} / {kind}: unexpected refusal wording, got {:?}",
+                refused.body
+            );
+        }
+
+        // Nothing was stored for the ARN a write was refused for: the read still refuses it.
+        let listed = list_tags(&emulator, &arn).await;
+        assert_eq!(
+            listed.status, 404,
+            "case {kind}: a refused write must store nothing, got {} {:?}",
+            listed.status, listed.body
+        );
+    }
+}
+
+/// The map a resource ends up holding is BOUNDED: the resultant set is held to the same
+/// `MAX_TAGS_PER_RESOURCE` the model puts on one request's `TagMap`, so repeated writes of
+/// new keys cannot grow it without end. A write that would take the resource past the bound
+/// is refused on the member and stores nothing; a write that fills it exactly is served, and
+/// re-valuing a key the resource already carries is served at the bound because it adds no
+/// key.
+#[tokio::test]
+async fn the_resultant_tag_set_is_bounded_and_a_write_past_the_bound_stores_nothing() {
+    use service_com_amazonaws_databrew_awsgluedatabrew::state::MAX_TAGS_PER_RESOURCE;
+
+    let emulator = Emulator::new();
+    let arn = given_resource(&emulator, "dataset", "bounded-tags", None).await;
+
+    /// `count` numbered tag pairs, the key carrying its index so each one is a key of its
+    /// own.
+    fn numbered(from: usize, count: usize) -> Value {
+        Value::Object(
+            (from..from + count)
+                .map(|index| (format!("key-{index}"), Value::String(format!("value-{index}"))))
+                .collect(),
+        )
+    }
+
+    // Filled to the bound in two writes, so the bound is on the RESULTANT set and not on
+    // one request's map.
+    let half = MAX_TAGS_PER_RESOURCE / 2;
+    for (case, written) in [
+        ("the first half", numbered(0, half)),
+        (
+            "the second half, filling the bound exactly",
+            numbered(half, MAX_TAGS_PER_RESOURCE - half),
+        ),
+    ] {
+        let tagged = tag_resource(&emulator, &arn, &written).await;
+        assert_eq!(
+            tagged.status,
+            TAG_MUTATION_SUCCESS_STATUS,
+            "case {case:?}: a write within the bound must be served, got {} {:?}",
+            tagged.status,
+            tagged.body
+        );
+    }
+    let at_the_bound = tags_of(&emulator, "at the bound", &arn).await;
+    assert_eq!(
+        at_the_bound.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case \"at the bound\": expected {MAX_TAGS_PER_RESOURCE} tags, got {}",
+        at_the_bound.len()
+    );
+
+    // One key past it: refused on the member, and the stored set is exactly what it was.
+    for (case, written) in [
+        ("one key past the bound", numbered(MAX_TAGS_PER_RESOURCE, 1)),
+        (
+            "several keys past the bound",
+            numbered(MAX_TAGS_PER_RESOURCE, 7),
+        ),
+    ] {
+        let refused = tag_resource(&emulator, &arn, &written).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: expected the member refused, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.error_message(),
+            format!("Tags must not take the resource past {MAX_TAGS_PER_RESOURCE} tags."),
+            "case {case:?}: unexpected refusal wording, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            tags_of(&emulator, case, &arn).await,
+            at_the_bound,
+            "case {case:?}: a refused write must store nothing"
+        );
+    }
+
+    // Re-valuing keys the resource already carries adds none, so it is served at the bound.
+    let revalued = tag_resource(&emulator, &arn, &json!({"key-0": "rewritten"})).await;
+    assert_eq!(
+        revalued.status,
+        TAG_MUTATION_SUCCESS_STATUS,
+        "case \"re-valuing a held key at the bound\": expected it served, got {} {:?}",
+        revalued.status,
+        revalued.body
+    );
+    let after = tags_of(&emulator, "re-valued at the bound", &arn).await;
+    assert_eq!(
+        (after.len(), after.get("key-0").map(String::as_str)),
+        (MAX_TAGS_PER_RESOURCE, Some("rewritten")),
+        "case \"re-valuing a held key at the bound\": expected the same count and the new \
+         value, got {} and {:?}",
+        after.len(),
+        after.get("key-0")
+    );
+
+    // Room made by a removal is room a write may use again.
+    let untagged = untag_resource(&emulator, &arn, &["key-1"]).await;
+    assert_eq!(
+        untagged.status,
+        TAG_MUTATION_SUCCESS_STATUS,
+        "case \"making room\": expected UntagResource served, got {} {:?}",
+        untagged.status,
+        untagged.body
+    );
+    let refilled = tag_resource(&emulator, &arn, &numbered(MAX_TAGS_PER_RESOURCE, 1)).await;
+    assert_eq!(
+        refilled.status,
+        TAG_MUTATION_SUCCESS_STATUS,
+        "case \"the room a removal made\": expected the write served, got {} {:?}",
+        refilled.status,
+        refilled.body
+    );
+    assert_eq!(
+        tags_of(&emulator, "refilled", &arn).await.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "case \"the room a removal made\": expected the set back at the bound"
+    );
 }

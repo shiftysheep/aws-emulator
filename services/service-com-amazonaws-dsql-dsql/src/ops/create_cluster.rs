@@ -296,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request's own members are read against the store while it is held; the
         // store is RELEASED again before the document's principals are resolved
         // below, which is a call out to this account's IAM.
-        let (identifier, arn, restore, early_access) = {
+        let (identifier, arn, vpc_endpoint_service_suffix, restore, early_access) = {
             let mut state = state.lock();
             state.settle(now);
 
@@ -481,7 +481,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
                 }
             }
-            (identifier, arn, restore, early_access)
+            // The endpoint service that fronts this cluster is named once, here, and
+            // read back by `GetVpcEndpointServiceName` from the record: a read reports
+            // the endpoint service, it does not name it. It is minted beside the
+            // identifier because the cluster's own VPC CONNECTION name carries it too
+            // (`crate::state::cluster_vpc_endpoint`), and that name is the address the
+            // data plane opened below answers at.
+            let vpc_endpoint_service_suffix = state.mint_vpc_endpoint_service_suffix();
+            (
+                identifier,
+                arn,
+                vpc_endpoint_service_suffix,
+                restore,
+                early_access,
+            )
         };
 
         // The same rule the other entry point applies to a document it attaches: a
@@ -540,10 +553,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (restored, failure) = restored_database(restore.as_ref(), &identifier).await;
 
         let endpoint_host = crate::state::cluster_endpoint(ctx);
+        // The cluster's own VPC CONNECTION name: the address a client in a VPC
+        // resolves and dials for THIS cluster, composed from the cluster's own
+        // identifier, endpoint-service suffix and Region
+        // (`crate::state::cluster_vpc_endpoint`). The plane below answers at it on
+        // the database port, so the name `GetVpcEndpointServiceName` reports for
+        // this cluster is an address this emulator serves that cluster at.
+        let vpc_endpoint_host = crate::state::cluster_vpc_endpoint(
+            ctx,
+            &identifier,
+            &region,
+            &vpc_endpoint_service_suffix,
+        );
         let opened = match crate::state::cluster_data_plane::open_cluster_data_plane(
             &*self.engine,
             &identifier,
             &endpoint_host,
+            &vpc_endpoint_host,
             restored,
         )
         .await
@@ -644,10 +670,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // work the clock owes, so the member reports it as arriving until then
         // (`crate::state::initial_encryption_status`).
         let encryption_status = crate::state::initial_encryption_status(customer_key);
-        // The endpoint service that fronts this cluster is named once, here, and
-        // read back by `GetVpcEndpointServiceName` from the record: a read reports
-        // the endpoint service, it does not name it.
-        let vpc_endpoint_service_suffix = state.mint_vpc_endpoint_service_suffix();
         let mut cluster = crate::state::Cluster {
             arn,
             status: crate::state::STATUS_CREATING.to_string(),

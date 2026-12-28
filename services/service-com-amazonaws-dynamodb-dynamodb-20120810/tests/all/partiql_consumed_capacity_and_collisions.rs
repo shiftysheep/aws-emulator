@@ -18,11 +18,13 @@
 //!    many statements the transaction carries and which table the collision is in.
 //! 3. A `SELECT` is charged as the PLAN that serves it, on the arm of the source it read:
 //!    one that pins the partition key of its source — the index's own where the `FROM`
-//!    target names an index — reads that partition, one that pins none walks the whole
-//!    source, and either is charged ONE rounding over what that source held for the rows it
-//!    read, at the rate the statement asked for. The TABLE's arm carries only what the read
-//!    spent on the table, which is nothing unless a local index had to fetch what it does
-//!    not project — and each such fetch is a read of that item in its own right.
+//!    target names an index — reads that partition and is charged ONE rounding over what
+//!    that source held for the rows it read there; one that pins none sweeps EVERY partition
+//!    of the source, and each of those reads is rounded on its own, so a partition it found
+//!    nothing in still carries the unit a read takes at least. Either is charged at the rate
+//!    the statement asked for. The TABLE's arm carries only what the read spent on the
+//!    table, which is nothing unless a local index had to fetch what it does not project —
+//!    and each such fetch is a read of that item in its own right.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's
 //! front doors use.
@@ -56,6 +58,17 @@ const READ_STRONG: f64 = 1.0;
 
 /// The same read, eventually consistent.
 const READ_EVENTUAL: f64 = 0.5;
+
+/// How many partitions a source of an on-demand table is spread over: "tables with
+/// on-demand capacity are pre-warmed to serve up to 4,000 write request units and 12,000
+/// read request units" (the Developer Guide's "On-demand capacity mode"), and one partition
+/// serves at most 3,000 read and 1,000 write units (its "Partitions and data distribution").
+const PARTITIONS: f64 = 4.0;
+
+/// What a SWEEP of such a source costs, eventually consistent, when every row it found sits
+/// inside one read unit of ONE partition: that partition's own minimum, and the same
+/// minimum for each of the partitions the sweep found nothing in.
+const SWEPT_EVENTUAL: f64 = READ_EVENTUAL * PARTITIONS;
 
 /// "One write capacity unit represents one write per second for an item up to 1 KB" —
 /// which every item these tables write is inside.
@@ -561,14 +574,15 @@ fn arm_table() -> Vec<ArmRow> {
             index_arm: Some((GSI, READ_EVENTUAL)),
         },
         ArmRow {
-            // A clause that pins no partition key of the index walks every entry of it, and
-            // the walk is charged once over the rows it read — which all fit inside one read
-            // unit together, so it costs exactly what the keyed read above does.
+            // A clause that pins no partition key of the index walks every partition of it,
+            // and each of those reads is rounded on its own: the rows it found all sit
+            // inside one read unit of one partition, so the walk costs that minimum once per
+            // partition of the source.
             case: "a clause pinning nothing of the index",
             statement: format!("SELECT * FROM \"{SHELF}\".\"{GSI}\""),
             consistent_read: None,
             table_arm: 0.0,
-            index_arm: Some((GSI, READ_EVENTUAL)),
+            index_arm: Some((GSI, SWEPT_EVENTUAL)),
         },
         ArmRow {
             // The read goes on to the table for the attribute the index does not project,
@@ -604,12 +618,12 @@ fn arm_table() -> Vec<ArmRow> {
             index_arm: None,
         },
         ArmRow {
-            // A statement that walks the whole table reads the same rows, and they fit
-            // inside one read unit together.
+            // A statement that walks the whole table reads the same rows from the one
+            // partition they share, and every other partition of the table beside it.
             case: "a clause pinning nothing of the table",
             statement: format!("SELECT * FROM \"{SHELF}\""),
             consistent_read: None,
-            table_arm: READ_EVENTUAL,
+            table_arm: SWEPT_EVENTUAL,
             index_arm: None,
         },
     ]

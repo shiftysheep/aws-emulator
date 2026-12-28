@@ -222,6 +222,198 @@ async fn a_start_satisfying_only_one_side_of_a_settings_pair_is_refused() {
     }
 }
 
+/// The WHOLE wording this service refuses speaker partitioning asked for with no speaker
+/// ceiling with: the sentence that says which two members have to travel together, and the
+/// sentence that says what span the ceiling may take and what the number means. Every word
+/// of it is fixed text for that condition — no part comes from the request or from stored
+/// state, so the job name, the media and the settings sent appear nowhere in it.
+///
+/// Spelled out here rather than read from the crate, so the assertions below compare the
+/// served message against the text itself.
+pub const SPEAKER_PARTITIONING_REFUSAL: &str = concat!(
+    "To enable speaker labeling, you must set ShowSpeakerLabels to true and provide a ",
+    "value for MaxSpeakerLabels. MaxSpeakerLabels must be between 2 and 10 and should ",
+    "be set to the expected number of speakers in the input audio.",
+);
+
+/// How this service words EVERY OTHER broken co-requirement: the member the caller sent and
+/// the companion it needs, both spelled as the caller spells them.
+fn companion_refusal(member: &str, companion: &str) -> String {
+    format!(
+        "{companion} is required when {member} is specified. Correct your request and try \
+         again."
+    )
+}
+
+/// A Medical Scribe start named `name` asking for `settings`, carrying every member that
+/// family requires — and the channel definitions its own rule pairs with channel
+/// identification ("A MedicalScribeChannelDefinitions array should be set if and only if
+/// the ChannelIdentification value of Settings is set to true").
+fn scribe_request(name: &str, settings: &Value) -> Value {
+    let mut request = json!({
+        "MedicalScribeJobName": name,
+        "Media": {"MediaFileUri": "s3://example-media/two-channel.wav"},
+        "OutputBucketName": "example-scribe-output",
+        "DataAccessRoleArn": ROLE_ARN,
+        "Settings": settings.clone()
+    });
+    if settings["ChannelIdentification"] == json!(true) {
+        request.as_object_mut().expect("an object").insert(
+            "ChannelDefinitions".to_string(),
+            json!([
+                {"ChannelId": 0, "ParticipantRole": "CLINICIAN"},
+                {"ChannelId": 1, "ParticipantRole": "PATIENT"}
+            ]),
+        );
+    }
+    request
+}
+
+/// Settings that ask for speaker partitioning and name no ceiling to bound it, in the
+/// company a request may put that half-pair in: alone, beside channel identification, and
+/// beside a pair that IS whole. Whatever else the request carries, the condition is the
+/// same one and is worded the same way.
+fn partitioning_without_a_ceiling_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "speaker partitioning alone",
+            json!({"ShowSpeakerLabels": true}),
+        ),
+        (
+            "speaker partitioning beside channel identification",
+            json!({"ShowSpeakerLabels": true, "ChannelIdentification": true}),
+        ),
+        (
+            "speaker partitioning beside a whole alternatives pair",
+            json!({"ShowSpeakerLabels": true, "ShowAlternatives": true, "MaxAlternatives": 2}),
+        ),
+        (
+            "speaker partitioning with channel identification explicitly off",
+            json!({"ShowSpeakerLabels": true, "ChannelIdentification": false}),
+        ),
+    ]
+}
+
+/// A request that asks for speaker partitioning without saying how many speakers to
+/// partition into is refused with the WHOLE wording this service has for that condition —
+/// both sentences, the requirement and the ceiling's span and meaning — and the same
+/// wording from every settings shape of this service that carries the pair.
+#[tokio::test]
+async fn speaker_partitioning_with_no_ceiling_is_refused_with_the_whole_wording() {
+    let transcribe = Transcribe::new();
+
+    for family in families() {
+        for (index, (row, settings)) in partitioning_without_a_ceiling_rows().iter().enumerate() {
+            let case = format!("{} / {row}", family.case);
+            let name = format!("partitioning-no-ceiling-{index}");
+            let refused = transcribe
+                .call(family.start, start_request(&family, &name, settings))
+                .await;
+            refused.refused(&case, 400, "BadRequestException");
+            let message = refused.error_message(&case);
+            assert_eq!(
+                message, SPEAKER_PARTITIONING_REFUSAL,
+                "case {case:?}: expected {SPEAKER_PARTITIONING_REFUSAL:?}, got {message:?}"
+            );
+
+            // A refused start stores nothing, so the name it asked for is unknown.
+            read(&transcribe, &family, &name)
+                .await
+                .refused(&case, 400, "BadRequestException");
+        }
+    }
+
+    // The Medical Scribe family carries the same pair in a settings shape of its own, and
+    // its "one and only one of ChannelIdentification and ShowSpeakerLabels" rule leaves
+    // exactly one row for the pair rule to decide.
+    let case = "medical scribe job / speaker partitioning alone";
+    let refused = transcribe
+        .call(
+            "StartMedicalScribeJob",
+            scribe_request("scribe-partitioning-no-ceiling", &json!({"ShowSpeakerLabels": true})),
+        )
+        .await;
+    refused.refused(case, 400, "BadRequestException");
+    let message = refused.error_message(case);
+    assert_eq!(
+        message, SPEAKER_PARTITIONING_REFUSAL,
+        "case {case:?}: expected {SPEAKER_PARTITIONING_REFUSAL:?}, got {message:?}"
+    );
+    transcribe
+        .call(
+            "GetMedicalScribeJob",
+            json!({"MedicalScribeJobName": "scribe-partitioning-no-ceiling"}),
+        )
+        .await
+        .refused(case, 400, "BadRequestException");
+}
+
+/// The wording above belongs to THAT condition alone: every other half-specified pair —
+/// the speaker pair's other direction included — is refused with this service's one
+/// template for a broken co-requirement, naming the member sent and the companion it
+/// needs.
+#[tokio::test]
+async fn every_other_broken_settings_pair_keeps_the_services_companion_template() {
+    let transcribe = Transcribe::new();
+
+    let rows: Vec<(&str, Value, String)> = vec![
+        (
+            "the lowest published speaker ceiling, no partitioning asked for",
+            json!({"MaxSpeakerLabels": 2}),
+            companion_refusal("Settings.MaxSpeakerLabels", "Settings.ShowSpeakerLabels"),
+        ),
+        (
+            "the highest published speaker ceiling, partitioning switched off",
+            json!({"ShowSpeakerLabels": false, "MaxSpeakerLabels": 30}),
+            companion_refusal("Settings.MaxSpeakerLabels", "Settings.ShowSpeakerLabels"),
+        ),
+        (
+            "alternative transcriptions with no alternatives ceiling",
+            json!({"ShowAlternatives": true}),
+            companion_refusal("Settings.ShowAlternatives", "Settings.MaxAlternatives"),
+        ),
+        (
+            "the highest published alternatives ceiling, none asked for",
+            json!({"MaxAlternatives": 10}),
+            companion_refusal("Settings.MaxAlternatives", "Settings.ShowAlternatives"),
+        ),
+    ];
+
+    for family in families() {
+        for (index, (row, settings, expected)) in rows.iter().enumerate() {
+            let case = format!("{} / {row}", family.case);
+            let name = format!("other-broken-pair-{index}");
+            let refused = transcribe
+                .call(family.start, start_request(&family, &name, settings))
+                .await;
+            refused.refused(&case, 400, "BadRequestException");
+            let message = refused.error_message(&case);
+            assert_eq!(
+                message, *expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    let case = "medical scribe job / a speaker ceiling beside channel identification";
+    let refused = transcribe
+        .call(
+            "StartMedicalScribeJob",
+            scribe_request(
+                "scribe-dangling-ceiling",
+                &json!({"ChannelIdentification": true, "MaxSpeakerLabels": 2}),
+            ),
+        )
+        .await;
+    refused.refused(case, 400, "BadRequestException");
+    let expected = companion_refusal("Settings.MaxSpeakerLabels", "Settings.ShowSpeakerLabels");
+    let message = refused.error_message(case);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_start_whose_settings_pairs_hold_together_is_accepted_and_read_back() {
     let (transcribe, engine) = Transcribe::new_keeping_its_engine();

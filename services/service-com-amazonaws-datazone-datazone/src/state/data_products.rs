@@ -31,6 +31,21 @@ pub const DATA_PRODUCT_STATUS_CREATED: &str = "CREATED";
 /// sentences use for every other kind.
 pub const API_TYPE_NAME_DATA_PRODUCT: &str = "dataProduct";
 
+/// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
+/// find — [`super::ResourceKind::DataProduct`]'s not-found text, recorded from the service
+/// and worded the way a missing prediction's is
+/// ([`super::METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE`]).
+///
+/// Fixed text with no variable part: the product is named by its API member spelling
+/// ([`API_TYPE_NAME_DATA_PRODUCT`]) and nothing the caller sent appears in it — no
+/// data-product identifier, no domain identifier and no revision — so a product nothing
+/// created, one a delete has removed and a revision this product has no record of are all
+/// answered with exactly this sentence. Every handler that resolves a data product by its
+/// identifier (`GetDataProduct`, `CreateDataProductRevision`, `ListDataProductRevisions`,
+/// `DeleteDataProduct`, and `CreateListingChangeSet` for a data-product entity) answers
+/// this one text, so they cannot drift.
+pub const DATA_PRODUCT_NOT_FOUND_MESSAGE: &str = "Requested dataProduct cannot be found in domain";
+
 /// The most data products this emulator stores in one domain, bounding the store the way
 /// [`super::MAX_ASSETS_PER_DOMAIN`] bounds a domain's assets, so a create loop cannot grow
 /// the emulator's heap without limit.

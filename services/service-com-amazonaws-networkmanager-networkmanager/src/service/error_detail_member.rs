@@ -134,9 +134,9 @@ impl ErasedOperation for ServedAnswers {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let definition = svc.definition();
-            let Ok(routing_key) = definition.protocol().routing_key(req) else {
+            let Some(routing_key) = super::named_operation(definition, req) else {
                 // Unreachable through an `override_operation` that claims a request only when
-                // the routing table holds its key; answered as the framework answers an
+                // this service names an operation for it; answered as the framework answers an
                 // unroutable request rather than guessed at.
                 return definition.routing_error_response(req);
             };

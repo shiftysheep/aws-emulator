@@ -199,12 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, date_time, now_ms, AssetType, AssetTypeForm, AssetTypeRevision,
+            acting_identity_arn, date_time, now_ms, AssetType, AssetTypeForm, AssetTypeRevision,
             DOMAIN_STATUS_AVAILABLE, PROJECT_STATUS_ACTIVE,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetTypeErrorModeled::InternalServerException(InternalServerException {
@@ -324,8 +328,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Revision numbers never go backwards, even once an earlier revision is gone: the
         // next one is one past the greatest ever stored under this name.
         let revision = existing.map_or(1, AssetType::next_revision_number);
+        // The type came into being with its FIRST revision, read off the stored type here
+        // because the attribution below takes the store mutably.
+        let first_recorded = existing
+            .and_then(AssetType::first_revision)
+            .map(|first| (first.created_at_ms, first.created_by.clone()));
 
-        let principal = caller_user_id();
+        let principal = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let stored = AssetTypeRevision {
             revision,
             description: input.description,
@@ -352,11 +361,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The type came into being with its FIRST revision and was last changed by the one
         // this call records, which is what `createdAt`/`createdBy` and
         // `updatedAt`/`updatedBy` report for a revisioned type.
-        let first = existing
-            .and_then(AssetType::first_revision)
-            .map_or((stored.created_at_ms, stored.created_by.clone()), |first| {
-                (first.created_at_ms, first.created_by.clone())
-            });
+        let first = first_recorded
+            .unwrap_or_else(|| (stored.created_at_ms, stored.created_by.clone()));
 
         let output = CreateAssetTypeOutput {
             domain_id: input.domain_identifier.clone(),

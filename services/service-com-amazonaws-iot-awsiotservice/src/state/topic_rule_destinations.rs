@@ -33,13 +33,16 @@
 //! URL a caller configured reaches only what this emulator serves itself: no socket is
 //! opened, no host name is resolved and no redirect is followed.
 //!
-//! What an unconfirmed destination states about that status is ONE fixed sentence for the
-//! whole of it ([`AWAITING_CONFIRMATION_REASON`]): `statusReason` explains the STATUS the
-//! record holds, so it is written by the calls that put the destination in a status and by
-//! nothing else. Sending the challenge is this service's own internal work, not a status of
-//! the destination, so the dispatch leaves the record's reason exactly as the asking call
-//! left it — the create, every later read and every listing of a destination nothing a caller
-//! did has touched state the same reason.
+//! What an unconfirmed destination states about that status is DERIVED from how far its
+//! confirmation has got ([`RegisteredTopicRuleDestination::status_reason`]): `statusReason` is
+//! "additional details or reason why the topic rule destination is in the current status", and
+//! the detail the unconfirmed status has is the confirmation that is in flight — so a
+//! destination whose challenge has not left this service yet states that no message has gone
+//! out ([`AWAITING_CONFIRMATION_REASON`]), and one whose message has gone out states WHEN it
+//! was sent and that nothing has answered it ([`awaiting_response_reason`]). The reason is
+//! never stored as a sentence: it is read off the record, so two destinations whose
+//! confirmations stand at different points cannot state the same thing, and no reader of one
+//! destination can disagree with another about it.
 //!
 //! Leaving `IN_PROGRESS` is a transition the CLOCK owes, not the confirming call: AWS
 //! documents the destination as leaving that status asynchronously once the token comes
@@ -179,20 +182,61 @@ pub fn invalid_confirmation_url_message(url: &str) -> String {
 /// that it was not accepted, not what this service holds.
 pub const INVALID_CONFIRMATION_TOKEN_MESSAGE: &str = "Invalid confirmation token.";
 
-/// `TopicRuleDestination$statusReason` of a destination that is `IN_PROGRESS`: "Additional
-/// details or reason why the topic rule destination is in the current status".
+/// `TopicRuleDestination$statusReason` of a destination that is `IN_PROGRESS` and whose
+/// confirmation message has NOT gone out to its endpoint yet: "Additional details or reason
+/// why the topic rule destination is in the current status".
 ///
 /// A destination enters the lifecycle "created but has not been confirmed"
-/// (`TopicRuleDestinationStatus$IN_PROGRESS`) and a fresh challenge puts it back there, so
-/// this is the reason every call that puts a destination in that status leaves on the record.
-/// It is the ONE sentence the whole unconfirmed status has: the reason explains the STATUS,
-/// which is what changes when the destination changes, so every reader of an unchanged
-/// destination states this same text and a reader comparing two reads sees a member that moved
-/// only when the destination did. Fixed text, with nothing of the request, of the record or of
-/// the clock in it.
+/// (`TopicRuleDestinationStatus$IN_PROGRESS`) and a fresh challenge puts it back there, with
+/// its message still owed — so this is what a reader is told for as long as the challenge has
+/// not left this service, and nothing of the request or of the record belongs in it: there is
+/// no sent message to report an instant for.
 pub const AWAITING_CONFIRMATION_REASON: &str =
     "Awaiting confirmation. The confirmation message has not been sent to the destination \
      endpoint yet.";
+
+/// `TopicRuleDestination$statusReason` of a destination whose confirmation message WAS sent to
+/// its endpoint at `sent_at` and whose token has not come back: the instant that message went
+/// out, and that nothing has answered it.
+///
+/// This is the detail the unconfirmed status carries once the challenge is in flight — the one
+/// thing a caller reads `statusReason` to learn, and the one thing that distinguishes a
+/// destination whose challenge has just gone out from one that has been waiting. The instant
+/// is the record's own ([`RegisteredTopicRuleDestination::challenge_sent_at`]), stated at the
+/// resolution every instant this service reports is carried at
+/// ([`super::to_date_time`]), so it does not move between two reads of an unchanged
+/// destination.
+pub fn awaiting_response_reason(sent_at: SystemTime) -> String {
+    format!(
+        "Awaiting confirmation. Confirmation message sent on {}; no response received from the \
+         endpoint.",
+        stated_instant(sent_at)
+    )
+}
+
+/// `at` as a reason states it: the UTC calendar time to the millisecond, written as the
+/// date-time this API's instants are read back as.
+///
+/// The instant goes through the ONE reduction every projection of a stored instant in this
+/// crate goes through ([`super::to_date_time`]), so a destination's reason and its
+/// `lastUpdatedAt` cannot state the same instant differently. The calendar arithmetic is the
+/// maintained crate's, not hand-rolled here.
+fn stated_instant(at: SystemTime) -> String {
+    let instant = super::to_date_time(at);
+    let at_millis = instant
+        .secs()
+        .saturating_mul(MILLISECONDS_PER_SECOND)
+        .saturating_add(i64::from(instant.subsec_nanos() / NANOS_PER_MILLISECOND));
+    ::chrono::DateTime::from_timestamp_millis(at_millis)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
+
+/// Milliseconds in one second, and nanoseconds in one millisecond: the units the reduced
+/// instant above is read in.
+const MILLISECONDS_PER_SECOND: i64 = 1_000;
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
 
 /// How an update refuses a `status` the destination cannot be moved to from the one it
 /// holds: the two statuses, in the order the sentence states them.
@@ -241,10 +285,12 @@ pub struct RegisteredTopicRuleDestination {
     pub confirmation_token: String,
     /// `TopicRuleDestination$status`.
     pub status: String,
-    /// `TopicRuleDestination$statusReason`, "Additional details or reason why the topic
-    /// rule destination is in the current status" — set only where there is something to
-    /// say that the status does not already say.
-    pub status_reason: Option<String>,
+    /// When the confirmation message of the destination's OUTSTANDING challenge was sent to
+    /// its endpoint, or `None` while no message has gone out for that challenge — which is
+    /// what the reason an unconfirmed destination reports is read off
+    /// ([`Self::status_reason`]). A fresh challenge owes a message of its own, so it starts
+    /// over at `None`.
+    pub challenge_sent_at: Option<SystemTime>,
     /// `TopicRuleDestination$createdAt`.
     pub created_at: SystemTime,
     /// `TopicRuleDestination$lastUpdatedAt`, moved by every write to the record.
@@ -261,7 +307,8 @@ impl RegisteredTopicRuleDestination {
     ///
     /// It enters the lifecycle at [`DESTINATION_IN_PROGRESS`] — "a topic rule destination
     /// was created but has not been confirmed" — which is the status the create answers
-    /// with, and with the one reason that status has
+    /// with, and with its challenge's message still owed, so what it states about that
+    /// status is that no confirmation message has gone out yet
     /// ([`AWAITING_CONFIRMATION_REASON`]).
     pub fn new(
         arn: String,
@@ -274,11 +321,50 @@ impl RegisteredTopicRuleDestination {
             confirmation_url,
             confirmation_token,
             status: DESTINATION_IN_PROGRESS.to_string(),
-            status_reason: Some(AWAITING_CONFIRMATION_REASON.to_string()),
+            challenge_sent_at: None,
             created_at: now,
             last_updated_at: now,
             confirmed_due_at: None,
         }
+    }
+
+    /// `TopicRuleDestination$statusReason`, "Additional details or reason why the topic rule
+    /// destination is in the current status" — read off the destination's own confirmation
+    /// state rather than stored as a sentence.
+    ///
+    /// Only the unconfirmed status has a detail the status does not already state, and that
+    /// detail is how far the confirmation has got: no message sent yet
+    /// ([`AWAITING_CONFIRMATION_REASON`]), or a message sent at a recorded instant that
+    /// nothing has answered ([`awaiting_response_reason`]). A destination whose token has
+    /// come back has nothing left to explain — the status says it — and neither has one that
+    /// rests at a confirmed status, so both report no reason at all.
+    pub fn status_reason(&self) -> Option<String> {
+        if self.status != DESTINATION_IN_PROGRESS || self.is_confirmed() {
+            return None;
+        }
+        Some(match self.challenge_sent_at {
+            Some(sent_at) => awaiting_response_reason(sent_at),
+            None => AWAITING_CONFIRMATION_REASON.to_string(),
+        })
+    }
+
+    /// Record that the outstanding challenge's confirmation message went out to the endpoint
+    /// at `at`.
+    ///
+    /// It is the FIRST dispatch of a challenge that the instant belongs to: a message sent a
+    /// second time for the same outstanding token — this service's own dispatch running again
+    /// — reports the instant the endpoint was first reached rather than moving it, and a
+    /// destination that is no longer awaiting its confirmation has no message in flight to
+    /// report at all. The record's own instants are left where they are: what went out is the
+    /// detail of the status the destination already holds, not a change of status.
+    pub fn record_challenge_sent(&mut self, at: SystemTime) {
+        if self.status != DESTINATION_IN_PROGRESS
+            || self.is_confirmed()
+            || self.challenge_sent_at.is_some()
+        {
+            return;
+        }
+        self.challenge_sent_at = Some(at);
     }
 
     /// Whether the destination's confirmation has been completed, so the only thing left
@@ -309,7 +395,7 @@ impl RegisteredTopicRuleDestination {
         if self.is_confirmed() {
             return;
         }
-        self.status_reason = None;
+        self.challenge_sent_at = None;
         self.confirmed_due_at = Some(now + CONFIRMATION_SPAN);
         self.last_updated_at = now;
     }
@@ -320,12 +406,12 @@ impl RegisteredTopicRuleDestination {
     /// "Calling `UpdateTopicRuleDestination` causes a new confirmation challenge to be
     /// sent to your confirmation endpoint" — so the token the superseded challenge carried
     /// stops confirming anything, and a destination that had already been confirmed is
-    /// unconfirmed again, back in that status and the reason it has
+    /// unconfirmed again, back in that status with a message of its own still owed
     /// ([`AWAITING_CONFIRMATION_REASON`]).
     pub fn challenge_again(&mut self, token: String, now: SystemTime) -> String {
         self.confirmation_token = token;
         self.status = DESTINATION_IN_PROGRESS.to_string();
-        self.status_reason = Some(AWAITING_CONFIRMATION_REASON.to_string());
+        self.challenge_sent_at = None;
         self.confirmed_due_at = None;
         self.last_updated_at = now;
         self.confirmation_token.clone()
@@ -335,7 +421,7 @@ impl RegisteredTopicRuleDestination {
     /// confirmed destination does.
     pub fn set_status(&mut self, status: &str, now: SystemTime) {
         self.status = status.to_string();
-        self.status_reason = None;
+        self.challenge_sent_at = None;
         self.confirmed_due_at = None;
         self.last_updated_at = now;
     }
@@ -369,7 +455,7 @@ impl RegisteredTopicRuleDestination {
             status: Some(self.status.clone()),
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
-            status_reason: self.status_reason.clone(),
+            status_reason: self.status_reason(),
             http_url_properties: Some(HttpUrlDestinationProperties {
                 confirmation_url: Some(self.confirmation_url.clone()),
             }),
@@ -392,7 +478,7 @@ impl RegisteredTopicRuleDestination {
             status: Some(self.status.clone()),
             created_at: Some(super::to_date_time(self.created_at)),
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
-            status_reason: self.status_reason.clone(),
+            status_reason: self.status_reason(),
             http_url_summary: Some(HttpUrlDestinationSummary {
                 confirmation_url: Some(self.confirmation_url.clone()),
             }),
@@ -890,17 +976,17 @@ impl Drop for RequestInFlight {
 /// in-process transport, so the challenge is sent exactly where the asking call was made.
 ///
 /// What is NOT left to that task is the record: the challenge is read off the store before
-/// this returns ([`outstanding_challenge`]), so the message carries the token the asking call
-/// minted rather than whatever the record holds by the time the task runs. The dispatch writes
-/// NOTHING: sending the message is this service's own internal work and no status of the
-/// destination, so no reader of it can tell a dispatch from the call that asked for one.
+/// this returns ([`take_challenge_to_send`]), so the message carries the token the asking call
+/// minted rather than whatever the record holds by the time the task runs, and the instant the
+/// message went out is recorded there too — by the call that dispatched it, not by the task,
+/// so every reader after the asking call answered reports the same instant.
 pub fn start_confirmation_challenge<Eng: Send + Sync + 'static>(
     engine: Arc<Eng>,
     transport: InProcessTransport,
     endpoint: String,
     arn: String,
 ) {
-    let challenge = outstanding_challenge(&engine, &endpoint, &arn);
+    let challenge = take_challenge_to_send(&engine, &endpoint, &arn, SystemTime::now());
     ::tokio::spawn(async move {
         let Some(challenge) = challenge else {
             return;
@@ -909,8 +995,8 @@ pub fn start_confirmation_challenge<Eng: Send + Sync + 'static>(
     });
 }
 
-/// Send the challenge of ONE destination: read what the message needs under the guard,
-/// release the guard, and POST.
+/// Send the challenge of ONE destination: read what the message needs under the guard, record
+/// that it is going out, release the guard, and POST.
 ///
 /// A destination the store no longer holds has nothing owed to it, and a store that is not
 /// there holds none.
@@ -920,27 +1006,32 @@ pub async fn challenge_destination<Eng: Send + Sync + 'static>(
     endpoint: &str,
     arn: &str,
 ) {
-    let Some(challenge) = outstanding_challenge(engine, endpoint, arn) else {
+    let Some(challenge) = take_challenge_to_send(engine, endpoint, arn, SystemTime::now()) else {
         return;
     };
     send_dispatched_challenge(transport, &challenge, arn).await;
 }
 
-/// The challenge to send for the destination `arn` holds, or `None` when this account holds
-/// no such destination.
+/// The challenge to send for the destination `arn` holds, with the dispatch recorded on the
+/// record at `now`, or `None` when this account holds no such destination.
 ///
-/// It is READ off the record and nothing is written back: the guard is taken to copy what the
-/// message needs and released before anything is sent, so no lock is held across an await and
-/// a destination's client-visible record is exactly what the call that asked for the challenge
-/// left on it.
-fn outstanding_challenge<Eng: Send + Sync + 'static>(
+/// The guard is taken to copy what the message needs and released before anything is sent, so
+/// no lock is held across an await. The ONE thing written under it is the instant the
+/// confirmation message goes out ([`RegisteredTopicRuleDestination::record_challenge_sent`]),
+/// which is the detail the unconfirmed status reports: it is written HERE, by the call that
+/// hands the message to the transport, so the record says the message was sent exactly when
+/// this service sent it, and a message sent again for the same outstanding token moves
+/// nothing.
+fn take_challenge_to_send<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     endpoint: &str,
     arn: &str,
+    now: SystemTime,
 ) -> Option<ConfirmationChallenge> {
     let state = super::service_state(&**engine)?;
-    let store = state.lock();
-    let destination = store.topic_rule_destinations.get(arn)?;
+    let mut store = state.lock();
+    let destination = store.topic_rule_destinations.get_mut(arn)?;
+    destination.record_challenge_sent(now);
     Some(ConfirmationChallenge::new(destination, endpoint))
 }
 
@@ -948,9 +1039,9 @@ fn outstanding_challenge<Eng: Send + Sync + 'static>(
 ///
 /// What became of the message is this emulator's own operator's business and not the
 /// destination's: what CONFIRMS a destination is the token coming back, and a confirmation
-/// that could not be completed is the `ERROR` status's, so the send leaves the record exactly
-/// as the call that asked for the challenge left it — `IN_PROGRESS`, with its confirmation
-/// awaited — whatever the endpoint answered.
+/// that could not be completed is the `ERROR` status's, so the send leaves the record's status
+/// exactly as the call that asked for the challenge left it — `IN_PROGRESS`, with its
+/// confirmation awaited and no response received — whatever the endpoint answered.
 async fn send_dispatched_challenge(
     transport: &InProcessTransport,
     challenge: &ConfirmationChallenge,
@@ -980,68 +1071,106 @@ mod tests {
         )
     }
 
-    /// RULE: `statusReason` explains the STATUS a destination holds, so every call that puts a
-    /// destination in the unconfirmed status leaves the one reason that status has, every call
-    /// that takes it out of there leaves none, and no OTHER write to the record states a
-    /// second sentence for the same status.
+    /// The instant every row below starts from: `2026-01-01T00:00:00Z`.
+    fn at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600)
+    }
+
+    /// RULE: the reason an unconfirmed destination reports is READ off how far its confirmation
+    /// has got — no message out yet, or a message sent at a recorded instant that nothing has
+    /// answered — and a destination whose confirmation is no longer awaited reports none.
     ///
-    /// The rows span the writers of the record rather than one trajectory: the create, the
-    /// confirming call, the clock's own move out of `IN_PROGRESS`, a requested fresh challenge,
-    /// and an update of a confirmed destination to either status traffic rests at.
+    /// The rows span the confirmation states the writers of the record put a destination in
+    /// rather than one trajectory: the create, the dispatch of its message (once, and again for
+    /// the same outstanding token), the confirming call, the clock's own move out of
+    /// `IN_PROGRESS`, a requested fresh challenge before and after its own message goes out, and
+    /// an update of a confirmed destination to either status traffic rests at.
     #[test]
-    fn the_unconfirmed_status_has_one_reason_and_every_other_status_has_none() {
+    fn the_reason_is_read_off_the_destinations_own_confirmation_state() {
         // (case, what the writer does to the record, the reason the record then states)
-        type Writer = fn(&mut RegisteredTopicRuleDestination, SystemTime);
-        let rows: [(&str, Writer, Option<&str>); 6] = [
-            ("created", |_, _| {}, Some(AWAITING_CONFIRMATION_REASON)),
+        type Writer = fn(&mut RegisteredTopicRuleDestination);
+        type Expected = fn() -> Option<String>;
+        let rows: [(&str, Writer, Expected); 9] = [
+            ("created", |_| {}, || {
+                Some(AWAITING_CONFIRMATION_REASON.to_string())
+            }),
+            (
+                "message-sent",
+                |record| {
+                    record.record_challenge_sent(at() + Duration::from_secs(1));
+                },
+                || Some(awaiting_response_reason(at() + Duration::from_secs(1))),
+            ),
+            (
+                // This service's own dispatch running a second time for one outstanding token
+                // reports the instant the endpoint was first reached.
+                "message-sent-again",
+                |record| {
+                    record.record_challenge_sent(at() + Duration::from_secs(1));
+                    record.record_challenge_sent(at() + Duration::from_secs(9));
+                },
+                || Some(awaiting_response_reason(at() + Duration::from_secs(1))),
+            ),
             (
                 "confirmed",
-                |record, now| record.record_confirmation(now),
-                None,
+                |record| {
+                    record.record_challenge_sent(at() + Duration::from_secs(1));
+                    record.record_confirmation(at() + Duration::from_secs(2));
+                },
+                || None,
             ),
             (
                 "rested-by-the-clock",
-                |record, now| {
-                    record.record_confirmation(now);
-                    record.settle(now + CONFIRMATION_SPAN);
+                |record| {
+                    record.record_confirmation(at());
+                    record.settle(at() + CONFIRMATION_SPAN);
                 },
-                None,
+                || None,
             ),
             (
                 "challenged-again",
-                |record, now| {
-                    record.challenge_again("token-again".to_owned(), now);
+                |record| {
+                    record.record_challenge_sent(at() + Duration::from_secs(1));
+                    record.challenge_again("token-again".to_owned(), at() + Duration::from_secs(2));
                 },
-                Some(AWAITING_CONFIRMATION_REASON),
+                || Some(AWAITING_CONFIRMATION_REASON.to_string()),
+            ),
+            (
+                "challenged-again-and-sent",
+                |record| {
+                    record.record_challenge_sent(at() + Duration::from_secs(1));
+                    record.challenge_again("token-again".to_owned(), at() + Duration::from_secs(2));
+                    record.record_challenge_sent(at() + Duration::from_secs(3));
+                },
+                || Some(awaiting_response_reason(at() + Duration::from_secs(3))),
             ),
             (
                 "enabled",
-                |record, now| {
-                    record.record_confirmation(now);
-                    record.settle(now + CONFIRMATION_SPAN);
-                    record.set_status(DESTINATION_ENABLED, now + CONFIRMATION_SPAN);
+                |record| {
+                    record.record_confirmation(at());
+                    record.settle(at() + CONFIRMATION_SPAN);
+                    record.set_status(DESTINATION_ENABLED, at() + CONFIRMATION_SPAN);
                 },
-                None,
+                || None,
             ),
             (
                 "disabled",
-                |record, now| {
-                    record.record_confirmation(now);
-                    record.settle(now + CONFIRMATION_SPAN);
-                    record.set_status(DESTINATION_DISABLED, now + CONFIRMATION_SPAN);
+                |record| {
+                    record.record_confirmation(at());
+                    record.settle(at() + CONFIRMATION_SPAN);
+                    record.set_status(DESTINATION_DISABLED, at() + CONFIRMATION_SPAN);
                 },
-                None,
+                || None,
             ),
         ];
 
         for (case, write, expected) in rows {
-            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
-            let mut record = recorded(case, at);
-            write(&mut record, at);
-            let stated = record.status_reason.clone();
+            let mut record = recorded(case, at());
+            write(&mut record);
+            let expected = expected();
+            let stated = record.status_reason();
             assert_eq!(
-                stated.as_deref(),
-                expected,
+                stated, expected,
                 "case {case:?}: expected the record to state {expected:?}, got {stated:?}"
             );
             // Every projection of the record reports what the record holds, so a reader and a
@@ -1054,15 +1183,66 @@ mod tests {
         }
     }
 
-    /// RULE: the CHALLENGE this service sends is its own internal work and no status of the
-    /// destination, so the dispatch's own step over the store leaves every client-visible
-    /// member of the record exactly as the call that asked for the challenge left it.
+    /// RULE: the reason of a destination whose confirmation message has gone out states the
+    /// instant it went out, as the UTC calendar time to the millisecond — the resolution every
+    /// instant this API reports is carried at.
     ///
-    /// Driven through [`outstanding_challenge`], the function the dispatch calls, against a
-    /// store this service holds: the rows span the shapes a confirmation URL takes, which the
-    /// record does not depend on.
+    /// The expected sentences are written out here independently of the code that renders them,
+    /// and the rows span the remainders an instant carries: none, a whole millisecond, and a
+    /// remainder finer than this API states (reduced to the millisecond it falls in, never
+    /// rounded up).
     #[test]
-    fn taking_the_challenge_to_send_leaves_the_stored_record_alone() {
+    fn the_reason_states_the_instant_the_confirmation_message_went_out() {
+        // (case, when the message went out, the sentence the record then states)
+        let rows: [(&str, SystemTime, &str); 4] = [
+            (
+                "the epoch",
+                SystemTime::UNIX_EPOCH,
+                "Awaiting confirmation. Confirmation message sent on 1970-01-01T00:00:00.000Z; \
+                 no response received from the endpoint.",
+            ),
+            (
+                "a whole second",
+                at(),
+                "Awaiting confirmation. Confirmation message sent on 2026-01-01T00:00:00.000Z; \
+                 no response received from the endpoint.",
+            ),
+            (
+                "a millisecond remainder",
+                at() + Duration::from_millis(45_806),
+                "Awaiting confirmation. Confirmation message sent on 2026-01-01T00:00:45.806Z; \
+                 no response received from the endpoint.",
+            ),
+            (
+                "a remainder finer than a millisecond",
+                at() + Duration::from_nanos(123_999_999),
+                "Awaiting confirmation. Confirmation message sent on 2026-01-01T00:00:00.123Z; \
+                 no response received from the endpoint.",
+            ),
+        ];
+
+        for (case, sent_at, expected) in rows {
+            let mut record = recorded(case, at());
+            record.record_challenge_sent(sent_at);
+            let stated = record.status_reason();
+            assert_eq!(
+                stated.as_deref(),
+                Some(expected),
+                "case {case:?}: expected the record to state {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: handing the confirmation message to the transport records WHEN it went out, which
+    /// is the detail the unconfirmed status reports, and changes nothing else about the
+    /// destination; a message sent again for the same outstanding token moves that instant
+    /// nowhere.
+    ///
+    /// Driven through [`take_challenge_to_send`], the function the dispatch calls, against a
+    /// store this service holds: the rows span the shapes a confirmation URL takes, which
+    /// neither the record nor the reason depends on.
+    #[test]
+    fn taking_the_challenge_to_send_records_the_dispatch_and_nothing_else() {
         let rows = [
             ("path-only", "https://example.test/confirm"),
             ("query-string", "https://example.test/confirm?tenant=4"),
@@ -1070,12 +1250,22 @@ mod tests {
         ];
         let engine = Arc::new(::engine::InMemoryEngine::new());
         let state = crate::state::service_state(&*engine).expect("this service's own store");
-        // The record as the store holds it, which is what every reader projects.
-        let stored = |arn: &str| format!("{:?}", state.lock().topic_rule_destinations.get(arn));
+        // The record as the store holds it, apart from the dispatch the challenge records.
+        let stored = |arn: &str| {
+            state
+                .lock()
+                .topic_rule_destinations
+                .get(arn)
+                .map(|record| {
+                    let mut copy = record.clone();
+                    copy.challenge_sent_at = None;
+                    format!("{copy:?}")
+                })
+                .unwrap_or_default()
+        };
 
         for (case, url) in rows {
-            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_767_225_600);
-            let mut record = recorded(case, at);
+            let mut record = recorded(case, at());
             record.confirmation_url = url.to_owned();
             let arn = record.arn.clone();
             state
@@ -1084,18 +1274,49 @@ mod tests {
                 .insert(arn.clone(), record);
 
             let before = stored(&arn);
-            let challenge = outstanding_challenge(&engine, "https://emulator.invalid", &arn)
+            let sent_at = at() + Duration::from_secs(1);
+            let challenge = take_challenge_to_send(&engine, "https://emulator.invalid", &arn, sent_at)
                 .unwrap_or_else(|| panic!("case {case:?}: the store holds the destination {arn}"));
             let after = stored(&arn);
             assert_eq!(
                 after, before,
-                "case {case:?}: expected taking the challenge {challenge:?} to leave the stored \
-                 record as it was ({before}), got {after}"
+                "case {case:?}: expected taking the challenge {challenge:?} to record only the \
+                 dispatch, leaving the rest of the record as it was ({before}), got {after}"
             );
             assert_eq!(
                 challenge.confirmation_url, url,
                 "case {case:?}: expected the challenge to be addressed to {url:?}, got {:?}",
                 challenge.confirmation_url
+            );
+
+            // What the dispatch DID record is the instant the message went out, which is what
+            // the destination then reports — and a second dispatch of the same outstanding
+            // token leaves it there.
+            let expected = Some(awaiting_response_reason(sent_at));
+            let reason = |arn: &str| {
+                state
+                    .lock()
+                    .topic_rule_destinations
+                    .get(arn)
+                    .and_then(RegisteredTopicRuleDestination::status_reason)
+            };
+            let stated = reason(&arn);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the dispatched destination to state {expected:?}, got \
+                 {stated:?}"
+            );
+            take_challenge_to_send(
+                &engine,
+                "https://emulator.invalid",
+                &arn,
+                sent_at + Duration::from_secs(30),
+            );
+            let restated = reason(&arn);
+            assert_eq!(
+                restated, expected,
+                "case {case:?}: expected a second dispatch of the same token to leave the \
+                 reported instant where it was ({expected:?}), got {restated:?}"
             );
         }
     }

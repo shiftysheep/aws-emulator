@@ -27,10 +27,11 @@
 //! on both sides, over the create AND the update that submit one, beside the two lists a
 //! configuration has to name something in; for the public key identifier, the kind's own
 //! namespace at a body too short and too long for it, each other namespace this service mints
-//! ids in (a distribution's, both field-level encryption namespaces), and
+//! ids in (a distribution's, both field-level encryption namespaces), the UUID the other mint
+//! keys its records by (a key group's this account really holds the group under), and
 //! identifiers CloudFront could have issued (one never minted, one character off the stored
 //! one, the stored id in lower case, the caller reference, a bare digit, a word of no id shape
-//! at all, and a key group's UUID this account really holds the group under) — the
+//! at all) — the
 //! sentence each one decides — over every operation that addresses a public
 //! key by `Id`; and for the listing, the
 //! configuration named by `Name`, by `ARN` and by both.
@@ -439,11 +440,11 @@ struct IdRow {
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
 /// `Id` it cannot resolve, under the one of its TWO sentences the value decides: the identifier
-/// the route reports it cannot READ for a value that claims a namespace of the letter mint a
-/// public key does not own (another kind's letter — a distribution's, a field-level encryption
-/// profile's or configuration's — or the key's own letter at a width no identifier is issued at),
-/// and for one this account really holds another kind's record under, a key group's UUID among
-/// them — and the key reported ABSENT for every other value, in any
+/// the route reports it cannot READ for a value written in a form this service issues ANOTHER
+/// kind's identifier in (another kind's letter — a distribution's, a field-level encryption
+/// profile's or configuration's — the key's own letter at a width no identifier is issued at, or
+/// the UUID the other mint keys its records by, a key group's among
+/// them) — and the key reported ABSENT for every other value, in any
 /// alphabet. No refusal
 /// touches the key the account really holds.
 #[tokio::test]
@@ -508,9 +509,10 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
-            // groups and its policy kinds — and it claims no namespace of the letter mint a public
-            // key is issued from, so what rules a key out is the RECORD this account holds under
-            // the value: the group it really holds was issued that identifier, so no key ever was.
+            // groups and its policy kinds — and that form is fully specified, so a value written
+            // in it was written as an identifier issued for one of those kinds and never as a
+            // public key's: the route reports the identifier it cannot read, whichever record of
+            // that mint this account happens to hold under the value.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
             message: UNREADABLE_PUBLIC_KEY_ID,

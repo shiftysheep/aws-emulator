@@ -248,7 +248,46 @@ pub async fn first_unreadable_location<'uri>(
     role_arn: &str,
     locations: impl IntoIterator<Item = &'uri str>,
 ) -> Option<UnreadableLocation<'uri>> {
-    first_unreadable_location_under(ctx, region, role_arn, locations, false).await
+    let required: Vec<RequiredLocation<'uri>> = locations
+        .into_iter()
+        .map(|uri| RequiredLocation {
+            uri,
+            must_hold_an_object: true,
+        })
+        .collect();
+    first_unreadable_location_under(ctx, region, role_arn, required, false).await
+}
+
+/// One Amazon S3 location a question is asked about, and WHETHER it has to hold an object for
+/// the resource that named it to be valid.
+///
+/// Most locations a create resolves name data the resource cannot do without, so the location
+/// holding no object refuses the create. Some name a PREFIX the resource fills later — the
+/// model-data prefix a multi-model container loads its models out of on demand — and an empty
+/// prefix backs a valid resource, so only the answers about AUTHORIZATION refuse it. The
+/// distinction travels with the location rather than being decided inside the walk, because it
+/// is a fact about the resource that declared it ([`crate::state::model_data_locations`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequiredLocation<'uri> {
+    /// The location, as the request wrote it.
+    pub uri: &'uri str,
+    /// Whether a location Amazon S3 answers holds NO object refuses the resource.
+    pub must_hold_an_object: bool,
+}
+
+/// [`first_unreadable_location_as_role`] over locations that each state whether they have to
+/// hold an object ([`RequiredLocation`]).
+///
+/// The same walk and the same answers; a location declared as a possibly-empty prefix is asked
+/// every AUTHORIZATION question and not the listing, because a prefix holding nothing is not a
+/// fact against the resource that declared it.
+pub async fn first_unreadable_required_location_as_role<'uri>(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+    locations: impl IntoIterator<Item = RequiredLocation<'uri>>,
+) -> Option<UnreadableLocation<'uri>> {
+    first_unreadable_location_under(ctx, region, role_arn, locations, true).await
 }
 
 /// The FIRST of `locations` the execution role cannot read, asked as the HOSTING creates ask
@@ -273,23 +312,35 @@ pub async fn first_unreadable_location_as_role<'uri>(
     role_arn: &str,
     locations: impl IntoIterator<Item = &'uri str>,
 ) -> Option<UnreadableLocation<'uri>> {
-    first_unreadable_location_under(ctx, region, role_arn, locations, true).await
+    let required: Vec<RequiredLocation<'uri>> = locations
+        .into_iter()
+        .map(|uri| RequiredLocation {
+            uri,
+            must_hold_an_object: true,
+        })
+        .collect();
+    first_unreadable_location_under(ctx, region, role_arn, required, true).await
 }
 
-/// The one walk both readings above take, which differs only in whether the ROLE's own grant
-/// is one of the questions ([`first_unreadable_location_as_role`]).
+/// The one walk every reading above takes, which differs only in whether the ROLE's own grant
+/// is one of the questions ([`first_unreadable_location_as_role`]) and in whether each location
+/// has to hold an object ([`RequiredLocation`]).
 async fn first_unreadable_location_under<'uri>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     role_arn: &str,
-    locations: impl IntoIterator<Item = &'uri str>,
+    locations: impl IntoIterator<Item = RequiredLocation<'uri>>,
     ask_the_roles_grant: bool,
 ) -> Option<UnreadableLocation<'uri>> {
     let partition = arn_partition(role_arn);
     let client = s3_client(ctx, region);
     let mut asked = ::std::collections::BTreeSet::new();
-    for uri in locations {
-        if !asked.insert(uri) {
+    for required in locations {
+        let uri = required.uri;
+        // Asked once per location AND per question asked about it: one URI a request names
+        // twice is resolved once, while the same URI declared by one container that needs an
+        // object there and another that does not is still asked both questions.
+        if !asked.insert((uri, required.must_hold_an_object)) {
             continue;
         }
         let Some(location) = S3Location::parse(uri) else {
@@ -311,6 +362,9 @@ async fn first_unreadable_location_under<'uri>(
             .await
         {
             return Some(UnreadableLocation::Denied(uri));
+        }
+        if !required.must_hold_an_object {
+            continue;
         }
         if let Some(answer) = location_no_object(&client, &location).await {
             return Some(UnreadableLocation::NoObject(uri, answer));

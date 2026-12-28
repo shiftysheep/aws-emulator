@@ -13,10 +13,11 @@
 //! models" (`smithy_query(query="shape",shape="MockInput")`), and a `Parallel` state
 //! calls no API, so no mode turns a fan-out the state could not have run into one.
 //!
-//! The counter-cases hold the rule to the `Parallel` branch count alone: a state of
-//! another type whose mocked result carries another number of items is served, and a
-//! mocked `errorOutput` — which stands in for a FAILED invocation rather than for the
-//! branches' results — is served whatever the state's branch count is.
+//! The counter-cases hold the rule to the `Parallel` branch count alone: a mocked
+//! `errorOutput` — which stands in for a FAILED invocation rather than for the branches'
+//! results — is served whatever the state's branch count is, and a state of another type
+//! is judged by its own rule instead (a `Map` state's mocked result array by the
+//! iterations of the array it iterates, in `test_state_map_filter_rules`).
 //!
 //! The harness (`Emulator`, `error_code`) is the one `state_machine_lifecycle` builds;
 //! `tests/all/main.rs` is this binary's crate root, so it is reached through
@@ -263,6 +264,10 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
 /// The branch count decides only a `Parallel` state's mocked RESULT: a mocked result for
 /// a state of another type, and a mocked error output for a `Parallel` state, are served.
 ///
+/// A `Map` state's mocked result array is judged by a rule of its OWN — one result per
+/// iteration of the array it iterates, in the service's own sentence for it, which
+/// `test_state_map_filter_rules` holds to — so the rows here carry one that fits.
+///
 /// Rows vary along the state type the mock stands in for and along which outcome the
 /// mock names.
 #[tokio::test]
@@ -273,15 +278,15 @@ async fn only_a_mocked_parallel_result_is_judged_by_the_branch_count() {
     // (case, the state under test, the mock the request carries, the status it ends in)
     let cases: [(&str, &str, Value, &str); 5] = [
         (
-            "a Map state's mocked iterations outnumber its items",
+            "a Map state's mocked iterations are one per item it iterates",
             MAP,
-            json!({ "result": "[1,2,3]" }),
+            json!({ "result": "[1,2]" }),
             "SUCCEEDED",
         ),
         (
-            "a Map state's mocked iterations are fewer than its items",
+            "a Map state's mocked result that is no array at all",
             MAP,
-            json!({ "result": "[]" }),
+            json!({ "result": r#"{"ok":true}"# }),
             "SUCCEEDED",
         ),
         (

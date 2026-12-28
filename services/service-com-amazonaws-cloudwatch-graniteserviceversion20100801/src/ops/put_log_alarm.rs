@@ -178,6 +178,25 @@ const LOG_ALARM_COMPARISON_OPERATORS: [&str; 4] = [
     "LessThanThreshold",
 ];
 
+/// The most GROUPING FIELDS a log alarm's aggregation may be folded per: the cap the one
+/// reading of that clause states ([`crate::state::log_alarm_evaluation::aggregation`]).
+const MAX_GROUPING_FIELDS: usize =
+    crate::state::log_alarm_evaluation::aggregation::MAX_GROUPING_FIELDS;
+
+/// How CloudWatch states an aggregation whose grouping clause names more fields than it folds:
+/// fixed text naming the cap, how many fields were found, and the expression the request
+/// carried.
+///
+/// The cap is a constant OF THE RULE ([`MAX_GROUPING_FIELDS`]); the count and the expression are
+/// the request's own, and the whole expression is echoed because the clause is one part of it
+/// and a caller repairs the expression it sent.
+fn aggregation_grouping_refusal(found: usize, expression: &str) -> String {
+    format!(
+        "Invalid aggregation expression: BY clause supports a maximum of {MAX_GROUPING_FIELDS} \
+         grouping fields, found {found}. Expression: {expression}"
+    )
+}
+
 /// The `StateReason` of an alarm nothing has evaluated yet: the service constant every alarm
 /// writer of this service seeds a new alarm with ([`crate::state::INITIAL_STATE_REASON`]).
 const INITIAL_STATE_REASON: &str = crate::state::INITIAL_STATE_REASON;
@@ -287,6 +306,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same action values the metric alarm writer's do — so a value that is not one
         // names nothing this alarm could execute and the write is refused before it is made.
         if let Some(message) = crate::state::malformed_action_arn_error(input.action_lists()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // An action is carried out by the service that owns the resource it names, so the VENDOR
+        // field of that ARN has to be one an alarm action belongs to
+        // ([`crate::state::unsupported_action_vendor_error`]), the same set the metric alarm
+        // writer judges its own action lists by.
+        if let Some(message) = crate::state::unsupported_action_vendor_error(input.action_lists()) {
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 
@@ -687,6 +714,23 @@ fn validate(input: &PutLogAlarmInput) -> Result<(), PutLogAlarmError> {
     }
 
     let query = &input.scheduled_query_configuration;
+    // "The expression that defines how to aggregate query results into one or more scalar values
+    // for alarm evaluation. For example, `count(*)` or `avg(latency) by host | sort desc`."
+    // (`ScheduledQueryConfiguration$AggregationExpression`) — the grouping clause names the
+    // fields the aggregate is folded per, and the service folds at most
+    // [`MAX_GROUPING_FIELDS`] of them
+    // ([`crate::state::log_alarm_evaluation::aggregation::grouping_fields`], the one reading of
+    // that clause this crate has). A clause naming more is refused before the write, so neither
+    // a new alarm nor the alarm an overwrite would have replaced is left with an aggregation no
+    // execution could compute.
+    let grouping_fields =
+        crate::state::log_alarm_evaluation::aggregation::grouping_fields(&query.aggregation_expression);
+    if grouping_fields > MAX_GROUPING_FIELDS {
+        return refuse(aggregation_grouping_refusal(
+            grouping_fields,
+            &query.aggregation_expression,
+        ));
+    }
     if let Some(message) =
         crate::state::role_arn_error("ScheduledQueryRoleARN", &query.scheduled_query_role_arn)
     {

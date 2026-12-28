@@ -152,7 +152,9 @@ async fn the_lifecycle_round_trips_through_stored_state() {
 
     // `ConnectionMapping.type` is read-only: "AWS Context sets it from the
     // referenced connection's data source type", so it comes from the STORED
-    // connection and not from the request, which left it absent.
+    // connection and not from the request, which left it absent. `connectionId` comes
+    // from the stored connection too: "AWS Context resolves an ID to an ARN in your
+    // account and the current Region", so a mapping sent by id reads back as that ARN.
     let mappings = created
         .connection_mappings
         .clone()
@@ -163,10 +165,11 @@ async fn the_lifecycle_round_trips_through_stored_state() {
             .map(|entry| (entry.connection_id.clone(), entry.r#type.clone()))
             .collect::<Vec<_>>(),
         vec![(
-            connection.id.clone(),
+            connection.arn.clone(),
             Some(GLUE_DATA_CATALOG.to_string())
         )],
-        "case {case:?}: the mapping's type must come from the referenced connection"
+        "case {case:?}: the mapping's type and resolved ARN must come from the referenced \
+         connection"
     );
 
     // The two configs the model gives a documented default read it back.
@@ -236,12 +239,32 @@ async fn the_lifecycle_round_trips_through_stored_state() {
         (Some("updated".to_string()), created.name.clone()),
         "case {case:?}: an update writes the member it names and leaves the rest, got {updated:?}"
     );
+    // `updatedAt` is "when the resource last changed", reported at this service's
+    // whole-second resolution, so the instant the API reports for the update stands at
+    // or after the create's. That the update MOVED it is asserted on the stored record,
+    // which keeps the instant at the resolution the clock read it at — so this still
+    // fails if the update writes no instant at all.
     assert!(
         seconds(updated.updated_at) >= seconds(created.created_at),
         "case {case:?}: updatedAt must stand at or after createdAt, got {} and {}",
         seconds(updated.updated_at),
         seconds(created.created_at)
     );
+    {
+        let state = wire.store();
+        let store = state.lock();
+        let record = store
+            .agent_contexts
+            .get(&created.id)
+            .unwrap_or_else(|| panic!("case {case:?}: the created agent context is stored"));
+        assert!(
+            record.updated_at > record.created_at,
+            "case {case:?}: the update must move the stored updatedAt past createdAt, got \
+             {:?} and {:?}",
+            record.updated_at,
+            record.created_at
+        );
+    }
 
     let read_after_update = wire.get_agent_context(case, &created.id).await;
     assert_eq!(

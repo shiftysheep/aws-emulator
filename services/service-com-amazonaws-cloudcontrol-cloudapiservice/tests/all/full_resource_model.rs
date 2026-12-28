@@ -31,7 +31,8 @@ const QUEUE: &str = "AWS::SQS::Queue";
 /// client input.
 const BUCKET: &str = "AWS::S3::Bucket";
 
-/// A type whose schema declares one read-only property, its ARN.
+/// A type whose schema declares two read-only properties, the two ARN spellings its owning
+/// service publishes for a log group (`log_group_arn_spellings` holds that rule).
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The `PublicAccessBlockConfiguration` Amazon S3 applies to every new bucket: "Amazon S3

@@ -12,9 +12,9 @@
 //! * NO value stated at all — neither one the request sent nor a token standing in for one
 //!   an absent member never carried, so every clause opens `Value at '<member path>'`;
 //! * a `@pattern` quoted as the expression the value must match, with no `^`/`$` anchors;
-//! * one member that failed two of its constraints stating them in the order that member is
-//!   stated in (`crate::refusal_clause_rendering` owns which members lead with their SIZE;
-//!   every member this suite's rows name states the EXPRESSION first);
+//! * one member that failed two of its constraints stating the EXPRESSION it had to match
+//!   first and the bound it broke behind it, which is the one order this front door states
+//!   every member in (`crate::refusal_clause_rendering` owns that order);
 //! * a violation of an enumerated type's value set stating the member and the admissible
 //!   set, under the same count prefix as every other constraint class (the ORDER the set
 //!   is listed in is `crate::enum_value_set_order`'s subject).

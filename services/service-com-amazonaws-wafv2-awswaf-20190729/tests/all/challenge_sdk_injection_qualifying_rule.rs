@@ -18,9 +18,14 @@
 //! 2. WHERE it may be KEYED: "you can configure this setting only for CloudFront
 //!    distributions, using the `CLOUDFRONT` map key. WAF rejects any other resource type, and
 //!    the setting is not available for regional resources. To configure it, use the
-//!    CloudFront scope" — which is the resource-type coverage every `AssociationConfig` entry
-//!    is judged by, narrowed to the one global type, and so carries that coverage refusal:
-//!    `WAFInvalidParameterException` with `Field` `SCOPE_VALUE`.
+//!    CloudFront scope" — two refusals, because the member states two things. The setting is
+//!    not OFFERED in the regional namespace at all, so a regional save that supplies it asks
+//!    for a field that does not exist there whichever resource type it keyed, and is refused
+//!    with the modelled `WAFInvalidOperationException` (HTTP 400) whose sentence names the
+//!    field the request supplied. In the namespace that does offer it, the setting is keyed
+//!    by resource type like every `AssociationConfig` entry, so a key outside the coverage
+//!    carries that coverage refusal: `WAFInvalidParameterException` with `Field`
+//!    `SCOPE_VALUE`.
 //!
 //! A save is a whole-document write, so the first rule covers both ways a caller can break
 //! it: turning the setting on while no group qualifies, and lowering the qualifying group's
@@ -368,12 +373,40 @@ async fn lowering_the_qualifying_rule_while_the_setting_stands_is_refused() {
     }
 }
 
-/// RULE, the other reading of the setting: it may be KEYED only for the one global resource
-/// type, and so only in the namespace that covers it — "WAF rejects any other resource type,
-/// and the setting is not available for regional resources" — whatever the web ACL's rules
-/// are. That is the coverage refusal every `AssociationConfig` entry outside its scope earns:
-/// `WAFInvalidParameterException` with `Field` `SCOPE_VALUE` and the `Scope` the request
-/// wrote as `Parameter`.
+/// The error type a save that supplies a field its namespace does not offer answers with,
+/// and the two halves of that refusal's sentence: it states that the request carries such
+/// fields and ends with what cannot be done with them, the field names the request supplied
+/// being the only variable part between them.
+const UNAVAILABLE_FIELD_HEAD: &str = "Your request contains fields";
+
+/// The tail of that same sentence.
+const UNAVAILABLE_FIELD_TAIL: &str = "not allowed to use.";
+
+/// The refusal of a field the namespace does not offer must state the sentence and name the
+/// member the request supplied between its head and its tail.
+fn assert_names_the_unavailable_field(body: &Value, field: &str, case: &str) {
+    let message = error_message(body);
+    assert!(
+        message.starts_with(UNAVAILABLE_FIELD_HEAD)
+            && message.ends_with(UNAVAILABLE_FIELD_TAIL),
+        "case {case:?}: the refusal must begin {UNAVAILABLE_FIELD_HEAD:?} and end \
+         {UNAVAILABLE_FIELD_TAIL:?}, got {message:?}"
+    );
+    assert!(
+        message.contains(field),
+        "case {case:?}: the refusal must name the field {field:?} the request supplied, got \
+         {message:?}"
+    );
+}
+
+/// RULE, the other reading of the setting: the regional namespace does not OFFER it at all —
+/// "the setting is not available for regional resources. To configure it, use the CloudFront
+/// scope" — so a regional save that supplies it is refused for the field it asked for,
+/// whichever resource type it keyed and whatever the web ACL's rules are; within the
+/// namespace that does offer it, it may be keyed only for the one global resource type, which
+/// is the coverage refusal every `AssociationConfig` entry outside its scope earns
+/// (`WAFInvalidParameterException` with `Field` `SCOPE_VALUE` and the `Scope` the request
+/// wrote as `Parameter`).
 ///
 /// The rows span the whole `AssociatedResourceType` vocabulary in both namespaces, each save
 /// carrying a qualifying group so the only thing a row can be refused for is where the
@@ -386,6 +419,9 @@ async fn the_injection_setting_is_keyed_only_for_a_cloudfront_distribution() {
             let name = format!("injection-scope-acl-{index}-{scope}");
             let case = format!("{scope} web ACL, injection keyed {resource_type}");
             let served = scope == "CLOUDFRONT" && *resource_type == "CLOUDFRONT";
+            // The namespace decides WHETHER the field may be supplied at all; the key
+            // decides whether a supplied one is keyed within the coverage.
+            let offered = scope == "CLOUDFRONT";
             let (status, answered) = waf
                 .call(
                     "CreateWebACL",
@@ -408,18 +444,36 @@ async fn the_injection_setting_is_keyed_only_for_a_cloudfront_distribution() {
                 continue;
             }
             assert_eq!(
-                (
-                    answered["__type"].as_str().unwrap_or_default(),
-                    answered["Field"].as_str(),
-                    answered["Parameter"].as_str(),
-                ),
-                (
-                    "WAFInvalidParameterException",
-                    Some("SCOPE_VALUE"),
-                    Some(scope),
-                ),
-                "case {case:?}: expected the scope reported under SCOPE_VALUE, got {answered}"
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with {answered}"
             );
+            if offered {
+                assert_eq!(
+                    (
+                        answered["__type"].as_str().unwrap_or_default(),
+                        answered["Field"].as_str(),
+                        answered["Parameter"].as_str(),
+                    ),
+                    (
+                        "WAFInvalidParameterException",
+                        Some("SCOPE_VALUE"),
+                        Some(scope),
+                    ),
+                    "case {case:?}: expected the scope reported under SCOPE_VALUE, got \
+                     {answered}"
+                );
+            } else {
+                assert_eq!(
+                    answered["__type"].as_str().unwrap_or_default(),
+                    INVALID_OPERATION,
+                    "case {case:?}: expected {INVALID_OPERATION}, got {answered}"
+                );
+                assert_names_the_unavailable_field(
+                    &answered,
+                    "ChallengeJavascriptSdkInjection",
+                    &case,
+                );
+            }
             // Nothing was stored.
             let listed = waf.ok("ListWebACLs", json!({ "Scope": scope })).await;
             assert_eq!(
@@ -428,5 +482,82 @@ async fn the_injection_setting_is_keyed_only_for_a_cloudfront_distribution() {
                 "case {case:?}: a refused create must store no web ACL, got {listed}"
             );
         }
+    }
+}
+
+/// RULE, over the UPDATE of a stored regional web ACL: the same field the namespace does not
+/// offer earns the same refusal there, and the refused update leaves the stored document
+/// exactly as it was — no `AssociationConfig`, the qualifying rule's inspection level
+/// untouched and the lock token unrotated.
+///
+/// The rows span the resource-type keys the map can name, so the verdict follows the
+/// namespace rather than the key.
+#[tokio::test]
+async fn an_update_cannot_supply_the_injection_setting_on_a_regional_web_acl() {
+    for (index, resource_type) in ASSOCIATED_RESOURCE_TYPE_VALUES.iter().enumerate() {
+        let waf = Waf::new();
+        let name = format!("injection-regional-update-{index}");
+        let case = format!("REGIONAL web ACL updated with the injection keyed {resource_type}");
+        let created = waf
+            .ok(
+                "CreateWebACL",
+                save_body_in(&name, "REGIONAL", json!([bot_control_rule(TARGETED)]), None),
+            )
+            .await;
+        let id = created["Summary"]["Id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create must answer an Id"))
+            .to_string();
+        let lock = created["Summary"]["LockToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create must answer a LockToken"))
+            .to_string();
+
+        let mut update = save_body_in(
+            &name,
+            "REGIONAL",
+            json!([bot_control_rule(TARGETED)]),
+            Some(injection_for(resource_type)),
+        );
+        update["Id"] = json!(&id);
+        update["LockToken"] = json!(&lock);
+        let (status, answered) = waf.call("UpdateWebACL", update).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the update must be refused, got status {status} and body {answered}"
+        );
+        assert_eq!(
+            answered["__type"].as_str().unwrap_or_default(),
+            INVALID_OPERATION,
+            "case {case:?}: expected {INVALID_OPERATION}, got {answered}"
+        );
+        assert_names_the_unavailable_field(&answered, "ChallengeJavascriptSdkInjection", &case);
+        assert!(
+            answered["NextLockToken"].is_null(),
+            "case {case:?}: a refused update hands back no lock token, got {answered}"
+        );
+
+        let read = waf
+            .ok(
+                "GetWebACL",
+                json!({ "Name": &name, "Scope": "REGIONAL", "Id": &id }),
+            )
+            .await;
+        assert!(
+            read["WebACL"]["AssociationConfig"].is_null(),
+            "case {case:?}: a refused update must store no AssociationConfig, got {read}"
+        );
+        assert_eq!(
+            read["WebACL"]["Rules"][0]["Statement"]["ManagedRuleGroupStatement"]
+                ["ManagedRuleGroupConfigs"][0]["AWSManagedRulesBotControlRuleSet"]
+                ["InspectionLevel"],
+            json!(TARGETED),
+            "case {case:?}: a refused update must leave the inspection level, got {read}"
+        );
+        assert_eq!(
+            read["LockToken"].as_str(),
+            Some(lock.as_str()),
+            "case {case:?}: a refused update must not rotate the lock token, got {read}"
+        );
     }
 }

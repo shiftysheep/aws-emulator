@@ -10,10 +10,9 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain name.
 //! > This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service MINTS
-//! > it, and what a consumer does with it is RESOLVE it and then fetch the site — so it names
-//! > the portal's own endpoint, a portless name this emulator ANSWERS that portal's site for,
-//! > and nothing
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`).
+//! > The service MINTS it, and what a consumer does with it is DIAL it and fetch the site —
+//! > so it is the address this emulator ANSWERS that portal's site at, and nothing
 //! > else has to be read to reach the site. What is served there follows the portal's own
 //! > publication and nothing else: refused while the portal has published nothing, the portal's
 //! > own page once `PublishPortal` (POST `/v2/portals/{PortalId}/publish`, 202) has driven
@@ -23,11 +22,11 @@
 //! What this pins that the suites beside it do not — `portal_default_domain_is_fetched_as_announced`
 //! and `portal_default_domain_is_dialable` each take the address to dial from a URL-typed member
 //! the portal also reports, so neither can tell an announced value that is served from one that
-//! merely accompanies a served address: the client here reads that ONE member, resolves it
+//! merely accompanies a served address: the client here reads that ONE member, checks it
 //! against the socket the service holds for this portal — read out of the SHARED ENGINE, where
 //! the handle keeping it open lives — and states THAT value as the `Host` of every probe. So a
 //! case fails on the ADDRESS when no socket of this emulator answers that portal, and on the
-//! ANSWER when the announced name is not one this service serves the portal's site for. Each
+//! ANSWER when the announced address is not one this service serves the portal's site at. Each
 //! probe is a
 //! REAL connection, never a call through this emulator's front door. The shared readings of the
 //! member (its form, and the request a portal that brought its own domain is created with) are
@@ -163,8 +162,8 @@ fn announced(case: &str, source: &str, body: &Value) -> String {
 /// The `host:port` of the socket this emulator opened for the portal `portal_id`, read out of
 /// the SHARED ENGINE's own store — where the handle that keeps that socket open is held.
 ///
-/// It is what the announced NAME stands for: the member names the portal's endpoint and carries
-/// no port, so the address a consumer that resolved that name opens a connection to is the
+/// It is what the announced value IS: the member publishes the portal's own endpoint, so the
+/// address a consumer holding that value opens a connection to is the
 /// socket the service holds for that portal.
 fn served_portal_authority(engine: &Arc<engine::InMemoryEngine>, portal_id: &str) -> String {
     let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
@@ -178,13 +177,13 @@ fn served_portal_authority(engine: &Arc<engine::InMemoryEngine>, portal_id: &str
 
 /// The address a consumer holding only `announced` OPENS A CONNECTION to.
 ///
-/// The announced value is a NAME — the portal's own endpoint, which carries no port — so what a
-/// consumer that resolved it dials is the address that name stands for: the socket the service
-/// holds for this portal, read out of its own store. An announced value that names another
+/// The announced value IS the portal's own endpoint, so what a
+/// consumer dials is read back as the socket the service
+/// holds for this portal, out of its own store. An announced value that names another
 /// portal, or a socket no portal of this account answers on, is the defect this suite exists
 /// for. The form is asserted by the accessor this crate's suites share
-/// (`portal_lifecycle::assert_announced_default_domain`): a bare, portless, multi-label name
-/// carrying the portal's own id.
+/// (`portal_lifecycle::assert_announced_default_domain`): the `host:port` this emulator serves
+/// that portal's site at.
 fn dialled_address(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
@@ -192,7 +191,13 @@ fn dialled_address(
     announced: &str,
 ) -> String {
     assert_announced_default_domain(case, announced, portal_id);
-    served_portal_authority(engine, portal_id)
+    let authority = served_portal_authority(engine, portal_id);
+    assert_eq!(
+        announced, authority,
+        "case {case:?}: expected portal {portal_id} to announce the address this emulator \
+         serves its site at, got {announced:?}"
+    );
+    authority
 }
 
 /// `GET /` over a real connection to `dialled`, carrying the announced default domain as the

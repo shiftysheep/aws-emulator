@@ -509,6 +509,9 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
             "invalid_grant",
             DESCRIPTION_INVALID_AUTHORIZATION_CODE,
         ),
+        // A grant flow this endpoint does not serve is one no application of it can
+        // have been configured for, so the request names no client it could issue a
+        // token to: the credential-level refusal of this API, HTTP 401.
         row(
             "a grantType the IAM operation does not serve",
             IAM_TOKEN_PATH,
@@ -516,10 +519,10 @@ async fn every_refusal_answers_the_fixed_description_of_its_class() {
                 "clientId": UNKNOWN_APPLICATION_ARN,
                 "grantType": GRANT_TYPE_DEVICE_CODE,
             }),
-            400,
-            "InvalidRequestException",
-            "invalid_request",
-            DESCRIPTION_INVALID_REQUEST,
+            401,
+            "InvalidClientException",
+            "invalid_client",
+            DESCRIPTION_INVALID_CLIENT,
         ),
         // StartDeviceAuthorization: the request itself, then the pair it presents.
         row(

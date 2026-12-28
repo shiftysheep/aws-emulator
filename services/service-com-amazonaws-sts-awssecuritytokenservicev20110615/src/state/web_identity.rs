@@ -776,12 +776,21 @@ fn authentication_methods(claim: &::serde_json::Value) -> Vec<String> {
 /// against rather than one it could not decide. It is also the one issuer every account
 /// resolves without registering a provider ([`super::COGNITO_IDENTITY_PROVIDER_NAME`]).
 ///
-/// Compared on the identifier the issuer's provider is KNOWN BY
-/// ([`super::web_identity_provider_name`]), so every spelling of the one issuer — with either
-/// URL scheme, with or without a trailing slash, or as the bare service principal a trust
-/// policy names — reads as that issuer.
+/// That issuer is named in two spellings, and both are read here. The identifier its provider
+/// is KNOWN BY ([`super::web_identity_provider_name`]) covers every spelling of the DOCUMENTED
+/// name — with either URL scheme, with or without a trailing slash, or as the bare service
+/// principal a trust policy names. The other is the one a token it minted ANNOUNCES: a token's
+/// `iss` is the URL its holder dereferences to find the signing key, so that issuer is a BARE
+/// ADDRESS of this emulator — the endpoint the mint was reached at, which serves the discovery
+/// document and the key set
+/// ([`::service_common::data_plane_addressing::issuer_at_an_emulator_address`], the
+/// workspace's one reading of that form). Nothing outside this process answers at such an
+/// address, and every issuer this emulator hosts for a RESOURCE carries that resource in a
+/// path of its own (a user pool's id, an account's issuer segment, a cluster's), so a bare one
+/// is this service-wide issuer.
 fn emulator_issued_issuer(issuer: &str) -> bool {
     super::web_identity_provider_name(issuer) == super::COGNITO_IDENTITY_PROVIDER_NAME
+        || ::service_common::data_plane_addressing::issuer_at_an_emulator_address(issuer)
 }
 
 /// Whether `issuer` is the web identity issuer the account's OUTBOUND federation vends

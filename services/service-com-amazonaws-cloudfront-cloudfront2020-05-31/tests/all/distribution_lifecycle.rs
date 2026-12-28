@@ -163,7 +163,58 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     router.register_service(
         service_com_amazonaws_wafv2_awswaf_20190729::EmulatedService::new(Arc::clone(&engine)),
     );
+    // Identity and Access Management is mounted for the same reason: the certificate a
+    // `ViewerCertificate` names by `IAMCertificateId` is a resource of THAT service, so a suite
+    // that serves a distribution under one uploads it through that service's own
+    // `UploadServerCertificate` ([`uploaded_server_certificate`]) rather than naming an id
+    // nothing holds.
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
     (router, engine)
+}
+
+/// The `ServerCertificateId` Identity and Access Management minted for a REAL certificate
+/// covering `names`, signed by an authority of its own and uploaded under `name` through that
+/// service's own `UploadServerCertificate`.
+///
+/// The value `ViewerCertificate$IAMCertificateId` names a certificate by: an id that service
+/// holds nothing under names no certificate at all, so a suite that attaches one to a
+/// distribution brings it in here rather than writing an id by hand. The material is the real
+/// X.509 the certificate suite mints ([`crate::viewer_certificate_resolution::mint`]), so what
+/// CloudFront reads about the certificate — who signed it and which hosts it covers — comes
+/// from that service's own record.
+///
+/// `pub(crate)` so every suite that needs one uploads it the same way.
+pub(crate) async fn uploaded_server_certificate(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    names: &[String],
+) -> String {
+    let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+    let minted = crate::viewer_certificate_resolution::mint(
+        names,
+        Some(&crate::viewer_certificate_resolution::authority()),
+    );
+    let client = service_common::iam_client::iam_client_through(&callback, "us-east-1");
+    let mut request = client
+        .upload_server_certificate()
+        .server_certificate_name(name)
+        .certificate_body(minted.certificate_pem.clone())
+        .private_key(minted.private_key_pem.clone());
+    if let Some(chain) = &minted.chain_pem {
+        request = request.certificate_chain(chain.clone());
+    }
+    let uploaded = request.send().await.unwrap_or_else(|error| {
+        panic!("case {case}: uploading the server certificate {name}: {error}")
+    });
+    uploaded
+        .server_certificate_metadata()
+        .map(|metadata| metadata.server_certificate_id().to_string())
+        .unwrap_or_else(|| panic!("case {case}: the upload reports the certificate's id"))
 }
 
 /// The `host:port` of the listener the distribution `id`'s edge is served on, as the store

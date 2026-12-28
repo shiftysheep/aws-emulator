@@ -190,11 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance this
-        // account does not hold is refused rather than read as a queue edit. Connect states
-        // ONE not-found sentence for every resource of the queue plane
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
-        // refusal is the same words whether the instance or the queue inside it is the
-        // resource that resolved to nothing.
+        // account does not hold is refused rather than read as a queue edit. The instance and
+        // the hours of operation are the resources this request REFERENCES, so each states
+        // this service's fixed not-found sentence (`crate::state::resource_not_found`), while
+        // the QUEUE is the resource it addressed and the queue plane names it
+        // (`crate::state::queue_not_found`).
         let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
             UpdateQueueHoursOfOperationErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -202,8 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // The hours of operation the request names is a resource of the same instance and is
         // resolved BEFORE anything is written: one the instance does not hold is refused with
-        // the queue plane's one not-found sentence, and the queue keeps the hours it already
-        // carries.
+        // the fixed not-found sentence, and the queue keeps the hours it already carries.
         if !instance
             .hours_of_operations
             .contains_key(&input.hours_of_operation_id)
@@ -217,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let queue = instance.queues.get_mut(&input.queue_id).ok_or_else(|| {
             UpdateQueueHoursOfOperationErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
+                crate::state::queue_not_found(&input.queue_id),
             )
         })?;
 

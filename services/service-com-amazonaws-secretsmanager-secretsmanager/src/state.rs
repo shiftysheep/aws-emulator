@@ -1668,12 +1668,14 @@ pub fn matches_filter(view: SecretView<'_>, filter: &Filter) -> bool {
 /// for each of those words: a value whose separators join two words names those two
 /// words, and all of them have to be found for the secret to be selected.
 ///
-/// What finding one word is differs with the key, as their documented wording does.
-/// `description` is a "Prefix match" and so matches a word that a word of the
-/// description starts with ([`matches_text`]) — a description is a sentence, and
-/// the word is the unit a prefix search of one selects by. `all` states no prefix:
-/// it "searches all attributes for matches", so a word is found wherever it occurs
-/// inside one of them ([`contains_ignoring_case`]).
+/// Finding one word is the same thing for both keys: every key `Filter$Key`
+/// documents matches by PREFIX, and the two text keys differ from the rest only in
+/// ignoring case — and `all` in searching every attribute rather than one. So a word
+/// is found where an attribute, or any WORD of it, starts with it
+/// ([`matches_text`]) — a description, a hyphenated name and a tag key are each a
+/// sentence, and the word is the unit a prefix search of one selects by. A word that
+/// merely occurs INSIDE a word of an attribute is not found: the characters of a
+/// name's random suffix are no reason to select a secret the caller did not ask for.
 ///
 /// Every key matches against the attribute as this service REPORTS it, and an
 /// attribute a secret has no value for matches no value of its key: a filter
@@ -1718,11 +1720,9 @@ fn matches_filter_value(view: SecretView<'_>, key: &str, value: &str) -> bool {
             } else {
                 searched
             };
-            searched.iter().all(|word| {
-                attributes
-                    .iter()
-                    .any(|attribute| contains_ignoring_case(attribute, word))
-            })
+            searched
+                .iter()
+                .all(|word| attributes.iter().any(|attribute| matches_text(attribute, word)))
         }
         // A key the model does not name matches nothing.
         _ => false,
@@ -1783,17 +1783,6 @@ fn searchable_attributes(view: SecretView<'_>) -> Vec<&str> {
 fn starts_with_ignoring_case(haystack: &str, prefix: &str) -> bool {
     let (haystack, prefix) = (haystack.as_bytes(), prefix.as_bytes());
     haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
-}
-
-/// Whether `needle` occurs anywhere in `haystack`, ignoring ASCII case — the same
-/// byte comparison [`starts_with_ignoring_case`] makes, at every offset.
-fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
-    let (haystack, needle) = (haystack.as_bytes(), needle.as_bytes());
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    (0..=haystack.len() - needle.len())
-        .any(|start| haystack[start..start + needle.len()].eq_ignore_ascii_case(needle))
 }
 
 /// The wildcard a policy statement names when it grants access to every

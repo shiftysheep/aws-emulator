@@ -141,6 +141,9 @@ pub struct HostedSession {
     /// When the session was established, and the instant the clock ends it at.
     pub started_at: SystemTime,
     pub expires_at: SystemTime,
+    /// What the sign-in that established it was made from ([`SessionActivity`]), which is
+    /// what a listing reports this SSO session as last active from.
+    pub activity: SessionActivity,
 }
 
 /// What a password presented to a pool's hosted sign-in page proves.
@@ -394,6 +397,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         code: &AuthorizationCode,
         now: SystemTime,
         credentials: &::emulator_server::CredentialStore,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         let overrides = lambda_triggers::TokenOverrides::default();
@@ -411,6 +415,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // password at the pool's own pages, which is what these tokens state as
             // the authentication they came from.
             &Authentication::by_password(),
+            activity,
         )
     }
 
@@ -430,6 +435,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         username: &str,
         scopes: &[String],
         now: SystemTime,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let overrides = lambda_triggers::TokenOverrides::default();
         self.mint_tokens(
@@ -445,6 +451,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // The same hosted sign-in authenticated this grant; see the code
             // exchange beside it.
             &Authentication::by_password(),
+            activity,
         )
     }
 }
@@ -498,6 +505,7 @@ pub fn exchanged_authorization_code<Eng: Send + Sync + 'static>(
     code: &str,
     now: SystemTime,
     credentials: &::emulator_server::CredentialStore,
+    activity: &SessionActivity,
 ) -> Option<ExchangedGrant> {
     let pools = service_state(engine)?;
     let mut pools = pools.lock();
@@ -511,7 +519,7 @@ pub fn exchanged_authorization_code<Eng: Send + Sync + 'static>(
         return None;
     }
     let granted = pools.redeem_authorization_code(code, now)?;
-    let result = pools.issue_authorized_code_tokens(&granted, now, credentials)?;
+    let result = pools.issue_authorized_code_tokens(&granted, now, credentials, activity)?;
     Some(ExchangedGrant {
         user_pool_id: granted.user_pool_id,
         username: granted.username,

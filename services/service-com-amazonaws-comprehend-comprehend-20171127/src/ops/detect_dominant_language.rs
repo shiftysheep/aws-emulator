@@ -5,11 +5,16 @@
 //! IMPLEMENTED. The inference runs in-process through the `lingua` natural-language
 //! identification engine, restricted to the languages Comprehend's `LanguageCode`
 //! enum names, so the answer is that engine's own identification of the
-//! submitted text — never a value matched out of the request. The engine reports a
-//! confidence for EVERY language it was built with, and the candidates it places
-//! material confidence in are what the modelled `Languages` list carries: the
+//! submitted text — never a value matched out of the request. The engine reads every
+//! WORD the document is written in and reports a confidence for EVERY language it was
+//! built with, and the reading those words jointly support
+//! ([`reading_over_words`]) is what the modelled `Languages` list carries: the
 //! dominant language first, the runner-up candidates after it in descending order of
-//! score. A hypothesis the engine scored more than [`CANDIDATE_RELATIVE_FLOOR`] below
+//! score. Reading the document a word at a time is what makes the answer the language
+//! the document is WRITTEN IN rather than the language of its oddest token: each word
+//! weighs the same whatever its length, so one typo, name or mis-recognised word
+//! cannot outvote the sentence around it. A hypothesis the engine scored more than
+//! [`CANDIDATE_RELATIVE_FLOOR`] below
 //! the dominant language is not a language it detected, so it is not reported, and
 //! every reported confidence is ONE tally over the document's own material — what the
 //! engine's identification claims of it, what the other candidates claim of the same
@@ -204,14 +209,16 @@ fn detector() -> &'static LanguageDetector {
 /// submitted text.
 ///
 /// The value is the ONE contrast constant of this projection, applied identically to
-/// every candidate of every document, so no request can select it. It is 2 because
-/// that is where both halves of a confidence hold: a document with one predominating
-/// language clears the decision threshold a caller gates on, while the score still
-/// FOLLOWS the margin the engine gave it, so two documents the engine is differently
-/// sure about are reported differently. Higher exponents lose the second half — by 4,
-/// the engine's margin is squeezed past the float width and every clear document comes
-/// back carrying the same rounded confidence, which tells a caller nothing.
-const SCORE_CONTRAST_EXPONENT: i32 = 2;
+/// every candidate of every document, so no request can select it. It is 6 because
+/// that is where both halves of a confidence hold over the reading it is applied to —
+/// [`reading_over_words`], a mean over the document's WORDS rather than over its
+/// n-grams, which is flatter than a per-n-gram mean by about the letters of one word.
+/// Below it a document plainly in one language still reports runner-up candidates the
+/// engine all but rejected, and a two-word fragment's confidence can sit ABOVE a whole
+/// sentence's. Above it the second half goes: by 8 a document carrying four languages
+/// has its runner-up squeezed under [`CANDIDATE_RELATIVE_FLOOR`] and comes back naming
+/// one language the caller cannot tell from a document plainly in it.
+const SCORE_CONTRAST_EXPONENT: i32 = 6;
 
 /// How much evidence the identification was made from: the LETTERS of the sample the
 /// engine read, counted in what they NARROW in that material.
@@ -308,7 +315,8 @@ const CANDIDATE_RELATIVE_FLOOR: f64 = 0.1;
 /// as its `Score`, "sorted in descending order of the score (the dominant language is
 /// always the first element in the array)" as the modelled `Languages` member
 /// documents. Nothing here is invented: the engine computes one confidence per
-/// language it was built with over the submitted text, and this reports them.
+/// language it was built with over the words of the submitted text
+/// ([`reading_over_words`]), and this reports them.
 ///
 /// Three things the projection does, and nothing else. Every candidate's relative
 /// value is raised to [`SCORE_CONTRAST_EXPONENT`] and renormalised over the set, so
@@ -338,11 +346,11 @@ const CANDIDATE_RELATIVE_FLOOR: f64 = 0.1;
 /// implementations that can disagree.
 pub(crate) fn detect_languages(text: &str) -> Vec<DominantLanguage> {
     let sample: String = text.chars().take(IDENTIFICATION_SAMPLE_CHARS).collect();
-    // Every candidate the engine placed, with its relative confidence raised to the
-    // contrast exponent and renormalised over the whole set: a confidence rather
-    // than a relative rank, over exactly the candidates the engine scored.
-    let weighted: Vec<(&'static str, f64)> = detector()
-        .compute_language_confidence_values(&sample)
+    // Every candidate the engine placed over the document's own words, with its
+    // relative confidence raised to the contrast exponent and renormalised over the
+    // whole set: a confidence rather than a relative rank, over exactly the
+    // candidates the engine scored.
+    let weighted: Vec<(&'static str, f64)> = reading_over_words(&sample)
         .into_iter()
         .filter(|(_, confidence)| *confidence > 0.0)
         .filter_map(|(lang, confidence)| {
@@ -396,6 +404,111 @@ pub(crate) fn detect_languages(text: &str) -> Vec<DominantLanguage> {
             .then_with(|| left.language_code.cmp(&right.language_code))
     });
     candidates
+}
+
+/// The lowest reading a single word may give a language, on the engine's own
+/// per-word scale.
+///
+/// The engine answers a word it reads in one script with a flat zero for every
+/// language written in another, which is a statement about THAT WORD and not about
+/// the document: running prose carries borrowed words, proper names, quoted
+/// fragments and transliterations, so a document whose dominant language is plain
+/// still has words no reading of that language can produce. Combining the words'
+/// readings as they stand would let one such word annihilate a language outright,
+/// which is how a document that mixes scripts ends up with no candidate at all.
+///
+/// A word a language cannot have produced therefore weighs AGAINST that language at
+/// this floor instead of excluding it. A thousandth is two orders of magnitude below
+/// the reading a word that tells the languages apart gives the language it is
+/// written in, so a handful of such words still ranks the language of the rest of
+/// the document first, while a document written wholly in one script keeps every
+/// other script's language orders of magnitude behind it.
+const RULED_OUT_WORD_FLOOR: f64 = 0.001;
+
+/// What the engine reads the document AS: the reading its own WORDS jointly support,
+/// one relative confidence per language, on the same scale the engine's values are
+/// stated in.
+///
+/// The engine's reading of a whole document is a tally over the document's n-grams,
+/// so every language's value moves with how many n-grams support it — and a single
+/// token that no language writes (a typo, a name, a transliteration, a word a reader
+/// upstream mis-recognised) carries as many n-grams as the word it stands in for,
+/// enough of them unusual that the tally follows whichever language they are least
+/// improbable in. That ranks a sentence by its ODDEST token rather than by the
+/// language it is written in, which is the opposite of what "the dominant language in
+/// the input text" names.
+///
+/// So the document is read the way it is written, a word at a time: the engine reads
+/// each word of the sample on its own, and the readings are combined as what they
+/// are — independent evidence about one document, each word weighing the same
+/// whatever its length. The result is the geometric mean of the words' own readings
+/// (their mean in log space, exponentiated), renormalised over the languages, so it
+/// stays the engine's relative metric on the engine's scale: a document a minority of
+/// whose words pull elsewhere is still read as the language the majority of them are
+/// in, and no single word can decide it.
+///
+/// Nothing here identifies anything itself. Every number is one the engine computed
+/// over text the caller submitted; this fixes only the weight each word carries in
+/// the total, and the floor a word the engine ruled a language out for weighs at
+/// ([`RULED_OUT_WORD_FLOOR`]).
+///
+/// A sample with no word the engine places at all — one carrying no letters — gets an
+/// EMPTY reading, which is what makes the modelled `Languages` member's absence
+/// meaningful.
+///
+/// The pass costs ONE engine call per word of the sample, so the work is linear in
+/// [`IDENTIFICATION_SAMPLE_CHARS`] — the same bound the whole-document call had, since
+/// a word is read once and the sample holds at most that many characters of words.
+fn reading_over_words(sample: &str) -> Vec<(Language, f64)> {
+    // The words the sample is written in: the letters carry the language, and
+    // the punctuation, whitespace and figures between them carry none.
+    let words = sample
+        .split(|character: char| !character.is_alphabetic())
+        .filter(|run| !run.is_empty());
+    let mut support: Vec<(Language, f64)> = DETECTABLE_LANGUAGES
+        .iter()
+        .map(|(language, _)| (*language, 0.0))
+        .collect();
+    let mut read = 0usize;
+    for word in words {
+        let readings = detector().compute_language_confidence_values(word);
+        // A word the engine places nowhere at all is evidence about no language, so
+        // it is not counted as one of the words the document is read from.
+        if readings.iter().all(|(_, confidence)| *confidence <= 0.0) {
+            continue;
+        }
+        read += 1;
+        for (language, confidence) in readings {
+            if let Some(slot) = support
+                .iter_mut()
+                .find(|(candidate, _)| *candidate == language)
+            {
+                slot.1 += (confidence + RULED_OUT_WORD_FLOOR).ln();
+            }
+        }
+    }
+    if read == 0 {
+        return Vec::new();
+    }
+    // Back from log space, as a distribution over the languages. The leading total
+    // is subtracted first so the exponential cannot underflow on a long document,
+    // which shifts every language by one constant and so changes nothing about the
+    // reading.
+    let leading = support
+        .iter()
+        .map(|(_, weight)| *weight)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut reading: Vec<(Language, f64)> = support
+        .into_iter()
+        .map(|(language, weight)| (language, ((weight - leading) / read as f64).exp()))
+        .collect();
+    let total: f64 = reading.iter().map(|(_, weight)| weight).sum();
+    if total > 0.0 {
+        for slot in reading.iter_mut() {
+            slot.1 /= total;
+        }
+    }
+    reading
 }
 
 /// [`detect_languages`] run OFF the async worker: identification is synchronous,

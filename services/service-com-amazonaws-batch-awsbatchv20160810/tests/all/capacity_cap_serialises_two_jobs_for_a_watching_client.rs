@@ -617,10 +617,18 @@ async fn a_capacity_cap_serialises_two_jobs_a_client_is_watching() {
 /// The budget a client allows the workload it SUBMITTED and then polls, within which it has to
 /// reach every verdict of that workload.
 ///
-/// A minute, which is the order of such a client's patience — and what this suite's arithmetic is
-/// about: the hold is wall clock paid out of it, so a hold of a whole budget leaves the work
-/// serialised behind it ungraded however correct each step of it is.
-const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(60);
+/// A minute and a half, which is the order of such a client's patience — and what this suite's
+/// arithmetic is about: the hold is wall clock paid out of it, so a hold of a whole budget leaves
+/// the work serialised behind it ungraded however correct each step of it is.
+///
+/// It has to be wider than what the WIDEST workload the rows sweep costs, which is a sum of this
+/// emulator's own spans rather than of anything a client chooses: the hold a long-running program
+/// buys, plus the moves the job plane owes each job and the estate either side of them — four and
+/// six of `state::JOB_PHASE_MILLIS` apiece ([`job_control_plane`], [`estate_control_plane`]) — and
+/// at the 1.35 s that span now carries, three jobs serialised behind a holder cost a little over a
+/// minute between them. A budget narrower than the spans it is asserted against states no fact
+/// about a client's patience at all.
+pub(crate) const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(90);
 
 /// The window the client of THIS rule samples the hold over before it judges it: half a dozen
 /// reads a few seconds apart and a call of its own after them, because one read cannot tell a hold
@@ -631,18 +639,18 @@ const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(60);
 /// standalone task's work, which is the window of a client reading a hold about once a second):
 /// the two are different clients of one reading, and it is this one — the twenty-odd seconds that
 /// crate's `WAIT_DIVISOR` is chosen against — that a capacity-capped pair is watched by.
-const WATCHED_HOLD_WINDOW: Duration = Duration::from_secs(20);
+pub(crate) const WATCHED_HOLD_WINDOW: Duration = Duration::from_secs(20);
 
 /// What ONE job costs this emulator's clock beside the wait its program names: the moves the job
 /// plane owes it — out of `SUBMITTED`, the placement, the start of its container and the end that
 /// follows it — one [`state::JOB_PHASE_MILLIS`] apiece.
-fn job_control_plane() -> Duration {
+pub(crate) fn job_control_plane() -> Duration {
     Duration::from_millis(u64::try_from(state::JOB_PHASE_MILLIS).unwrap_or(500) * 4)
 }
 
 /// What the ESTATE of such a workload costs beside its jobs: the compute environment and the queue
 /// coming to rest, and the moves their teardown owes.
-fn estate_control_plane() -> Duration {
+pub(crate) fn estate_control_plane() -> Duration {
     Duration::from_millis(u64::try_from(state::JOB_PHASE_MILLIS).unwrap_or(500) * 6)
 }
 

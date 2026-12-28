@@ -17,7 +17,8 @@
 //! request named travels in the document's own member (`<UploadId>`) instead. The two bucket
 //! surfaces word `NoSuchUpload` differently: the Zonal (directory-bucket) endpoints send the
 //! sentence the model documents ([`documented_sentence`]), and the general purpose endpoint
-//! the shorter one ([`GENERAL_PURPOSE_NO_SUCH_UPLOAD`]).
+//! the shorter one ([`GENERAL_PURPOSE_NO_SUCH_UPLOAD`]) — which the PART-scoped read of that
+//! surface words its own way again ([`GET_PART_NO_SUCH_UPLOAD`]).
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -72,6 +73,25 @@ fn documented_sentence(name: &str) -> String {
 const GENERAL_PURPOSE_NO_SUCH_UPLOAD: &str = "The specified upload does not exist. The upload \
                                               ID may be invalid, or the upload may have been \
                                               aborted or completed.";
+
+/// The sentence S3 words the same class with on a PART-scoped read of a general purpose bucket:
+/// the one above, ending "aborted or deleted".
+///
+/// Recorded behaviour of that one operation: the general purpose endpoint words this class per
+/// operation, and the model can say nothing about it (the shape declares no members). Fixed text
+/// in full, like the two sentences above.
+const GET_PART_NO_SUCH_UPLOAD: &str = "The specified upload does not exist. The upload ID may be \
+                                       invalid, or the upload may have been aborted or deleted.";
+
+/// The sentence S3 words `NoSuchPart` with, in full.
+///
+/// Recorded behaviour of the service: the model states only the code and the status
+/// (`smithy_query(query="shape",shape="NoSuchPart")` reports `errorKind client, httpError 404,
+/// members {}`), and the `@documentation` beside them states the RULE for the API reference —
+/// the two ways a part number reaches nothing — where the wire carries the condition alone,
+/// exactly as it does for `NoSuchUpload` above. Fixed text in full: no bucket, key, upload id or
+/// part number is interpolated into it.
+const SENT_NO_SUCH_PART: &str = "The specified part does not exist.";
 
 /// `POST /<bucket>/<key>?uploads` — `CreateMultipartUpload`, answering the upload id the
 /// service minted.
@@ -405,11 +425,6 @@ async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sent
         (lookalike, lookalike_sibling, false),
     ];
     for (name, sibling, directory) in kinds {
-        // The sentence the surface this bucket's name belongs to words the class with.
-        let expected = match directory {
-            true => documented_sentence("NoSuchUpload"),
-            false => GENERAL_PURPOSE_NO_SUCH_UPLOAD.to_string(),
-        };
         let source_key = "copy-source.bin";
         let written = put_object(&router, name, source_key, b"the source bytes", &[]).await;
         assert_eq!(
@@ -439,6 +454,14 @@ async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sent
                         &copy_source,
                     )
                     .await;
+                // The sentence the surface this bucket's name belongs to words the class with —
+                // and, on the general purpose surface, the one the OPERATION words it with: the
+                // part-scoped read is worded its own way ([`GET_PART_NO_SUCH_UPLOAD`]).
+                let expected = match (directory, operation) {
+                    (true, _) => documented_sentence("NoSuchUpload"),
+                    (false, Operation::GetPart) => GET_PART_NO_SUCH_UPLOAD.to_string(),
+                    (false, _) => GENERAL_PURPOSE_NO_SUCH_UPLOAD.to_string(),
+                };
                 let case = &address.case;
                 assert_eq!(
                     answer.status,
@@ -476,7 +499,7 @@ async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sent
 #[tokio::test]
 async fn a_part_number_that_reaches_no_part_is_refused_with_its_own_documented_sentence() {
     let router = router();
-    let expected = documented_sentence("NoSuchPart");
+    let expected = SENT_NO_SUCH_PART;
 
     let name = "nosuchpart-bucket";
     bucket(&router, name).await;
@@ -573,14 +596,20 @@ fn each_multipart_not_found_code_carries_one_sentence_per_surface() {
         "the two surfaces word the class differently, got {GENERAL_PURPOSE_NO_SUCH_UPLOAD:?} \
          for both"
     );
-    // `NoSuchPart` is worded the same way on both surfaces, so its one documented sentence is
-    // the model's.
+    // `NoSuchPart` is worded the same way on both surfaces, so the catalog carries ONE sentence
+    // for it — the one the service sends ([`SENT_NO_SUCH_PART`]), which is not the prose the
+    // model documents for the shape.
     let part = documented_error_message("NoSuchPart")
         .unwrap_or_else(|| panic!("case \"NoSuchPart\": the catalog must document a message"));
     assert_eq!(
+        part, SENT_NO_SUCH_PART,
+        "case \"NoSuchPart\": expected the sentence the service sends, got {part:?}"
+    );
+    assert_ne!(
         part,
         documented_sentence("NoSuchPart"),
-        "case \"NoSuchPart\": expected the sentence the model documents, got {part:?}"
+        "case \"NoSuchPart\": the model's prose states the rule for the API reference and is \
+         not what reaches the wire, got {part:?} for both"
     );
 }
 

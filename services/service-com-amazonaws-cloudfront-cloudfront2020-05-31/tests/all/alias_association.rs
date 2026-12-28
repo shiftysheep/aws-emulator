@@ -38,12 +38,14 @@ const ALIAS_ON_A_MULTI_TENANT_DISTRIBUTION: &str =
 /// (`crate::state::INVALID_DOMAIN_NAME_MESSAGE`).
 const INVALID_DOMAIN_NAME: &str = "The request contains an invalid domain name.";
 
-/// The sentence an alternate domain name this operation will not act on is refused with,
-/// written out as the service emits it: fixed text naming the member the value arrived in
-/// (`AssociateAlias$Alias`). Pinned in full by
+/// The sentence an association a target's certificate cannot serve is refused with, written out
+/// as the service emits it: the whole alternate-domain-name requirements, fixed text that
+/// interpolates nothing from the request. Pinned in full by
 /// [`crate::alias_parameter_refusal_names_the_member`].
-const INVALID_ALIAS_PARAMETER: &str =
-    "The parameter Alias contains one or more parameters that are not valid.";
+const CERTIFICATE_REQUIREMENTS: &str = "To add an alternate domain name (CNAME) to a CloudFront \
+     distribution, you must attach a trusted certificate that validates your authorization \
+     to use the domain name. For more details, see: \
+     https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/CNAMEs.html#alternate-domain-names-requirements";
 
 /// `PUT /2020-05-31/distribution/{TargetDistributionId}/associate-alias?Alias=…`, the route
 /// and the query binding the model declares for this operation.
@@ -510,8 +512,8 @@ async fn an_association_demands_a_certificate_and_respects_the_cname_quota() {
             );
             assert_eq!(
                 answer.root().find_text("Message"),
-                Some(INVALID_ALIAS_PARAMETER),
-                "case {case}: expected {INVALID_ALIAS_PARAMETER:?}, got {:?}",
+                Some(CERTIFICATE_REQUIREMENTS),
+                "case {case}: expected {CERTIFICATE_REQUIREMENTS:?}, got {:?}",
                 answer.root().find_text("Message")
             );
             assert!(

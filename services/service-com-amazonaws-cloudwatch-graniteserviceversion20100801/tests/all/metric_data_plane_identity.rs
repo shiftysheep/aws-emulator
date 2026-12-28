@@ -7,15 +7,18 @@
 //! Four rules, each asserted over a table whose rows differ along what the rule generalises
 //! over:
 //!
-//! 1. **A binary operator over two series answers every instant at least ONE of them has a
-//!    value at, reading the absent operand as 0 there**: the reading is per instant and the
-//!    same for every operator, so a summed expression keeps the periods in which one series is
-//!    idle and a product values them 0, and over a metric nothing has ever written an additive
-//!    expression is the other operand's own series while a multiplicative one is that series
-//!    valued 0. Only an instant NEITHER series has a value at is no datapoint, and so is a
-//!    period whose two values leave the operator no finite number (a quotient or a remainder by
-//!    a zero). The rows differ in the operator, in which operand is the absent one and in how
-//!    the two series overlap.
+//! 1. **A binary operator over two series answers exactly the periods BOTH of them cover,
+//!    reading an operand that covers a period but has no value in it as 0 there**: what an
+//!    operand covers is the closed span between its first and its last value, so a period before
+//!    one series started reporting or after it stopped is outside the data the result is derived
+//!    from and is answered by neither side, while a HOLE between two of its values is still
+//!    answered with that side read as 0 — whichever operator combines them. A series with no
+//!    value at all over the window spans nothing and so bounds nothing, which is why over a
+//!    metric nothing has ever written an additive expression is the other operand's own series
+//!    while a multiplicative one is that series valued 0. A period whose two values leave the
+//!    operator no finite number (a quotient or a remainder by a zero) is no datapoint either. The
+//!    rows differ in the operator, in which operand reports over the shorter span and in where
+//!    the gap sits inside the other's.
 //! 2. **A `MetricStat` that names no `Unit` resolves to ONE unit's series — the alphabetically
 //!    first unit name the range holds — and never to the sum across units**, because a
 //!    datapoint's unit is part of its read identity ("If you specify a unit, the operation
@@ -134,30 +137,37 @@ async fn read_series(
 type FillRow = (&'static str, &'static str, Vec<(f64, f64)>);
 
 #[tokio::test]
-async fn an_operators_own_reading_of_an_absent_operand_decides_which_instants_it_answers() {
+async fn a_binary_operator_answers_the_periods_both_its_operands_cover() {
     let router = build_router();
     let base = base_time();
 
-    // `left` holds a datapoint in the first and third minute, `right` only in the first: the
-    // second minute has NEITHER (so no row reports a value for it) and the third has only the
-    // left operand.
+    // `left` holds a datapoint in the first and third minute, `right` only in the first and
+    // `dense` in all three: so `right` stops reporting before the third minute (which no
+    // expression over it answers), `left` has a HOLE in the second minute inside the span `dense`
+    // shares with it (which every expression over the two answers), and the `NeverWritten` metric
+    // reports nothing at all (so it bounds nothing).
     publish(&router, "Left", base, json!({"Value": 10.0})).await;
     publish(&router, "Left", base + 2.0 * MINUTE, json!({"Value": 4.0})).await;
     publish(&router, "Right", base, json!({"Value": 3.0})).await;
+    for (offset, value) in [(0.0, 1.0), (MINUTE, 2.0), (2.0 * MINUTE, 3.0)] {
+        publish(&router, "Dense", base + offset, json!({"Value": value})).await;
+    }
 
     // (case, expression, the (offset from the base, value) pairs it must answer with). Every
-    // operator reads the absent operand as 0, so each answers both instants either operand has
-    // data at — except where the two values leave it no finite number, which is no datapoint.
+    // operator is bounded by the two operands' spans and reads an operand with no datapoint
+    // inside them as 0 — except where the two values leave it no finite number, which is no
+    // datapoint.
     let rows: Vec<FillRow> = vec![
-        // The recorded case: a sum keeps the bucket only one operand has data in.
-        ("a sum", "m1 + m2", vec![(0.0, 13.0), (2.0 * MINUTE, 4.0)]),
-        // A difference fills the absent operand the same way, which is what makes the sum the
-        // other operand's own value.
-        ("a difference", "m1 - m2", vec![(0.0, 7.0), (2.0 * MINUTE, 4.0)]),
+        // The recorded shape of a rate: the second operand stopped reporting after the first
+        // minute, so only that minute is answered.
+        ("a sum", "m1 + m2", vec![(0.0, 13.0)]),
+        // A difference is bounded the same way, which is what makes the bound the OPERANDS'
+        // rather than the operator's.
+        ("a difference", "m1 - m2", vec![(0.0, 7.0)]),
         (
-            "the absent operand on the LEFT of a difference",
+            "the shorter-spanning operand on the LEFT of a difference",
             "m2 - m1",
-            vec![(0.0, -7.0), (2.0 * MINUTE, -4.0)],
+            vec![(0.0, -7.0)],
         ),
         // Over a metric nothing has ever written, an additive expression is the other
         // operand's own series — the recorded `m1 + mghost` case.
@@ -166,13 +176,7 @@ async fn an_operators_own_reading_of_an_absent_operand_decides_which_instants_it
             "m1 + mghost",
             vec![(0.0, 10.0), (2.0 * MINUTE, 4.0)],
         ),
-        // A product keeps the bucket only one operand has data in too, valued by the absent
-        // side's 0 — the recorded `m1 * m2` case over a series with a hole.
-        (
-            "a product",
-            "m1 * m2",
-            vec![(0.0, 30.0), (2.0 * MINUTE, 0.0)],
-        ),
+        ("a product", "m1 * m2", vec![(0.0, 30.0)]),
         // Against a metric nothing has ever written every bucket of the other operand is still
         // answered, each valued 0 — the recorded `m1 * mghost` case.
         (
@@ -180,36 +184,46 @@ async fn an_operators_own_reading_of_an_absent_operand_decides_which_instants_it
             "m1 * mghost",
             vec![(0.0, 0.0), (2.0 * MINUTE, 0.0)],
         ),
-        // A power reads its absent base as 0 the same way: 0 raised to the present exponent.
+        // A hole INSIDE the span the two operands share is read as 0 and the bucket kept, so the
+        // series is not shortened by it — the recorded `m1 * m2` case over a series with a hole.
         (
-            "a power",
-            "m2 ^ m1",
-            vec![(0.0, 59_049.0), (2.0 * MINUTE, 0.0)],
+            "a sum over a series with a hole inside the shared span",
+            "m1 + m3",
+            vec![(0.0, 11.0), (MINUTE, 2.0), (2.0 * MINUTE, 7.0)],
         ),
         (
-            "a scaled quotient whose numerator is the idle series",
+            "a product over a series with a hole inside the shared span",
+            "m1 * m3",
+            vec![(0.0, 10.0), (MINUTE, 0.0), (2.0 * MINUTE, 12.0)],
+        ),
+        // A power is bounded the same way: the exponent's span is the first minute alone.
+        ("a power", "m2 ^ m1", vec![(0.0, 59_049.0)]),
+        (
+            "a scaled quotient whose numerator spans the shorter window",
             "100 * m2 / m1",
-            vec![(0.0, 30.0), (2.0 * MINUTE, 0.0)],
+            vec![(0.0, 30.0)],
         ),
-        // A comparison reads the absent operand as 0 too, and answers 1 or 0.
-        ("a comparison", "m1 > m2", vec![(0.0, 1.0), (2.0 * MINUTE, 1.0)]),
-        // The filled 0 on the DIVISOR's side leaves no finite number, so that bucket is a
-        // dropped datapoint rather than a value: the shared bucket alone is answered.
+        // A comparison answers 1 or 0 over the periods it is defined on.
+        ("a comparison", "m1 > m2", vec![(0.0, 1.0)]),
+        // Inside the shared span a hole on the DIVISOR's side leaves no finite number, so that
+        // bucket is a dropped datapoint rather than a value.
         ("a remainder", "m1 % m2", vec![(0.0, 1.0)]),
         ("a quotient", "m1 / m2", vec![(0.0, 10.0 / 3.0)]),
-        // A sum feeding a division by a scalar keeps both instants: the fill is about the
-        // operand, so it reaches whatever reads the filled series.
         (
-            "a sum, then scaled",
-            "(m1 + m2) / 2",
-            vec![(0.0, 6.5), (2.0 * MINUTE, 2.0)],
+            "a quotient whose divisor has the hole",
+            "m3 / m1",
+            vec![(0.0, 0.1), (2.0 * MINUTE, 0.75)],
         ),
+        // A sum feeding a division by a scalar keeps whatever the sum answered: the scalar
+        // reaches every point of the series the operator built.
+        ("a sum, then scaled", "(m1 + m2) / 2", vec![(0.0, 6.5)]),
     ];
 
     for (case, expression, expected) in rows {
         let queries = vec![
             metric_query("m1", "Left", "Sum"),
             metric_query("m2", "Right", "Sum"),
+            metric_query("m3", "Dense", "Sum"),
             metric_query("mghost", "NeverWritten", "Sum"),
             json!({"Id": "e1", "Expression": expression, "ReturnData": true}),
         ];

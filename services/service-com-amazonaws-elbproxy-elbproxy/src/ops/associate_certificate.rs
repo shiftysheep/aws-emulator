@@ -213,6 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Every removal the clock has already made due is materialised first, so the
+        // certificates the proxy presents — and the room it has for another — are read as
+        // they stand NOW.
+        proxy.prune_disassociated(now);
         // What one proxy may hold is bounded: past the ceiling an association is refused
         // rather than growing the record further.
         if proxy.certificate_ceiling_reached(&input.certificate_identifier) {

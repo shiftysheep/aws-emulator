@@ -4658,6 +4658,27 @@ impl TemplateBudget {
 /// names it as the state under test rather than inventing a name for it.
 pub const SINGLE_STATE_LABEL: &str = "the state under test";
 
+/// How a diagnosis about a `Map` state's own members NAMES that state, for the sentences
+/// that name one ([`named_state`], which words the subject a state with no name of its own
+/// carries).
+pub(super) const MAP_STATE_SUBJECT: &str = "the 'Map' state";
+
+/// How a diagnosis that NAMES the state it is about words that subject: `kind` followed
+/// by the state's own name in quotes (`state 'Dispatch'`, `the 'Map' state 'Dispatch'`),
+/// and [`SINGLE_STATE_LABEL`] for a state that has no name — the definition `TestState`
+/// takes may be the state ALONE, which carries none, and no cause of this service quotes
+/// an empty name.
+///
+/// Read wherever such a diagnosis is worded for a state the single-state trial may be
+/// running ([`super::item_reader`], [`super::item_batcher`], the `Map` state's own
+/// members), so one statement decides it rather than each sentence.
+pub(super) fn named_state(kind: &str, name: &str) -> String {
+    match name.is_empty() {
+        true => SINGLE_STATE_LABEL.to_string(),
+        false => format!("{kind} '{name}'"),
+    }
+}
+
 /// `TestExecutionStatus`' `SUCCEEDED`: the state's work produced an output
 /// (`smithy_query(query="shape",shape="TestExecutionStatus")` -> `CAUGHT_ERROR |
 /// FAILED | RETRIABLE | SUCCEEDED`).
@@ -4761,6 +4782,10 @@ pub struct Inspection {
     /// "The effective input after the ItemBatcher filter is applied in a Map state",
     /// for a state that declares one: the batches its iterations are handed.
     pub after_item_batcher: Option<String>,
+    /// "The effective input after the ItemsPointer filter is applied in a Map state",
+    /// for a state whose `ItemReader` declares one: the array that pointer selected
+    /// inside the document its dataset is.
+    pub after_items_pointer: Option<String>,
     /// "The max concurrency of the Map state", as the state resolved it, for a state
     /// that declares the bound.
     pub max_concurrency: Option<i32>,

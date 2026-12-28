@@ -31,18 +31,23 @@ fn created_plane(code: &str, quota_name: &str, counted: &str, limit: f64) -> Quo
 /// processed by a workflow rather than a resource a caller creates, so the class states the
 /// workflow the records are processed in.
 ///
+/// `workflow` is the workflow as the row's own name states it — the kind of matching or
+/// mapping the records go through, followed by the word this service calls that workflow —
+/// so the `QuotaName` and the sentence are built from the one phrase rather than spelled
+/// twice.
+///
 /// SOURCE: the recorded default-quota listing of this service code for the `QuotaCode`, name
 /// and limit of each such row. The sentence AWS publishes under those codes is NOT among the
 /// data available here — it is neither of the two sentences this service's sourced rows are
-/// published with — so both rows carry the form this catalog words for the record-volume
-/// CLASS, marked here, and each is replaced the moment its own sentence can be sourced (see
-/// the module header).
-fn records_per_workflow(code: &str, workflow_kind: &str, records: f64) -> QuotaRow {
-    quota(format!("Records per {workflow_kind} matching workflow"), records)
+/// published with — so every row of the class carries the form this catalog words for the
+/// record-volume CLASS, marked here, and each is replaced the moment its own sentence can be
+/// sourced (see the module header).
+fn records_per_workflow(code: &str, workflow: &str, records: f64) -> QuotaRow {
+    quota(format!("Records per {workflow}"), records)
         .code(code)
         .describe(&format!(
-            "The maximum number of records that can be processed in a {workflow_kind} matching \
-             workflow in the current AWS Region."
+            "The maximum number of records that can be processed in a {workflow} in the current \
+             AWS Region."
         ))
 }
 
@@ -90,8 +95,21 @@ pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
         // may take in: all published as adjustable, each at the limit the recorded listing
         // states under its own code.
         created_plane("L-00E43259", "Schema mappings", "schema mappings", 50.0),
-        records_per_workflow("L-C5007B10", "rule-based", 100_000_000.0),
-        records_per_workflow("L-6CABAEA7", "machine learning-based", 600_000_000.0),
+        records_per_workflow("L-C5007B10", "rule-based matching workflow", 100_000_000.0),
+        records_per_workflow(
+            "L-6CABAEA7",
+            "machine learning-based matching workflow",
+            600_000_000.0,
+        ),
+        // The PROVIDER workflows' record volumes, two more rows of the same class, each at
+        // the limit a source available here states under its own code: the provider ID
+        // mapping workflow and the provider service-based matching workflow.
+        records_per_workflow("L-973E8499", "provider ID mapping workflow", 250_000_000.0),
+        records_per_workflow(
+            "L-D806D7C1",
+            "provider service-based matching workflow",
+            100_000_000.0,
+        ),
         // The account's three RESOURCE planes, published as adjustable: the matching
         // workflows, the ID mapping workflows and the ID namespaces.
         created_plane(

@@ -745,21 +745,22 @@ async fn a_completion_states_one_whole_object_checksum() {
             "case {case}: the envelope must name the checksum argument, got body \
              {answered_body:?}"
         );
-        // The values as the request sent them, in the order the members are DECLARED — the
-        // model's member order on the completion, not the order the headers arrived in.
-        let expected: Vec<String> = CHECKSUM_MEMBER_ORDER
+        // The checksums as the request sent them, each named by its `ChecksumAlgorithm` value
+        // and terminated by a semicolon, in the order the members are DECLARED — the model's
+        // member order on the completion, not the order the headers arrived in.
+        let expected: String = CHECKSUM_MEMBER_ORDER
             .iter()
             .filter_map(|algorithm| {
                 kinds
                     .iter()
                     .position(|named| named == algorithm)
-                    .map(|index| digests[index].clone())
+                    .map(|index| format!("{algorithm}:{};", digests[index]))
             })
             .collect();
         assert_eq!(
             answered.element("ArgumentValue").as_deref(),
-            Some(expected.join(", ").as_str()),
-            "case {case}: the envelope must echo the submitted checksums, got body \
+            Some(expected.as_str()),
+            "case {case}: the envelope must list the submitted checksums, got body \
              {answered_body:?}"
         );
 

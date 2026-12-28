@@ -303,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource share ([`crate::state::accept_auto_ml_job`]); this handler states only what
         // is version-specific — the request shape above and the error channel below.
         let arn =
-            crate::state::accept_auto_ml_job(&*self.engine, ctx, &state, Self::NAME, &input)
+            crate::state::accept_auto_ml_job(&self.engine, ctx, &state, Self::NAME, &input)
                 .await
                 .map_err(auto_ml_job_refusal)?;
         Ok(CreateAutoMLJobV2Output {

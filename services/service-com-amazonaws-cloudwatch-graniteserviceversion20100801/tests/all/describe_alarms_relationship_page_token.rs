@@ -7,9 +7,9 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be placed for names no position at all: this read, which refuses no token,
-//! IGNORES it and answers the FIRST page of the selection the request names
-//! (`crate::unresumable_page_token`). WHICH selection the request
+//! enumeration can be placed for names no position INSIDE it: this read, which refuses no token,
+//! answers the END of the enumeration the request names — every reported list present and EMPTY
+//! with no token (`crate::unresumable_page_token`). WHICH selection the request
 //! names is no part of that
 //! decision, so the rule holds for the relationship selections too — "the operation returns
 //! information about the \"children\" alarms of the alarm you specify"
@@ -19,8 +19,8 @@
 //! nothing else.
 //!
 //! What a client gets from it: a walker of a composite alarm's tree that replays a stale,
-//! truncated, logged or rewritten token is served the related alarms its request selects rather
-//! than a successful answer saying the alarm has no children or parents at all.
+//! truncated, logged or rewritten token is told that walk is over rather than being handed the
+//! related alarms it has already seen, which it would then walk again.
 //!
 //! The rows span what the rule generalises over: WHICH relationship the request asks for and how
 //! many alarms of which kinds it holds (a composite alarm's two metric children and its composite
@@ -174,7 +174,7 @@ fn request(member: &str, named: &str, page_size: Option<i64>) -> Value {
 }
 
 #[tokio::test]
-async fn a_next_token_a_relationship_read_cannot_place_is_ignored() {
+async fn a_next_token_a_relationship_read_cannot_place_ends_the_walk() {
     let router = build_router();
     given_alarm_tree(&router).await;
 
@@ -272,24 +272,25 @@ async fn a_next_token_a_relationship_read_cannot_place_is_ignored() {
                 )
                 .await;
                 // The answer is a page, not a refusal: every list the read reports is present,
-                // and the value names no position of the relationship's enumeration, so the
-                // member is read as absent and the FIRST page of that relationship is served.
+                // and the value names no position inside the relationship's enumeration, so what
+                // it asks for is the END of it — every list empty, and no token.
                 for member in MEMBERS {
-                    assert!(
-                        answered.get(member).and_then(Value::as_array).is_some(),
-                        "case {case:?}: expected {member} present, got {answered}"
+                    assert_eq!(
+                        answered.get(member).and_then(Value::as_array),
+                        Some(&vec![]),
+                        "case {case:?}: expected {member} present and empty, got {answered}"
                     );
                 }
                 assert_eq!(
-                    page(&answered),
-                    expected,
-                    "case {case:?}: expected the first page of the relationship {expected:?}, got \
-                     {answered}"
+                    next_token(&answered),
+                    None,
+                    "case {case:?}: the page that ends a walk owes no token, got {answered}"
                 );
             }
 
             // The EMPTY member is no continuation at all and asks for the FIRST page, which is
-            // what a value carrying no cursor of this read's own is answered too.
+            // what tells the pages above apart: they answer a value carrying no cursor of this
+            // read's own.
             let empty = ok(
                 &router,
                 "DescribeAlarms",
@@ -318,7 +319,7 @@ async fn a_next_token_a_relationship_read_cannot_place_is_ignored() {
 #[tokio::test]
 async fn a_cursor_a_relationship_read_minted_still_resumes_where_it_points() {
     // The other half of the rule: a token that IS readable names a position, so a relationship
-    // walk advances through the alarms it holds rather than restarting — which is what makes the
+    // walk advances through the alarms it holds rather than ending early — which is what makes the
     // pages above an answer to the UNREADABLE value and not to every token. Rows differ along the
     // relationship walked and the page size it uses.
     let router = build_router();

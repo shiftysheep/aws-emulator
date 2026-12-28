@@ -242,7 +242,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration this bucket could ever have carried: refused against the id itself,
         // ahead of the per-id lookup below, by the one reading every delete of an id-addressed
         // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
-        if let Some(refusal) = crate::service::configuration_id::removal_refusal(&input.id) {
+        if let Some(refusal) = crate::service::configuration_id::removal_refusal(
+            &input.id,
+            // Recorded behaviour: this family LOOKS UP every spelling inside the published bound
+            // and answers the configuration as the one that is not there.
+            crate::service::configuration_id::SpelledId::LookedUp,
+        ) {
             return Err(refusal);
         }
         let Some(bucket) = store.bucket_mut(&input.bucket) else {

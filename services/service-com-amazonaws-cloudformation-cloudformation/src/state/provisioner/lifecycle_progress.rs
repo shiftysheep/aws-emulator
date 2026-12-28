@@ -253,6 +253,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // An Amazon Redshift manual snapshot is in exactly that position: its create
+            // answers the snapshot `creating`, in which nothing can be restored from it, so
+            // the resource's creation is finished once that service reports it `available`
+            // ([`redshift_cluster_snapshots`]).
+            Self::RedshiftSnapshot => {
+                Box::pin(redshift_cluster_snapshots::cluster_snapshot_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // `CreateDBClusterEndpoint` answers the endpoint `creating`, in which it resolves
             // to nothing and serves no connection, so the resource's creation is finished once
             // Amazon RDS reports it `available`.
@@ -408,6 +420,18 @@ impl Provisioner {
             // is readable as that call answers.)
             Self::HealthLakeFhirDatastore => {
                 fhir_datastore_readiness(ctx, region, physical_resource_id).await
+            }
+            // `CreateMonitor` answers the monitor `PENDING` — the state Amazon CloudWatch Internet
+            // Monitor reports it in while it builds the monitor, in which it publishes no internet
+            // measurement — so the resource is held open until that service reports it settled
+            // ([`internetmonitor_monitors::internetmonitor_monitor_readiness`]).
+            Self::InternetMonitorMonitor => {
+                Box::pin(internetmonitor_monitor_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // `CreateDatastore` answers a HealthImaging data store `CREATING` — a status in
             // which that service serves no import into the store and refuses its delete — so
@@ -847,6 +871,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateParallelData` answers the resource `CREATING` — "when the parallel data is
+            // ready for you to use, the status is `ACTIVE`" — so its creation is finished once
+            // Amazon Translate reports it ACTIVE ([`super::translate_resources`]). A custom
+            // terminology reports no state at all and is ready as its import answers, which
+            // that arm answers without asking anything. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::TranslateResource(kind) => {
+                Box::pin(translate_resource_readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -972,6 +1011,17 @@ impl Provisioner {
             Self::HealthLakeFhirDatastore => {
                 fhir_datastore_ready_attributes(ctx, region, physical_resource_id).await
             }
+            // A monitor's processing state is `COLLECTING_DATA` while that service builds it and
+            // its `ModifiedAt` moves with every change it makes to it, so the type's attributes are
+            // read off the monitor again once it reports it settled.
+            Self::InternetMonitorMonitor => {
+                Box::pin(internetmonitor_monitor_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A HealthImaging data store's status is `CREATING` when its create answers, and
             // that create answers neither the store's ARN nor either instant of that service's
             // clock, so the type's attributes are read off the store again once it reports it
@@ -1011,6 +1061,19 @@ impl Provisioner {
             Self::RedshiftServerlessSnapshot => {
                 redshift_serverless_snapshot_ready_attributes(ctx, region, physical_resource_id)
                     .await
+            }
+            // A manual snapshot of a provisioned cluster is in exactly that position: the create
+            // answers a snapshot still `creating`, whose status, elapsed time and transferred
+            // size are each true for an instant only, so what that service decided about the
+            // snapshot is read off it again once it reports it `available`
+            // ([`redshift_cluster_snapshots::cluster_snapshot_ready_attributes`]).
+            Self::RedshiftSnapshot => {
+                Box::pin(redshift_cluster_snapshots::cluster_snapshot_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // A cache cluster has no endpoint while it is `creating`: the address a client
             // connects to is one Amazon ElastiCache fills in as it provisions the cluster,
@@ -1301,6 +1364,21 @@ impl Provisioner {
             // emulator's own are.
             Self::TranscribeResource(kind) => {
                 Box::pin(transcribe_ready_attributes(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // The `Status` a parallel data resource publishes is Amazon Translate's own report
+            // of an import that has finished, which the create — answering the resource
+            // CREATING — could not carry, so it and the languages beside it are read off that
+            // service once it reports the import ACTIVE
+            // ([`super::translate_resources::translate_ready_attributes`]). Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::TranslateResource(kind) => {
+                Box::pin(translate_ready_attributes(
                     ctx,
                     region,
                     kind,

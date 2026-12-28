@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetApiInventoryItem
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetApiInventoryItem`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetApiInventoryItem::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE API discovery found: the item the request's five identifying members name,
+//! read out of the account's inventory ([`crate::state::api_inventory`]), which is itself
+//! read from the front-door plane that owns each resource serving an API. Nothing here
+//! creates an item, and an identity the inventory holds none of is the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +154,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetApiInventoryItem` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetApiInventoryItemErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetApiInventoryItem"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetApiInventoryItemErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "The service encountered an internal error. Try the request again."
+                        .to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Discovery is configured "for the account and region", so the crawl this read
+        // reports runs in the Region the request was signed for.
+        let region = crate::state::request_region(ctx.parts());
+        let now = crate::state::now_millis();
+        // What the account's discovery configuration says about the crawl, taken before the
+        // front-door planes are read: this service's store is never held while another
+        // service's is.
+        let (crawled_sources, excluded_resources) = {
+            let mut store = state.lock();
+            // The only write a reporting operation makes: the transitions the clock has
+            // already made due, which were owed at this instant whether or not anybody read
+            // anything.
+            store.settle(now);
+            match store.discovery_configuration.as_ref() {
+                Some(configuration) => (
+                    configuration.crawled_sources(),
+                    configuration.excluded_resource_set(),
+                ),
+                // An account that configured no discovery crawls nothing, so discovery has
+                // found no API for it to report.
+                None => Default::default(),
+            }
+        };
+
+        // The five members identify the API, and the crawl that resolves them is bounded:
+        // it stops at the endpoint they name and visits at most
+        // `crate::state::MAX_CRAWLED_ENDPOINTS` endpoints whatever the front-door planes hold.
+        let found = crate::state::api_inventory_item(
+            &*self.engine,
+            &region,
+            &crawled_sources,
+            &excluded_resources,
+            crate::state::ApiInventoryItemId {
+                method: &input.method,
+                host: &input.host,
+                port: input.port,
+                path: &input.path,
+                resource_arn: &input.resource_arn,
+            },
+        );
+
+        // A request naming an API no front-door resource of this account serves names an
+        // item the inventory holds none of.
+        let Some(item) = found else {
+            return Err(GetApiInventoryItemErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::api_inventory_item_not_found_message(
+                        &input.resource_arn,
+                        &input.method,
+                        &input.path,
+                    ),
+                },
+            )
+            .into());
+        };
+        Ok(GetApiInventoryItemOutput { item })
     }
 }

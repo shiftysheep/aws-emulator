@@ -631,10 +631,12 @@ fn snapshotted_names(
         // ones the snapshot copies and the rest are passed over.
         Err(refusal) if ignore_unavailable => {
             let _ = refusal;
-            Ok(named
-                .unwrap_or(state::ALL_INDEXES)
-                .split(',')
-                .filter(|pattern| !pattern.is_empty())
+            // The patterns are read through the ONE reading of a selection
+            // ([`selection`]), so this branch is held to the same bound every other walk of
+            // the cluster's indexes is: a request must not be able to choose one factor of a
+            // pattern-times-index product freely.
+            Ok(selection(named.unwrap_or(state::ALL_INDEXES))?
+                .into_iter()
                 .filter_map(|pattern| super::matched_indexes(domain, pattern).ok())
                 .flatten()
                 .map(str::to_string)
@@ -1241,6 +1243,9 @@ fn restore<Eng: Send + Sync + 'static>(
                     // The restored index is a new index holding the first revision of each
                     // document it was copied with, numbered by the restore that wrote it.
                     version: 1,
+                    // The bytes the copy carries for it, which is what the index's own byte
+                    // budget counts ([`ingest::INDEX_SOURCE_QUOTA`]).
+                    bytes: ::serde_json::to_vec(&source).map_or(0, |rendered| rendered.len()),
                     seq_no,
                     primary_term: ingest::PRIMARY_TERM,
                     // A restored index is opened with its documents in place, so a search

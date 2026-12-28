@@ -35,7 +35,13 @@ const BY: &str = "BY";
 
 /// The partition field id Iceberg assigns a spec's fields from: "partition field IDs must be
 /// assigned from 1000".
-const FIRST_PARTITION_FIELD_ID: i64 = 1000;
+///
+/// Read through the workspace's one statement of what a partition spec holds
+/// ([`::service_common::iceberg_partitioning`]), which is where the fields this clause declares
+/// are read back from a table's metadata: the numbering a create writes and the numbering a
+/// reader resolves cannot be two values.
+const FIRST_PARTITION_FIELD_ID: i64 =
+    ::service_common::iceberg_partitioning::FIRST_PARTITION_FIELD_ID;
 
 /// One FIELD a partition spec holds: what it is named, which column it reads and the transform
 /// it reads that column through.
@@ -66,6 +72,11 @@ impl PartitionField {
 /// `PARTITIONED BY` takes for a table of that format, each producing the field Iceberg names
 /// `<column>_<suffix>`. A call this table does not name is no transform of that spec, so a
 /// statement writing one is not claimed here at all.
+///
+/// The `stated` spelling of each is the one a READER of the spec reads back
+/// ([`::service_common::iceberg_partitioning::Transform::named`], which is what every reader and
+/// every writer of such a table resolves a spec field by) — pinned against drift by this module's
+/// own test.
 const TRANSFORMS: &[Transform] = &[
     ("year", "year", "year", false),
     ("month", "month", "month", false),
@@ -213,6 +224,35 @@ fn fold(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: every transform this clause may write is stated in the spelling a READER of a
+    /// partition spec reads back, so what a create records and what a read of the table resolves
+    /// cannot be two vocabularies.
+    ///
+    /// The widths are written the way a spec writes them, so a widthed transform is checked under
+    /// a width of its own.
+    #[test]
+    fn every_transform_is_stated_in_the_spelling_a_spec_is_read_by() {
+        for (call, _, stated, widthed) in TRANSFORMS {
+            let written = if *widthed {
+                format!("{stated}[16]")
+            } else {
+                (*stated).to_string()
+            };
+            let read = ::service_common::iceberg_partitioning::Transform::named(&written);
+            assert!(
+                read.is_some(),
+                "case the {call} transform: {written:?} must be a spelling a partition spec is \
+                 read by, got {read:?}"
+            );
+        }
+        // And the identity field a bare column declares is stated in that vocabulary too.
+        let identity = ::service_common::iceberg_partitioning::Transform::named("identity");
+        assert!(
+            identity.is_some(),
+            "case an identity field: its spelling must be one a partition spec is read by"
+        );
+    }
 
     /// One row of the table below: what the row is, the statement submitted, the CLAUSE this
     /// reader must blank in it (`None` where it claims the statement not at all) and the fields

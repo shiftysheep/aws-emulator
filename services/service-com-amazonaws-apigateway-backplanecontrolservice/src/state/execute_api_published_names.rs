@@ -21,6 +21,14 @@
 //! answered here, so a client outside the VPC never reaches the API at all rather than being
 //! told it may not use it.
 //!
+//! The ONE name of that zone this service does publish ADDRESSES for is the ENDPOINT-SPECIFIC
+//! name of an API at an interface VPC endpoint,
+//! `{api-id}-{vpce-id}.execute-api.{region}.amazonaws.com`: "a list of VpcEndpointIds of an API
+//! (RestApi) against which to create Route53 ALIASes" (`EndpointConfiguration$vpcEndpointIds`)
+//! is the record behind it, so the name exists exactly while the API's own endpoint
+//! configuration carries that endpoint and stands for the endpoint's own network interfaces
+//! ([`PublishedExecuteApiNames::endpoint_specific_answer`]).
+//!
 //! The names are answered through the register the owning service records itself in
 //! ([`::service_common::published_resource_names`]), which is what the resolvers of this
 //! emulator ask: this service is recorded when it is mounted
@@ -36,6 +44,7 @@
 //! LOCK ORDER: only this service's own store is taken, for the one reading, and no other lock
 //! is held while it is.
 
+use ::std::net::IpAddr;
 use ::std::sync::Arc;
 
 use ::service_common::published_resource_names::{
@@ -52,6 +61,14 @@ const EXECUTE_API_SIGNING_NAME: &str = "execute-api";
 /// The label that follows the API id in an `execute-api` endpoint host:
 /// `{api-id}.execute-api.{region}.amazonaws.com`.
 const EXECUTE_API_LABEL: &str = "execute-api";
+
+/// What separates the API id from the VPC endpoint id in the ENDPOINT-SPECIFIC name of a private
+/// API: `{api-id}-{vpce-id}.execute-api.{region}.amazonaws.com`, the endpoint id carrying the
+/// prefix Amazon EC2 mints one under.
+const ENDPOINT_SPECIFIC_SEPARATOR: &str = "-vpce-";
+
+/// The prefix a VPC endpoint id carries ([`ENDPOINT_SPECIFIC_SEPARATOR`] holds it too).
+const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
 
 /// Record this service as the publisher of its APIs' `execute-api` names on `engine`, so every
 /// resolver of this emulator answers them out of this service's own store.
@@ -72,7 +89,13 @@ pub fn register_published_execute_api_names<
     };
     register.registering(
         EXECUTE_API_SIGNING_NAME,
-        Arc::new(PublishedExecuteApiNames { state }),
+        Arc::new(PublishedExecuteApiNames {
+            state,
+            // The interfaces of an endpoint a record of this service POINTS AT are Amazon EC2's
+            // records, read off the same shared engine; an engine that mounts no EC2 answers no
+            // endpoint-specific name, there being no endpoint of the account at all.
+            endpoints: ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine),
+        }),
     );
 }
 
@@ -81,11 +104,23 @@ struct PublishedExecuteApiNames {
     /// The ONE shared store the control plane writes, so a name is answered out of the API a
     /// create, an update or a delete has just persisted.
     state: ::engine::ServiceState<ComAmazonawsApigatewayBackplanecontrolserviceState>,
+    /// The store that holds the account's VPC ENDPOINTS and the interfaces they are served
+    /// through, which is what an endpoint-specific name of an API stands for.
+    endpoints: Option<
+        ::engine::ServiceState<
+            ::service_com_amazonaws_ec2_amazonec2::state::ComAmazonawsEc2Amazonec2State,
+        >,
+    >,
 }
 
 impl PublishedResourceNames for PublishedExecuteApiNames {
     fn published_name_answer(&self, name: &str) -> Option<PublishedNameAnswer> {
         let host = execute_api_endpoint_host(name)?;
+        // The ENDPOINT-SPECIFIC name of an API at one interface VPC endpoint, which is a record
+        // of ITS OWN rather than the API's default endpoint host.
+        if let Some((api_id, vpc_endpoint_id)) = endpoint_specific_labels(&host.api_id) {
+            return Some(self.endpoint_specific_answer(&host, &api_id, &vpc_endpoint_id));
+        }
         let store = self.state.lock();
         // Which API of this account, if any, SERVES this endpoint host: one held under that id,
         // created in the Region the host carries — the same id under another Region's endpoint
@@ -103,6 +138,81 @@ impl PublishedResourceNames for PublishedExecuteApiNames {
         // tell "no such API" from "resolution broke".
         (!served).then(|| PublishedNameAnswer::Nonexistent(endpoint_zone(&host.zone)))
     }
+}
+
+impl PublishedExecuteApiNames {
+    /// What the ENDPOINT-SPECIFIC name of the API `api_id` at the VPC endpoint `vpc_endpoint_id`
+    /// stands for: the addresses of that endpoint's own network interfaces where the API is
+    /// ASSOCIATED with it, and the name that does not exist where it is not.
+    ///
+    /// "A list of VpcEndpointIds of an API (RestApi) against which to create Route53 ALIASes"
+    /// (`EndpointConfiguration$vpcEndpointIds`): the record behind this name is created for the
+    /// endpoints the API's own endpoint configuration names, so the name EXISTS exactly while
+    /// that list carries the endpoint — a `CreateRestApi` or an `UpdateRestApi` that adds the
+    /// endpoint publishes it and one that takes it away withdraws it. An alias points AT the
+    /// endpoint, so what it resolves to is the endpoint's own interfaces, read off the service
+    /// that owns them ([`::service_com_amazonaws_ec2_amazonec2::state::vpc_endpoint_interface_addresses`])
+    /// rather than out of a second reading kept here.
+    ///
+    /// An endpoint the account no longer has, and one not in service yet, resolves to no address:
+    /// the name is then published over nothing, which is the name that does not exist.
+    fn endpoint_specific_answer(
+        &self,
+        host: &EndpointHost,
+        api_id: &str,
+        vpc_endpoint_id: &str,
+    ) -> PublishedNameAnswer {
+        let associated = {
+            let store = self.state.lock();
+            store.rest_apis.get(api_id).is_some_and(|api| {
+                api.arn_region().eq_ignore_ascii_case(&host.region)
+                    && api.endpoint_configuration.as_ref().is_some_and(|configuration| {
+                        configuration
+                            .vpc_endpoint_ids
+                            .iter()
+                            .flatten()
+                            .any(|held| held.eq_ignore_ascii_case(vpc_endpoint_id))
+                    })
+            })
+        };
+        let addresses: Vec<IpAddr> = if associated {
+            self.endpoints.as_ref().map_or_else(Vec::new, |endpoints| {
+                let store = endpoints.lock();
+                ::service_com_amazonaws_ec2_amazonec2::state::vpc_endpoint_interface_addresses(
+                    &store,
+                    vpc_endpoint_id,
+                )
+                .iter()
+                .filter_map(|address| address.parse::<IpAddr>().ok())
+                .collect()
+            })
+        } else {
+            Vec::new()
+        };
+        if addresses.is_empty() {
+            return PublishedNameAnswer::Nonexistent(endpoint_zone(&host.zone));
+        }
+        PublishedNameAnswer::Addresses(addresses)
+    }
+}
+
+/// The API and the VPC ENDPOINT the first label of an endpoint-specific `execute-api` host names
+/// — `{api-id}-{vpce-id}` — or `None` for a label that is an API id on its own.
+///
+/// The endpoint id is the LAST such identifier the label carries, an API id being minted without
+/// the prefix a VPC endpoint id carries, so a label is read as the API it names and the endpoint
+/// it is qualified by. A label that is nothing but an endpoint id names no API, and one whose
+/// endpoint id is the prefix alone names no endpoint.
+fn endpoint_specific_labels(first_label: &str) -> Option<(String, String)> {
+    let (api_id, endpoint) = first_label.rsplit_once(ENDPOINT_SPECIFIC_SEPARATOR)?;
+    if api_id.is_empty() || endpoint.is_empty() || !endpoint.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some((
+        api_id.to_string(),
+        format!("{VPC_ENDPOINT_ID_PREFIX}{endpoint}"),
+    ))
 }
 
 /// One `execute-api` endpoint host taken apart: the API it names, the Region label it carries

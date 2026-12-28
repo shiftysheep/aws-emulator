@@ -1640,13 +1640,14 @@ async fn a_model_source_create_without_a_usable_role_is_refused_on_the_role() {
 // ---------------------------------------------------------------------------------------
 
 /// `ResourceNotFoundException` for a build workflow an operation ADDRESSED BY its id — a
-/// read, a cancel, a delete — cannot find.
+/// read, a cancel, a delete, the read of its annotation set — cannot find.
 const ADDRESSED_BUILD_WORKFLOW_NOT_FOUND: &str = "Build WorkflowExecution not found";
 
-/// `ResourceNotFoundException` for a build workflow a TEST-surface request NAMES as the
-/// subject of the tests it runs or reads. A different sentence of this service from the one
-/// above, as the guardrail a request BODY provides is a different sentence from the one an
-/// operation addressed by a guardrail identifier answers.
+/// `ResourceNotFoundException` for a build workflow the surfaces that put one to WORK cannot
+/// find: a TEST-surface request that NAMES it as the subject of the tests it runs or reads,
+/// and the read of the next scenario to validate the policy it built. A different sentence of
+/// this service from the one above, as the guardrail a request BODY provides is a different
+/// sentence from the one an operation addressed by a guardrail identifier answers.
 const REQUEST_BUILD_WORKFLOW_NOT_FOUND: &str = "Build workflow not found";
 
 #[tokio::test]
@@ -1695,6 +1696,20 @@ async fn a_build_workflow_that_is_not_there_is_refused_in_its_surfaces_fixed_sen
                 format!("{workflows}/{workflow_id}?updatedAt={}", label(&epoch)),
                 None,
                 ADDRESSED_BUILD_WORKFLOW_NOT_FOUND,
+            ),
+            (
+                "GetAutomatedReasoningPolicyAnnotations",
+                "GET",
+                format!("{workflows}/{workflow_id}/annotations"),
+                None,
+                ADDRESSED_BUILD_WORKFLOW_NOT_FOUND,
+            ),
+            (
+                "GetAutomatedReasoningPolicyNextScenario",
+                "GET",
+                format!("{workflows}/{workflow_id}/scenarios"),
+                None,
+                REQUEST_BUILD_WORKFLOW_NOT_FOUND,
             ),
             (
                 "StartAutomatedReasoningPolicyTestWorkflow",

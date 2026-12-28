@@ -10,10 +10,10 @@
 //! bucket as the `bucket/<name>` form of an `s3express` ARN, an access point in either
 //! namespace, and a Storage Lens group or an S3 Access Grants resource in `s3`. A label in
 //! any other form leaves the path addressing nothing, so it is not a path this service can
-//! parse: it is refused `400 InvalidURI` with the fixed sentence and the path addressing
-//! the resource the caller named — relative to the API version segment, so `tags/` and that
-//! ARN, with the wire's own escaping resolved — echoed in the `URI` member, whether or not
-//! a resource of some other kind answers to that name.
+//! parse: it is refused `400 InvalidURI` with the fixed sentence and the resource path
+//! addressing the resource the caller named — relative to the API version segment, so `tags/`
+//! and that ARN, with the wire's own escaping resolved — echoed in the `URI` member, whether
+//! or not a resource of some other kind answers to that name.
 //! An ARN in a form the surface DOES address names a resource, so it is served, or refused
 //! as that resource being missing when no store holds it.
 //!
@@ -97,8 +97,8 @@ fn assert_unparsable(case: &str, operation: &str, arn: &str, reply: &Reply) {
     assert_eq!(
         reply.text("URI").as_deref(),
         Some(format!("tags/{arn}").as_str()),
-        "case {case:?} through {operation}: expected the refusal to echo the path addressing \
-         the resource the caller named, got body {}",
+        "case {case:?} through {operation}: expected the refusal to echo the resource path \
+         addressing the resource the caller named, got body {}",
         reply.body
     );
 }

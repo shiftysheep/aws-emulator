@@ -132,6 +132,10 @@ async fn reported_zones(router: &MultiServiceRouter, name: &str) -> Vec<String> 
 
 /// Launch one standalone Amazon EC2 instance into `subnet_id` over Amazon EC2's own wire and
 /// answer its id, once Amazon EC2 reports it `running`.
+///
+/// The launch names a current-generation instance type: a Region's newest Availability Zone
+/// offers only those, and a subnet below sits in that zone, while the type Amazon EC2 itself
+/// defaults to is a previous generation.
 async fn run_instance(router: &MultiServiceRouter, subnet_id: &str) -> String {
     let (status, body) = ec2_query(
         router,
@@ -140,6 +144,7 @@ async fn run_instance(router: &MultiServiceRouter, subnet_id: &str) -> String {
             p("ImageId", IMAGE_ID),
             p("MinCount", "1"),
             p("MaxCount", "1"),
+            p("InstanceType", "t3.micro"),
             p("SubnetId", subnet_id),
         ],
     )

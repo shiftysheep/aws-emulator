@@ -426,6 +426,24 @@ fn status_reasons_for(status: &str) -> Vec<String> {
     }
 }
 
+/// What one policy engine's customer managed key fences: the key its policies are wrapped
+/// under and the engine ARN every cryptographic operation on that key is performed for.
+///
+/// `None` for an engine that names no key of the caller's — its policies are wrapped under a
+/// key AWS manages, whose policy AWS writes for the service that uses it, so there is no
+/// statement of the caller's to judge a read of them against.
+///
+/// Read off the stored record and carried OUT of the store, so the question the key service
+/// answers about it is asked with no guard of this service held.
+#[must_use]
+pub fn policy_engine_key_fence(engine: &PolicyEngineRecord) -> Option<(String, String)> {
+    engine
+        .encryption_key_arn
+        .clone()
+        .filter(|key_arn| !key_arn.trim().is_empty())
+        .map(|key_arn| (key_arn, engine.policy_engine_arn.clone()))
+}
+
 /// One policy engine: what `CreatePolicyEngine` stored, the policies created in
 /// it, and the transition to `ACTIVE` the clock owes it.
 #[derive(Debug, Clone)]
@@ -441,6 +459,13 @@ pub struct PolicyEngineRecord {
     pub name: String,
     pub description: Option<String>,
     pub encryption_key_arn: Option<String>,
+    /// The KMS grants this engine holds on the customer managed key its policies are
+    /// wrapped under: empty for an engine that names no such key, and what
+    /// `DeletePolicyEngine` retires
+    /// ([`super::policy_engine_key_grants`]). Recorded because an authorization taken
+    /// for one resource is withdrawn when that resource goes, and retiring it names the
+    /// grant KMS minted.
+    pub key_grants: Vec<super::policy_engine_key_grants::PolicyEngineKeyGrant>,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -509,6 +534,9 @@ impl PolicyEngineRecord {
             name: requested.name,
             description: requested.description,
             encryption_key_arn: requested.encryption_key_arn,
+            // The grant this engine needs on a customer managed key is taken by the create
+            // itself, with no store held, and recorded on the engine it was taken for.
+            key_grants: Vec::new(),
             tags: sorted_map(requested.tags),
             created_at: now,
             updated_at: now,

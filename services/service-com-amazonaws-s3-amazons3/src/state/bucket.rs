@@ -1023,6 +1023,21 @@ impl Bucket {
             .unwrap_or(DEFAULT_STORAGE_CLASS)
     }
 
+    /// The class this bucket's own default-storage-class CONFIGURATION names, or `None` for a
+    /// bucket that carries none — where [`Self::default_storage_class`] reports the class a
+    /// write takes, which is S3 Standard for a bucket nothing has configured.
+    ///
+    /// What reads the difference: an operation whose answer turns on whether the bucket carries
+    /// a default of its own at all, rather than on which class a write would land in — a copy of
+    /// an object ONTO ITSELF, which "applies the default storage class" of the bucket it writes
+    /// into and so is a copy that does apply something (`crate::ops::copy_object`).
+    pub fn configured_default_storage_class(&self) -> Option<&str> {
+        match self.is_directory() {
+            true => None,
+            false => self.default_storage_class.as_deref(),
+        }
+    }
+
     /// Associate `class` with the bucket as its whole default-storage-class configuration.
     ///
     /// A replacement, not a merge: `DefaultStorageClassConfiguration` is the container a
@@ -2116,6 +2131,21 @@ impl Bucket {
         };
         apply_default_blocked_encryption_types(&mut rules, self.is_directory());
         rules
+    }
+
+    /// The `SSEAlgorithm` this bucket's own default encryption CONFIGURATION names, or `None`
+    /// for a bucket whose configuration names none — a bucket nothing has configured, and one
+    /// whose rules carry only the bucket-level settings that qualify no encryption.
+    ///
+    /// What reads the difference: an operation whose answer turns on whether the bucket carries
+    /// an encryption default of its own to APPLY, rather than on what a write ends up stored
+    /// under, which is SSE-S3 for a bucket that configured nothing
+    /// ([`Self::default_object_encryption`]) — a copy of an object ONTO ITSELF
+    /// (`crate::ops::copy_object`).
+    pub fn configured_default_encryption_algorithm(&self) -> Option<&str> {
+        self.encryption()?
+            .iter()
+            .find_map(|rule| rule.sse_algorithm.as_deref())
     }
 
     /// Whether the bucket's default encryption configuration BLOCKS an upload that supplies

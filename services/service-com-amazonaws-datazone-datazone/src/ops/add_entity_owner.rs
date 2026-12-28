@@ -155,10 +155,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, owner_from_properties, owner_key, OwnerProfileRefusal,
+            acting_identity_arn, now_ms, owner_from_properties, owner_key, OwnerProfileRefusal,
             ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_OWNERS_PER_ENTITY,
             MAX_USER_PROFILES_PER_DOMAIN,
         };
@@ -168,6 +168,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -225,7 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let wanted_properties = owner_from_properties(&input.owner);
-        let added_by = caller_user_id();
         // The entity has to be there, with room for another owner, before the request
         // registers anything for the principal it names: a call naming no entity of this
         // domain, or one whose owner list is full, changes nothing at all. The owner keys
@@ -310,6 +312,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         };
+        // WHO this call attributes the change to: the profile the domain holds for the
+        // principal adding the owner, materialised now when it holds none for it yet. Read
+        // before the entity is taken mutably below.
+        let added_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let entity = store
             .owned_entity_mut(
                 &input.domain_identifier,

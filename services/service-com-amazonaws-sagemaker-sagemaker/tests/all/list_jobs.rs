@@ -105,9 +105,12 @@ fn job(name: &str, category: &str, status: &str, created: u64, modified: u64) ->
         secondary_status: "Starting".to_string(),
         creation_time: at(created),
         last_modified_time: at(modified),
-        // No `StopJob` asked this fixture to stop, so the clock owes it no move: the rows
-        // below pin the statuses a listing filters and sorts over, not the stop's schedule.
+        // Nothing failed and no `StopJob` asked this fixture to stop, so the clock owes it
+        // no move: the rows below pin the statuses a listing filters and sorts over, not the
+        // schedule of a stop or of a job's own run.
+        failure_reason: None,
         stop_requested_at: None,
+        run: None,
     }
 }
 

@@ -103,7 +103,7 @@ const ESSENTIAL_CONTAINER_EXITED: &str = "EssentialContainerExited";
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The program every container runs: one that ENDS, so a task whose fetch was served is

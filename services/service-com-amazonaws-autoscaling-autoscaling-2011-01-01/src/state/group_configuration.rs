@@ -164,7 +164,55 @@ impl HealthyThresholds {
             Self::Refreshed => HEALTHY_PERCENTAGE_PAIR_REFRESH_MESSAGE,
         }
     }
+
+    /// The sentence the service answers an upper threshold OUTSIDE its documented range with
+    /// for this kind of request, and `None` for a request whose member carries that range in
+    /// the model.
+    ///
+    /// A maintenance policy's `MaxHealthyPercentage` is modelled as a RESETTABLE percentage —
+    /// `@range(min: -1, max: 200)` — so a value below the range the member documents is a
+    /// value the model admits and the service refuses, which is why these sentences exist at
+    /// all. The two wordings differ in the escape the operation offers: a request that CHANGES
+    /// a stored pair may also clear it, and the sentence says so, exactly as the pair rule's
+    /// two wordings do ([`Self::pair_message`]). The preferences of ONE instance refresh carry
+    /// the range in the model (`RefreshPreferences$MaxHealthyPercentage` is
+    /// `@range(min: 100, max: 200)`), so a value outside it never reaches a handler and no
+    /// sentence of this service's own is stated for it.
+    #[must_use]
+    pub fn max_healthy_range_message(self) -> Option<&'static str> {
+        match self {
+            Self::Created => Some(MAX_HEALTHY_PERCENTAGE_RANGE_MESSAGE),
+            Self::Changed => Some(MAX_HEALTHY_PERCENTAGE_RANGE_RESET_MESSAGE),
+            Self::Refreshed => None,
+        }
+    }
 }
+
+/// The lowest value a STATED upper healthy-percentage threshold may take: "value range is 100
+/// to 200" (`smithy_query(query="shape",shape="InstanceMaintenancePolicy")`, the
+/// `MaxHealthyPercentage` member).
+pub const MIN_STATED_MAX_HEALTHY_PERCENTAGE: i32 = 100;
+
+/// And the highest, from the same sentence — the maximum the member's own shape declares, so
+/// a value above it is refused by the model's constraint walk rather than here.
+pub const MAX_STATED_MAX_HEALTHY_PERCENTAGE: i32 = 200;
+
+/// What Amazon EC2 Auto Scaling answers a CREATE whose upper healthy-percentage threshold is
+/// outside the range that member documents.
+///
+/// The range is the member's own ("value range is 100 to 200"), and the sentence states it:
+/// fixed text naming the member and both bounds, with no value of the request in it. A create
+/// states the pair outright, so it offers no escape — there is no previously set value to
+/// clear.
+pub const MAX_HEALTHY_PERCENTAGE_RANGE_MESSAGE: &str =
+    "MaxHealthyPercentage must be between 100 and 200 (inclusive).";
+
+/// And what it answers an UPDATE, which may also CLEAR the threshold: "to clear a previously
+/// set value, specify a value of `-1`" (the same member), so the sentence names that escape
+/// and what it is for beside the range.
+pub const MAX_HEALTHY_PERCENTAGE_RANGE_RESET_MESSAGE: &str =
+    "MaxHealthyPercentage must be either equal to -1 or between 100 and 200 (inclusive). A \
+     value of -1 is used to remove a previously set value.";
 
 /// What it answers a request whose two healthy-percentage thresholds are further apart than
 /// the service allows.
@@ -1436,17 +1484,51 @@ pub fn healthy_percentage_error<E>(
 }
 
 /// The refusal for an instance maintenance policy whose two thresholds cannot hold together,
-/// or `None` when they can — the group's own copy of [`healthy_percentage_error`].
+/// or `None` when they can — the group's own copy of [`healthy_percentage_error`], with the
+/// RANGE its upper threshold is held to ([`max_healthy_percentage_range_error`]) taken first.
+///
+/// The range is about ONE member's own value, so it is answered before the rules that weigh
+/// the two thresholds against each other: a policy whose upper threshold is not a threshold
+/// the member admits is refused for that, rather than told how far apart the pair may be.
 pub fn instance_maintenance_policy_error<E>(
     policy: Option<&InstanceMaintenancePolicy>,
     thresholds: HealthyThresholds,
 ) -> Option<Scaffolded<E>> {
     let policy = policy?;
-    healthy_percentage_error(
-        policy.min_healthy_percentage,
-        policy.max_healthy_percentage,
-        thresholds,
-    )
+    max_healthy_percentage_range_error(policy.max_healthy_percentage, thresholds).or_else(|| {
+        healthy_percentage_error(
+            policy.min_healthy_percentage,
+            policy.max_healthy_percentage,
+            thresholds,
+        )
+    })
+}
+
+/// The refusal for an upper healthy-percentage threshold outside the range that member
+/// documents, or `None` for one inside it.
+///
+/// "Value range is 100 to 200. To clear a previously set value, specify a value of `-1`"
+/// (`smithy_query(query="shape",shape="InstanceMaintenancePolicy")`): the shape the member
+/// targets admits every value from [`RESET_PERCENTAGE`] up, so the range the member documents
+/// is the service's to enforce and a value below it is refused with the sentence this kind of
+/// request is answered ([`HealthyThresholds::max_healthy_range_message`]). A threshold set to
+/// [`RESET_PERCENTAGE`] states NO threshold — it clears one — so it is inside the rule rather
+/// than outside it, exactly as the pair rule reads it.
+///
+/// A value ABOVE [`MAX_STATED_MAX_HEALTHY_PERCENTAGE`] is refused by the model's own
+/// constraint walk before any handler runs, so it never reaches here; the bound is weighed
+/// again all the same, because this rule is the whole of the range the member documents.
+pub fn max_healthy_percentage_range_error<E>(
+    max_healthy_percentage: Option<i32>,
+    thresholds: HealthyThresholds,
+) -> Option<Scaffolded<E>> {
+    let stated = max_healthy_percentage.filter(|percentage| *percentage != RESET_PERCENTAGE)?;
+    if (MIN_STATED_MAX_HEALTHY_PERCENTAGE..=MAX_STATED_MAX_HEALTHY_PERCENTAGE).contains(&stated) {
+        return None;
+    }
+    Some(Scaffolded::validation_error(
+        thresholds.max_healthy_range_message()?,
+    ))
 }
 
 /// What Amazon EC2 Auto Scaling answers a mixed instances policy that overrides an instance

@@ -2127,10 +2127,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     image_digest: None,
                     // And nothing has resolved the image's registry yet, so neither whether
                     // the repository it names caches an upstream image nor what that image
-                    // declares as its own program and working directory is known.
+                    // declares as its own program, working directory and environment is known.
                     cached_image_source: None,
                     image_declared_program: None,
                     image_declared_working_directory: None,
+                    image_declared_environment: Vec::new(),
                     managed_agents: Vec::new(),
                     // `ContainerDefinition$essential`: "If this parameter is omitted, a
                     // container is assumed to be essential."

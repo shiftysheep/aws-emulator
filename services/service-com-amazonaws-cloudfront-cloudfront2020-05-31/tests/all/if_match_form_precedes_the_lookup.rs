@@ -80,6 +80,12 @@ const INVALID_IF_MATCH_SENTENCE: &str = "The If-Match version is missing or not 
 /// [`Route::under_a_readable_token`] names one per route rather than one for the service.
 const NOT_FOUND_CODE: &str = "EntityNotFound";
 
+/// The code every route answers a header that names no version with, and the one the
+/// connection function's publish answers an id the store holds nothing under with too
+/// (`smithy_query(query="operation",operation="PublishConnectionFunction")` —
+/// `InvalidIfMatchVersion`, HTTP 400).
+const INVALID_IF_MATCH_CODE: &str = "InvalidIfMatchVersion";
+
 /// A value that IS a version token of the shape this service writes one in (`E` followed by
 /// 13 characters of the identifier alphabet), so what the row below shows is the identifier
 /// being resolved rather than the header being refused.
@@ -164,15 +170,16 @@ impl Route {
     /// What this route answers an identifier it can read that the store holds nothing under,
     /// when the header DOES name a version: `(status, code)`.
     ///
-    /// The identifier is resolved and the resource is reported absent, each under the code its
-    /// own kind models for it: a precondition is checked against the version the STORE holds, so
-    /// a resource that is not there is what the refusal is about — the connection function's
-    /// PUBLISH included (see `ops/publish_connection_function.rs`).
+    /// A route whose `If-Match` is a precondition on what it WRITES resolves the identifier and
+    /// reports the resource absent, each under the code its own kind models for it. The
+    /// connection function's PUBLISH does not: its header names the version of the stage it
+    /// READS, and an id the store holds nothing under stands at no version for that header to
+    /// name, so the header is the one that is "missing or not valid for the resource" (see
+    /// `ops/publish_connection_function.rs`).
     fn under_a_readable_token(self) -> (u16, &'static str) {
         match self {
-            Route::AnycastIpListUpdate
-            | Route::ConnectionFunctionPublish
-            | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
+            Route::ConnectionFunctionPublish => (400, INVALID_IF_MATCH_CODE),
+            Route::AnycastIpListUpdate | Route::DistributionTenantUpdate => (404, NOT_FOUND_CODE),
             // Each of these kinds models its own absent-resource error
             // (`smithy_query(query="operation",operation="DeletePublicKey,\
             // DeleteResponseHeadersPolicy,DeleteContinuousDeploymentPolicy,DeleteTrustStore")`),

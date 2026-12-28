@@ -647,10 +647,11 @@ async fn the_published_endpoint_serves_the_rest_surface_out_of_the_domain_record
 /// breaks one is refused rather than served — and a write that may not replace is refused
 /// when the document is already there.
 ///
-/// The rows span the bounds and refusals the surface states: a body past the byte bound, a
-/// body that is not the JSON the handler expects, a page past the result window, more
+/// The rows span the bounds and refusals the surface states: a body that is not the JSON the
+/// handler expects, a page past the result window, more
 /// index patterns than one request may name, a known route reached with a method it does
-/// not take, and the create-only write.
+/// not take, and the create-only write. (The PAYLOAD ceiling one body is held to is asserted
+/// where it is stated, in [`super::domain_rest_write_limits`].)
 #[tokio::test]
 async fn every_bound_the_data_plane_declares_refuses_rather_than_serving() {
     let emulator = Emulator::new();
@@ -681,18 +682,7 @@ async fn every_bound_the_data_plane_declares_refuses_rather_than_serving() {
         /// The `error.type` the refusal must carry, where the refusal has one.
         error_type: Option<&'static str>,
     }
-    // A body past the 1 MiB the surface takes, built as a query value so the whole request
-    // is still well-formed JSON.
-    let oversized = json!({ "query": { "term": { "title": "x".repeat(1024 * 1024 + 16) } } });
     let rows: &[Row] = &[
-        Row {
-            case: "a body past the byte bound",
-            method: "POST",
-            path: "/catalog/_search",
-            body: Some(oversized),
-            status: 413,
-            error_type: Some("illegal_argument_exception"),
-        },
         Row {
             case: "a page past the result window",
             method: "POST",

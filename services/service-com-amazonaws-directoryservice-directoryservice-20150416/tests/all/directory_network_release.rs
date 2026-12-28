@@ -41,8 +41,63 @@ use crate::ad_connector::connect_directory;
 use crate::directory_dns_addresses::{
     ec2_client, lend_network, network, AccountSubnet, ABSENT_SUBNET,
 };
-use crate::directory_lifecycle::{create_directory, descriptions, ok, string, PASSWORD};
+use crate::directory_lifecycle::{create_directory, descriptions, ok, PASSWORD};
+use crate::directory_security_group::provisioned_group;
+use crate::directory_server_interfaces::directory_interfaces_settling_at;
 use crate::microsoft_ad::create_microsoft_ad;
+
+/// How long a reconciliation against the owner of security groups may take to settle before a
+/// case fails: far longer than any span this service publishes, and well inside what a client's
+/// waiter allows, so a loaded or faster host changes nothing.
+const POLL_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(20);
+
+/// How often such a reconciliation asks again.
+const POLL_INTERVAL: ::std::time::Duration = ::std::time::Duration::from_millis(25);
+
+/// The account's groups, polled until the owner of security groups HOLDS `group_id`.
+///
+/// The group a directory's servers sit behind is made in the window that directory's build
+/// owes, so a client reconciling the account against its owner asks again until it is there.
+async fn group_settling_in_ec2(
+    ec2: &::aws_sdk_ec2::Client,
+    group_id: &str,
+    case: &str,
+) -> BTreeSet<String> {
+    poll_groups(ec2, case, "hold", |held| held.contains(group_id)).await
+}
+
+/// The account's groups, polled until the owner of security groups holds `group_id` NO LONGER:
+/// the teardown releases it in the window it reports, so the reconciliation asks again.
+async fn group_released_in_ec2(
+    ec2: &::aws_sdk_ec2::Client,
+    group_id: &str,
+    case: &str,
+) -> BTreeSet<String> {
+    poll_groups(ec2, case, "release", |held| !held.contains(group_id)).await
+}
+
+/// THE one polling loop of this suite: the account's groups, read again until `settled` holds
+/// of them, or a generous deadline passes.
+async fn poll_groups(
+    ec2: &::aws_sdk_ec2::Client,
+    case: &str,
+    awaited: &str,
+    settled: impl Fn(&BTreeSet<String>) -> bool,
+) -> BTreeSet<String> {
+    let started = ::std::time::Instant::now();
+    loop {
+        let held = groups_held_by_ec2(ec2, case).await;
+        if settled(&held) {
+            return held;
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected EC2 to {awaited} the directory's group within \
+             {POLL_DEADLINE:?}, last observed {held:?}"
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
 
 /// The `CustomerDnsIps` an AD Connector forwards to: addresses of a self-managed network this
 /// emulator does not hold, which is what a connector's create names.
@@ -244,14 +299,13 @@ async fn the_security_group_a_create_provisioned_leaves_with_the_directory() {
         // directory's servers are placed in subnets OF the VPC the create names.
         let directory_id = create_in(router, *kind, &name, &subnets[0].vpc, subnets, case).await;
         let placement = kind.placement();
-        let described = described_if_held(router, &directory_id, case)
-            .await
-            .unwrap_or_else(|| panic!("case {case:?}: expected {directory_id} to be described"));
-        let group_id = string(&described[placement], "SecurityGroupId", case);
-        let held = groups_held_by_ec2(&ec2, case).await;
+        // The group is made in the window the directory's BUILD owes, so it is read off the
+        // directory by asking again rather than off the create's own answer.
+        let group_id = provisioned_group(router, &directory_id, placement, case).await;
+        let held = group_settling_in_ec2(&ec2, &group_id, case).await;
         assert!(
             held.contains(&group_id),
-            "case {case:?}: expected EC2 to hold the group {group_id} the create reported, \
+            "case {case:?}: expected EC2 to hold the group {group_id} the directory reported, \
              got {held:?}"
         );
         provisioned.push(Provisioned {
@@ -276,9 +330,10 @@ async fn the_security_group_a_create_provisioned_leaves_with_the_directory() {
         let case = row.case;
         delete(router, &row.directory_id, case).await;
 
-        // The group is GONE from the owner of security groups: the delete released it there,
-        // not just in this service's own record.
-        let held = groups_held_by_ec2(&ec2, case).await;
+        // The group is GONE from the owner of security groups: the teardown released it there,
+        // not just in this service's own record — in the window that teardown reports, so the
+        // reconciliation asks again until it is.
+        let held = group_released_in_ec2(&ec2, &row.group_id, case).await;
         assert!(
             !held.contains(&row.group_id),
             "case {case:?}: expected EC2 to have released the group {group}, got {held:?}",
@@ -485,6 +540,11 @@ async fn a_caller_gets_its_network_back_when_the_directory_in_it_is_deleted() {
         let lent = lend_network(&ec2, vpc_block, subnet_blocks, case).await;
         let name = format!("reclaim{index}.example.com");
         let directory_id = create_in(router, *kind, &name, &lent.vpc, &lent.subnets, case).await;
+        // The interfaces the directory's servers answer on are placed in the window its build
+        // owes, and they are what holds the caller's network: the case waits for the owner of
+        // network interfaces to hold them before asking it to take the network back.
+        let group_id = provisioned_group(router, &directory_id, kind.placement(), case).await;
+        directory_interfaces_settling_at(&ec2, &directory_id, lent.subnets.len(), case).await;
 
         // While the directory is there, the caller cannot take back what the create was lent:
         // the owner refuses each subnet, and the VPC those subnets sit in, in its dependency
@@ -519,8 +579,12 @@ async fn a_caller_gets_its_network_back_when_the_directory_in_it_is_deleted() {
             vpc = lent.vpc
         );
 
-        // The directory goes, and with it everything its create placed in that network.
+        // The directory goes, and with it everything its build placed in that network — in the
+        // window the teardown reports, so the caller asks the owner again until nothing of the
+        // directory is left holding its network.
         delete(router, &directory_id, case).await;
+        directory_interfaces_settling_at(&ec2, &directory_id, 0, case).await;
+        group_released_in_ec2(&ec2, &group_id, case).await;
 
         // Now the caller has its network back: every subnet the directory's servers sat in,
         // and the VPC itself, are deleted by the owner rather than refused.

@@ -20,9 +20,10 @@
 //!   configuration allowing no cross-origin access instead of the absence of one).
 //! * A configuration breaking a limit the API publishes — a method outside the `GET`, `PUT`,
 //!   `HEAD`, `POST`, `DELETE` set `CORSRule$AllowedMethods` documents, an `ID` longer than
-//!   the documented 255 characters, a negative `MaxAgeSeconds`, more than the documented 100
+//!   the documented 255 characters, more than the documented 100
 //!   rules, or a document past the documented 64 KB — is refused with HTTP 400 and leaves
-//!   the stored configuration untouched.
+//!   the stored configuration untouched. A `MaxAgeSeconds` the model bounds at neither end is
+//!   not such a limit: a rule stating a negative cache time is STORED and reported back.
 //! * A cors call naming a bucket this emulator does not hold answers the service's
 //!   `NoSuchBucket` (HTTP 404), the shape both handlers widen in.
 //! * The configuration is what a CORS PREFLIGHT — the `OPTIONS` a browser sends before a
@@ -199,6 +200,21 @@ pub(crate) fn round_trip_rows() -> Vec<(String, String)> {
             "a preflight cache time of an hour".to_string(),
             rule(&format!(
                 "{get}{any_origin}<MaxAgeSeconds>3600</MaxAgeSeconds>"
+            )),
+        ),
+        // `CORSRule$MaxAgeSeconds` is an `Integer` the model bounds at NEITHER end, so a
+        // negative cache time is a value of that member like any other: S3 stores it and a
+        // read reports it back (recorded behaviour of such a put: 200 with an empty body).
+        (
+            "a negative preflight cache time".to_string(),
+            rule(&format!(
+                "{get}{any_origin}<MaxAgeSeconds>-1</MaxAgeSeconds>"
+            )),
+        ),
+        (
+            "a preflight cache time far below zero".to_string(),
+            rule(&format!(
+                "{get}{any_origin}<MaxAgeSeconds>-86400</MaxAgeSeconds>"
             )),
         ),
         (
@@ -467,13 +483,6 @@ fn refusal_rows() -> Vec<RefusalRow> {
             rule(&format!(
                 "<ID>{}</ID>{get}{any_origin}",
                 "i".repeat(MAX_CORS_RULE_ID_CHARS + 1)
-            )),
-            Some("InvalidRequest"),
-        ),
-        (
-            "a negative preflight cache time".to_string(),
-            rule(&format!(
-                "{get}{any_origin}<MaxAgeSeconds>-1</MaxAgeSeconds>"
             )),
             Some("InvalidRequest"),
         ),

@@ -48,6 +48,35 @@ const NEXT_TOKEN_MAX_LENGTH: usize = 5000;
 /// `smithy_query(query="operation",operation="UpdateResourceTarget")`).
 const RESOURCE_NAME_MAX_LENGTH: usize = 64;
 
+/// The order this service lists `AgentPlatform`'s admissible values in.
+///
+/// Neither the order the model declares them in — `WINDOWS, LINUX_RPM, LINUX_SUSE_RPM,
+/// LINUX_DEB, LINUX_SCRIPT` (`smithy_query(query="shape",shape="AgentPlatform")`) — nor the
+/// ascending one: the last two values share a bucket of the table the front door holds the
+/// set in, and a shared bucket is read from the value pushed onto it last, so `LINUX_SCRIPT`
+/// is listed before `LINUX_DEB`.
+const AGENT_PLATFORM_LISTED: &[&str] = &[
+    "WINDOWS",
+    "LINUX_RPM",
+    "LINUX_SUSE_RPM",
+    "LINUX_SCRIPT",
+    "LINUX_DEB",
+];
+
+/// The order this service lists `DiskType`'s admissible values in
+/// (`smithy_query(query="shape",shape="DiskType")` declares `DATA | METADATA`).
+const DISK_TYPE_LISTED: &[&str] = &["DATA", "METADATA"];
+
+/// The order this service lists `ResourceTargetType`'s admissible values in
+/// (`smithy_query(query="shape",shape="ResourceTargetType")` declares them ascending).
+const RESOURCE_TARGET_TYPE_LISTED: &[&str] = &[
+    "VMWARE_VM",
+    "SERVER_FILESYSTEM",
+    "NAS_FILESYSTEM",
+    "MSSQL_DATABASE",
+    "ORACLEDB_DATABASE",
+];
+
 /// An appliance ARN of the modelled form. Every case below is refused for the VALUE of
 /// another member, so no appliance is ever looked up.
 fn appliance_arn() -> String {
@@ -233,13 +262,7 @@ async fn an_enumerated_types_value_set_is_listed_in_the_order_this_service_lists
             path: "/resources/targets?resourceTargetType=TAPE_LIBRARY".to_string(),
             body: None,
             member: "resourceTargetType",
-            stated: vec![
-                "VMWARE_VM",
-                "SERVER_FILESYSTEM",
-                "NAS_FILESYSTEM",
-                "MSSQL_DATABASE",
-                "ORACLEDB_DATABASE",
-            ],
+            stated: RESOURCE_TARGET_TYPE_LISTED.to_vec(),
             declared: RESOURCE_TARGET_TYPE_VALUES,
         },
         EnumCase {
@@ -252,7 +275,7 @@ async fn an_enumerated_types_value_set_is_listed_in_the_order_this_service_lists
             ),
             body: Some(json!({ "DiskIdentifier": "disk-1", "DiskType": "CACHE" })),
             member: "diskType",
-            stated: vec!["DATA", "METADATA"],
+            stated: DISK_TYPE_LISTED.to_vec(),
             declared: DISK_TYPE_VALUES,
         },
         EnumCase {
@@ -262,13 +285,7 @@ async fn an_enumerated_types_value_set_is_listed_in_the_order_this_service_lists
             path: format!("/appliances/appliance/{}/agent?platform=MACOS", encoded(&arn)),
             body: None,
             member: "platform",
-            stated: vec![
-                "WINDOWS",
-                "LINUX_RPM",
-                "LINUX_SUSE_RPM",
-                "LINUX_SCRIPT",
-                "LINUX_DEB",
-            ],
+            stated: AGENT_PLATFORM_LISTED.to_vec(),
             declared: AGENT_PLATFORM_VALUES,
         },
     ];
@@ -307,6 +324,74 @@ async fn an_enumerated_types_value_set_is_listed_in_the_order_this_service_lists
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_listed_value_set_belongs_to_the_type_and_not_to_the_rejected_value() {
+    let emulator = Emulator::new();
+    let arn = appliance_arn();
+    let node = node_arn();
+    let disk_path = format!(
+        "/appliances/appliance/{}/node/{}/associate-disk",
+        encoded(&arn),
+        encoded(&node)
+    );
+
+    // The listing is a property of the enumerated TYPE, so every request refused for one
+    // member carries the SAME message whatever value it sent — and the value it sent appears
+    // nowhere in that message. The values below are the forms a value outside the set takes:
+    // one naming something the type does not publish, a declared value in the wrong case, a
+    // declared value with a character appended, one with two characters transposed, and a value
+    // ANOTHER member's type publishes. Two members are driven, one carried in the query string
+    // and one in a request body, so neither binding decides the listing either.
+    //
+    // Nothing in the store is reached: the value is refused at the boundary, so no appliance
+    // and no node of these requests exists.
+    let platforms = ["MACOS", "linux_rpm", "LINUX_DEB_", "LINUX_SCRPIT", "DATA"];
+    let disk_types = ["CACHE", "data", "METADTAA", "WINDOWS"];
+
+    for rejected in platforms {
+        let case = format!("platform {rejected:?}");
+        let message = emulator
+            .refused(
+                &case,
+                "GET",
+                &format!(
+                    "/appliances/appliance/{}/agent?platform={rejected}",
+                    encoded(&arn)
+                ),
+                None,
+            )
+            .await;
+        assert_listing(&case, &message, "platform", AGENT_PLATFORM_LISTED, rejected);
+    }
+
+    for rejected in disk_types {
+        let case = format!("disk type {rejected:?}");
+        let message = emulator
+            .refused(
+                &case,
+                "POST",
+                &disk_path,
+                Some(json!({ "DiskIdentifier": "disk-1", "DiskType": rejected })),
+            )
+            .await;
+        assert_listing(&case, &message, "diskType", DISK_TYPE_LISTED, rejected);
+    }
+}
+
+/// `message` is the whole refusal of `member` listing `listed`, and it carries nothing of the
+/// `rejected` value the request sent.
+fn assert_listing(case: &str, message: &str, member: &str, listed: &[&str], rejected: &str) {
+    let expected = refusal(&[enum_clause(member, listed)]);
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+    assert!(
+        !message.contains(rejected),
+        "case {case:?}: the refusal must not echo {rejected:?}, got {message:?}"
+    );
 }
 
 #[tokio::test]

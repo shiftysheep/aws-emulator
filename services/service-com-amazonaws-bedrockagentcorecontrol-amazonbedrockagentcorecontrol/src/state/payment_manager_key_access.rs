@@ -47,6 +47,11 @@ pub const WITHHELD_MEMBER_MASK: &str = "[UNAVAILABLE]";
 
 /// The encryption-context entry the payments plane passes the payment manager's ARN in,
 /// which is what a key policy confines a payments grant to ONE manager with.
+pub const PAYMENTS_MANAGER_ARN_CONTEXT_KEY: &str = "aws:payments-manager:arn";
+
+/// That same entry as the IAM CONDITION KEY a key policy states it by: the
+/// `kms:EncryptionContext:` prefix every entry of a request's encryption context is read
+/// under, followed by [`PAYMENTS_MANAGER_ARN_CONTEXT_KEY`].
 pub const PAYMENTS_MANAGER_ENCRYPTION_CONTEXT_KEY: &str =
     "kms:EncryptionContext:aws:payments-manager:arn";
 
@@ -107,7 +112,8 @@ impl PaymentManagerKeyFence {
         let Some(kms_key_arn) = self.kms_key_arn.as_deref() else {
             return false;
         };
-        let Some(policy) = key_policy(ctx, region, kms_key_arn).await else {
+        let Some(policy) = super::customer_managed_key::key_policy(ctx, region, kms_key_arn).await
+        else {
             return false;
         };
         let mut principals = vec![self.role_arn.clone()];
@@ -121,35 +127,6 @@ impl PaymentManagerKeyFence {
             .with_context(&context)
             .with_published_keys(&published);
         iam::resource_decision(&policy, &request) == Decision::Denied
-    }
-}
-
-/// The key policy KMS holds for `kms_key_arn`, or `None` when KMS stated none.
-///
-/// The identifier is resolved over the tree's one reading of a caller-supplied key
-/// identifier, so this question reaches the same endpoint in the same Region as every
-/// other one put to KMS about a key a request named.
-async fn key_policy(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    kms_key_arn: &str,
-) -> Option<String> {
-    let client = ::service_common::kms_key::endpoint_holding(ctx, region, kms_key_arn)?;
-    match client.get_key_policy().key_id(kms_key_arn).send().await {
-        Ok(answer) => answer.policy().map(str::to_string),
-        // Not KMS reporting a policy, so nothing is established about the key and
-        // nothing is withheld. Worth a debug line, because a deployment with no KMS to
-        // ask is one where this gate does not run; the stored value is rendered in its
-        // escaped `Debug` form, so a key ARN carrying a newline cannot forge a log line.
-        Err(error) => {
-            ::tracing::debug!(
-                kms_key = ?kms_key_arn,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "KMS did not state a key policy for the key this payment manager names, so \
-                 the connector's members are not judged against one"
-            );
-            None
-        }
     }
 }
 

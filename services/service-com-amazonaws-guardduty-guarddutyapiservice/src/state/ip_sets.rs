@@ -47,6 +47,10 @@ pub const IP_SET_TRANSITION_MILLIS: i64 = 500;
 /// observable rather than a 400. The retention is bounded for the same reason
 /// [`IP_SETS_PER_DETECTOR`] bounds the live ones: a caller creating and deleting
 /// in a loop must not be able to make the service retain records without limit.
+///
+/// It bounds only how many records survive INSIDE the span the clock owes each one
+/// ([`DELETED_SET_RETENTION_MILLIS`]): what retires a record is the clock
+/// ([`IpSetRecord::delete_completed`]), so one deletion ends without a second one.
 pub const DELETED_IP_SETS_RETAINED: usize = IP_SETS_PER_DETECTOR;
 
 /// How many LIVE IPSets one detector may hold ([`Detector::live_ip_set_count`]).
@@ -278,6 +282,25 @@ impl IpSetRecord {
         self.status_due_millis = Some(now.saturating_add(IP_SET_TRANSITION_MILLIS));
         self.updated_at_millis = now;
         true
+    }
+
+    /// Has this IPSet's deletion ENDED — did the record reach the terminal
+    /// [`IP_SET_DELETED`] long enough ago that the CLOCK now owes its removal
+    /// ([`deleted_set_reaped`])?
+    ///
+    /// The delete is accepted, then REPORTED through `GetIPSet`, and then over: the
+    /// record is kept for the span that follows the terminal status
+    /// ([`DELETED_SET_RETENTION_MILLIS`]) and the clock takes it away after it, so the
+    /// id stops resolving and a caller polling the read to confirm its delete reaches
+    /// the family's absence refusal instead of reading `DELETED` for as long as it
+    /// cares to ask. [`Self::updated_at_millis`] is the instant the delete was
+    /// accepted, which is when the record reached that status, and nothing moves it
+    /// afterwards: a deleted list takes no update.
+    ///
+    /// [`DELETED_IP_SETS_RETAINED`] bounds how many records can pile up inside that
+    /// span; this is what ends a single one.
+    pub fn delete_completed(&self, now: i64) -> bool {
+        self.status == IP_SET_DELETED && deleted_set_reaped(self.updated_at_millis, now)
     }
 
     /// Would [`Self::set_activation`] move anything — does `activate` ask for a

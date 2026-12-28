@@ -203,19 +203,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cross-service call below — a lock is not held across an await — and read
         // again under the guard that WRITES, because nothing promises the evaluator is
         // still there.
-        {
+        let stored = {
             let mut store = state.lock();
             // An evaluator whose deletion the clock has already made due is gone before
             // this call looks for it, so a change asked of it past that span is the
             // modelled 404.
             store.expire_deleted_evaluators(now);
-            if !store.evaluators.contains_key(&input.evaluator_id) {
+            let Some(record) = store.evaluators.get(&input.evaluator_id) else {
                 return Err(UpdateEvaluatorErrorModeled::ResourceNotFoundException(
                     crate::state::evaluator_not_found(),
                 )
                 .into());
-            }
-        }
+            };
+            (record.evaluator_arn.clone(), record.kms_key_arn.clone())
+        };
+        let (evaluator_arn, stored_key_arn) = stored;
 
         // A change to a CODE-BASED configuration is resolved against Lambda for the same
         // reason the create is: the evaluator evaluates by invoking the function it names,
@@ -235,11 +237,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A change that ADDS or ROTATES the customer managed key the evaluator's
+        // instructions and rating scale are wrapped under is conditioned on the same facts
+        // the create is — what the key is, the state it is in, and whether this caller may
+        // have a data key drawn from it for THIS evaluator — and, where it moves the
+        // evaluator off a key it was already under, on the old key still admitting the
+        // decryption that re-wrap performs. Asked with no store of this service held, and
+        // before anything is written, so a refused change leaves the evaluator as it was
+        // (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            let region = crate::state::request_region(ctx.parts());
+            let change_refusal = |refusal| match refusal {
+                crate::state::KeyRefusal::Validation(refused) => {
+                    UpdateEvaluatorErrorModeled::ValidationException(refused)
+                }
+                crate::state::KeyRefusal::AccessDenied(refused) => {
+                    UpdateEvaluatorErrorModeled::AccessDeniedException(refused)
+                }
+            };
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &evaluator_arn,
+                )
+                .with_context(crate::state::EVALUATOR_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(change_refusal(refusal).into());
+            }
+            if let Some(previous_key_arn) = stored_key_arn
+                .as_deref()
+                .filter(|under| *under != kms_key_arn)
+            {
+                if let Some(refusal) = crate::state::key_refusal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &crate::state::KeyRequest::new(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        previous_key_arn,
+                        &evaluator_arn,
+                    )
+                    .with_context(crate::state::EVALUATOR_ARN_CONTEXT_KEY)
+                    .reported_as(kms_key_arn)
+                    .for_operations(&[
+                        crate::state::DECRYPT_OPERATION,
+                        crate::state::RE_ENCRYPT_FROM_OPERATION,
+                    ]),
+                )
+                .await
+                {
+                    return Err(change_refusal(refusal).into());
+                }
+            }
+        }
+
         let mut store = state.lock();
         // An evaluator whose deletion the clock has already made due is gone before this call
         // looks for it, so a change asked of it past that span is the modelled 404.
         store.expire_deleted_evaluators(now);
-
         // A replayed request carrying the same `clientToken` reports the evaluator that token
         // first changed rather than applying the change a second time: "If this token matches
         // a previous request, the service ignores the request, but doesn't return an error."

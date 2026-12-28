@@ -16,17 +16,21 @@
 //!   that locked the store would not answer at all), and
 //! * an operation that serves one of those analyses leaves this service's store lock free while
 //!   it reads the inventory of the service that owns the resources, which this suite observes by
-//!   holding the Amazon EC2 store and taking this service's lock from another caller while the
-//!   read is parked.
+//!   holding that service's store and taking this service's lock from another caller while the
+//!   read is parked — once for the Amazon EC2 instance read, and once for every store the one
+//!   analysis that spans three of them reads.
 //!
 //! The copy a sweep is handed is not a second resolution of anything: the last suite asserts that
 //! the preferences it resolves for a resource are, field for field, the ones the store itself
 //! resolves.
 
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
+use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
+use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     self as co_state, service_state, AnalysisInputs,
 };
@@ -147,12 +151,29 @@ fn idle_rows(
         .collect()
 }
 
+fn auto_scaling_group_rows(
+    engine: &engine::InMemoryEngine,
+    inputs: &AnalysisInputs,
+    region: &str,
+    now: f64,
+) -> Vec<String> {
+    co_state::analysed_auto_scaling_groups(engine, inputs, region, ACCOUNT, now)
+        .iter()
+        .map(co_state::AnalyzedAutoScalingGroup::arn_resource)
+        .collect()
+}
+
 /// Every inventory sweep of this service, so a sweep added beside them is asserted by the same
 /// rule rather than by nothing.
 const SWEEPS: &[Sweep] = &[
     Sweep {
         case: "the Amazon EC2 instances the account runs",
         rows: instance_rows,
+        seeded: true,
+    },
+    Sweep {
+        case: "the Amazon EC2 Auto Scaling groups the account owns",
+        rows: auto_scaling_group_rows,
         seeded: true,
     },
     Sweep {
@@ -323,6 +344,180 @@ async fn recommended_instance_arns(router: &MultiServiceRouter) -> Vec<String> {
         .iter()
         .map(|recommendation| recommendation["instanceArn"].as_str().unwrap_or("").to_string())
         .collect()
+}
+
+/// The Auto Scaling group ARNs `GetAutoScalingGroupRecommendations` reports, in the order it
+/// reports them — the read served by the one sweep that spans THREE other services' stores.
+async fn recommended_group_arns(router: &MultiServiceRouter) -> Vec<String> {
+    let (status, body) = call(router, "GetAutoScalingGroupRecommendations", json!({})).await;
+    assert_eq!(status, 200, "the read must succeed, got {status}: {body}");
+    body["autoScalingGroupRecommendations"]
+        .as_array()
+        .expect("autoScalingGroupRecommendations must be a list")
+        .iter()
+        .map(|recommendation| {
+            recommendation["autoScalingGroupArn"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect()
+}
+
+/// One store of ANOTHER service the Auto Scaling group analysis reads, as a hold of it: the
+/// function locks that store, reports that it holds it, and keeps holding it until the test
+/// releases it.
+struct ForeignStore {
+    /// Which store is held, for the assertion message.
+    case: &'static str,
+    /// Lock the store, send on the first channel once it is held, and keep it held until the
+    /// second answers.
+    hold: fn(Arc<engine::InMemoryEngine>, Sender<()>, Receiver<()>),
+}
+
+fn hold_auto_scaling_inventory(
+    engine: Arc<engine::InMemoryEngine>,
+    held: Sender<()>,
+    release: Receiver<()>,
+) {
+    let store = autoscaling::state::service_state(&*engine).expect("the Auto Scaling inventory");
+    let _held = store.lock();
+    held.send(()).expect("the test must still be waiting");
+    let _ = release.recv();
+}
+
+fn hold_ec2_inventory(
+    engine: Arc<engine::InMemoryEngine>,
+    held: Sender<()>,
+    release: Receiver<()>,
+) {
+    let store = ec2::state::service_state(&*engine).expect("the Amazon EC2 inventory");
+    let _held = store.lock();
+    held.send(()).expect("the test must still be waiting");
+    let _ = release.recv();
+}
+
+fn hold_metric_store(
+    engine: Arc<engine::InMemoryEngine>,
+    held: Sender<()>,
+    release: Receiver<()>,
+) {
+    let store = cloudwatch::state::service_state(&*engine).expect("the metric store");
+    let _held = store.lock();
+    held.send(()).expect("the test must still be waiting");
+    let _ = release.recv();
+}
+
+/// Every store of another service the Auto Scaling group sweep reads, in the order it reads
+/// them: the groups themselves, what Amazon EC2 holds about the instances they run, and what was
+/// published for those instances. The rule holds while the read is inside ANY of them, so each
+/// is a case here rather than only the first one a read reaches.
+const FOREIGN_STORES: &[ForeignStore] = &[
+    ForeignStore {
+        case: "the Auto Scaling inventory the analysed groups themselves are read from",
+        hold: hold_auto_scaling_inventory,
+    },
+    ForeignStore {
+        case: "the Amazon EC2 inventory the instances those groups run are read from",
+        hold: hold_ec2_inventory,
+    },
+    ForeignStore {
+        case: "the metric store the utilization of those instances is read from",
+        hold: hold_metric_store,
+    },
+];
+
+/// The same rule for the read that spans THREE other services' stores: while
+/// `GetAutoScalingGroupRecommendations` is parked on any one of the stores this test holds,
+/// another caller takes this service's lock as often as it likes, and the read answers the same
+/// groups once that store is released.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_holds_no_lock_of_this_service_while_it_reads_the_stores_a_group_sweep_spans() {
+    for foreign in FOREIGN_STORES {
+        let (router, engine) = emulator_with_engine();
+        opt_in(&router).await;
+        make_analysis_due(&engine);
+        let router = Arc::new(router);
+
+        // The groups the read reports, so the answer below is of a real analysis.
+        let reported = recommended_group_arns(&router).await;
+        assert!(
+            !reported.is_empty(),
+            "case {}: the fixture must hold an analysed Auto Scaling group, got {reported:?}",
+            foreign.case
+        );
+
+        let store = service_state(&*engine).expect("this service's store");
+
+        // That other service's store, held by another caller until this test releases it: the
+        // read below reaches it and waits there. Held on a thread of its own, which is what
+        // lets this test observe that it IS held before the read starts.
+        let (held_tx, held_rx) = ::std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = ::std::sync::mpsc::channel::<()>();
+        let holder = tokio::task::spawn_blocking({
+            let hold = foreign.hold;
+            let engine = Arc::clone(&engine);
+            move || hold(engine, held_tx, release_rx)
+        });
+        let until = Instant::now() + DEADLINE;
+        while held_rx.try_recv().is_err() {
+            assert!(
+                Instant::now() < until,
+                "case {}: the store must be held before the read starts",
+                foreign.case
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+
+        let reader = tokio::spawn({
+            let router = Arc::clone(&router);
+            async move { recommended_group_arns(&router).await }
+        });
+
+        // Another caller taking and releasing this service's store lock while that read is in
+        // flight. A read that held this service's lock across a foreign store's pass would
+        // block one of these acquisitions until it answered, which it cannot do while that
+        // store is held, so the probe would never finish.
+        let probe = tokio::task::spawn_blocking({
+            let store = store.clone();
+            move || {
+                for _ in 0..PROBE_ACQUISITIONS {
+                    let _enrollment = store.lock().enrollment.clone();
+                    ::std::thread::sleep(POLL_INTERVAL);
+                }
+            }
+        });
+
+        let until = Instant::now() + DEADLINE;
+        while !probe.is_finished() {
+            assert!(
+                Instant::now() < until,
+                "case {}: this service's store lock was not free while a read was inside that \
+                 store: the probe could not take it",
+                foreign.case
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        probe.await.expect("the probe must not panic");
+        assert!(
+            !reader.is_finished(),
+            "case {}: the read must still be inside the store this test holds",
+            foreign.case
+        );
+
+        // Released: the read finishes, and reports the analysis it was computing.
+        release_tx
+            .send(())
+            .expect("the holder must still be waiting");
+        holder.await.expect("the holder must not panic");
+        let answered = reader.await.expect("the read must not panic");
+        assert_eq!(
+            answered, reported,
+            "case {}: the read parked on that store must answer the same groups as one that \
+             was not, got {answered:?}",
+            foreign.case
+        );
+    }
 }
 
 /// The resources a preference is stored for below, with the resource type it is stored under:

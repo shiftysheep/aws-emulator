@@ -880,37 +880,72 @@ pub fn to_timestamp_string(at: SystemTime) -> String {
         .unwrap_or_default()
 }
 
-/// The inclusive span of schema version numbers a `Versions` string names, lowest first,
-/// or `None` when the value names no version at all.
+/// Why a `Versions` string names no span of schema versions — the two faults this service
+/// words differently, because one is about the CHARACTERS the value carries and the other
+/// about the NUMBER those characters spell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionSpanFault {
+    /// The value is outside the form the member admits: it carries a character that form
+    /// does not use, or spells no counter at one of its ends (an empty end, a sign, a
+    /// leading zero).
+    OutsideTheForm,
+    /// Every end of the value is a run of the digits the form admits, and one of them names a
+    /// number outside the range a schema version number is numbered in
+    /// ([`MAX_SCHEMA_VERSION_NUMBER`]) — a value the form admits that names no version this
+    /// service could ever have assigned.
+    ///
+    /// What is RECORDED for this fault is a run of digits no counter holds at all; the bound it
+    /// is read against here is the `@range` the model declares for a schema version number,
+    /// which every member carrying one targets, rather than a recorded one.
+    NumberOutOfRange,
+}
+
+/// The inclusive span of schema version numbers a `Versions` string names, as the value
+/// spells them, or why the value names no version at all.
 ///
 /// Stated by the member: "A version range may be supplied which may be of the format: a
 /// single version number, 5 a range, 5-8 : deletes versions 5, 6, 7, 8"
 /// (`DeleteSchemaVersionsInput$Versions`), whose modelled form is a decimal counter with no
 /// leading zero, alone or as the two ends of a `<low>-<high>` range. A value outside that
-/// form names no version, and so does one whose ends do not spell a number this service can
-/// count with.
+/// form names no version, and neither does one whose ends are digit runs naming a number
+/// outside the range a schema version is numbered in ([`MAX_SCHEMA_VERSION_NUMBER`]) — which
+/// is a different fault, reported apart so each is refused in the sentence the service words
+/// it with ([`super::messages::parameter_value_not_valid`] and
+/// [`super::messages::invalid_number`]). The ends are read left to right, so the first fault
+/// a reader of the value meets is the one reported, and each end is answered as the value
+/// spelled it: a range whose ends are the other way round covers no version, which is the
+/// span the suites of this operation pin for it.
 ///
 /// The span is NOT narrowed to the versions a schema set holds: which of the versions a
 /// request named exist is the caller's own schema set to answer, not this reading's.
-pub fn parse_version_span(versions: &str) -> Option<(i64, i64)> {
+pub fn parse_version_span(versions: &str) -> Result<(i64, i64), VersionSpanFault> {
     /// One end of the span: the modelled `[1-9][0-9]*`, i.e. a positive decimal counter
-    /// carrying no sign, no separator and no leading zero.
-    fn counter(text: &str) -> Option<i64> {
+    /// carrying no sign, no separator and no leading zero, naming a number a schema version
+    /// can be numbered with.
+    fn counter(text: &str) -> Result<i64, VersionSpanFault> {
         let mut characters = text.chars();
         if !matches!(characters.next(), Some('1'..='9')) {
-            return None;
+            return Err(VersionSpanFault::OutsideTheForm);
         }
         if !characters.all(|character| character.is_ascii_digit()) {
-            return None;
+            return Err(VersionSpanFault::OutsideTheForm);
         }
-        text.parse::<i64>().ok()
+        match text.parse::<i64>() {
+            Ok(number) if number <= MAX_SCHEMA_VERSION_NUMBER => Ok(number),
+            // A run of the digits the form admits naming a number past the highest a schema
+            // version is ever numbered with.
+            Ok(_) => Err(VersionSpanFault::NumberOutOfRange),
+            // A run the counter cannot hold at all, which the member's own `@length` admits up
+            // to 100000 digits of: past that highest number as well, and worded the same way.
+            Err(_) => Err(VersionSpanFault::NumberOutOfRange),
+        }
     }
 
     match versions.split_once('-') {
-        Some((low, high)) => Some((counter(low)?, counter(high)?)),
+        Some((low, high)) => Ok((counter(low)?, counter(high)?)),
         None => {
             let one = counter(versions)?;
-            Some((one, one))
+            Ok((one, one))
         }
     }
 }

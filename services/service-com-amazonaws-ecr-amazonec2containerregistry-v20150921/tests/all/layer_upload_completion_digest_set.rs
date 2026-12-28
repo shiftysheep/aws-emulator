@@ -310,12 +310,13 @@ async fn a_completion_whose_asserted_digest_misses_the_registry_digest_is_refuse
 /// has been completed into the repository, and the pushed image is then pulled back by
 /// tag and by digest.
 ///
-/// The rows differ along how many blobs the image is assembled from: a configuration blob
-/// alone, and one, two or three filesystem layers beside it.
+/// The rows differ along how many filesystem layers the image is assembled from beside its
+/// configuration blob: one, two or three. An image has to have at least one layer
+/// (`PutImage`), so a manifest declaring a configuration blob alone is refused for that and
+/// never reaches the blob check (see `crate::pushed_manifest_declares_an_image`).
 #[tokio::test]
 async fn a_manifest_is_pushable_and_pullable_once_its_blobs_are_completed() {
-    let cases: [(&str, usize); 4] = [
-        ("a configuration blob alone", 0),
+    let cases: [(&str, usize); 3] = [
         ("one filesystem layer", 1),
         ("two filesystem layers", 2),
         ("three filesystem layers", 3),

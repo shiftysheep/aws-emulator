@@ -46,12 +46,12 @@
 //! `roleArn` the filter is configured with, like every later delivery, so a role whose
 //! permissions do not let CloudWatch Logs write to the destination puts nothing on it — and a
 //! configuration no readable document allows that write to is refused with
-//! `InvalidParameterException` before anything is stored, carrying the destination service's own
-//! authorization answer for the write it attempted and refused
-//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]) — IAM's default deny
-//! over the role's identity-based policies where none of them covers the write, an empty policy set
-//! included — and this service's own sentence about the stream only where no write was attempted
-//! at all.
+//! `InvalidParameterException` before anything is stored, carrying this service's own fixed
+//! sentence for the kind of stream the destination names
+//! ([`crate::state::subscription_delivery::undeliverable_under_role_message`]) — the same sentence
+//! every other test delivery it could not make carries, naming neither the principal the write was
+//! made as, nor the action a grant would have to cover, nor the destination resource, nor the
+//! account, however the role's policy set is spelled.
 //! A destination whose STREAM could not take that record at all — one its own service reports it
 //! does not hold, or reports in any status other than the one it takes records in — is refused
 //! with this service's sentence about the stream, closed by what that service answered about the
@@ -765,7 +765,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         // filter would deliver to reports no such stream or one in no state to take a record, or
         // that service would not authorize the test delivery under the role it would be made
         // under, so the configuration could never deliver a record and the filter is not stored.
-        // Which of those the refusal STATES is the condition it found
+        // A destination the owning service holds NOTHING under is stated as that service answered
+        // it; every other delivery this service could not make carries its own fixed sentence
         // ([`crate::state::subscription_delivery::unusable_destination_message`],
         // [`crate::state::subscription_delivery::undeliverable_under_role_message`]).
         if let Some(message) = undeliverable_destination {

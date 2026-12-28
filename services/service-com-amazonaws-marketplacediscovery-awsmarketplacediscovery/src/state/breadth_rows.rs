@@ -12,6 +12,10 @@
 #[allow(unused_imports)]
 use super::*;
 
+// The civil date a row states its product became available for fulfillment, written as a date
+// literal and checked when this crate compiles.
+use ::time::macros::date;
+
 /// One use case a catalog record states: the value the catalog holds it under, the name it
 /// is displayed by and the scenario it describes.
 ///
@@ -57,6 +61,16 @@ pub(crate) struct PromotionalImageSeed<'a> {
 pub(super) struct BreadthRow {
     /// The slug every id of this row's records is built from.
     pub(super) slug: &'static str,
+    /// The date this row's product became available for fulfillment, which every fulfillment
+    /// option of its record reports as its `availableFromTime` ("[t]he date and time when the
+    /// SaaS product became available for fulfillment",
+    /// `smithy_query(query="shape",shape="SaasFulfillmentOption")`).
+    ///
+    /// Stated per row, because when a product became fulfillable is a fact about that product:
+    /// a record keeps the date it states wherever it sits in the catalog, and two records that
+    /// became fulfillable on one day state one date — which a date read off the row's position
+    /// could never report.
+    pub(super) available_from: ::time::Date,
     pub(super) name: &'static str,
     pub(super) short_description: &'static str,
     /// The record's own detailed description, as `GetListingOutput$longDescription` ("A
@@ -100,6 +114,7 @@ pub(super) struct BreadthRow {
 pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     BreadthRow {
         slug: "aurora-linux-hardened",
+        available_from: date!(2021-09-14),
         name: "Aurora Hardened Linux",
         short_description: "Hardened Linux images with CIS benchmark profiles applied.",
         long_description: "Every build applies the CIS Level 1 profile, enables the audit \
@@ -132,6 +147,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-market-data",
+        available_from: date!(2023-04-05),
         name: "Borealis Market Data Feed",
         short_description: "End-of-day and intraday reference prices for listed equities.",
         long_description: "Prices are consolidated from twelve venues onto one symbology, \
@@ -164,6 +180,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "cirrus-waf",
+        available_from: date!(2022-11-30),
         name: "Cirrus Web Application Firewall",
         short_description: "Managed web application firewall rules for edge and VPC traffic.",
         long_description: "The managed rule groups cover the OWASP top ten, credential \
@@ -218,6 +235,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "delta-vision-labeler",
+        available_from: date!(2024-02-14),
         name: "Delta Vision Labeler",
         short_description: "Image classification models for industrial inspection.",
         long_description: "The model family is trained on sixty thousand annotated inspection \
@@ -247,6 +265,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "equinox-fleet-telemetry",
+        available_from: date!(2023-05-02),
         name: "Equinox Fleet Telemetry",
         short_description: "Telemetry ingestion and alerting for connected equipment.",
         long_description: "Equipment reports over MQTT or HTTPS, and every message is \
@@ -278,6 +297,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "aurora-object-vault",
+        available_from: date!(2022-03-22),
         name: "Aurora Object Vault",
         short_description: "Immutable object storage with compliance retention.",
         long_description: "Objects are written once and sealed under a retention clock no \
@@ -308,6 +328,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-health-atlas",
+        available_from: date!(2025-01-07),
         name: "Borealis Health Atlas",
         short_description: "De-identified claims and prescription records for research.",
         long_description: "The cohort follows eighteen million de-identified lives with \
@@ -338,6 +359,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "cirrus-secrets-broker",
+        available_from: date!(2023-08-16),
         name: "Cirrus Secrets Broker",
         short_description: "Short-lived credential brokering for cluster workloads.",
         long_description: "A workload exchanges its own identity for a credential that \
@@ -367,6 +389,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "delta-speech-studio",
+        available_from: date!(2024-10-01),
         name: "Delta Speech Studio",
         short_description: "Speech transcription and diarisation for contact centres.",
         long_description: "Transcription runs with speaker diarisation, a confidence figure \
@@ -396,6 +419,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "equinox-grid-forecast",
+        available_from: date!(2022-06-08),
         name: "Equinox Grid Forecast",
         short_description: "Load and generation forecasting for energy networks.",
         long_description: "Forecasts are issued every half hour for horizons from one hour to \
@@ -426,6 +450,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "aurora-build-cache",
+        available_from: date!(2024-05-21),
         name: "Aurora Build Cache",
         short_description: "Distributed build caching for large monorepos.",
         long_description: "Compiler and test outputs are addressed by the hash of their \
@@ -455,6 +480,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-climate-grid",
+        available_from: date!(2021-12-02),
         name: "Borealis Climate Grid",
         short_description: "Gridded climate observations and reanalysis series.",
         long_description: "Observations and reanalysis are regridded onto one nine-kilometre \
@@ -484,6 +510,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "cirrus-migration-studio",
+        available_from: date!(2023-09-28),
         name: "Cirrus Migration Studio",
         short_description: "Assessment and replatforming services for legacy estates.",
         long_description: "A four-week assessment inventories the estate, ranks its \
@@ -514,6 +541,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "delta-forms-reader",
+        available_from: date!(2025-03-18),
         name: "Delta Forms Reader",
         short_description: "Document understanding for structured and semi-structured forms.",
         long_description: "The reader extracts key-value pairs, tables and checkboxes, and \
@@ -542,6 +570,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "equinox-retail-planner",
+        available_from: date!(2022-08-09),
         name: "Equinox Retail Planner",
         short_description: "Assortment and replenishment planning for retailers.",
         long_description: "Planners build assortments by store cluster, and the replenishment \
@@ -572,6 +601,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "aurora-golden-images",
+        available_from: date!(2023-10-25),
         name: "Aurora Golden Images",
         short_description: "Image pipeline components for compliant base images.",
         long_description: "The components install the agent set, apply the hardening profile \
@@ -601,6 +631,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-spectrum-usage",
+        available_from: date!(2024-07-11),
         name: "Borealis Spectrum Usage",
         short_description: "Mobile network coverage and spectrum usage records.",
         long_description: "Coverage and occupancy are published per cell and per band, \
@@ -630,6 +661,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "cirrus-observability",
+        available_from: date!(2021-05-19),
         name: "Cirrus Observability Stack",
         short_description: "Metrics, traces and log correlation for microservices.",
         long_description: "Metrics, traces and logs are correlated on one request identifier, \
@@ -659,6 +691,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "delta-crm-sync",
+        available_from: date!(2024-04-23),
         name: "Delta CRM Sync",
         short_description: "Two-way synchronisation between CRM and billing systems.",
         long_description: "Records flow both ways on a field-level map, and a conflicting edit \
@@ -688,6 +721,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "equinox-hpc-solver",
+        available_from: date!(2022-01-26),
         name: "Equinox HPC Solver",
         short_description: "Finite element solver for structural simulation.",
         long_description: "The solver spreads a model across nodes over the cluster's \
@@ -717,6 +751,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "aurora-training-labs",
+        available_from: date!(2025-05-06),
         name: "Aurora Training Labs",
         short_description: "Instructor-led enablement for platform engineering teams.",
         long_description: "Each cohort of twelve engineers works through graded labs in a \
@@ -745,6 +780,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-data-prep",
+        available_from: date!(2024-03-29),
         name: "Borealis Data Prep Studio",
         short_description: "Profiling, cleansing and join authoring for analytics data sets.",
         long_description: "An analyst profiles a source, authors cleansing and join steps as a \
@@ -777,6 +813,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "cirrus-query-lens",
+        available_from: date!(2023-06-13),
         name: "Cirrus Query Lens",
         short_description: "Interactive dashboards over warehouse and lakehouse tables.",
         long_description: "Dashboards query the warehouse directly, and a result cache keyed by \
@@ -806,6 +843,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "delta-bid-shaper",
+        available_from: date!(2024-11-19),
         name: "Delta Bid Shaper",
         short_description: "Bid shaping and traffic filtering for real-time bidding links.",
         long_description: "The module scores each bid request against the buyer's own \
@@ -836,6 +874,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "equinox-sidecar-proxy",
+        available_from: date!(2022-09-27),
         name: "Equinox Sidecar Proxy",
         short_description: "A mesh sidecar proxy published as a public container image.",
         long_description: "The proxy terminates mutual TLS for a workload and exports the \
@@ -865,6 +904,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "aurora-claims-signals",
+        available_from: date!(2025-02-11),
         name: "Aurora Claims Signals",
         short_description: "Curated claims and procedure signals delivered as a service.",
         long_description: "The seller curates claims and procedure signals from its own \
@@ -894,6 +934,7 @@ pub(super) const BREADTH_ROWS: &[BreadthRow] = &[
     },
     BreadthRow {
         slug: "borealis-edge-inspect",
+        available_from: date!(2023-12-05),
         name: "Borealis Edge Inspect",
         short_description: "Seller-hosted security service edge reached from your own VPC.",
         long_description: "Egress from the buyer's VPC is routed to the seller's inspection \

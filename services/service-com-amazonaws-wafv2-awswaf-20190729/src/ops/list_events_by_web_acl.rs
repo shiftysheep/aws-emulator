@@ -195,7 +195,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A report: it reads the stored events and the clock, and writes nothing a
         // later caller could see. `ctx` carries the request's own metadata: the endpoint
         // region the scope is judged against.
-        if let Err(refusal) = crate::service::requests::validate_scope(&input.scope, ctx.parts()) {
+
+        // `Scope` is the namespace the web ACL and its events are resolved in, so the
+        // VALUE is judged first: a value the `Scope` enum does not declare is no scope at
+        // all, and nothing about the ARN can be read against it. (`Scope` is a modelled
+        // enum, so the request boundary refuses such a value before this handler; the
+        // branch states the invariant for a handler reached any other way.)
+        if !crate::state::is_known_scope(&input.scope) {
+            return Err(
+                ListEventsByWebACLErrorModeled::WAFInvalidParameterException(
+                    crate::state::invalid_scope_exception(&input.scope),
+                )
+                .into(),
+            );
+        }
+
+        // `WebAclArn` is "the ARN of the web ACL that you want to retrieve the events
+        // for", and a wafv2 resource ARN carries the namespace the resource lives in
+        // (`crate::state::arn_scope`). So the ARN is resolved WITHIN the scope the request
+        // named, and BEFORE the endpoint half of the scope precondition — an ARN that is
+        // no web ACL ARN at all (malformed, or naming a resource of another kind) and one
+        // whose namespace is not the one `Scope` names are the same thing to this request,
+        // an ARN WAF cannot use for it: `Field` RESOURCE_ARN, `Parameter` the ARN exactly
+        // as supplied and `Reason` `crate::state::ARN_NOT_VALID_REASON`. It precedes that
+        // half because the ARN is what does not belong to the namespace: a caller told its
+        // SCOPE is wrong would retry under the other namespace, where the web ACL this ARN
+        // names does not live either. The same order the sibling operations addressing a
+        // web ACL by ARN under a scope take (`crate::ops::get_event`,
+        // `crate::ops::get_top_path_statistics_by_traffic`).
+        let arn = input.web_acl_arn.as_str();
+        if crate::state::arn_resource_kind(arn) != Some(crate::state::WEB_ACL_ARN_KIND)
+            || crate::state::arn_scope(arn) != Some(input.scope.as_str())
+        {
+            return Err(
+                ListEventsByWebACLErrorModeled::WAFInvalidParameterException(
+                    crate::state::invalid_arn_exception(arn),
+                )
+                .into(),
+            );
+        }
+
+        // Then the ENDPOINT half: the global namespace is read where it lives, so a
+        // request naming it anywhere else names a namespace this endpoint cannot act in
+        // (`crate::service::requests::scope_served_here`).
+        if let Err(refusal) =
+            crate::service::requests::scope_served_here(&input.scope, ctx.parts())
+        {
             return Err(
                 ListEventsByWebACLErrorModeled::WAFInvalidParameterException(refusal).into(),
             );
@@ -210,29 +255,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let state = state.lock();
 
-        // `WebAclArn` is "the ARN of the web ACL that you want to retrieve the events
-        // for", so the two ARN failures the model names are told apart the way every
-        // other operation addressing a web ACL by ARN tells them apart: a malformed ARN
-        // is `WAFInvalidParameterException`, and a well-formed one naming no web ACL in
-        // this scope is `WAFNonexistentItemException`.
-        let arn = input.web_acl_arn.as_str();
-        if !crate::state::is_wafv2_resource_arn(arn) {
-            return Err(
-                ListEventsByWebACLErrorModeled::WAFInvalidParameterException(
-                    crate::state::invalid_arn_exception(arn),
-                )
-                .into(),
-            );
-        }
-        if !state.holds_web_acl_arn(&input.scope, arn) {
-            return Err(ListEventsByWebACLErrorModeled::WAFNonexistentItemException(
-                crate::state::nonexistent_item_exception(),
-            )
-            .into());
-        }
-
         // The same report `ListEvents` answers, narrowed to this web ACL: one reading of
         // the window, the filters, the order and the page (`crate::state::EventsQuery`).
+        //
+        // The web ACL itself is NOT resolved. This listing reports "the event summaries
+        // for the specified web ACL" out of what WAF's analysis recorded, and an ARN it
+        // recorded nothing under — a quiet web ACL, and equally one this account never
+        // created — has no events in the window, which is the empty page `Events` is
+        // declared for (`length 0..100`, required): recorded behaviour answers a
+        // well-formed, in-namespace web ACL ARN naming nothing stored with 200 and an
+        // empty list rather than the nonexistent-item refusal. Resolving a single event
+        // or a single actor is the opposite reading, and those operations keep it
+        // (`crate::ops::get_event`).
         let (events, next_marker) = state
             .events_page(
                 &crate::state::EventsQuery {

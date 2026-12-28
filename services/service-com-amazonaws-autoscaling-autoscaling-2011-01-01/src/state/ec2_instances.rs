@@ -168,6 +168,13 @@ struct LaunchParameters {
     /// boots. `None` for a launch source that names no mapping to apply, whose instances are
     /// created with their AMI's own root device.
     root_block_device: Option<EbsBlockDevice>,
+    /// The Amazon EBS devices BESIDE the root one that every instance of this launch is
+    /// created with, one per device the launch source's `BlockDeviceMappings` names at a
+    /// device name that is not the AMI's root, resolved by Amazon EC2 itself
+    /// ([`ec2::ComAmazonawsEc2Amazonec2State::launch_template_data_block_devices`]) so the
+    /// volumes an instance of this group holds are the volumes a launch naming the same
+    /// version holds. Empty for a launch source that names no such device.
+    data_block_devices: Vec<(String, EbsBlockDevice)>,
 }
 
 /// The idempotency token Amazon EC2 Auto Scaling makes the launch of ONE instance under.
@@ -513,11 +520,13 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // the one its AMI carries (Amazon EC2 applies the Region's EBS encryption default
             // to it where that is on).
             root_block_device: parameters.root_block_device.clone(),
-            // A capacity change resolves the ROOT device of the version it launches from and
-            // no other: the Amazon EBS devices a version names beside it are this launch
-            // path's own gap, the same one that leaves a launch CONFIGURATION with no root
-            // device of its own.
-            data_block_devices: Vec::new(),
+            // And every Amazon EBS device that version names beside the root one, resolved by
+            // Amazon EC2 against the same AMI ([`launch_parameters`]): each is a volume the
+            // store mints for this instance and attaches at the device the mapping names, with
+            // the `DeleteOnTermination` that mapping states — so the devices an instance of
+            // this group reports, and the volumes its termination leaves behind, are the ones a
+            // launch naming the same version produces.
+            data_block_devices: parameters.data_block_devices.clone(),
             disable_api_termination: parameters.disable_api_termination,
             tags: tags.clone(),
             // The tags the launch-template version names for the resources this launch
@@ -925,20 +934,24 @@ pub fn held<Eng: Send + Sync + 'static>(
         .collect()
 }
 
-/// Which of `instance_ids` the account's own Amazon EC2 store NO LONGER RUNS: the ones
-/// whose record is on its way to `terminated` or already there, and the ones Amazon EC2
-/// holds no record of at all.
+/// Which of `instance_ids` the account's own Amazon EC2 store NO LONGER RUNS: the ones whose
+/// record is in a state other than `pending` or `running`, and the ones Amazon EC2 holds no
+/// record of at all.
 ///
-/// A consumer of an instance it did not launch itself — a group that holds one — reads
-/// this to learn that the instance has gone away under it, however it went: terminated by
-/// a caller of Amazon EC2's own API, or no longer held at all.
+/// A consumer of an instance it did not launch itself — a group that holds one — reads this
+/// to learn that the instance has stopped serving under it, however it stopped: terminated by
+/// a caller of Amazon EC2's own API, STOPPED by one, or no longer held at all. An instance
+/// Amazon EC2 is still bringing up is serving as far as this is concerned: `pending` is the
+/// transient state of a launch in flight ([`launch`]), which ends in `running` on Amazon EC2's
+/// own clock, so a member whose launch has not settled yet is not one Amazon EC2 stopped
+/// running.
 ///
 /// `None` on an engine carrying no Amazon EC2 store: whether an instance still runs is a
 /// fact of the account's state, so with no state to read there is no evidence either way
 /// and the caller leaves its instances exactly as they are. Amazon EC2's own clock-owed
 /// moves are materialised through EC2's own pass first, for the reason [`held`] states.
 /// EC2's store lock is taken for that one pass and released before this returns.
-pub fn gone<Eng: Send + Sync + 'static>(
+pub fn out_of_service<Eng: Send + Sync + 'static>(
     engine: &Eng,
     instance_ids: &[String],
 ) -> Option<Vec<String>> {
@@ -955,17 +968,33 @@ pub fn gone<Eng: Send + Sync + 'static>(
                 store
                     .instances
                     .get(instance_id.as_str())
-                    .is_none_or(|record| record.state.is_terminating())
+                    .is_none_or(|record| stopped_serving(record.state))
             })
             .cloned()
             .collect(),
     )
 }
 
-/// The instances of `instance_ids` the account's own Amazon EC2 store no longer RUNS: the
+/// Whether the Amazon EC2 state `state` is one an instance of a group has STOPPED SERVING in.
+///
+/// "The instances in the Auto Scaling group must be in a `running` state" is what an instance
+/// contributing its unit of a group's capacity is: every other state Amazon EC2 models is one
+/// the instance serves nothing in — on its way to `terminated` ([`ec2::InstanceStateName`]'s
+/// own reading of that), stopping, or stopped. `pending` is the one exception: it is the
+/// transient state of a launch still in flight, which Amazon EC2's own clock ends in
+/// `running`.
+fn stopped_serving(state: ec2::InstanceStateName) -> bool {
+    !matches!(
+        state,
+        ec2::InstanceStateName::Pending | ec2::InstanceStateName::Running
+    )
+}
+
+/// The instances of `instance_ids` the account's own Amazon EC2 store has ENDED: the
 /// ones it reports `terminated`, and the ones it holds no record of at all.
 ///
-/// The narrower half of [`gone`], which answers the instances that are terminating too: a
+/// The narrower half of [`out_of_service`], which answers the instances that are terminating
+/// and the ones that are merely stopped too: a
 /// consumer that has to wait for an instance to be over — the forced delete of a group, which
 /// takes the group's record away only once the instances it terminated have ended
 /// ([`super::group_deletion`]) — waits for the state Amazon EC2's own clock moves the
@@ -1457,6 +1486,9 @@ fn launch_parameters(
             // For the same reason: no group launches from a launch configuration, and an
             // instance of one would be created with its AMI's own root device.
             root_block_device: None,
+            // ... and with no Amazon EBS device beside it, for the same reason: a launch
+            // configuration carries no block device mapping this store holds.
+            data_block_devices: Vec::new(),
         };
     }
 
@@ -1496,6 +1528,16 @@ fn launch_parameters(
             store.launch_template_root_block_device(data, image_id.as_deref(), request.region)
         })
         .map(|(_, ebs)| ebs);
+    // And the devices that version names BESIDE the root one, read through the one resolution
+    // of those: "the block device mapping, which defines the EBS volumes […] to attach to the
+    // instance at launch" is the version's own, so every device it maps is a volume an
+    // instance of this group holds at that device name — not only the root one.
+    let data_block_devices = data
+        .as_ref()
+        .map(|data| {
+            store.launch_template_data_block_devices(data, image_id.as_deref(), request.region)
+        })
+        .unwrap_or_default();
     LaunchParameters {
         // The option sets the launch-template version declares, resolved by Amazon EC2
         // itself against the account's own IMDS defaults and the AMI this launch settled
@@ -1561,6 +1603,7 @@ fn launch_parameters(
             .and_then(|monitoring| monitoring.enabled)
             .unwrap_or(false),
         root_block_device,
+        data_block_devices,
     }
 }
 
@@ -1915,6 +1958,42 @@ fn template_data(
         .versions
         .get(&version)
         .map(|version| version.data.clone())
+}
+
+/// Whether a group configured by `launch_template` and `mixed_instances_policy` asks Amazon
+/// EC2 for SPOT capacity through the launch templates it launches from.
+///
+/// "The market type for the instances (On-Demand or Spot)": a launch-template version whose
+/// `InstanceMarketOptions` names the `spot` market buys every instance launched from it on
+/// the Spot market ([`ec2::MARKET_TYPE_SPOT`], the one reading of that member the service
+/// that OWNS launch templates has), whoever makes the launch — so a group pointing at such a
+/// version requests Spot Instances however it names the version. The whole set of templates a
+/// group's launch source names is read ([`specifications`]), because any of them is a version
+/// an instance of the group is launched from.
+///
+/// A group launching from a launch configuration names no template and buys no Spot capacity
+/// this way, and so does one whose templates the account no longer holds: there is then no
+/// version to read a market off, and none is assumed. `false` on an engine carrying no Amazon
+/// EC2 store at all, for the same reason. EC2's store lock is taken for ONE pass over the
+/// group's templates and released before this returns.
+pub fn launch_source_requests_spot<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> bool {
+    let Some(state) = ec2::service_state(engine) else {
+        return false;
+    };
+    let store = state.lock();
+    specifications(launch_template, mixed_instances_policy)
+        .into_iter()
+        .filter_map(|specification| template_data(&store, specification))
+        .any(|data| {
+            data.instance_market_options
+                .as_ref()
+                .and_then(|options| options.market_type.as_deref())
+                == Some(ec2::MARKET_TYPE_SPOT)
+        })
 }
 
 /// Which of a group's instances are NOT already running the configuration a refresh would

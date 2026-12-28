@@ -3,7 +3,10 @@
 //! @op ListBlueprints
 //!
 //! Lists the blueprints this account can use, cut into pages from the stored records in
-//! one stable order and narrowed by the request's blueprint, project and owner filters.
+//! one stable order and narrowed by the request's blueprint, project and owner filters. A
+//! request naming ONE blueprint's `BlueprintArn` enumerates that blueprint's immutable
+//! versions rather than the blueprint itself — see `crate::state::intelligence`'s
+//! `listed_blueprints`, which this handler hands every filter to.
 //!
 //! ## Shape of an operation
 //!
@@ -232,6 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
+            // Every filter the request supplied goes to the ONE selection, which admits a
+            // record only when each of them admits it and decides from the `BlueprintArn`
+            // whether the rows are blueprints or one blueprint's versions.
             store.listed_blueprints(
                 &crate::state::request_region(ctx.parts()),
                 input.blueprint_arn.as_deref(),

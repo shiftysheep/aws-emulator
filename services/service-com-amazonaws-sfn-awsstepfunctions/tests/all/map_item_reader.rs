@@ -859,7 +859,7 @@ async fn a_dataset_that_cannot_be_read_fails_the_state_before_any_iteration() {
             described
                 .get("cause")
                 .and_then(Value::as_str)
-                .is_some_and(|cause| cause.contains("'ItemReader' of state 'Fan'")),
+                .is_some_and(|cause| cause.contains("'ItemReader' of the 'Map' state 'Fan'")),
             "case {case:?}: the cause names the state's own reader, got {described:?}"
         );
         let history = chain.history(&execution).await;

@@ -125,8 +125,21 @@ fn rows() -> Vec<Row> {
             cause: None,
         },
         Row {
-            case: "a deny of the whole KMS namespace, with the cause alone reported",
-            denied: &["kms:*"],
+            // The deny stops short of `kms:PutKeyPolicy`, the one action every row's deny
+            // has to leave alone: a document that denies the key-policy write to every
+            // principal is the last document the key could ever take — "Required
+            // permissions: kms:PutKeyPolicy (key policy)" — and the legs below LIFT the deny
+            // they put, which only the key's own policy can allow.
+            case: "a deny of every action an execution's data asks of the key, with the \
+                   cause alone reported",
+            denied: &[
+                "kms:Encrypt",
+                "kms:Decrypt",
+                "kms:ReEncrypt*",
+                "kms:GenerateDataKey*",
+                "kms:CreateGrant",
+                "kms:DescribeKey",
+            ],
             error: None,
             cause: Some(REPORTED_CAUSE),
         },

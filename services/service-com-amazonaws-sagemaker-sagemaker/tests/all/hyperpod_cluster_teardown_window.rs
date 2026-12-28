@@ -429,7 +429,14 @@ async fn a_completed_teardown_leaves_nothing_to_address() {
                 );
                 assert_eq!(
                     message(&refused),
-                    sm::cluster_not_found(&identifier),
+                    // A name reaches the control plane's directory from every operation
+                    // alike; for an ARN the cluster's own REPORT names the class that answers
+                    // for the fact, while the other operations state the condition alone.
+                    if identifier.starts_with("arn:") && target == "DescribeCluster" {
+                        sm::cluster_not_exists()
+                    } else {
+                        sm::cluster_not_found(&identifier)
+                    },
                     "case {:?} by_arn={by_arn} {target}: refusal message, got {refused}",
                     row.case
                 );

@@ -1123,7 +1123,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                     .clone()
                     .unwrap_or_else(|| bucket_record.default_object_encryption())
             } else {
-                requested
+                // A write that names an encryption of its own still takes the BUCKET's S3
+                // Bucket Key setting where it named none itself: that setting belongs to the
+                // bucket's default encryption configuration and the header only overrides it
+                // ([`crate::state::ObjectEncryption::inheriting_the_bucket_key`] carries the
+                // rule), so an object naming a key of its own is stored under — and reports —
+                // the bucket's Bucket Key.
+                requested.inheriting_the_bucket_key(&bucket_record.default_object_encryption())
             };
             // The key the resolution above settled on: what the object records and every read
             // and write response reports, so the three spellings a reference takes all name

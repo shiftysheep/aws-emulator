@@ -29,7 +29,7 @@ use service_com_amazonaws_inspectorscan_inspectorscan::state::{
 };
 use service_com_amazonaws_inspectorscan_inspectorscan::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A SigV4 credential scope naming this service, which is how the router
@@ -104,6 +104,57 @@ pub(crate) fn component(bom_ref: &str, name: &str, version: &str, purl: &str) ->
         "version": version,
         "purl": purl,
     })
+}
+
+/// A CycloneDX component carrying no `purl` at all, so it names no ecosystem and
+/// is resolved under its own name and version.
+pub(crate) fn unpurled(bom_ref: &str, name: &str, version: &str) -> Value {
+    json!({
+        "type": "library",
+        "bom-ref": bom_ref,
+        "name": name,
+        "version": version,
+    })
+}
+
+/// The components each advisory of a report is reported against, by the
+/// `bom-ref` this scan assigned them: read from `vulnerablePackages[].bomRef` in
+/// the Inspector-native forms and from `affects[].ref` in the CycloneDX one,
+/// which are the two spellings of "the components this vulnerability affects".
+pub(crate) fn affected_by_id(report: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for node in report["vulnerabilities"].as_array().unwrap_or(&Vec::new()) {
+        let id = node["id"].as_str().unwrap_or_default().to_string();
+        let entry = by_id.entry(id).or_default();
+        for package in node["vulnerablePackages"].as_array().unwrap_or(&Vec::new()) {
+            if let Some(bom_ref) = package["bomRef"].as_str() {
+                entry.insert(bom_ref.to_string());
+            }
+        }
+        for affected in node["affects"].as_array().unwrap_or(&Vec::new()) {
+            if let Some(bom_ref) = affected["ref"].as_str() {
+                entry.insert(bom_ref.to_string());
+            }
+        }
+    }
+    by_id
+}
+
+/// Every component of the report the scan ruled a vulnerability on, by the ref
+/// it was assigned.
+pub(crate) fn ruled_on_refs(report: &Value) -> BTreeSet<String> {
+    affected_by_id(report).into_values().flatten().collect()
+}
+
+/// The names in `expected`, as a set.
+pub(crate) fn name_set(expected: &[&str]) -> BTreeSet<String> {
+    expected.iter().map(|name| (*name).to_string()).collect()
+}
+
+/// How many components an Inspector-native report drew no conclusion about —
+/// one `messages[]` entry each.
+pub(crate) fn message_count(report: &Value) -> usize {
+    report["messages"].as_array().map_or(0, Vec::len)
 }
 
 /// A JSON document nested `levels` arrays deep — the shape used to prove the

@@ -156,6 +156,36 @@ async fn described_in_service(
     }
 }
 
+/// The security group the directory `directory_id` reports in `placement`, polled through
+/// `DescribeDirectories` the way a client reads one off a directory it has just created.
+///
+/// The group is part of the network the directory's BUILD makes in the service that owns
+/// security groups, so a client reads it by asking again rather than from the create's own
+/// answer: the create is answered while those servers are still coming up.
+///
+/// `pub(crate)` because the sibling suites that reconcile a directory's network against EC2
+/// read the group off the directory the same way.
+pub(crate) async fn provisioned_group(
+    router: &MultiServiceRouter,
+    directory_id: &str,
+    placement: &str,
+    case: &str,
+) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let described = describe_one(router, directory_id, case).await;
+        if let Some(group_id) = described[placement]["SecurityGroupId"].as_str() {
+            return group_id.to_string();
+        }
+        assert!(
+            started.elapsed() < POLL_DEADLINE,
+            "case {case:?}: expected {directory_id} to report the group its build provisions \
+             within {POLL_DEADLINE:?}, last observed {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// The identifiers of `subnets`, in the order a create names them.
 fn subnet_ids(subnets: &[AccountSubnet]) -> Vec<String> {
     subnets.iter().map(|subnet| subnet.id.clone()).collect()
@@ -294,10 +324,10 @@ async fn a_directory_placed_in_a_vpc_reports_the_security_group_ec2_holds_for_it
         // the client's own names the VPC `ec2:CreateVpc` minted.
         let directory_id = create_in(router, *kind, &name, &subnets[0].vpc, subnets, case).await;
 
-        // The group is part of the network the create provisions, so it is reported from the
-        // create on, before the build the directory owes has finished.
-        let created = describe_one(router, &directory_id, case).await;
-        let at_create = string(&created[placement], "SecurityGroupId", case);
+        // The group is part of the network the directory's BUILD provisions, so it is reported
+        // from the moment that build records it — which a client reads by asking again, before
+        // the build the directory owes has finished.
+        let at_create = provisioned_group(router, &directory_id, placement, case).await;
         assert_security_group_id(&at_create, case);
 
         // ...and the same group is still reported once the directory is in service: a read
@@ -601,11 +631,16 @@ async fn every_reporting_read_of_a_placed_directory_names_the_one_group_ec2_hold
         let placement = kind.placement();
         let directory_id = create_in(router, *kind, &name, &subnets[0].vpc, subnets, case).await;
 
+        // The group lands on the record while the build is still running, so the poll below
+        // starts from the read that first reports it: what this case is about is that every
+        // read from then on names that ONE group.
+        let provisioned = provisioned_group(router, &directory_id, placement, case).await;
+
         // Poll the way a client waiting for the directory's network does, and hold every read
         // to the rule: the group is named, is of the modelled shape, and is the one the last
         // read named — whichever stage the build is at, and through either reporting read.
         let started = std::time::Instant::now();
-        let mut first: Option<String> = None;
+        let mut first: Option<String> = Some(provisioned);
         let mut stages: BTreeSet<String> = BTreeSet::new();
         loop {
             let described = describe_one(router, &directory_id, case).await;
@@ -921,14 +956,11 @@ async fn the_group_a_create_provisions_admits_the_directory_traffic_from_its_own
         let name = format!("ingress{index}.example.com");
         let directory_id = create_in(router, *kind, &name, &subnets[0].vpc, subnets, case).await;
 
-        // The rules are part of the network the create provisions, so they are there from the
-        // create on — read before the build the directory owes has finished — and still there
-        // once it is in service, because a read authorizes nothing and revokes nothing.
-        let at_create = string(
-            &describe_one(router, &directory_id, case).await[kind.placement()],
-            "SecurityGroupId",
-            case,
-        );
+        // The rules are part of the network the directory's BUILD provisions, so they are there
+        // from the moment the group it authorizes them on lands — read before the build the
+        // directory owes has finished — and still there once it is in service, because a read
+        // authorizes nothing and revokes nothing.
+        let at_create = provisioned_group(router, &directory_id, kind.placement(), case).await;
         let fresh = group_reported_by_ec2(&ec2, &at_create, case).await;
         let settled = settled_in_service(router, &directory_id, case).await;
         let group_id = string(&settled[kind.placement()], "SecurityGroupId", case);

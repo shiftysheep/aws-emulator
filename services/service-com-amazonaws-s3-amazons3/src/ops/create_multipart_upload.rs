@@ -816,7 +816,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => requested.clone(),
             }
         } else {
-            requested.clone()
+            // An initiation that names an encryption of its own still takes the BUCKET's S3
+            // Bucket Key setting where it named none itself, the way a one-shot write of the
+            // same object does ([`crate::state::ObjectEncryption::inheriting_the_bucket_key`]
+            // carries the rule), so the parts and the finished object report that Bucket Key.
+            let store = state.lock();
+            match store.bucket(&input.bucket) {
+                Some(bucket) => requested
+                    .clone()
+                    .inheriting_the_bucket_key(&bucket.default_object_encryption()),
+                None => requested.clone(),
+            }
         };
 
         // For a DIRECTORY bucket, the ENCRYPTION the initiation names has to be the one

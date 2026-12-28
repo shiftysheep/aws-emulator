@@ -4012,27 +4012,30 @@ pub const PORTAL_DEFAULT_DOMAIN_ZONE: &str = ::service_common::data_plane_addres
 /// [`PORTAL_DEFAULT_DOMAIN_ZONE`], filled in with the portal's own id and the Region it
 /// lives in.
 ///
-/// This is what `EndpointConfigurationResponse$PortalDefaultDomainName` publishes — "the portal
-/// default domain name. This domain name is generated and managed by API Gateway" — because the
-/// member carries a DOMAIN NAME: a client resolves it, writes it into a `CNAME` or a Route 53
-/// alias beside the hosted zone the member next to it reports
-/// ([`portal_domain_hosted_zone_id`]), and presents it as a TLS `server_name`. So the value is a
-/// PORTLESS, multi-label name whose labels name ONE portal and nothing else — an
-/// `<address>:<port>` authority is no value of that member at all: it carries a port, lies in no
-/// zone, and so has no delegating zone to ask and no name server that can answer for it.
+/// It is the NAME API Gateway gives a portal's website — "this domain name is generated and
+/// managed by API Gateway" — a portless, multi-label name whose labels name ONE portal and
+/// nothing else, which a client resolves, writes into a `CNAME` or a Route 53 alias beside the
+/// hosted zone the member next to it reports ([`portal_domain_hosted_zone_id`]), and presents
+/// as a TLS `server_name`. This service ANSWERS for it: its portal plane claims it host-style
+/// (`crate::service::portal`) and the create records it as an address this emulator answers at
+/// (`::service_common::published_data_planes`, which is where Route 53 reads what an alias or a
+/// `CNAME` pointed at the value resolves to), in a zone that resolves to the interface this
+/// process is reached on.
 ///
-/// What that name STANDS FOR is the address this emulator answers the portal's site at — the
-/// `host:port` of the socket the core opened for the portal ([`portal_transport`]), which the
-/// portal's URL-typed members carry ([`portal_preview_url`]), where a URL may hold the port a
-/// name may not. This service ANSWERS for the name as well: its portal plane claims it
-/// host-style (`crate::service::portal`) and the create records it as an address this emulator
-/// answers at (`::service_common::published_data_planes`, which is where Route 53 reads what an
-/// alias or a `CNAME` pointed at the value resolves to), in a zone that resolves to the
-/// interface this process is reached on.
+/// What `EndpointConfigurationResponse$PortalDefaultDomainName` PUBLISHES, though, is the
+/// ADDRESS that name stands for — the `host:port` of the socket the core opened for the portal
+/// ([`portal_transport`]), which the portal's URL-typed members carry too
+/// ([`portal_preview_url`]) — because what a client does with the member is reach the portal's
+/// site at it, and no resolver on the machine this emulator runs on answers for a name composed
+/// here, so a name published there would be a portal address nothing reaches. The name is
+/// published only where this emulator could open no socket for the portal at all. That is the
+/// reading every member of this tree publishing an endpoint shares
+/// (`::service_common::regional_custom_domain_host::published_endpoint_address`, which
+/// `DomainNameConfiguration$ApiGatewayDomainName` publishes through as well).
 ///
-/// It is settled ONCE, by the create, and stored on the record
-/// ([`Portal::endpoint_configuration`]), so every later reader of the portal reports that one
-/// value and no later caller's endpoint moves it.
+/// Both are settled ONCE, by the create, and stored on the record
+/// ([`Portal::site_base`], [`Portal::generated_domain_name`]), so every later reader of the
+/// portal reports that one value and no later caller's endpoint moves it.
 pub fn portal_default_domain_name(portal_id: &str, region: &str) -> String {
     format!(
         "{PORTAL_DEFAULT_DOMAIN_ID_PREFIX}{portal_id}.{PORTAL_DEFAULT_DOMAIN_LABEL}.\

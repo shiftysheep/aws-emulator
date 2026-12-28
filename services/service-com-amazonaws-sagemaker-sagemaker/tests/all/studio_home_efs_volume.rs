@@ -50,11 +50,6 @@ const POSIX_UID_FLOOR: u64 = 10_000;
 /// See [`POSIX_UID_FLOOR`].
 const POSIX_UID_CEILING: u64 = 4_000_000;
 
-/// `AutoMountHomeEFS`'s value that says a profile follows its domain
-/// (`smithy_query(query="shape", shape="AutoMountHomeEFS")` gives `Enabled`, `Disabled` and
-/// `DefaultAsDomain`), which is the value a profile whose create named none reports.
-const DEFAULT_AS_DOMAIN: &str = "DefaultAsDomain";
-
 /// SageMaker and Amazon EFS on ONE shared engine, plus an Amazon EFS client over the
 /// router's own in-process callback — the seam a domain's volume is created through.
 struct Wired {
@@ -302,8 +297,8 @@ async fn a_domains_home_volume_is_a_file_system_amazon_efs_holds() {
 }
 
 /// One row of the user-profile table: what the create carries as `UserSettings`, and the
-/// `AutoMountHomeEFS` the profile therefore reports — `DefaultAsDomain` where the create named
-/// none of its own, the value that says the profile follows its domain.
+/// `AutoMountHomeEFS` the profile therefore reports — none at all where the create named none
+/// of its own.
 struct ProfileRow {
     case: &'static str,
     user_settings: Option<Value>,
@@ -313,8 +308,8 @@ struct ProfileRow {
 /// RULE: every user profile of a domain that has a home volume is allocated its OWN numeric
 /// POSIX identity in it — distinct per profile, stable across reads, inside `EfsUid`'s
 /// modelled shape and below the floor a caller's own `CustomPosixUserConfig$Uid` must be at —
-/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, and the value saying it
-/// follows its domain where the create named no setting of its own.
+/// and reports `UserSettings.AutoMountHomeEFS` as the create stated it, and no value at all
+/// where the create named no setting of its own.
 #[tokio::test]
 async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
     let wired = Wired::new();
@@ -323,15 +318,14 @@ async fn every_user_profile_holds_its_own_identity_in_the_domains_volume() {
         ProfileRow {
             case: "no settings at all",
             user_settings: None,
-            // The one member SageMaker resolves for a profile: `DefaultAsDomain` "is only
-            // supported for user profiles", and it is what a profile whose create named no
-            // value of its own does — follow its domain.
-            auto_mount: Some(DEFAULT_AS_DOMAIN),
+            // `UserSettings` is a caller's input the model gives no default, so a create that
+            // named no value of its own leaves the profile reporting none.
+            auto_mount: None,
         },
         ProfileRow {
             case: "settings without an auto-mount value",
             user_settings: Some(json!({ "ExecutionRole": EXECUTION_ROLE })),
-            auto_mount: Some(DEFAULT_AS_DOMAIN),
+            auto_mount: None,
         },
         ProfileRow {
             // `AutoMountHomeEFS`'s other modelled values
@@ -451,13 +445,9 @@ async fn a_profile_of_a_domain_without_a_volume_holds_its_own_identity() {
          got {profile}"
     );
     assert_eq!(
-        profile
-            .get("UserSettings")
-            .and_then(|settings| settings.get("AutoMountHomeEFS"))
-            .and_then(Value::as_str),
-        Some(DEFAULT_AS_DOMAIN),
-        "case {case:?}: a profile whose create named no auto-mount value follows its domain, \
-         got {profile}"
+        profile.get("UserSettings"),
+        None,
+        "case {case:?}: a profile whose create named no settings reports none, got {profile}"
     );
 }
 

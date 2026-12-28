@@ -375,6 +375,16 @@ pub struct Record {
     /// which is what the string-emptiness tests of the query language ask about ([`expression`]
     /// computes `isEmpty` and `isBlank` from it).
     pub structures: BTreeSet<String>,
+    /// The fields whose value the EVENT'S OWN DOCUMENT wrote as a string, and the members a
+    /// stage parsed out of one: the paths whose value is TEXT whatever it spells
+    /// ([`discovery::Flattened::strings`]).
+    ///
+    /// Held beside the fields for the same reason the structures are: the path carries the text
+    /// the document wrote, and what this adds is the TYPE it was written with — which is what a
+    /// function the query language defines over a NUMBER reads its operand by ([`expression`]
+    /// computes `fromMillis` from it), a quoted member holding digits being the characters of
+    /// those digits and no number.
+    pub texts: BTreeSet<String>,
 }
 
 impl Record {
@@ -403,11 +413,23 @@ impl Record {
     pub fn set(&mut self, field: &str, value: impl Into<String>) {
         self.values.insert(field.to_string(), value.into());
         self.structures.remove(field);
+        self.texts.remove(field);
     }
 
     /// Note that `field` carries a STRUCTURE a stage parsed, its value having been set first.
     pub fn mark_structure(&mut self, field: &str) {
         self.structures.insert(field.to_string());
+    }
+
+    /// Note that `field` carries TEXT a document wrote as a string, its value having been set
+    /// first ([`Self::texts`]).
+    pub fn mark_text(&mut self, field: &str) {
+        self.texts.insert(field.to_string());
+    }
+
+    /// Whether `field` carries such text ([`Self::texts`]).
+    pub fn holds_text(&self, field: &str) -> bool {
+        self.texts.contains(field)
     }
 
     /// Whether `field` carries such a structure ([`Self::structures`]).
@@ -422,6 +444,7 @@ impl Record {
     /// ([`Self::structures`]).
     pub fn remove(&mut self, field: &str) -> Option<String> {
         self.structures.remove(field);
+        self.texts.remove(field);
         self.values.remove(field)
     }
 
@@ -916,8 +939,16 @@ fn record_of(
         read,
         MAX_FIELDS_PER_EVENT.saturating_sub(record.values.len()),
     );
-    for (field, value) in discovered {
+    for (field, value) in discovered.fields {
         record.set(&field, value);
+    }
+    // What the document wrote as a STRING is text whatever it spells, which is the type a
+    // function defined over a number reads its operand by ([`Record::texts`]). Noted once the
+    // values are stored, because storing one replaces whatever the field held.
+    for field in discovered.strings {
+        if record.get(&field).is_some() {
+            record.mark_text(&field);
+        }
     }
     record
 }

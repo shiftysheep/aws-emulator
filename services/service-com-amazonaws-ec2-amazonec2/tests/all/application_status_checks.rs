@@ -932,9 +932,9 @@ async fn the_aggregation_filter_selects_on_the_stored_setting() {
         answer.body
     );
 
-    // A filter name this operation does not document is refused whether or not any check
+    // A filter name this operation answers none of is refused whether or not any check
     // would have matched it, so an unsupported filter can never read as "no results".
-    for name in ["protocol", "tag:Name", "tag-key", "Aggregation", ""] {
+    for name in ["protocol", "tag:", "Tag:Name", "tag-keys", "Aggregation", ""] {
         let (status, body) = describe(
             &fixture.router,
             &ec2_query::filters(&[(name, &["included"])]),
@@ -950,6 +950,113 @@ async fn the_aggregation_filter_selects_on_the_stored_setting() {
             "case {name:?}: got body {body}"
         );
     }
+}
+
+/// One row of the tag-filter table: the case, the `Filters` fields the request carries, and the
+/// fixture positions that must come back.
+type TagFilterCase = (&'static str, Vec<(String, String)>, Vec<usize>);
+
+/// THE RULE: a describe narrows on the MEMBERS of the record it reports, so this read answers
+/// the tag family over `ApplicationStatusCheckResponseObject$Tags` ("The tags assigned to the
+/// application status check") whether or not its own `Filters` documentation enumerates it.
+///
+/// The rows span the three names of that family — `tag:<key>` on one key's value, `tag-key` on
+/// the keys a check carries whatever their value, `tag-value` on the values whatever their key —
+/// over a value one check carries, a value another carries, a wildcard, the wrong case, a key no
+/// check carries, and a tag filter joined with the documented one. The check that carries the
+/// tag but has been DELETED is still left out, so the family narrows the answer rather than
+/// widening it.
+#[tokio::test]
+async fn the_tag_filter_family_selects_on_the_tags_a_check_carries() {
+    let fixture = Fixture::new();
+
+    // (case, the filters as sent, the fixture positions expected back)
+    let rows: Vec<TagFilterCase> = vec![
+        (
+            "tag:Name on the value one check carries",
+            ec2_query::filters(&[("tag:Name", &["checkout"])]),
+            vec![0],
+        ),
+        (
+            "tag:Name on the value another carries",
+            ec2_query::filters(&[("tag:Name", &["api"])]),
+            vec![2],
+        ),
+        (
+            "tag:Name with two values, joined with an OR",
+            ec2_query::filters(&[("tag:Name", &["checkout", "api"])]),
+            vec![0, 2],
+        ),
+        (
+            "tag:Name with an EC2 wildcard",
+            ec2_query::filters(&[("tag:Name", &["a*"])]),
+            vec![2, 4],
+        ),
+        (
+            // "Filter names and values are case-sensitive" (`Filter$Values`).
+            "tag:Name in the wrong case",
+            ec2_query::filters(&[("tag:Name", &["CHECKOUT"])]),
+            Vec::new(),
+        ),
+        (
+            "tag:<key> for a key no check carries",
+            ec2_query::filters(&[("tag:Phase", &["checkout"])]),
+            Vec::new(),
+        ),
+        (
+            "tag-key on a key one check carries",
+            ec2_query::filters(&[("tag-key", &["Owner"])]),
+            vec![2],
+        ),
+        (
+            "tag-value whatever key it is under",
+            ec2_query::filters(&[("tag-value", &["alive"])]),
+            vec![4],
+        ),
+        (
+            // The check carrying this tag has been deleted, so the default answer leaves it
+            // out: "the response includes only active checks" (`$IncludeAll`).
+            "tag:Name on a value only a deleted check carries",
+            ec2_query::filters(&[("tag:Name", &["retired"])]),
+            Vec::new(),
+        ),
+        (
+            "a tag filter and the documented filter joined with AND",
+            ec2_query::filters(&[
+                ("tag-key", &["Name"]),
+                ("aggregation", &[AGGREGATION_STATUS_ENUM_VALUES[1]]),
+            ]),
+            vec![0, 4],
+        ),
+    ];
+
+    for (case, params, positions) in rows {
+        let answer = described(&fixture.router, case, &params).await;
+        let expected: Vec<String> = positions
+            .iter()
+            .map(|position| fixture.ids[*position].clone())
+            .collect();
+        assert_eq!(
+            answer.ids(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?} in body {}",
+            answer.ids(),
+            answer.body
+        );
+    }
+
+    // The deleted check IS selected by the same filter once the request asks for every check,
+    // so the row above is about the deletion rather than about the tag.
+    let mut params = ec2_query::filters(&[("tag:Name", &["retired"])]);
+    params.push(p("IncludeAll", "true"));
+    let answer = described(&fixture.router, "every check, by that tag", &params).await;
+    assert_eq!(
+        answer.ids(),
+        vec![fixture.ids[5].clone()],
+        "case \"every check, by that tag\": expected the deleted check, got {:?} in body {}",
+        answer.ids(),
+        answer.body
+    );
 }
 
 /// "The maximum number of items to return for this request. To get the next page of items,

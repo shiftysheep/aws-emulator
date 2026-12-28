@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ::sha2::{Digest, Sha256};
 
 use super::{
-    counted, formality, language_for_detector_code, no_lexicon, profanity, resolved_pairs,
+    counted, formality, language_for_detector_code, profanity, resolved_pairs,
     timestamp, Dictionary, Terminology, Transform, AUTO_LANGUAGE_CODE, FORMALITY_FORMAL,
     MAX_DOCUMENT_BYTES, PROFANITY_MASK,
 };
@@ -450,10 +450,12 @@ fn translate(
         formality(plan.settings.as_ref()) == Some(FORMALITY_FORMAL),
     );
     if dictionary.is_absent() {
-        // The pair has no lexicon, so no word of the document has a rendering in
-        // it: the document is reported as one this job could not translate
-        // rather than written back as it came.
-        return Err(no_lexicon(source, target));
+        // No lexicon of this service renders a word of the pair, so it is a pair
+        // this service does not translate: the document is reported as one this
+        // job could not translate rather than written back as it came.
+        return Err(format!(
+            "its language pair, {source} to {target}, is not a pair this service translates"
+        ));
     }
     let transform = Transform::new(&terms);
     let translation = transform.render(

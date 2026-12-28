@@ -12,12 +12,13 @@
 //! whatever values the body carries, and the very same request against a cluster
 //! the endpoint DOES hold is refused (or served) about the body member instead.
 //! What is decided EARLIER is only what is a function of the request alone AND
-//! names no resource to resolve: the SHAPE of the path reference itself
-//! (`cluster_arn_refusal.rs`), WHICH members the request carries, and the SHAPE
-//! of a reference the body itself carries — a value that is not a reference of
-//! its kind at all names nothing to resolve, so it is refused ahead of the
-//! cluster (`BatchAssociateScramSecret`'s `secretArnList`,
-//! `scram_secret_reference_order.rs`).
+//! names no resource of this service to resolve: the SHAPE of the path reference
+//! itself
+//! (`cluster_arn_refusal.rs`), WHICH members the request carries, and a body
+//! member that references a resource of ANOTHER service
+//! (`BatchAssociateScramSecret`'s `secretArnList`, whose table
+//! `scram_secret_reference_order.rs` carries), which no cluster of this endpoint
+//! could make readable.
 //!
 //! An operation whose model binds `NotFoundException` answers the absence as
 //! HTTP 404 with the service's one fixed not-found sentence; one whose model
@@ -26,7 +27,7 @@
 //! cluster rather than of the body, which is what the rule is about.
 //!
 //! The rows span what the rule generalises over: which operation answers
-//! (`BatchAssociateScramSecret`, `BatchDisassociateScramSecret`, `RebootBroker`,
+//! (`BatchDisassociateScramSecret`, `RebootBroker`,
 //! `UpdateBrokerStorage`, `CreateTopic` and `PutClusterPolicy` — every HTTP
 //! method of the set: POST, PATCH, PUT), which body member is at fault
 //! (`secretArnList`, `brokerIds`, `targetBrokerEBSVolumeInfo`, `topicName`,
@@ -87,13 +88,6 @@ enum Absent {
     /// HTTP 400 `BadRequestException`, the service's generic parameter sentence:
     /// the operation models no `NotFoundException`.
     Parameter,
-    /// HTTP 400 `BadRequestException` about a BODY reference whose shape the
-    /// operation reads before it resolves anything: the member it blames and the
-    /// fixed sentence it blames it in.
-    Unreadable {
-        member: &'static str,
-        message: &'static str,
-    },
 }
 
 /// One row: an operation that names its cluster in the `{ClusterArn}` path
@@ -118,21 +112,10 @@ fn rows(current_version: &str) -> Vec<Row> {
         method,
         suffix: "/scram-secrets",
         body: json!({ "secretArnList": list }),
-        // The association reads every entry as a Secrets Manager secret
-        // reference before it resolves anything: an entry it cannot read names no
-        // secret whichever cluster the batch is addressed to, so that is what
-        // answers even for a cluster this endpoint holds none of. The
-        // disassociation reads none — every entry that names no association of the
-        // cluster is answered per item in its one 200 — so for it the cluster is
-        // what answers either way.
-        absent: if method == "POST" {
-            Absent::Unreadable {
-                member: "secretArnList",
-                message: SECRET_ARN_INVALID_MESSAGE,
-            }
-        } else {
-            Absent::NotFound
-        },
+        // The disassociation reads no entry: every entry that names no association of
+        // the cluster is answered per item in its one 200, so the cluster it acts on
+        // is what answers for an absent one.
+        absent: Absent::NotFound,
         resolved: if method == "POST" {
             Resolved::Refused("secretArnList")
         } else {
@@ -182,32 +165,37 @@ fn rows(current_version: &str) -> Vec<Row> {
     };
 
     let mut rows = Vec::new();
-    for (operation, method) in [
-        ("BatchAssociateScramSecret", "POST"),
-        ("BatchDisassociateScramSecret", "PATCH"),
-    ] {
-        // Every entry below IS an ARN, so each references some resource — and
-        // none of them a Secrets Manager secret: another service's resource, this
-        // service's own, and a Secrets Manager ARN naming no secret. An entry
-        // that is no ARN at all is the same reading and has its own table
-        // (`scram_secret_reference_order.rs`).
-        rows.push(scram(
-            operation,
-            method,
+    // Only the DISASSOCIATION is a row here. It reads no entry at all — every entry
+    // that names no association of the cluster is answered per item in its one 200 —
+    // so the cluster is what answers for an absent one. The ASSOCIATION reads each
+    // entry as a Secrets Manager secret reference from the REQUEST ALONE, ahead of
+    // the cluster, so it is answered about the entry whatever cluster the batch
+    // names; `scram_secret_reference_order.rs` carries that table.
+    //
+    // Every entry below IS an ARN, so each references some resource — and
+    // none of them a Secrets Manager secret: another service's resource, this
+    // service's own, and a Secrets Manager ARN naming no secret. An entry
+    // that is no ARN at all is the same reading and has its own table
+    // (`scram_secret_reference_order.rs`).
+    for (entry_case, list) in [
+        (
             "another-service",
             json!(["arn:aws:s3:::a-bucket/a-key"]),
-        ));
-        rows.push(scram(
-            operation,
-            method,
+        ),
+        (
             "a-secret-arn-naming-no-secret",
             json!([format!("arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:")]),
-        ));
-        rows.push(scram(
-            operation,
-            method,
+        ),
+        (
             "usable-then-unusable",
             json!([secret_arn("order"), "arn:aws:s3:::a-bucket/a-key"]),
+        ),
+    ] {
+        rows.push(scram(
+            "BatchDisassociateScramSecret",
+            "PATCH",
+            entry_case,
+            list,
         ));
     }
     rows.push(reboot("no", json!([])));
@@ -354,23 +342,6 @@ async fn a_cluster_the_endpoint_does_not_hold_is_answered_before_any_body_member
                         reply.error_message()
                     );
                     "clusterArn"
-                }
-                Absent::Unreadable { member, message } => {
-                    assert_eq!(
-                        (reply.status, reply.error_code()),
-                        (400, "BadRequestException"),
-                        "case {case}: expected the refusal of a body reference the operation \
-                         reads before it resolves anything, got {} {}",
-                        reply.status,
-                        reply.body
-                    );
-                    assert_eq!(
-                        reply.error_message(),
-                        message,
-                        "case {case}: expected that member's fixed sentence, got {:?}",
-                        reply.error_message()
-                    );
-                    member
                 }
             };
             assert_blames(&reply, &case, blamed);

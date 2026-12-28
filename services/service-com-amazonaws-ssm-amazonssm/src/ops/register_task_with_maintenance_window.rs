@@ -302,10 +302,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // A window and its tasks live in the Region its endpoint names, which is the signed
+        // credential scope's — so the window id is resolved against that Region's records, and
+        // the token below is one call of that Region.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        // "User-provided idempotency token": what this register STATED, read off the request
+        // before the service supplies a value for any member it left out, because that is what
+        // one token identifies
+        // ([`crate::state::maintenance_window_tasks::registration_fingerprint`]).
+        let fingerprint = tasks::registration_fingerprint(&input);
+        let client_token =
+            crate::state::non_empty(input.client_token.as_deref()).map(str::to_string);
+        // The token is ADMITTED before anything about the request is read: a retry of one
+        // register reports the task that register already minted, the same token carrying
+        // different members is another call rather than a retry, and a token this Region has
+        // not seen is remembered here — with no id yet, because this call has minted nothing
+        // ([`crate::state::idempotency`]). The ledger is the SERVICE's memory of the call, so a
+        // reuse is judged against it however that call ended and even once the task it minted
+        // is deregistered.
+        if let Some(token) = client_token.as_deref() {
+            let mut store = state.lock();
+            let admitted = store
+                .idempotent_call(&region, Self::NAME, token)
+                .map(|held| (held.fingerprint.clone(), held.resource_id.clone()));
+            match admitted {
+                Some((held, _)) if held != fingerprint => {
+                    // The modelled shape's `Message` is optional and this service states this
+                    // refusal through its error code alone, the way its sibling register does.
+                    return Err(
+                        RegisterTaskWithMaintenanceWindowErrorModeled::IdempotentParameterMismatch(
+                            IdempotentParameterMismatch { message: None },
+                        )
+                        .into(),
+                    );
+                }
+                // The call this token ran minted a task, so this one is a retry of it and
+                // reports that task rather than minting a second.
+                Some((_, Some(window_task_id))) => {
+                    return Ok(RegisterTaskWithMaintenanceWindowOutput {
+                        window_task_id: Some(window_task_id),
+                    })
+                }
+                // It asked for the same thing and minted nothing, so there is nothing to
+                // report back: this call runs the register the first one did not complete.
+                Some((_, None)) => {}
+                None => store.remember_idempotent_call(
+                    &region,
+                    Self::NAME,
+                    token,
+                    fingerprint.clone(),
+                    None,
+                    now,
+                ),
+            }
+        }
+
         // "The ARN of the IAM service role for Amazon Web Services Systems Manager to assume
         // when running a maintenance window task": a register that states one hands that role
         // over, which is an authorization about the CALLER and that role rather than about the
-        // window. Asked first, with no guard held, so a caller that may not pass the role is
+        // window. Asked with no guard held, so a caller that may not pass the role is
         // refused whatever the rest of the request names and nothing is written for it.
         if let Some(role_arn) = input.service_role_arn.as_deref() {
             if let Some(message) =
@@ -361,10 +417,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
-        // A window and its tasks live in the Region its endpoint names, which is the signed
-        // credential scope's — so the window id is resolved against that Region's records.
-        let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
         let targets = input.targets.unwrap_or_default();
@@ -409,28 +461,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             registered_at: now,
         };
 
-        // "User-provided idempotency token": a retry of one register reports the task that
-        // register already minted, and the same token carrying different members is another
-        // call rather than a retry. Decided before the window is resolved, so a retry is
-        // answered the way the call it retries was.
-        if let Some(token) = record.client_token.clone() {
-            if let Some(held) = store.maintenance_window_task_with_client_token(&region, &token) {
-                if held.registration_fingerprint() != record.registration_fingerprint() {
-                    // The modelled shape's `Message` is optional and this service states this
-                    // refusal through its error code alone, the way its sibling register does.
-                    return Err(
-                        RegisterTaskWithMaintenanceWindowErrorModeled::IdempotentParameterMismatch(
-                            IdempotentParameterMismatch { message: None },
-                        )
-                        .into(),
-                    );
-                }
-                return Ok(RegisterTaskWithMaintenanceWindowOutput {
-                    window_task_id: Some(held.window_task_id.clone()),
-                });
-            }
-        }
-
         // The window the task is added TO has to exist: a task of a window this endpoint
         // holds none of would be a task nothing could ever run.
         if store
@@ -470,6 +500,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.window_task_id = crate::state::new_uuid();
         let window_task_id = record.window_task_id.clone();
         store.insert_maintenance_window_task(record);
+        // The id this register minted, recorded against the token this call was admitted
+        // under, so a later call carrying it is answered as a retry of THIS register.
+        if let Some(token) = client_token.as_deref() {
+            store.remember_idempotent_call(
+                &region,
+                Self::NAME,
+                token,
+                fingerprint,
+                Some(window_task_id.clone()),
+                now,
+            );
+        }
 
         // "The ID of the task in the maintenance window": the id this call minted, which is
         // the key the task is now held under.

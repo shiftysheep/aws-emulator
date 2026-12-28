@@ -488,12 +488,12 @@ pub const DOCUMENTED_ERROR_MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "NoSuchPart",
-        // The sentence the shape states for itself
-        // (`smithy_query(query="shape",shape="NoSuchPart")`), which declares no message
-        // member of its own: the part a read addressed is not there, and the two ways that
-        // comes about.
-        "The specified multipart upload part does not exist. Either the part has not been \
-         uploaded, or the part number exceeds the number of parts in the completed object.",
+        // The sentence S3's error document carries for this code, which states the condition
+        // alone: the part the request addressed is not there. The model's own prose for the
+        // shape states the RULE for the API reference — the two ways that comes about — and is
+        // not what reaches the wire, exactly as for the shapes above whose documented prose and
+        // sent sentence differ.
+        "The specified part does not exist.",
     ),
     // [ErrorCodeList], and the sentence the GENERAL PURPOSE surface words this condition
     // with — the two ways an upload id can fail to reach an upload in progress. The
@@ -1285,12 +1285,39 @@ pub const NOT_IMPLEMENTED_QUERY_PARAMETER_MESSAGE: &str =
 /// [`OBJECT_SCOPED_ERROR_CODES`] cites for its own; the model cannot supply it, since
 /// `NoSuchUpload` declares no members
 /// (`smithy_query(query="shape",shape="NoSuchUpload")` reports `members: {}`).
-pub const UPLOAD_SCOPED_ERROR_CODES: &[&str] = &["NoSuchUpload"];
+///
+/// `NoSuchPart` states a condition of a part OF that upload — "either the part has not been
+/// uploaded, or the part number exceeds the number of parts in the completed object" — so it is
+/// a condition of the same address, reached through the same `uploadId` parameter, and its
+/// document names the upload the same way (recorded behaviour: such a refusal carries the
+/// `uploadId` the request named).
+pub const UPLOAD_SCOPED_ERROR_CODES: &[&str] = &["NoSuchUpload", "NoSuchPart"];
 
 /// Whether an error document carrying `code` is about the upload the request addressed — see
 /// [`UPLOAD_SCOPED_ERROR_CODES`].
 pub fn names_its_upload(code: &str) -> bool {
     UPLOAD_SCOPED_ERROR_CODES.contains(&code)
+}
+
+/// The wire error codes whose document is about one PART of a multipart upload, and so names
+/// the `partNumber` the request addressed beside the upload itself.
+///
+/// `NoSuchPart` states a condition of that number — "either the part has not been uploaded, or
+/// the part number exceeds the number of parts in the completed object" — and the operations
+/// that answer it address the part by a `partNumber` query parameter
+/// (`smithy_query(query="operation",operation="GetPart")` reports
+/// `PartNumber: {httpQuery: "partNumber"}`), so the member is written from the request's own
+/// address ([`crate::state::addressed_bucket::addressed_part`]).
+///
+/// Source: the elements S3's own error document carries for this condition (recorded
+/// behaviour), as [`UPLOAD_SCOPED_ERROR_CODES`] cites for its own; the model cannot supply it,
+/// since `NoSuchPart` declares no members.
+pub const PART_SCOPED_ERROR_CODES: &[&str] = &["NoSuchPart"];
+
+/// Whether an error document carrying `code` is about the part the request addressed — see
+/// [`PART_SCOPED_ERROR_CODES`].
+pub fn names_its_part(code: &str) -> bool {
+    PART_SCOPED_ERROR_CODES.contains(&code)
 }
 
 /// The wire error codes whose document is about one OBJECT, and so names the key the request
@@ -2468,6 +2495,24 @@ impl<E> Scaffolded<E> {
         )
     }
 
+    /// The refusal a METADATA READ answers with when S3 describes no version at that address at
+    /// all: the NOT FOUND status and an empty body, carrying neither a `<Code>` nor a
+    /// `<Message>` for the same reason [`Scaffolded::metadata_read_refusal`] carries none — a
+    /// `HEAD` response has no body to put them in, so the status is the whole of what the answer
+    /// says.
+    ///
+    /// Not an error class either: it travels on the refusal channel through the code that renders
+    /// a refusal with no error document
+    /// ([`crate::service::object_write::ERRORLESS_REFUSAL_CODE`]), with the status every absent
+    /// address of this service answers ([`crate::state::NO_SUCH_KEY_STATUS`]).
+    pub fn absent_metadata_read() -> Self {
+        Self::unmodeled(
+            crate::service::object_write::ERRORLESS_REFUSAL_CODE,
+            crate::state::NO_SUCH_KEY_STATUS,
+            String::new(),
+        )
+    }
+
     /// The refusal a call presenting a customer-provided key answers when that key is not the
     /// one the object or upload it was presented for was stored with
     /// ([`crate::state::checked_against`] and [`crate::state::customer_key_use_refusal`] decide
@@ -2981,6 +3026,8 @@ struct AddressedResources {
     object: Option<crate::state::addressed_bucket::AddressedObject>,
     /// The multipart upload it addressed.
     upload: Option<String>,
+    /// The part of that upload it addressed.
+    part: Option<i32>,
 }
 
 /// Take all three notes, which is what spends them — see
@@ -2990,6 +3037,7 @@ fn addressed_resources() -> AddressedResources {
         bucket: crate::state::addressed_bucket::addressed(),
         object: crate::state::addressed_bucket::addressed_object(),
         upload: crate::state::addressed_bucket::addressed_upload(),
+        part: crate::state::addressed_bucket::addressed_part(),
     }
 }
 
@@ -2998,7 +3046,8 @@ fn addressed_resources() -> AddressedResources {
 ///
 /// ONE body for every operation of this service: which members a code carries is a property of
 /// the code ([`BUCKET_SCOPED_ERROR_CODES`], [`OBJECT_SCOPED_ERROR_CODES`],
-/// [`UPLOAD_SCOPED_ERROR_CODES`]) rather than of the error type the refusal travelled on.
+/// [`UPLOAD_SCOPED_ERROR_CODES`], [`PART_SCOPED_ERROR_CODES`]) rather than of the error type the
+/// refusal travelled on.
 fn serialize_addressed_members(
     s: &mut dyn ShapeSerializer,
     shape_name: &str,
@@ -3015,6 +3064,9 @@ fn serialize_addressed_members(
     }
     if let Some(upload_id) = addressed.upload.filter(|_| names_its_upload(shape_name)) {
         s.write_string(&UPLOAD_ID, upload_id.as_str())?;
+    }
+    if let Some(part_number) = addressed.part.filter(|_| names_its_part(shape_name)) {
+        s.write_integer(&PART_NUMBER, part_number)?;
     }
     Ok(())
 }

@@ -602,41 +602,104 @@ pub fn calendar_description(content: &str) -> Option<String> {
         .filter(|description| !description.is_empty())
 }
 
-/// Pre-flight bounds on the components of untrusted content, applied BEFORE the iCalendar
-/// reader builds a tree from it.
+/// How a document write states that a Change Calendar body is no complete iCalendar entry.
 ///
-/// This is a GUARD, not a parser: it counts the component delimiters of the UNFOLDED
-/// content line by line, so folding cannot hide one, and it measures only quantities a
-/// hiding trick can push UP and never DOWN — how many components the bytes open and how
-/// deeply they nest. The reader descends once per nesting level, so the depth has to be
-/// bounded while there is still no tree to measure; the same reason the document content
-/// guard ([`super::guard_document_content`]) bounds YAML nesting before that parser runs.
-fn guard_calendar_components(unfolded: &str) -> Result<(), String> {
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-change-calendar-default-closed-weekly-recurrence` step `task#9`): the sentence is the
+/// fixed text `Error at line `, the line the reading had reached, `:` and the reading's own
+/// complaint — which is how the refusal carries its only diagnostic, where in the submitted
+/// content the reading stopped.
+pub fn calendar_content_message(line: usize, complaint: &str) -> String {
+    format!("Error at line {line}:{complaint}")
+}
+
+/// What the reading of a Change Calendar body complains when the content runs out while a
+/// component it opened is still open: the reading needed another line and there was none.
+pub const CALENDAR_UNEXPECTED_END_OF_FILE: &str = "Unexpected end of file";
+
+/// Why `content` is no Change Calendar entry a document write may carry, in the words that
+/// write states a content refusal in, or `None` when it is one.
+///
+/// A Change Calendar document's content IS an iCalendar entry, read line by line: a component
+/// is opened by a `BEGIN:` line and closed by the `END:` line naming it, so content that runs
+/// out while one is still open states no entry at all — which is what `InvalidDocumentContent`
+/// ("the content for the document isn't valid") reports, rather than a document being
+/// registered that nothing can later read.
+///
+/// The line the refusal states is the line the reading had REACHED: one past the lines the
+/// content completed, because that is the line the reading asked for and the content did not
+/// hold.
+pub fn calendar_content_rejection(content: &str) -> Option<String> {
+    let unfolded = ::icalendar::parser::unfold(content);
+    (component_walk(&unfolded).left_open > 0).then(|| {
+        calendar_content_message(
+            content.matches('\n').count() + 1,
+            CALENDAR_UNEXPECTED_END_OF_FILE,
+        )
+    })
+}
+
+/// What a single pass over the component delimiters of UNFOLDED content found.
+#[derive(Debug, Clone, Copy, Default)]
+struct ComponentWalk {
+    /// How many components the content opens in total.
+    opened: usize,
+    /// The deepest nesting those `BEGIN:` lines reach.
+    deepest: usize,
+    /// How many components are still open when the content runs out.
+    left_open: usize,
+}
+
+/// Walk the component delimiters of `unfolded` ONCE, line by line, so the two readings that ask
+/// about them — the guard that bounds the breadth and depth of untrusted content
+/// ([`guard_calendar_components`]) and the refusal of a body that runs out while a component is
+/// still open ([`calendar_content_rejection`]) — cannot drift apart.
+///
+/// Reads the UNFOLDED content, so folding cannot hide a delimiter, and measures only what the
+/// delimiters themselves state: no tree is built, which is the point — the depth has to be known
+/// while there is still nothing to measure it on.
+fn component_walk(unfolded: &str) -> ComponentWalk {
     let starts = |line: &str, delimiter: &str| {
         line.get(..delimiter.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(delimiter))
     };
+    let mut walk = ComponentWalk::default();
     let mut depth = 0usize;
-    let mut components = 0usize;
     for line in unfolded.lines() {
         let line = line.trim_start();
         if starts(line, "BEGIN:") {
             depth += 1;
-            components += 1;
-            if depth > MAX_COMPONENT_NESTING {
-                return Err(format!(
-                    "its components nest deeper than the {MAX_COMPONENT_NESTING} levels this \
-                     service walks"
-                ));
-            }
-            if components > MAX_COMPONENTS {
-                return Err(format!(
-                    "it holds more than the {MAX_COMPONENTS} components this service walks"
-                ));
-            }
+            walk.opened += 1;
+            walk.deepest = walk.deepest.max(depth);
         } else if starts(line, "END:") {
             depth = depth.saturating_sub(1);
         }
+    }
+    walk.left_open = depth;
+    walk
+}
+
+/// Pre-flight bounds on the components of untrusted content, applied BEFORE the iCalendar
+/// reader builds a tree from it.
+///
+/// This is a GUARD, not a parser: it reads what the one walk of the component delimiters
+/// reports ([`component_walk`]) and measures only quantities a hiding trick can push UP and
+/// never DOWN — how many components the bytes open and how deeply they nest. The reader
+/// descends once per nesting level, so the depth has to be bounded while there is still no tree
+/// to measure; the same reason the document content guard
+/// ([`super::guard_document_content`]) bounds YAML nesting before that parser runs.
+fn guard_calendar_components(unfolded: &str) -> Result<(), String> {
+    let walk = component_walk(unfolded);
+    if walk.deepest > MAX_COMPONENT_NESTING {
+        return Err(format!(
+            "its components nest deeper than the {MAX_COMPONENT_NESTING} levels this service \
+             walks"
+        ));
+    }
+    if walk.opened > MAX_COMPONENTS {
+        return Err(format!(
+            "it holds more than the {MAX_COMPONENTS} components this service walks"
+        ));
     }
     Ok(())
 }

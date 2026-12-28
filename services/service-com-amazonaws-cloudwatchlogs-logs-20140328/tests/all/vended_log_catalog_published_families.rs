@@ -321,9 +321,9 @@ async fn every_load_balancer_log_type_binds_its_objects_to_the_datasource_its_se
 ///
 /// The rows span what the rule generalises over: a sender that vends one log type from two kinds
 /// of resource, one that vends the log types of its own resource and of that resource's
-/// CAPABILITIES — publishing one log type of every kind of resource that sends one before the next
-/// of each — one that publishes its log types across its kinds of resource with the traces of two
-/// of them between, and one whose whole page is a single kind of resource.
+/// CAPABILITIES — publishing every capability's log types before the cluster-wide ones — one that
+/// publishes its log types across its kinds of resource with the traces of two of them between,
+/// and one whose whole page is a single kind of resource.
 #[tokio::test]
 async fn a_senders_page_stands_in_the_order_the_sender_publishes_it() {
     let logs = Logs::new();
@@ -359,16 +359,16 @@ async fn a_senders_page_stands_in_the_order_the_sender_publishes_it() {
             "eks",
             0,
             &[
-                "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|S3",
-                "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|CWL",
-                "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|FH",
                 "eks|EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS|argocd|S3",
+                "eks|EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS|argocd|CWL",
+                "eks|EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS|argocd|FH",
+                "eks|EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS|argocd|S3",
             ],
         ),
         (
             "Amazon EventBridge",
             "events",
-            6,
+            9,
             &[
                 "events|TRACES|event-busv2|XRAY",
                 "events|TRACES|publisher|XRAY",

@@ -9,16 +9,18 @@
 //! signed AWS SDK request observes.
 //!
 //! The rule under test: WHICH missing-resource sentence a refusal carries is a property of the
-//! ROUTE that performed the lookup, never of the resource that ARN once named — so every route
-//! that resolves a distribution configuration (its own read, its update, its delete, a tagging
-//! write) reports an ARN the calling Region holds nothing under as the required resource it is,
-//! naming the kind the ARN identifies, "The following required resource '<Kind>' cannot be found:
-//! '<arn>'.", whatever the configuration's `distributions` held, whether an update rewrote that
-//! list, and whatever form the ARN takes. The refusal itself is the error the model defines for a
+//! ROUTE that performed the lookup, never of the resource that ARN once named — so a distribution
+//! configuration's own read reports an ARN the calling Region holds nothing under by quoting that
+//! ARN alone, "The resource ARN '<arn>' was not found.", whatever the configuration's
+//! `distributions` held, whether an update rewrote that
+//! list, and whatever form the ARN takes, while the routes that MUTATE one — its update, its
+//! delete, a tagging write — report it as the required resource it is, naming the kind the ARN
+//! identifies, "The following required resource '<Kind>' cannot be found: '<arn>'." The refusal
+//! itself is the error the model defines for a
 //! resource this service does not hold (`ResourceNotFoundException`, HTTP 404; the shape carries
 //! one `message` member and no text of its own,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the ARN, as the request
-//! carried it, is the sentence's only variable part beside that kind.
+//! carried it, is each sentence's only variable part beside that kind.
 //!
 //! The rows span what the rule generalises over: the NUMBER of target Regions the configuration
 //! distributed to — one, two, three and four, the list carrying no bound of its own
@@ -30,8 +32,9 @@
 //! Which ROUTE the lookup came in on is the sibling suite's axis
 //! (`configuration_miss_sentence_by_call_site`, which asks a configuration's read, its update, a
 //! tagging write and a pipeline's reference to it, for both configuration families, and pins the
-//! boundary that keeps this from being one sentence per service: the INFRASTRUCTURE
-//! configuration's own read quotes the ARN by itself and names no kind). This suite adds the one
+//! boundary that keeps this from being one sentence per service: a configuration's own read
+//! quotes the ARN by itself and names no kind, where a reference to one names that kind). This
+//! suite adds the one
 //! route that suite does not reach, the DISTRIBUTION configuration's own delete, asked of the
 //! multi-Region configuration's dead ARN.
 
@@ -44,7 +47,9 @@ use super::image_pipeline_schedule::{assert_ok, call, emulator, text};
 // The two sentences themselves, and the assertion that one call carried one of them, are the
 // sibling call-site suite's: this suite asks the SAME rule of a different axis, so it reads them
 // from there rather than keeping a second copy that can drift.
-use crate::configuration_miss_sentence_by_call_site::{assert_reports_missing, kind_sentence};
+use crate::configuration_miss_sentence_by_call_site::{
+    arn_sentence, assert_reports_missing, kind_sentence,
+};
 
 /// The Region every call of the shared harness is signed for, and one of the targets a row may
 /// distribute to.
@@ -224,11 +229,11 @@ async fn store_then_delete(router: &MultiServiceRouter, row: &FanOut) -> String 
 }
 
 /// RULE: the distribution configuration's own read reports an ARN the calling Region holds
-/// nothing under as the required resource it is, naming the kind that ARN identifies, whatever
+/// nothing under by quoting that ARN alone, whatever
 /// the fan-out of the configuration the ARN named — and the ARN is that sentence's only variable
-/// part beside the kind.
+/// part.
 #[tokio::test]
-async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() {
+async fn a_deleted_configuration_is_reported_by_its_arn_whatever_its_fan_out() {
     let router = emulator();
 
     // What each row's sentence is left with once its own ARN is stripped out of it, so the rows
@@ -237,7 +242,7 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
 
     for row in &ROWS {
         let arn = store_then_delete(&router, row).await;
-        let expected = kind_sentence(DISTRIBUTION_KIND, &arn);
+        let expected = arn_sentence(&arn);
         let message = assert_reports_missing(
             &router,
             row.case,
@@ -272,7 +277,7 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
         "GET",
         &distribution_read(&absent),
         None,
-        &kind_sentence(DISTRIBUTION_KIND, &absent),
+        &arn_sentence(&absent),
     )
     .await;
 
@@ -289,10 +294,11 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
 }
 
 /// RULE, on the one route the sibling call-site suite does not reach: the DISTRIBUTION
-/// configuration's own DELETE, asked again for the multi-Region configuration's dead ARN, carries
-/// the same kind-naming sentence its read does — so the sentence follows the family's routes and
-/// not the operation that happens to be a read. (That suite covers the read, the update, a tagging
-/// write and a pipeline's reference, and pins the infrastructure family's ARN-only boundary.)
+/// configuration's own DELETE, asked again for the multi-Region configuration's dead ARN, names
+/// the kind that ARN identifies as every route that resolves one for something else does — where
+/// the family's own read of the same ARN quotes it alone. (That suite covers the read, the update,
+/// a tagging
+/// write and a pipeline's reference, and pins the configuration reads' ARN-only boundary.)
 #[tokio::test]
 async fn the_delete_of_the_dead_multi_region_configuration_names_its_kind() {
     let router = emulator();

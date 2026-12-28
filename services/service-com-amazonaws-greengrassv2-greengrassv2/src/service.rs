@@ -59,7 +59,10 @@
 //! [`untag_without_keys`] for the one of those requests that is SERVED rather than refused.
 //! It is also where a request NAMING a parameter this service could not read a value for is
 //! refused, because that is the last point at which an unreadable value is still
-//! distinguishable from an absent one ([`unparsable_parameters`]). And it is where the two
+//! distinguishable from an absent one ([`unparsable_parameters`]), and where a value the body
+//! of a LEGACY route carries that no modelled bound admits is refused about that body rather
+//! than through the member-level constraint clause the framework's walk would state for it
+//! ([`unreported_body_constraints`]). And it is where the two
 //! answers only a layer in FRONT of the framework's own deserialize -> validate -> handle
 //! sequence can give are reached, each wrapping the very operation the generated table names
 //! for the request: a constraint clause about a LIST member stating the list the request
@@ -80,6 +83,7 @@ mod tagging_resource_arn;
 mod tagging_vendor;
 mod unapplied_parent_target_pattern;
 mod unparsable_parameters;
+mod unreported_body_constraints;
 mod untag_without_keys;
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
@@ -394,6 +398,17 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // answered here, naming that parameter ([`unparsable_parameters`]).
         if unparsable_parameters::refuses(req) {
             return Some(&unparsable_parameters::UNPARSABLE_PARAMETERS);
+        }
+
+        // Then the other decision the framework's own sequence cannot word: a value the body
+        // of a LEGACY route carries that no modelled bound admits is reported by that surface
+        // as a body it could not read, naming nothing of the request, rather than as the
+        // member-level constraint clause the walk would state
+        // ([`unreported_body_constraints`]). Asked after the refusal above, which is the
+        // order the framework's own sequence takes: a value that never parsed is refused
+        // before the values that DID parse are judged against their bounds.
+        if unreported_body_constraints::refuses(self.entry.protocol(), req) {
+            return Some(&unreported_body_constraints::UNREPORTED_BODY_CONSTRAINTS);
         }
 
         // A request the protocol DOES name a key for is served by the operation the

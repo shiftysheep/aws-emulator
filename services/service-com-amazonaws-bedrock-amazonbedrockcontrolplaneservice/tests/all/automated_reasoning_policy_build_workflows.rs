@@ -643,7 +643,10 @@ async fn a_policy_holding_as_many_build_workflows_as_it_may_is_full() {
     for (index, (case, first_type, second_type, third_type)) in rows.iter().enumerate() {
         let policy_arn = policy(&emu, &format!("in use policy {index}")).await;
         // As many build workflows as the policy may hold are accepted, so a policy already
-        // holding one is not a policy that takes nothing.
+        // holding one is not a policy that takes nothing. A policy builds ONE workflow at a
+        // time, so each accepted build is carried past the completion the clock owes it
+        // before the next start: what the cap counts is the workflows the policy HOLDS, and
+        // a build that has run is one of them.
         let mut running: Vec<String> = Vec::new();
         for (ordinal, workflow_type) in [first_type, second_type].iter().enumerate() {
             let accepted = start(
@@ -658,7 +661,9 @@ async fn a_policy_holding_as_many_build_workflows_as_it_may_is_full() {
                 "case {case:?}: start {ordinal} must answer 200, got {} {:?}",
                 accepted.status, accepted.body
             );
-            running.push(accepted.text("buildWorkflowId"));
+            let id = accepted.text("buildWorkflowId");
+            age_build_workflow(&emu, &policy_arn, &id, PAST_THE_BUILD);
+            running.push(id);
         }
 
         let refused = start(

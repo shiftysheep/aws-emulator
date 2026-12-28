@@ -21,11 +21,19 @@
 //! ([`crate::state::NearbyIntersections`]) — the places of type Intersection the
 //! catalog holds on the result's own street, nearest first, each with its
 //! `Distance` from the queried position and its `RouteDistance` from the result's
-//! routing position. The result's `MainAddress` is asked for by the
-//! `SecondaryAddresses` value
-//! ([`crate::state::RelatedPlaces`]), which this operation's own enum does not
-//! declare — so no reverse-geocode request asks for the relation and the member
-//! stays absent, while GetPlace and Geocode, whose enums do declare it, report it.
+//! routing position.
+//!
+//! `MainAddress` — "the main address corresponding to a place of type Secondary
+//! Address" — is the one reported member of this operation that NO feature gates:
+//! the value that asks for the relation elsewhere (`SecondaryAddresses`) is not
+//! declared by this operation's own enum, so no request here can ask for it, and
+//! the member the model declares on this result is therefore reported wherever the
+//! catalog holds the relation — a result that is a secondary address names the
+//! record whose street address its own designators sit inside
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::main_address_reported`]),
+//! whatever `AdditionalFeatures` the request named. This result shape declares no
+//! `SecondaryAddresses` member, so the other direction of the relation is reported
+//! by GetPlace and Geocode alone ([`crate::state::RelatedPlaces`]).
 //!
 //! One request member this catalog cannot distinguish on:
 //!
@@ -333,6 +341,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     intersections: state
                         .intersections_near(place, features, view)
                         .intersections(rendering, Some(query_position)),
+                    // "The main address corresponding to a place of type Secondary
+                    // Address": no value of this operation's own
+                    // `AdditionalFeatures` enum asks for the relation, so nothing
+                    // gates the member and a result that is a secondary address
+                    // reports it whatever the request asked for.
+                    main_address: state.main_address_reported(place, rendering),
                     political_view: political_view.clone(),
                     ..ReverseGeocodeResultItem::default()
                 }

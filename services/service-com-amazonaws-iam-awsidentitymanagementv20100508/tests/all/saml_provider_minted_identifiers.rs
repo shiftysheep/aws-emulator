@@ -9,15 +9,16 @@
 //! `CreateSAMLProvider`, never a handler called directly. The awsQuery harness is the one
 //! `tests/all/user_lifecycle.rs` owns and the other suites in this crate share.
 //!
-//! The rule under test: an identifier the service MINTS for an id type that publishes
-//! nothing of its values but a length and an alphabet (`privateKeyIdType`, len 22..64,
-//! pattern `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`, which
-//! `GetSAMLProvider$SAMLProviderUUID` and `SAMLPrivateKey$KeyId` both target) is drawn from
-//! that type's own alphabet by the service's identifier mint. It is therefore NOT narrowed
-//! to the sixteen characters a digest is written in, and it is a function of nothing the
-//! caller sent: two providers created from one byte-identical metadata document hold two
-//! different identifiers, and replacing a provider's document leaves its identifier where it
-//! was.
+//! The rule under test: an identifier member whose name says the value is a UUID carries a
+//! uuid, so where the member's type admits no `-` the value is that uuid's 32 hex digits in
+//! upper case and nothing else — `GetSAMLProvider$SAMLProviderUUID` targets
+//! `privateKeyIdType` (len 22..64, pattern `^[A-Z0-9]+$`, `smithy_query(query="shape",
+//! shape="privateKeyIdType")`), so its value parses back into a 128-bit uuid. An identifier
+//! of that same type whose member names it only a unique identifier
+//! (`SAMLPrivateKey$KeyId`) is OPAQUE and is drawn from the whole alphabet the type
+//! publishes. Either way the identifier is MINTED, so it is a function of nothing the caller
+//! sent: two providers created from one byte-identical metadata document hold two different
+//! identifiers, and replacing a provider's document leaves its identifier where it was.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over — the
 //! provider's name and its alphabet, how the metadata document is spelled, the issuer it
@@ -30,16 +31,14 @@ use crate::role_lifecycle::{borrowed, param};
 use crate::saml_providers::{MetadataForm, assert_private_key_id_shape, metadata_document};
 use crate::user_lifecycle::{call, element, elements, router};
 
-/// The sixteen characters a hexadecimal digest is spelled in, uppercase: the subset of
-/// `privateKeyIdType`'s `^[A-Z0-9]+$` that a value computed as a digest — rather than minted
-/// — would be confined to. Written out here because it is what the assertions below rule
-/// OUT; the alphabet they require is the type's own, which is wider than this.
+/// The sixteen characters a uuid's digits are spelled in, uppercase: the subset of
+/// `privateKeyIdType`'s `^[A-Z0-9]+$` a value that IS a uuid is confined to, and the one an
+/// identifier the type leaves opaque is not.
 const UPPERCASE_HEX_ALPHABET: &str = "0123456789ABCDEF";
 
-/// How many characters a provider's `SAMLProviderUUID` carries: the 32 a uuid is spelled in
-/// once the four separators `privateKeyIdType`'s `^[A-Z0-9]+$` admits none of are dropped,
-/// which sits inside that type's len 22..64. The width is the uuid's; the characters are the
-/// type's, which is what the suites below hold the mint to.
+/// How many characters a provider's `SAMLProviderUUID` carries: the 32 hex digits of a
+/// uuid's 128 bits, once the four separators `privateKeyIdType`'s `^[A-Z0-9]+$` admits none
+/// of are dropped, which sits inside that type's len 22..64.
 const PROVIDER_UUID_CHARACTERS: usize = 32;
 
 /// A private key body a create may upload: "the private key must be a .pem file"
@@ -148,16 +147,53 @@ async fn read_provider(router: &MultiServiceRouter, case: &str, arn: &str) -> St
     body
 }
 
-/// Assert `value` is drawn from an alphabet WIDER than the one a digest is spelled in: it
-/// carries at least one character the hexadecimal alphabet does not contain, which a value
-/// computed as a digest over the provider's inputs could not.
-fn assert_not_spelled_as_a_digest(case: &str, member: &str, value: &str) {
+/// Assert `value` is drawn from an alphabet WIDER than the hexadecimal one: it carries at
+/// least one character that alphabet does not contain, which is what an id the model leaves
+/// OPAQUE — one whose member does not name it a uuid — is minted over.
+fn assert_not_spelled_as_a_uuid(case: &str, member: &str, value: &str) {
     assert!(
         value
             .chars()
             .any(|spelled| !UPPERCASE_HEX_ALPHABET.contains(spelled)),
-        "case {case:?}: {member} must be minted over the alphabet privateKeyIdType allows, \
-         not confined to the {UPPERCASE_HEX_ALPHABET:?} of a digest, got {value:?}"
+        "case {case:?}: {member} names no uuid, so it must be minted over the whole alphabet \
+         privateKeyIdType allows rather than the {UPPERCASE_HEX_ALPHABET:?} of a uuid, got \
+         {value:?}"
+    );
+}
+
+/// Assert `value` IS a uuid, written the only way `privateKeyIdType` admits: the 32 hex
+/// digits of 128 bits in upper case, which parse back into that `u128` and write out again
+/// as exactly the reported value.
+fn assert_spelled_as_a_uuid(case: &str, member: &str, value: &str) {
+    assert_eq!(
+        value.len(),
+        PROVIDER_UUID_CHARACTERS,
+        "case {case:?}: {member} must carry the {PROVIDER_UUID_CHARACTERS} digits of a uuid, \
+         got {} in {value:?}",
+        value.len()
+    );
+    assert!(
+        value
+            .chars()
+            .all(|spelled| UPPERCASE_HEX_ALPHABET.contains(spelled)),
+        "case {case:?}: {member} is a uuid, so every character must be one of \
+         {UPPERCASE_HEX_ALPHABET:?}, got {value:?}"
+    );
+    // A client that stores the identifier as a uuid parses it back into a 128-bit value and
+    // writes it out again; the round trip must land on exactly the value the service
+    // reported.
+    let parsed = u128::from_str_radix(value, 16);
+    let Ok(bits) = parsed else {
+        panic!(
+            "case {case:?}: {member} must parse as the 128 bits of a uuid, got {value:?} \
+             ({parsed:?})"
+        );
+    };
+    let written = format!("{bits:032X}");
+    assert_eq!(
+        written, value,
+        "case {case:?}: {member} must survive a round trip through a 128-bit uuid, got \
+         {written:?} back from {value:?}"
     );
 }
 
@@ -166,11 +202,12 @@ fn assert_not_spelled_as_a_digest(case: &str, member: &str, value: &str) {
 // ---------------------------------------------------------------------------
 
 /// RULE: every identifier the service mints for `privateKeyIdType` sits inside that type's
-/// length and alphabet, is drawn from the mint's own alphabet rather than a digest's sixteen
-/// characters, is its own, and belongs to the provider rather than to the call that reports
-/// it.
+/// length and alphabet; the member NAMED a uuid carries one (32 hex digits that parse back
+/// into 128 bits), the member named only a unique identifier is opaque and drawn from the
+/// type's whole alphabet; each is its own, and each belongs to the provider rather than to
+/// the call that reports it.
 #[tokio::test]
-async fn a_minted_saml_identifier_is_drawn_from_the_alphabet_its_type_publishes() {
+async fn a_minted_saml_identifier_is_spelled_as_the_family_its_member_names() {
     let router = router();
     // Every identifier this suite observes, named by the row and member it came from, so a
     // collision between two of them names both sides.
@@ -182,15 +219,7 @@ async fn a_minted_saml_identifier_is_drawn_from_the_alphabet_its_type_publishes(
 
         let uuid = element(&read, "SAMLProviderUUID");
         assert_private_key_id_shape(case.name, "SAMLProviderUUID", &uuid);
-        assert_eq!(
-            uuid.len(),
-            PROVIDER_UUID_CHARACTERS,
-            "case {:?}: SAMLProviderUUID must carry {PROVIDER_UUID_CHARACTERS} characters, \
-             got {} in {uuid:?}",
-            case.name,
-            uuid.len()
-        );
-        assert_not_spelled_as_a_digest(case.name, "SAMLProviderUUID", &uuid);
+        assert_spelled_as_a_uuid(case.name, "SAMLProviderUUID", &uuid);
         minted.push((format!("{}/SAMLProviderUUID", case.name), uuid.clone()));
 
         let key_ids = elements(&read, "KeyId");
@@ -203,7 +232,7 @@ async fn a_minted_saml_identifier_is_drawn_from_the_alphabet_its_type_publishes(
         );
         for key_id in &key_ids {
             assert_private_key_id_shape(case.name, "KeyId", key_id);
-            assert_not_spelled_as_a_digest(case.name, "KeyId", key_id);
+            assert_not_spelled_as_a_uuid(case.name, "KeyId", key_id);
             minted.push((format!("{}/KeyId", case.name), key_id.clone()));
         }
 

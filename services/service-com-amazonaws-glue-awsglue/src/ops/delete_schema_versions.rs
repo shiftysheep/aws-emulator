@@ -10,7 +10,11 @@
 //! carries `skip_validation`, see [`super::types::delete_schema_versions_types`]): a value
 //! that spells no version number or range of them is refused with this operation's modelled
 //! `InvalidInputException` naming the parameter, the error class a Glue client matches, and
-//! never with the cross-service `ValidationException` this operation does not model.
+//! never with the cross-service `ValidationException` this operation does not model. Which
+//! SENTENCE that refusal carries follows the fault the value carries: a value outside the
+//! character set the member admits earns the service's invalid-characters refusal, and one
+//! made of the digits that form admits naming a number past the highest a schema version is
+//! numbered with earns its invalid-number refusal ([`versions_fault_message`]).
 //!
 //! Two documented prohibitions refuse the WHOLE request with this operation's modelled
 //! `InvalidInputException` and nothing deleted: a span that contains the schema set's
@@ -200,13 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A version range may be supplied which may be of the format: a single version
         // number, 5 a range, 5-8 : deletes versions 5, 6, 7, 8". The member therefore carries
-        // NUMBERS and the range separator alone, so a value outside that form names no version
-        // to delete and is refused for the characters it carries, naming the member it was
-        // sent at ([`crate::state::messages::parameter_value_not_valid`]).
-        let Some((lowest, highest)) = crate::state::parse_version_span(&input.versions) else {
-            return Err(invalid_input(
-                crate::state::messages::parameter_value_not_valid(VERSIONS_MEMBER),
-            ));
+        // NUMBERS and the range separator alone, so a value naming no version to delete is
+        // refused naming the member it was sent at, in the sentence the fault it carries earns
+        // ([`versions_fault_message`]).
+        let (lowest, highest) = match crate::state::parse_version_span(&input.versions) {
+            Ok(span) => span,
+            Err(fault) => return Err(invalid_input(versions_fault_message(fault))),
         };
         // A span wider than [`MAX_VERSIONS_PER_CALL`] versions is more than one call deletes,
         // so the whole request is refused and nothing is deleted — answered before the schema
@@ -321,6 +324,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The member a malformed version span is refused on, spelled as the model spells it.
 const VERSIONS_MEMBER: &str = "Versions";
+
+/// The sentence a `Versions` value this operation can read no span of versions out of is
+/// refused with, naming the member the value arrived at.
+///
+/// The service words the two faults differently: a value outside the character set the member
+/// admits is refused for the characters it carries, and a value made of the digits that form
+/// admits naming a number past the highest a schema version is numbered with
+/// ([`crate::state::MAX_SCHEMA_VERSION_NUMBER`]) is refused as the number it spells — so a
+/// client reading the refusal is told WHICH of the two it sent.
+fn versions_fault_message(fault: crate::state::VersionSpanFault) -> String {
+    match fault {
+        crate::state::VersionSpanFault::OutsideTheForm => {
+            crate::state::messages::parameter_value_not_valid(VERSIONS_MEMBER)
+        }
+        crate::state::VersionSpanFault::NumberOutOfRange => {
+            crate::state::messages::invalid_number(VERSIONS_MEMBER)
+        }
+    }
+}
 
 /// The `ErrorCode` a per-version entry reports a version the schema set does not hold under:
 /// the catalog's own absent-entity code, which is the class a request addressing a version it

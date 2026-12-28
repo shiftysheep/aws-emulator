@@ -12,7 +12,12 @@
 //!   ([`crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STATUS_IN_PROGRESS`]), because the
 //!   optimization runs after the call returns;
 //! * a replayed `clientToken` (`@idempotencyToken`) answers with the job the FIRST request
-//!   minted and mints nothing;
+//!   minted and mints nothing, where it carries that same request; a replay carrying ANOTHER
+//!   request is told its token is already bound to one
+//!   ([`crate::state::create_request_bindings`]);
+//! * a `jobName` another stored job of this account and Region holds is refused with the
+//!   modelled `ConflictException`
+//!   ([`crate::state::job_name_already_exists_message`]);
 //! * more tags than one resource may carry is refused with the modelled
 //!   `TooManyTagsException`, and the account's job bound with
 //!   `ServiceQuotaExceededException`.
@@ -28,16 +33,19 @@
 //! never be carried out: it is refused with the modelled `ValidationException` (HTTP 400)
 //! stating the location it could not reach and the exception the Amazon S3 client raised for
 //! it, with no job minted ([`crate::state::job_s3_locations`]). The prompt-template ENTRIES
-//! that input file carries are read for the same reason: an entry bringing an evaluation
-//! metric of the caller's own with no label to report its scores under, and one naming a
-//! Lambda function that cannot be reached, are refused with the same error and mint nothing
-//! ([`crate::state::prompt_optimization_entries`]).
+//! that input file carries are read for the same reason: the request LIMITS the submission has
+//! to stay inside — at most ten prompt templates, at most five steering criteria and twenty
+//! input variables per entry, and at most one way of judging an entry's candidates — and an
+//! entry bringing an evaluation metric of the caller's own with no label to report its scores
+//! under, and one naming a Lambda function that cannot be reached, are refused with the same
+//! error and mint nothing ([`crate::state::prompt_optimization_entries`]).
 //!
 //! `jobName` is NOT an identifier of this resource — an
 //! `AdvancedPromptOptimizationJobIdentifier` is the job ARN or the minted id alone
-//! (`smithy_query(query="operation",operation="GetAdvancedPromptOptimizationJob")`) — and
-//! the model documents no uniqueness for it, so a second create reusing a name is a second
-//! job rather than a conflict.
+//! (`smithy_query(query="operation",operation="GetAdvancedPromptOptimizationJob")`) — but it
+//! is UNIQUE inside the account and Region while the job it names is stored, so a second
+//! create reusing a live name is the conflict with the job holding it rather than a second
+//! job.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -296,7 +304,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this job
+        // acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]). The token itself is not among them —
+        // it is what the two requests have in common.
+        let bound_members = vec![
+            crate::state::token_member("jobName", &input.job_name),
+            crate::state::token_member("jobDescription", &input.job_description),
+            crate::state::token_member("inputConfig", &input.input_config),
+            crate::state::token_member("outputConfig", &input.output_config),
+            crate::state::token_member("encryptionKeyArn", &input.encryption_key_arn),
+            crate::state::token_member("modelConfigurations", &input.model_configurations),
+            crate::state::token_member("tags", &tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for work this token has not been used
+        // for, so it is refused rather than answered with the job the first request minted.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted. A token whose job is gone names none, so it is bound to
+        // nothing and mints again.
         let replayed = input
             .client_token
             .as_ref()
@@ -311,8 +338,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .advanced_prompt_optimization_jobs
                 .contains_key(&minted)
             {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &region,
+                    input.client_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(
+                        CreateAdvancedPromptOptimizationJobErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::token_bound_to_another_request_message(
+                                        Self::NAME,
+                                        &changed,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(CreateAdvancedPromptOptimizationJobOutput { job_arn: minted });
             }
+        }
+
+        // The job name is unique inside the account and Region: a create under a name another
+        // stored job holds asks for a second job of that name, which is the resource-state
+        // conflict the family reports ([`crate::state::job_name_already_exists_message`]).
+        // Read off the stored jobs themselves, so a name released by a deleted job is free
+        // again.
+        if store
+            .advanced_prompt_optimization_jobs
+            .values()
+            .any(|job| job.region == region && job.name == input.job_name)
+        {
+            return Err(
+                CreateAdvancedPromptOptimizationJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::job_name_already_exists_message(
+                            Self::NAME,
+                            &input.job_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
         }
 
         // The account's job bound. Enforcing it here is also what bounds this part of the
@@ -361,7 +431,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_token {
             store
                 .advanced_prompt_optimization_job_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store.create_request_bindings.bind(
+                Self::NAME,
+                &region,
+                Some(&token),
+                bound_members,
+            );
         }
         // The ARN the caller is told is the KEY the record is stored under, so a later
         // `GetAdvancedPromptOptimizationJob` addressed with it finds exactly this job.

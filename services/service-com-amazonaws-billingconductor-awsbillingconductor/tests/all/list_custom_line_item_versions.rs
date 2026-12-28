@@ -817,10 +817,10 @@ async fn each_version_reports_the_values_that_generation_held() {
         );
 
         // Every generation of one item shares its identity: the billing group it applies
-        // to and the currency of its partition; and nothing in this surface sets a product
-        // code, so none is reported. Its creation instant is NOT shared — each generation
-        // reports the instant IT came into being, which is covered by
-        // `tests/all/custom_line_item_version_creation_time.rs`.
+        // to, the currency of its partition and the product its charges are presented
+        // under — no write of this surface changes any of them. Its creation instant is
+        // NOT shared — each generation reports the instant IT came into being, which is
+        // covered by `tests/all/custom_line_item_version_creation_time.rs`.
         for (index, version) in reported.iter().enumerate() {
             assert_eq!(
                 pluck(version, "BillingGroupArn"),
@@ -834,9 +834,14 @@ async fn each_version_reports_the_values_that_generation_held() {
                 "case {case:?}: expected the currency of this partition on version {index}, got \
                  {version}"
             );
-            assert!(
-                pluck(version, "ProductCode").is_null(),
-                "case {case:?}: expected no ProductCode on version {index}, got {version}"
+            // The item was created with no `PresentationDetails`, so its charges are
+            // presented under the service raising them — the name this service's own
+            // model gives it (`smithy_query(query="service_info")`).
+            assert_eq!(
+                pluck(version, "ProductCode"),
+                json!("AWSBillingConductor"),
+                "case {case:?}: expected the product the charges are presented under on version \
+                 {index}, got {version}"
             );
         }
         // `CreationTime` is "the time when the custom line item version was created", so

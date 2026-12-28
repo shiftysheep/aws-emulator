@@ -16,6 +16,11 @@
 //! `ValidationException`: the member is judged here rather than at the framework boundary
 //! (`skip_validation` on `PutFormTypeRequest` in `src/ops/types/`).
 //!
+//! A `ClientToken` names ONE request: a replay of it is answered with the answer that request
+//! was served with and writes nothing, so the instant the form type was last updated at does
+//! not move, and a different request under it is refused with the modelled
+//! `ConcurrentModificationException` ([`crate::state::IdempotentWrites`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -158,11 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ClientToken` is the request's idempotency token, and this operation needs no
-        // bookkeeping to honour it: the write is keyed by `Name` and replaces that form
-        // type's whole definition, so a retried put stores the same record and answers
-        // with the same id, name and schema as the put it retries.
-        let _ = (ctx, &input.client_token);
+        let _ = ctx;
         // A `Name` outside what `FormTypeName` admits is refused BEFORE anything is read or
         // written, with this operation's own modelled client-input error: Glue judges this
         // member itself, so a name it will not take never earns the cross-service
@@ -189,6 +190,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // "A unique, case-sensitive identifier that you provide to ensure the idempotency of
+        // the request" (`ClientToken`): the token names ONE request. A REPLAY of that request
+        // — the same name carrying the same schema — is answered with the answer the first one
+        // was served with and writes nothing at all, so the instant the form type was last
+        // updated at does not move, even where another put has landed on it since. A DIFFERENT
+        // request under that token asks for a second definition under one idempotency
+        // identifier, so what it sent is refused and the stored definition is left exactly as
+        // it is, rather than being overwritten behind a 200. Both are decided against the
+        // ledger of served tokens (`crate::state::IdempotentWrites`), as the asset's own put
+        // decides them (`src/ops/put_asset.rs`).
+        let fingerprint = input
+            .client_token
+            .as_deref()
+            .map(|_| crate::state::put_form_type_fingerprint(&input));
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), &fingerprint) {
+            if let Some(served) = store.client_tokens.served(token) {
+                match (&served.answer, served.request == *fingerprint) {
+                    (crate::state::IdempotentAnswer::FormType(form_type), true) => {
+                        let replayed = form_type.as_ref().clone();
+                        ::tracing::info!(
+                            operation = "PutFormType",
+                            form_type = %replayed.name,
+                            "a replayed PutFormType token submitted the request it was served \
+                             for, so nothing was written"
+                        );
+                        return Ok(form_type_response(replayed));
+                    }
+                    _ => {
+                        // The refusal this surface states for a token reused for another
+                        // request: two processes asking one identifier to name two
+                        // definitions is the concurrent modification this operation models.
+                        return Err(
+                            PutFormTypeErrorModeled::ConcurrentModificationException(
+                                ConcurrentModificationException {
+                                    message: Some(
+                                        crate::state::NOT_FULLY_IDENTICAL_REQUEST.to_string(),
+                                    ),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                }
+            }
+        }
+
         // "Creates or updates a form type": the name decides which. A name this store
         // already holds is UPDATED in place — the stored schema becomes the request's, and
         // the record keeps the identifier every put under that name reports, so a caller
@@ -218,8 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            let fresh =
-                crate::state::FormTypeEntry::new(input.name.clone(), input.schema, now);
+            let fresh = crate::state::FormTypeEntry::new(input.name.clone(), input.schema, now);
             store.form_types.insert(input.name.clone(), fresh.clone());
             fresh
         };
@@ -228,13 +275,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             form_type = %stored.name,
             "stored a Glue form type"
         );
+        // What this token stands for, for the replay of this very request.
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), fingerprint) {
+            store.client_tokens.record(
+                token,
+                fingerprint,
+                crate::state::IdempotentAnswer::FormType(Box::new(stored.clone())),
+            );
+        }
 
         // Every member comes from the record now in the store, so the put reports the
         // form type a later `GetFormType` of the same id reports.
-        Ok(PutFormTypeOutput {
-            id: Some(stored.id),
-            name: Some(stored.name),
-            schema: Some(stored.schema),
-        })
+        Ok(form_type_response(stored))
+    }
+}
+
+/// The modelled response for a stored form type: every member read off the record, so a put
+/// that registered a form type, a put that redefined one and the replay of either all report
+/// the record the store holds.
+fn form_type_response(stored: crate::state::FormTypeEntry) -> PutFormTypeOutput {
+    PutFormTypeOutput {
+        id: Some(stored.id),
+        name: Some(stored.name),
+        schema: Some(stored.schema),
     }
 }

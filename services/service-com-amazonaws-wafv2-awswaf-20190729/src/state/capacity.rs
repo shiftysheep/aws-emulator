@@ -17,7 +17,7 @@ use crate::ops::types::PreParseTextTransformation;
 ///
 /// Each kind's base cost is a constant below. On top of a base, the modifiers a
 /// statement carries are charged: the component it inspects can add a surcharge
-/// ([`EXTRACTED_COMPONENT_WCU`]) or multiply the match itself
+/// ([`QUERY_ARGUMENT_COMPONENT_WCU`]) or multiply the match itself
 /// ([`JSON_BODY_BASE_MULTIPLIER`]), and each text transformation it applies adds a
 /// flat [`TEXT_TRANSFORMATION_WCU`] — once per (component, transformation chain)
 /// across the WHOLE rule list, because the transformed content is computed once and
@@ -159,20 +159,25 @@ pub const TEXT_TRANSFORMATION_WCU: i64 = 10;
 /// token answers "does this transformation transform anything?" for both.
 pub const TEXT_TRANSFORMATION_NONE: &str = "NONE";
 
-/// The WCUs a statement adds for a request component WAF has to EXTRACT out of a
-/// container before the match can run, rather than inspect as it arrived.
+/// The WCUs a statement adds for a request component WAF has to parse the raw QUERY
+/// STRING into before the match can run.
 ///
-/// Two kinds of component need that work, and the recorded corpus prices both at the
-/// same figure. `FieldToMatch$Headers` is "inspect the request headers" and
-/// `FieldToMatch$Cookies` "inspect the request cookies" — each makes WAF split one
-/// component into its entries and run the match over the entries the `MatchPattern`
-/// selects, instead of over one already-extracted value. `FieldToMatch$SingleQueryArgument`
-/// ("inspect a single query argument") and `FieldToMatch$AllQueryArguments` ("inspect
-/// all query arguments") both make WAF parse the raw query string into its individual
-/// arguments first: naming ONE argument does not save that parse, which is why the two
-/// are charged alike. So this names the work rather than any one component the figure
-/// was pinned on.
-pub const EXTRACTED_COMPONENT_WCU: i64 = 10;
+/// `FieldToMatch$SingleQueryArgument` ("inspect a single query argument") and
+/// `FieldToMatch$AllQueryArguments` ("inspect all query arguments") both make WAF
+/// parse the raw query string into its individual arguments first: naming ONE
+/// argument does not save that parse, which is why the two are charged alike — the
+/// recorded corpus prices both at this figure.
+///
+/// It is the ONLY component surcharge, beside the JSON body's multiplier
+/// ([`JSON_BODY_BASE_MULTIPLIER`]): WAF publishes a statement's cost as its base
+/// plus "if you use the request component all query parameters, add 10 WCUs" and
+/// "if you use the request component JSON body, double the base cost", and nothing
+/// else. So a statement over a multi-valued component — `FieldToMatch$Headers`
+/// ("inspect all headers in the web request") or `FieldToMatch$Cookies` ("inspect
+/// the cookies in the web request"), whose `MatchPattern` narrows which entries the
+/// match runs over — costs its base alone, which is what the recorded corpus prices
+/// a header inspection at.
+pub const QUERY_ARGUMENT_COMPONENT_WCU: i64 = 10;
 
 /// What inspecting the request body AS JSON multiplies a statement's base cost by.
 ///
@@ -244,8 +249,8 @@ impl CapacityAccount {
     /// that component.
     ///
     /// The component modifiers are the two the component itself carries: a component
-    /// WAF has to extract out of a container is a surcharge on top of the match
-    /// ([`EXTRACTED_COMPONENT_WCU`]) and inspecting the body as JSON multiplies the
+    /// WAF has to parse the raw query string into is a surcharge on top of the match
+    /// ([`QUERY_ARGUMENT_COMPONENT_WCU`]) and inspecting the body as JSON multiplies the
     /// match itself ([`JSON_BODY_BASE_MULTIPLIER`]) — so they COMPOSE with each
     /// other and with the per-transformation charge, which is flat.
     ///
@@ -505,17 +510,16 @@ pub(super) fn component_base_multiplier(field_to_match: &FieldToMatch) -> i64 {
     }
 }
 
-/// What the component a statement inspects adds to its base cost: the surcharge
-/// for every component WAF has to extract out of a container — every value of a
-/// multi-valued component, or a query argument parsed out of the raw query string.
-/// See [`EXTRACTED_COMPONENT_WCU`].
+/// What the component a statement inspects adds to its base cost: the surcharge for
+/// a component WAF has to parse the raw query string into, and nothing for every
+/// other component — including the multi-valued ones, which the match runs over the
+/// entries of without costing more than the match itself. See
+/// [`QUERY_ARGUMENT_COMPONENT_WCU`].
 pub(super) fn component_surcharge(field_to_match: &FieldToMatch) -> i64 {
-    let extracted = field_to_match.all_query_arguments.is_some()
-        || field_to_match.single_query_argument.is_some()
-        || field_to_match.headers.is_some()
-        || field_to_match.cookies.is_some();
-    if extracted {
-        EXTRACTED_COMPONENT_WCU
+    let parsed_out_of_the_query_string = field_to_match.all_query_arguments.is_some()
+        || field_to_match.single_query_argument.is_some();
+    if parsed_out_of_the_query_string {
+        QUERY_ARGUMENT_COMPONENT_WCU
     } else {
         0
     }

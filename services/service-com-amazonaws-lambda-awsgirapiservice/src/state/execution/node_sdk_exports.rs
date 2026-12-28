@@ -77,6 +77,11 @@ pub struct ClientExports {
     /// says which members are timestamps. So the same reading of the model that says which
     /// names a client package exports says which of an answer's values a client materialises.
     pub answer_instants: AnswerPlan,
+    /// The SDK ID the service's own model states (`aws.api#service`'s `sdkId`), which is what
+    /// the SDK NAMES a client of it after — `SQS` for `SQSClient`, `CloudWatch Logs` for
+    /// `CloudWatchLogsClient`. Empty for a service this emulator holds no model for, whose
+    /// client is then named from the package name alone.
+    pub sdk_id: String,
 }
 
 /// How ONE operation is paged through, as its own model states it (`@paginated`).
@@ -243,7 +248,24 @@ fn exports_of(model: &str) -> ClientExports {
         // Read from the SAME parse of the same model: which of an answer's values a client of
         // this service materialises as an instant is a fact of its model like the rest.
         answer_instants: AnswerPlan::of_shapes(&shapes, Materialised::Instant),
+        // And from the same parse: the name the SDK gives a client of this service, which is
+        // the service shape's own SDK id.
+        sdk_id: service_sdk_id(&shapes),
     }
+}
+
+/// The SDK ID the SERVICE shape states, which is the name an SDK's client of it is named
+/// after; empty for a model whose service shape states none.
+fn service_sdk_id(shapes: &::serde_json::Map<String, Value>) -> String {
+    shapes
+        .values()
+        .find(|shape| shape.get("type").and_then(Value::as_str) == Some("service"))
+        .and_then(|shape| shape.get("traits"))
+        .and_then(|traits| traits.get("aws.api#service"))
+        .and_then(|service| service.get("sdkId"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The error shapes the SERVICE shape declares, which every operation of it can be answered

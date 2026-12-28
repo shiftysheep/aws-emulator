@@ -10,9 +10,12 @@
 //! by its key id or key ARN — the only two forms this member accepts, so an identifier
 //! that names an alias is refused for its kind.
 //!
-//! Every alias a caller created is reported, and so is a predefined `aws/<service-name>`
-//! alias once a call has associated it with this account's Amazon Web Services managed key
-//! for that service (see `DescribeKey`).
+//! Every alias a caller created is reported, and so is every predefined
+//! `aws/<service-name>` alias of the catalogue every account and Region holds
+//! (`crate::state::PREDEFINED_AWS_ALIAS_SERVICES`), each with the Amazon Web Services
+//! managed key behind it — reference data no call creates, materialised for this Region
+//! here (`crate::state::materialise_aws_managed_catalogue`). A predefined name outside that
+//! catalogue is reported from the call that associated it on (see `DescribeKey`).
 //!
 //! ## Shape of an operation
 //!
@@ -201,7 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::authorization::check_account_action(&*self.engine, ctx, Self::NAME)?;
 
         let region = crate::state::request_region(ctx);
-        let state = state.lock();
+        let mut state = state.lock();
+
+        // The keys Amazon Web Services manages are REFERENCE DATA: they are in the account
+        // because AWS put them there, owed at every instant whether or not anybody calls,
+        // and the only thing a call supplies is the REGION whose endpoint they belong to —
+        // which is why the records of this Region are materialised here rather than at a
+        // creation call there is none of
+        // (`crate::state::materialise_aws_managed_catalogue`). It settles nothing the call
+        // reports on: a name already associated keeps its key, no key state, quota or
+        // counter of the account's own resources moves, and every later caller reads
+        // exactly what the first one did.
+        crate::state::materialise_aws_managed_catalogue(&mut state, &region);
 
         // "To get only the aliases associated with a particular KMS key, use the KeyId
         // parameter"; "if you omit it, ListAliases returns all aliases in the account
@@ -243,15 +257,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        let listed: Vec<&crate::state::Alias> = state
-            .aliases_in(&region)
-            .into_iter()
-            .filter(|alias| {
-                filter
-                    .as_ref()
-                    .is_none_or(|key_id| alias.target_key_id == *key_id)
-            })
-            .collect();
+        // The listing is the alias store's own records TOGETHER with the predefined Amazon
+        // Web Services aliases every account and Region holds, which no call created
+        // (`crate::state::listed_aliases`).
+        let listed = crate::state::listed_aliases(&state, &region, filter.as_deref());
 
         // "Set it to the value of NextMarker from the truncated response you just
         // received" — so a marker resumes after the last alias the previous page
@@ -259,8 +268,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.marker.as_deref() {
             None => 0,
             Some(marker) => {
-                let resume_after = crate::state::decode_alias_marker(marker)
-                    .and_then(|arn| listed.iter().position(|alias| alias.arn == arn));
+                let resume_after = crate::state::decode_alias_marker(marker).and_then(|arn| {
+                    listed
+                        .iter()
+                        .position(|entry| entry.alias_arn.as_deref() == Some(arn.as_str()))
+                });
                 match resume_after {
                     Some(position) => position + 1,
                     None => {
@@ -287,12 +299,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clamp(1, crate::state::MAX_PAGE_LIMIT),
         )
         .unwrap_or(1);
-        let page: Vec<AliasListEntry> = listed
-            .iter()
-            .skip(start)
-            .take(limit)
-            .map(|alias| alias.list_entry())
-            .collect();
+        let page: Vec<AliasListEntry> = listed.iter().skip(start).take(limit).cloned().collect();
 
         let truncated = start + page.len() < listed.len();
         let next_marker = truncated

@@ -24,7 +24,10 @@
 //! The advisory catalog these rows are written against is
 //! `src/state.rs::seed_vulnerability_db`.
 
-use super::scan_sbom::{bom, component, emulator, post_scan};
+use super::scan_sbom::{
+    affected_by_id, bom, component, emulator, message_count, name_set, post_scan, ruled_on_refs,
+    unpurled,
+};
 use serde_json::{json, Value};
 use service_com_amazonaws_inspectorscan_inspectorscan::state::ComAmazonawsInspectorscanInspectorscanState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,17 +78,6 @@ const FULL_CYCLONEDX_MEMBERS: &[&str] = &[
     "properties",
 ];
 
-/// A CycloneDX component carrying no `purl` at all, so it names no ecosystem and
-/// is resolved under its own name and version.
-fn unpurled(bom_ref: &str, name: &str, version: &str) -> Value {
-    json!({
-        "type": "library",
-        "bom-ref": bom_ref,
-        "name": name,
-        "version": version,
-    })
-}
-
 /// A CycloneDX assembly: a component carrying its own `components[]`.
 fn assembly(bom_ref: &str, name: &str, children: Vec<Value>) -> Value {
     json!({
@@ -110,46 +102,6 @@ fn member_names(node: &Value) -> BTreeSet<String> {
     node.as_object()
         .map(|members| members.keys().cloned().collect())
         .unwrap_or_default()
-}
-
-/// The names in `expected`, as a set.
-fn name_set(expected: &[&str]) -> BTreeSet<String> {
-    expected.iter().map(|name| (*name).to_string()).collect()
-}
-
-/// The components each advisory of a report is reported against, by the
-/// `bom-ref` this scan assigned them: read from `vulnerablePackages[].bomRef` in
-/// the Inspector-native forms and from `affects[].ref` in the CycloneDX one,
-/// which are the two spellings of "the components this vulnerability affects".
-fn affected_by_id(report: &Value) -> BTreeMap<String, BTreeSet<String>> {
-    let mut by_id: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for node in nodes(report) {
-        let id = node["id"].as_str().unwrap_or_default().to_string();
-        let entry = by_id.entry(id).or_default();
-        for package in node["vulnerablePackages"].as_array().unwrap_or(&Vec::new()) {
-            if let Some(bom_ref) = package["bomRef"].as_str() {
-                entry.insert(bom_ref.to_string());
-            }
-        }
-        for affected in node["affects"].as_array().unwrap_or(&Vec::new()) {
-            if let Some(bom_ref) = affected["ref"].as_str() {
-                entry.insert(bom_ref.to_string());
-            }
-        }
-    }
-    by_id
-}
-
-/// Every component of the report the scan ruled a vulnerability on, by the ref
-/// it was assigned.
-fn ruled_on_refs(report: &Value) -> BTreeSet<String> {
-    affected_by_id(report).into_values().flatten().collect()
-}
-
-/// How many components an Inspector-native report drew no conclusion about —
-/// one `messages[]` entry each.
-fn message_count(report: &Value) -> usize {
-    report["messages"].as_array().map_or(0, Vec::len)
 }
 
 /// How many scans the store holds.

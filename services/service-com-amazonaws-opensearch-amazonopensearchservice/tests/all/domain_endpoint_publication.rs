@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    provisioning_in_flight, settled_domain, Answer, Emulator, PREFIX,
+    change_in_flight, provisioning_in_flight, settled_domain, Answer, Emulator, PREFIX,
 };
 
 /// One access mode to publish an address in: how the domain is created, and which members of
@@ -277,6 +277,11 @@ async fn an_address_is_published_only_once_the_domain_is_up() {
             "case {case:?}: expected 200 from UpdateDomainConfig, got {} with {:?}",
             updated.status, updated.body
         );
+        // What this reads is the address a domain publishes WHILE a change is being applied,
+        // so the change is held resting in flight: a change that moves a setting of the
+        // running cluster is one the service provisions nothing for, and so has in force from
+        // the call that accepted it ([`change_in_flight`]).
+        change_in_flight(&emulator, row.domain);
         let modifying = emulator.describe(row.domain).await;
         assert_eq!(
             modifying.body["DomainStatus"]["DomainProcessingStatus"].as_str(),

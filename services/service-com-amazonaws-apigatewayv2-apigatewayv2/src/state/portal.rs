@@ -39,14 +39,24 @@ pub struct Portal {
     /// client to the portal (`Preview$PreviewUrl`) names one address for the life of the
     /// record.
     ///
-    /// It is the ADDRESS the default domain the portal publishes STANDS FOR: that member
-    /// carries a NAME, which no port is part of, so the port the site is really reached at
-    /// stays here and on the URL-typed members built over it
-    /// ([`portal_default_domain_name`], which states the whole rule). On an emulator
+    /// It is also what the portal PUBLISHES as its default domain
+    /// ([`portal_default_domain_name`], which states the whole rule): what a client does with
+    /// that member is reach the site at it, and no resolver on this machine answers for a name
+    /// this emulator composed. On an emulator
     /// that could open no socket at all this is the address the create was addressed at with
     /// the portal's own site path behind it ([`announced_portal_site_base`]), which is where
     /// the site is served there.
     pub site_base: String,
+    /// The NAME API Gateway generated for this portal's website, settled by the create:
+    /// `p-{portal-id}.apigw-portal.{region}.localhost` ([`portal_default_domain_name`]).
+    ///
+    /// Kept beside [`Portal::site_base`] because this emulator ANSWERS for the name as well as
+    /// for the address: the portal's data plane claims it host-style
+    /// (`crate::service::portal`), and the create records it as an address this emulator
+    /// answers at, which is where a resolver reads what a `CNAME` or an alias pointed at it
+    /// resolves to. It is what `EndpointConfigurationResponse$PortalDefaultDomainName` falls
+    /// back to for a portal this emulator could open no socket for.
+    pub generated_domain_name: String,
     pub included_portal_product_arns: Vec<String>,
     /// The logo image URI the caller supplied, if any. Not a member of any modelled
     /// portal RESPONSE shape — the logo is reported through

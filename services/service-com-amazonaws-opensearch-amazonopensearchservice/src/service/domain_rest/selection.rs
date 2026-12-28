@@ -591,6 +591,32 @@ impl Selector {
             Self::Nested { clause, .. } => clause.clauses().saturating_add(1),
         }
     }
+
+    /// The most TERMS any one clause of this query names: what `index.max_terms_count` bounds,
+    /// which is a property of the widest clause and not of the query as a whole.
+    ///
+    /// Counted over the whole tree, compositions included, because the engine builds every
+    /// clause of a query before it executes any of it: a clause past the index's ceiling
+    /// refuses the search wherever in the query it stands.
+    pub(super) fn most_terms(&self) -> usize {
+        match self {
+            Self::All
+            | Self::Analyzed { .. }
+            | Self::Exists { .. }
+            | Self::Range { .. }
+            | Self::AnyField { .. }
+            | Self::Prefix { .. }
+            | Self::Knn { .. } => 0,
+            Self::Equals { values, .. } => values.len(),
+            Self::Ids(ids) => ids.len(),
+            Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => clauses
+                .iter()
+                .map(Self::most_terms)
+                .max()
+                .unwrap_or_default(),
+            Self::Nested { clause, .. } => clause.most_terms(),
+        }
+    }
 }
 
 /// A scalar's text, which is what a term is compared against.
@@ -981,18 +1007,17 @@ pub(super) fn read_selector(
             let (field, wanted) = single_field(name, value)?;
             let values = match wanted {
                 Value::Array(elements) => {
-                    // The engine's own ceiling on how many terms ONE such clause may name,
-                    // past which it refuses the query rather than materialising the array
-                    // and comparing every one of them against every document.
-                    if elements.len() > MAX_TERMS_COUNT {
+                    // The emulator's OWN ceiling on how many terms one clause may NAME, in
+                    // front of the index's own ([`MAX_TERMS_NAMED`]): the values are
+                    // materialised as the clause is read, so a body naming more than this is
+                    // refused before they are.
+                    if elements.len() > MAX_TERMS_NAMED {
                         return Err(Box::new(error(
                             400,
                             ingest::ILLEGAL_ARGUMENT_EXCEPTION,
                             &format!(
-                                "The number of terms [{}] used in the Terms Query request \
-                                 has exceeded the allowed maximum of [{MAX_TERMS_COUNT}]. \
-                                 This maximum can be set by changing the \
-                                 [index.max_terms_count] index level setting.",
+                                "a terms clause may name at most {MAX_TERMS_NAMED} terms, and \
+                                 this one names {}",
                                 elements.len()
                             ),
                         )));
@@ -1187,12 +1212,12 @@ pub(super) fn read_selector(
             // against every document the scan reaches, so it is bounded the same way — by
             // the same count, stated as the emulator's own bound, since the engine words no
             // ceiling of its own for this clause.
-            if listed.is_some_and(|values| values.len() > MAX_TERMS_COUNT) {
+            if listed.is_some_and(|values| values.len() > MAX_TERMS_NAMED) {
                 return Err(Box::new(error(
                     400,
                     ingest::ILLEGAL_ARGUMENT_EXCEPTION,
                     &format!(
-                        "an ids clause may name at most {MAX_TERMS_COUNT} ids, and this one \
+                        "an ids clause may name at most {MAX_TERMS_NAMED} ids, and this one \
                          names {}",
                         listed.map_or(0, Vec::len)
                     ),

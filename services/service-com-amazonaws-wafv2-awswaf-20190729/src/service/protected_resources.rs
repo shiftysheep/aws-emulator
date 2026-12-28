@@ -12,17 +12,13 @@
 //! the forms `AssociateWebACLRequest$ResourceArn` documents. WAF has to RETRIEVE one
 //! before it can act on it, and refuses the call when it cannot: an ARN whose owning
 //! service answers that it holds no such resource is refused by the ASSOCIATION
-//! (`AssociateWebACL`), which is the call that has to reach the resource itself, in
-//! the class that KIND of resource is refused in — the catalogue of forms carries it
-//! ([`crate::state::AbsentResource`]), since the recorded refusals differ by kind
-//! rather than by request: the terminal "WAF couldn't perform the operation because
-//! your resource doesn't exist" (`WAFNonexistentItemException`) for a load balancer
-//! ARN that names no load balancer and for an API Gateway stage ARN that names no
-//! stage, and the propagation-aware "WAF couldn't retrieve a resource that you
-//! specified for this operation" (`WAFUnavailableEntityException`) for the other
-//! kinds. The reads of a BINDING this
+//! (`AssociateWebACL`), which is the call that has to reach the resource itself, as a
+//! target it could not RETRIEVE — the propagation-aware "WAF couldn't retrieve a
+//! resource that you specified for this operation" (`WAFUnavailableEntityException`),
+//! whatever kind of resource the ARN names. The reads of a BINDING this
 //! service holds (`GetWebACLForResource`, `DisassociateWebACL`) report the binding's
-//! own absence as `WAFNonexistentItemException`, whatever the kind. Either way the
+//! own absence as the terminal `WAFNonexistentItemException`, whatever the kind. Either
+//! way the
 //! resource's existence is the OWNING service's answer and nothing else: a binding
 //! written against an ARN nothing holds would report a protection that does not exist.
 //!

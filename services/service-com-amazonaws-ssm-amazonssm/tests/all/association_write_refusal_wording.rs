@@ -98,7 +98,9 @@ fn assert_refused(case: &str, status: u16, response: &Value, code: &str, expecte
     );
 }
 
-/// The failure a batch reports for its one entry: `(code, message)`.
+/// How a batch answers its one entry: `(code, message)` — the modelled error of the refusal
+/// where the entry is a fault of the REQUEST, which the batch answers in whole, and the
+/// `Fault`/`Message` of the reported entry where it is a property of what the store HOLDS.
 async fn batched_failure(router: &MultiServiceRouter, case: &str, entry: &Value) -> (String, String) {
     let (status, parsed) = call(
         router,
@@ -106,10 +108,12 @@ async fn batched_failure(router: &MultiServiceRouter, case: &str, entry: &Value)
         &json!({ "Entries": [entry] }),
     )
     .await;
+    if status == 400 {
+        return (error_code(&parsed), error_message(&parsed));
+    }
     assert_eq!(
         status, 200,
-        "case {case:?}: a batch reports its entries rather than refusing, got {status} with \
-         {parsed}"
+        "case {case:?}: a batch is served or refused 400, got {status} with {parsed}"
     );
     let failed = &parsed["Failed"][0];
     (
@@ -182,8 +186,9 @@ async fn an_association_write_names_the_parameter_at_fault() {
         assert_refused(case, status, &parsed, "InvalidParameters", &expected);
     }
 
-    // The BATCH reports the same sentence for the entry it could not create, because the
-    // reading behind it is the single create's.
+    // The BATCH answers the same sentence for the entry it could not create, because the
+    // reading behind it is the single create's — and an entry the REQUEST is at fault for
+    // refuses the whole call with that reading's modelled error.
     for (case, entry, expected) in [
         (
             "a batch entry leaving a required parameter without a value",
@@ -196,11 +201,11 @@ async fn an_association_write_names_the_parameter_at_fault() {
             commands::parameter_is_not_defined("colour"),
         ),
     ] {
-        let (fault, message) = batched_failure(&router, case, &entry).await;
+        let (code, message) = batched_failure(&router, case, &entry).await;
         assert_eq!(
-            (fault.as_str(), message.as_str()),
-            ("Client", expected.as_str()),
-            "case {case:?}: expected the entry to fail with {expected:?}"
+            (code.as_str(), message.as_str()),
+            ("InvalidParameters", expected.as_str()),
+            "case {case:?}: expected the call refused with {expected:?}"
         );
     }
 }
@@ -421,15 +426,18 @@ async fn target_maps_and_the_document_type_are_refused_for_the_document_they_nam
     }
 
     // The same gate through a batch entry, and the runbook the maps DO belong to is served.
-    let (fault, message) = batched_failure(
+    let (code, message) = batched_failure(
         &router,
         "a batch entry naming maps for a command document",
         &json!({"Name": AGENT, "TargetMaps": target_map()}),
     )
     .await;
     assert_eq!(
-        (fault.as_str(), message.as_str()),
-        ("Client", associations::TARGET_MAPS_ONLY_IN_AUTOMATION),
+        (code.as_str(), message.as_str()),
+        (
+            "InvalidParameters",
+            associations::TARGET_MAPS_ONLY_IN_AUTOMATION
+        ),
         "a batch entry states the same gate as the single create"
     );
     let applied = created(

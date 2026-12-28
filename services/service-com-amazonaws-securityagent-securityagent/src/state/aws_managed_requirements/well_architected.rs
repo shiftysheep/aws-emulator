@@ -15,10 +15,12 @@
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the authenticated-network, automated-certificate-management,
 //! credential-governance, automated-data-classification, automated-remediation-with-
-//! oversight, automated-security-testing and automated-threat-intelligence requirements
-//! below — the last two of which the corpus now quotes whole, the threat-intelligence
-//! statement opening "Architecture documents must specify how ..." rather than on this
-//! pack's commoner "must define").
+//! oversight, automated-security-testing, automated-threat-intelligence and
+//! automated-vulnerability-management requirements
+//! below — the threat-intelligence statement opening "Architecture documents must specify
+//! how ..." rather than this
+//! pack's commoner "must define", and the vulnerability-management statement quoted on the
+//! two sentences it opens with).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ..." or "Architecture documents must specify ...", followed by what the design must
@@ -227,19 +229,18 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-vulnerability-management-architecture",
-        description: "Architecture documents must define how vulnerability management is \
-                      made continuous and automated across the workload's compute, images, \
-                      dependencies and infrastructure. The design must specify how \
-                      components are discovered and scanned continuously without being \
-                      enrolled by hand, and how findings are deduplicated, ranked by \
-                      severity, and assigned to the team that owns the component. The \
-                      architecture must demonstrate the remediation window applied to each \
-                      severity and the mechanism that drives patching or redeployment \
-                      automatically rather than through a manual change. The design must \
-                      show how vulnerability management stays current as components are \
-                      added and replaced, reducing the time a known vulnerability remains \
-                      exploitable and removing the manual inventory and enrollment steps \
-                      that leave components unscanned.",
+        description: "Architecture documents must define how vulnerabilities in the \
+                      workload will be identified and addressed throughout its lifecycle. \
+                      The design must specify the approach for detecting vulnerabilities \
+                      in workload components including code, dependencies, operating \
+                      systems, and infrastructure. The architecture must demonstrate how \
+                      detected vulnerabilities are prioritized by severity and exposure, \
+                      assigned to the team that owns the affected component, and tracked \
+                      to remediation within defined timeframes. The design must show \
+                      preference for automated vulnerability detection and remediation \
+                      that keeps pace with newly added components and newly disclosed \
+                      vulnerabilities without requiring manual enrollment, manual scanning \
+                      or manual patch tracking.",
         domain: "InfrastructureProtection",
         evaluation: "Check that components are discovered and scanned automatically, that \
                      findings are deduplicated and assigned, and that patching or \

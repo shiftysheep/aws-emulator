@@ -133,7 +133,9 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                      {PUBLISHED_FLOOR}"
                 )
             },
-            ceiling: Some(1000),
+            // This read SERVES a page above the ceiling its member publishes
+            // ([`super::served_page_sizes`]).
+            ceiling: None,
             floor_served: false,
         },
         // The Capacity Manager data-export read names the member and nothing of the request.
@@ -186,7 +188,9 @@ async fn a_page_size_below_the_floor_is_refused_in_that_surfaces_own_words() {
                      {PUBLISHED_FLOOR} or greater."
                 )
             },
-            ceiling: Some(1000),
+            // This read SERVES a page above the ceiling its member publishes
+            // ([`super::served_page_sizes`]).
+            ceiling: None,
             floor_served: false,
         },
         Surface {

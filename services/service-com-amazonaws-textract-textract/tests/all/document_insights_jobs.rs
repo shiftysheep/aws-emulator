@@ -33,6 +33,7 @@ use service_com_amazonaws_textract_textract::state;
 use service_com_amazonaws_textract_textract::state::{insights, intelligence};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::pdf_next_line_shown_text::{pdf_showing_lines, Shown};
 use crate::raster_documents::{encode, render, Paper};
 use crate::s3_sourced_documents::{call, emulator, given_bucket, given_object, BUCKET};
 
@@ -1215,7 +1216,9 @@ async fn an_output_location_that_cannot_be_written_refuses_the_start() {
 
 /// RULE: a submit that names no configuration to run under, or names a resource this
 /// account does not hold, or a document the object store does not hold, is refused — and
-/// creates no job.
+/// creates no job. A BLUEPRINT the submit cannot run under is refused as the authorization
+/// failure it is rather than as a resource report, since asking for work under a blueprint is
+/// asking to use one (`a_blueprint_a_job_cannot_run_under_is_an_authorization_refusal`).
 #[tokio::test]
 async fn a_submit_that_names_nothing_usable_is_refused() {
     let router = staged("insights/refusals.png").await;
@@ -1278,7 +1281,7 @@ async fn a_submit_that_names_nothing_usable_is_refused() {
                 "InputConfiguration": input.clone(),
                 "OutputConfiguration": output.clone(),
             }),
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
         (
             "a held blueprint pinned to a version it never had",
@@ -1287,7 +1290,7 @@ async fn a_submit_that_names_nothing_usable_is_refused() {
                 "InputConfiguration": input.clone(),
                 "OutputConfiguration": output.clone(),
             }),
-            "ResourceNotFoundException",
+            "AccessDeniedException",
         ),
         (
             "a document the object store does not hold",
@@ -1338,6 +1341,191 @@ async fn a_submit_that_names_nothing_usable_is_refused() {
         body.get("Message").and_then(Value::as_str),
         Some(intelligence::NO_CONFIGURATION_SOURCE_MESSAGE),
         "expected the missing-configuration wording, got {body}"
+    );
+}
+
+/// RULE: a blueprint a job SUBMIT cannot run under — an ARN that names no blueprint this
+/// account holds, one it held until a delete, or a version its blueprint never had — is
+/// refused as the AUTHORIZATION failure it is: asking for work to be done under a blueprint is
+/// asking to use one, and the one sentence that refusal is stated with names neither the
+/// blueprint nor which of the two it was, so a submit tells a caller nothing about which
+/// blueprints exist. An operation that ADDRESSES a blueprint the caller already holds the ARN
+/// of discloses nothing by reporting that the requested blueprint was not found, and answers
+/// that instead — which is the contrast asserted here on the very same ARN.
+#[tokio::test]
+async fn a_blueprint_a_job_cannot_run_under_is_an_authorization_refusal() {
+    let router = staged("insights/authorization.png").await;
+    let held = create_blueprint(&router, "held-blueprint", &["invoice_number"]).await;
+    let doomed = create_blueprint(&router, "doomed-blueprint", &["invoice_number"]).await;
+    let (status, body) = call(
+        &router,
+        "DeleteBlueprint",
+        &json!({ "BlueprintArn": doomed.clone() }),
+    )
+    .await;
+    assert_eq!(status, 200, "the doomed blueprint must be deleted, got {body}");
+
+    let account = engine::emulator_account_id();
+    let input = json!({ "S3Uri": format!("s3://{BUCKET}/insights/authorization.png") });
+    let output = json!({ "S3Uri": format!("s3://{BUCKET}/insights") });
+    let absent = format!(
+        "arn:aws:textract:{REGION}:{account}:blueprint/{}",
+        "b".repeat(12)
+    );
+    // Rows differ along WHY the job cannot run under the blueprint the submit names: an ARN
+    // that never named one here, one that did until a delete, a version its blueprint never
+    // had, and a blueprint named beside one this account really holds — which is refused for
+    // the one it cannot use.
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a blueprint that was never created",
+            json!([{ "BlueprintArn": absent.clone() }]),
+        ),
+        (
+            "a blueprint that was deleted",
+            json!([{ "BlueprintArn": doomed.clone() }]),
+        ),
+        (
+            "a version the blueprint never had",
+            json!([{ "BlueprintArn": held.clone(), "BlueprintVersion": "4" }]),
+        ),
+        (
+            "a blueprint it holds beside one it does not",
+            json!([{ "BlueprintArn": held.clone() }, { "BlueprintArn": absent.clone() }]),
+        ),
+    ];
+    for (case, blueprints) in &rows {
+        let (status, body) = call(
+            &router,
+            "StartDocumentInsights",
+            &json!({
+                "Blueprints": blueprints,
+                "InputConfiguration": input.clone(),
+                "OutputConfiguration": output.clone(),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "AccessDeniedException",
+            "case {case:?}: expected the authorization refusal, got {body}"
+        );
+        assert_eq!(
+            string_member(&body, "Message"),
+            intelligence::BLUEPRINT_NOT_USABLE_MESSAGE,
+            "case {case:?}: expected the authorization sentence, got {body}"
+        );
+        assert!(
+            body.get("JobArn").is_none(),
+            "case {case:?}: a refused submit must create no job, got {body}"
+        );
+    }
+
+    // The same ARN, ADDRESSED by a read: that caller already holds it, so the absence of the
+    // blueprint is reported as the absence it is.
+    for (case, blueprint_arn) in [
+        ("a blueprint that was never created", absent.clone()),
+        ("a blueprint that was deleted", doomed.clone()),
+    ] {
+        let (status, body) = call(
+            &router,
+            "GetBlueprint",
+            &json!({ "BlueprintArn": blueprint_arn }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: a read of the blueprint reports it as absent, got {body}"
+        );
+        assert_eq!(
+            string_member(&body, "Message"),
+            intelligence::BLUEPRINT_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the not-found sentence, got {body}"
+        );
+    }
+
+    // The positive control: the blueprint this account DOES hold starts a job, so the refusals
+    // above are about the blueprints the job could not run under and not about the submit.
+    start_job(
+        &router,
+        "the blueprint this account holds",
+        &json!({
+            "Blueprints": [{ "BlueprintArn": held }],
+            "InputConfiguration": input,
+            "OutputConfiguration": output,
+        }),
+    )
+    .await;
+}
+
+/// RULE: a job extracts the fields its blueprint asks for out of the text the DOCUMENT states,
+/// so a document whose pages state their lines with any of the format's text-showing operators
+/// is extracted from the text it shows — a property the schema names is answered with the value
+/// the page prints for it, and not with nothing.
+#[tokio::test]
+async fn a_job_extracts_the_fields_a_pdf_states_with_the_next_line_operators() {
+    let case = "a PDF that shows its lines on the next line";
+    let key = "insights/shelf-tag.pdf";
+    let router = emulator();
+    given_bucket(&router).await;
+    // The page states a labelled value, shown with the operator that moves to the next line
+    // and shows the string.
+    let document = pdf_showing_lines(
+        &["AISLE 4 SHELF TAG", "Shelf code: ZT-9032", "Counted by: Dana"],
+        Shown::OnTheNextLine,
+    );
+    given_object(&router, key, &document).await;
+
+    // The schema asks for the labelled fields the page states, each spelled in the Pascal case
+    // a blueprint names a property with, and one the page does not state at all.
+    let blueprint = create_blueprint(
+        &router,
+        "shelf-tag-fields",
+        &["ShelfCode", "CountedBy", "VendorName"],
+    )
+    .await;
+    let job_arn = start_job(
+        &router,
+        case,
+        &json!({
+            "Blueprints": [{ "BlueprintArn": blueprint }],
+            "InputConfiguration": { "S3Uri": format!("s3://{BUCKET}/{key}") },
+            "OutputConfiguration": { "S3Uri": format!("s3://{BUCKET}/insights") },
+        }),
+    )
+    .await;
+    let answer = settled(&router, case, &job_arn).await;
+    assert_eq!(
+        answer.get("Status").and_then(Value::as_str),
+        Some(intelligence::JOB_STATUS_SUCCEEDED),
+        "case {case:?}: the job must run to completion, got {answer}"
+    );
+
+    let fields = inference_result(&router, case, &job_arn).await;
+    assert_eq!(
+        fields.get("ShelfCode").and_then(Value::as_str),
+        Some("ZT-9032"),
+        "case {case:?}: the property must carry the value the page states for it, got {fields:?}"
+    );
+    assert_eq!(
+        fields.get("CountedBy").and_then(Value::as_str),
+        Some("Dana"),
+        "case {case:?}: every property the page answers must carry its value, got {fields:?}"
+    );
+    // And a field the page does not state is reported as absent rather than invented.
+    assert_eq!(
+        fields.get("VendorName"),
+        Some(&Value::Null),
+        "case {case:?}: a property the page does not state is reported absent, got {fields:?}"
     );
 }
 

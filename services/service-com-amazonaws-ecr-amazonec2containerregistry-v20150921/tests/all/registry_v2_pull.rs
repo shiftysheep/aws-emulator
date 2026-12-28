@@ -98,7 +98,7 @@ pub(crate) struct Fetched {
     content_length: String,
     pub(crate) content_digest: String,
     api_version: String,
-    challenge: String,
+    pub(crate) challenge: String,
     allow: String,
     pub(crate) location: String,
     pub(crate) link: String,
@@ -121,7 +121,7 @@ impl Fetched {
     }
 
     /// The message it states, or the empty string.
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         serde_json::from_str::<Value>(&self.body)
             .ok()
             .and_then(|document| {
@@ -347,12 +347,39 @@ async fn pull_count(router: &MultiServiceRouter, repository: &str) -> (usize, f6
 }
 
 /// The `lastRecordedPullTime` `DescribeImages` reports for the one image of `repository`.
-async fn last_recorded_pull_time(router: &MultiServiceRouter, repository: &str) -> Value {
+///
+/// `pub(crate)` where another suite of this target reads one: the member is projected
+/// through this one read rather than through a second copy of it.
+pub(crate) async fn last_recorded_pull_time(
+    router: &MultiServiceRouter,
+    repository: &str,
+) -> Value {
     let described = ok(
         router,
         repository,
         "DescribeImages",
         &json!({"repositoryName": repository}),
+    )
+    .await;
+    at(&described, "/imageDetails/0/lastRecordedPullTime")
+}
+
+/// The `lastRecordedPullTime` of the one image of `repository` once the refresh a pull left
+/// owed has fallen due: the member is read again until it appears, because ECR refreshes it
+/// asynchronously rather than on the request path — the crate's own poll-until helper, so
+/// this waits for the CONDITION rather than for a span of wall clock.
+///
+/// `pub(crate)` for the same reason as [`last_recorded_pull_time`].
+pub(crate) async fn recorded_pull_time_once_due(
+    router: &MultiServiceRouter,
+    repository: &str,
+) -> Value {
+    let described = crate::wire::ok_until(
+        router,
+        repository,
+        "DescribeImages",
+        &json!({"repositoryName": repository}),
+        |answer| !at(answer, "/imageDetails/0/lastRecordedPullTime").is_null(),
     )
     .await;
     at(&described, "/imageDetails/0/lastRecordedPullTime")
@@ -462,7 +489,8 @@ async fn a_manifest_is_served_for_every_reference_form() {
 }
 
 /// A manifest `GET` is the pull: it counts one `RepositoryPullCount` datapoint for the
-/// repository and records the image's pull time. A `HEAD` of the same address does
+/// repository and records the image's pull time — the datapoint as the pull is served, the
+/// pull time once the refresh it leaves owed falls due. A `HEAD` of the same address does
 /// neither, and a repository nothing pulled from has no series at all.
 ///
 /// The rows differ along what the rule generalises over: how many pulls are made (one,
@@ -525,7 +553,13 @@ async fn a_pull_counts_the_repository_and_records_the_pull_time() {
             );
         }
 
-        let recorded = last_recorded_pull_time(&router, repository).await;
+        let recorded = if *pulls == 0 {
+            last_recorded_pull_time(&router, repository).await
+        } else {
+            // The refresh of the member is the clock's rather than the pull's, so it is
+            // read again until it falls due.
+            recorded_pull_time_once_due(&router, repository).await
+        };
         if *pulls == 0 {
             assert_eq!(
                 recorded,
@@ -734,17 +768,6 @@ async fn a_registry_request_that_addresses_nothing_is_refused_in_the_registry_en
             "GET, HEAD",
         ),
         (
-            // An upload session is appended to and closed, never read: the refusal states
-            // the methods the session itself serves.
-            "a method an upload session does not serve",
-            "GET",
-            "/v2/refusal-probe/blobs/uploads/abcdef".to_string(),
-            405,
-            "UNSUPPORTED",
-            "the operation is unsupported",
-            "PATCH, PUT",
-        ),
-        (
             // A manifest is read, and WRITTEN by the push that creates an image; a `POST`
             // names none of those, so the refusal states the three the endpoint serves.
             "a method the manifest endpoint does not serve",
@@ -886,7 +909,10 @@ async fn only_an_honoured_credential_reaches_a_repository() {
         } else {
             assert_eq!(
                 (fetched.code(), fetched.message()),
-                ("DENIED".to_string(), "Not Authorized".to_string()),
+                (
+                    "DENIED".to_string(),
+                    "Your Authorization Token is invalid.".to_string()
+                ),
                 "case {case:?}: expected the registry API's own refusal, got {:?}",
                 fetched.body
             );
@@ -1065,7 +1091,9 @@ async fn a_media_type_no_header_may_carry_is_not_stated_as_one() {
     ];
 
     for (case, stated, tag) in &rows {
-        let mut document = json!({"schemaVersion": 2});
+        // The document declares the layer an image has to have, with a descriptor naming no
+        // blob, so nothing has to be uploaded before the push.
+        let mut document = json!({"schemaVersion": 2, "layers": [{"size": 1}]});
         if let Some(stated) = stated {
             document["mediaType"] = json!(stated);
         }

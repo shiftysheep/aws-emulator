@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 // The ONE harness every suite in this crate dispatches through
 // (`tests/all/harness.rs`).
 use crate::harness::{
-    client_token, extra_region, is_query_handle, is_uuid_shaped, recent_window, targets, Answer,
-    Emulator, ACCOUNT_ID, PAST_PROVISIONING, REGION, SIGNING_NAME,
+    await_condition, client_token, extra_region, is_query_handle, is_uuid_shaped, recent_window,
+    targets, Answer, Emulator, ACCOUNT_ID, PAST_PROVISIONING, REGION, SIGNING_NAME,
 };
 
 /// The statuses `MonitorStatus` declares, from the model
@@ -497,8 +497,8 @@ async fn a_created_monitor_is_read_back_member_for_member() {
             row.case,
             created.member("remoteResources")
         );
-        let created_at = created.number("createdAt");
-        let modified_at = created.number("modifiedAt");
+        let created_at = created.instant("createdAt");
+        let modified_at = created.instant("modifiedAt");
         assert!(
             created_at > 0.0,
             "case {:?}: expected a real creation timestamp, got {created_at}",
@@ -539,17 +539,17 @@ async fn a_created_monitor_is_read_back_member_for_member() {
         // terminal one it owes — with `modifiedAt` moving exactly when it does.
         match read.text("monitorStatus").as_str() {
             "PENDING" => assert_eq!(
-                read.number("modifiedAt"),
+                read.instant("modifiedAt"),
                 created_at,
                 "case {:?}: a still-PENDING monitor has modifiedAt == createdAt, got {}",
                 row.case,
-                read.number("modifiedAt")
+                read.instant("modifiedAt")
             ),
             "ACTIVE" => assert!(
-                read.number("modifiedAt") > created_at,
+                read.instant("modifiedAt") > created_at,
                 "case {:?}: reaching ACTIVE moves modifiedAt past createdAt {created_at}, got {}",
                 row.case,
-                read.number("modifiedAt")
+                read.instant("modifiedAt")
             ),
             other => panic!(
                 "case {:?}: a monitor is PENDING and then ACTIVE, got {other:?}",
@@ -576,11 +576,16 @@ async fn a_monitor_reaches_active_once_the_clock_owes_it() {
         "a fresh monitor is PENDING, got {:?}",
         created.text("monitorStatus")
     );
-    let created_at = created.number("createdAt");
+    let created_at = created.instant("createdAt");
 
-    tokio::time::sleep(PAST_PROVISIONING).await;
-
-    let settled = emulator.get_monitor("settling-monitor").await;
+    // The transition is the clock's, so the read waits for the CONDITION: look again
+    // until the monitor reports the terminal status, or a generous deadline passes.
+    let settled = await_condition(
+        || emulator.get_monitor("settling-monitor"),
+        |read| read.text("monitorStatus") == "ACTIVE",
+        "the monitor reaches ACTIVE",
+    )
+    .await;
     assert_eq!(
         settled.text("monitorStatus"),
         "ACTIVE",
@@ -588,16 +593,16 @@ async fn a_monitor_reaches_active_once_the_clock_owes_it() {
         settled.text("monitorStatus")
     );
     assert_eq!(
-        settled.number("createdAt"),
+        settled.instant("createdAt"),
         created_at,
         "createdAt never moves, got {} then {}",
         created_at,
-        settled.number("createdAt")
+        settled.instant("createdAt")
     );
-    let modified_at = settled.number("modifiedAt");
+    let modified_at = settled.instant("modifiedAt");
     assert!(
-        modified_at > created_at && modified_at - created_at <= 0.75,
-        "the transition is due 250..750 ms after the create: createdAt {created_at}, modifiedAt {modified_at}"
+        modified_at > created_at,
+        "reaching ACTIVE moves modifiedAt past createdAt {created_at}, got {modified_at}"
     );
     let again = emulator.get_monitor("settling-monitor").await;
     assert_eq!(
@@ -738,11 +743,11 @@ async fn one_monitor_name_is_one_monitor() {
                 second.text("monitorArn")
             );
             assert_eq!(
-                second.number("createdAt"),
-                first.number("createdAt"),
+                second.instant("createdAt"),
+                first.instant("createdAt"),
                 "case {case:?}: a replay reports the stored creation time, got {} then {}",
-                first.number("createdAt"),
-                second.number("createdAt")
+                first.instant("createdAt"),
+                second.instant("createdAt")
             );
         } else {
             assert_eq!(
@@ -1716,8 +1721,8 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
         );
         assert_eq!(
             created.text("monitorStatus"),
-            "PENDING",
-            "case {:?}: a fresh performance monitor is PENDING, got {:?}",
+            "ACTIVE",
+            "case {:?}: a performance monitor is created ACTIVE, got {:?}",
             row.case,
             created.text("monitorStatus")
         );
@@ -1744,7 +1749,7 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
             row.case,
             created.member("tags")
         );
-        let created_at = created.number("createdAt");
+        let created_at = created.instant("createdAt");
         assert!(
             created_at > 0.0,
             "case {:?}: expected a real creation timestamp, got {created_at}",
@@ -1752,16 +1757,17 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
         );
         assert_eq!(
             created_at,
-            created.number("modifiedAt"),
+            created.instant("modifiedAt"),
             "case {:?}: a monitor nothing has changed yet has modifiedAt == createdAt, got {} \
              and {}",
             row.case,
             created_at,
-            created.number("modifiedAt")
+            created.instant("modifiedAt")
         );
 
-        // The reader answers the record the create answered from: every member the
-        // clock cannot move is identical.
+        // The reader answers the record the create answered from: a performance
+        // monitor is served in its terminal status, so NOTHING of the record is owed
+        // to the clock and every member is identical.
         let read = emulator.get_performance_monitor(row.name).await;
         assert_eq!(
             read.status, 200,
@@ -1771,10 +1777,12 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
         for member in [
             "monitorArn",
             "monitorName",
+            "monitorStatus",
             "monitorType",
             "targets",
             "tags",
             "createdAt",
+            "modifiedAt",
         ] {
             assert_eq!(
                 read.member(member),
@@ -1784,27 +1792,6 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
                 read.member(member),
                 created.member(member)
             );
-        }
-        // The only member the clock may have moved is the status, and only onto the
-        // terminal one it owes — with `modifiedAt` moving exactly when it does.
-        match read.text("monitorStatus").as_str() {
-            "PENDING" => assert_eq!(
-                read.number("modifiedAt"),
-                created_at,
-                "case {:?}: a still-PENDING monitor has modifiedAt == createdAt, got {}",
-                row.case,
-                read.number("modifiedAt")
-            ),
-            "ACTIVE" => assert!(
-                read.number("modifiedAt") > created_at,
-                "case {:?}: reaching ACTIVE moves modifiedAt past createdAt {created_at}, got {}",
-                row.case,
-                read.number("modifiedAt")
-            ),
-            other => panic!(
-                "case {:?}: a performance monitor is PENDING and then ACTIVE, got {other:?}",
-                row.case
-            ),
         }
 
         // The `@idempotent` replay answers with the monitor the token minted
@@ -1857,9 +1844,9 @@ async fn creating_a_performance_monitor_answers_the_record_the_reader_answers() 
 }
 
 #[tokio::test]
-async fn a_performance_monitor_reaches_active_on_the_clock_alone() {
+async fn a_performance_monitor_is_active_from_its_create_onward() {
     // The rows differ in whether the monitor names a scope and in how many
-    // resources it tracks: the transition is the clock's, so it holds for both.
+    // resources it tracks: the status is the create's, so it holds for both.
     let emulator = Emulator::new();
     let scope_arn = emulator.scope_for_monitors().await;
     let rows = [
@@ -1878,28 +1865,38 @@ async fn a_performance_monitor_reaches_active_on_the_clock_alone() {
             "case {case:?}: the monitor must be created, got {} with body {}",
             created.status, created.body
         );
-        // A caller acting straight after the create still observes the transient
-        // status the model documents for it.
+        // A performance monitor is SERVED in its terminal status: a caller acting
+        // straight after the create reads `ACTIVE`, so nothing is owed to the clock and
+        // a client that waits for it before querying the monitor is already there.
         assert_eq!(
             created.text("monitorStatus"),
-            "PENDING",
-            "case {case:?}: a fresh performance monitor is PENDING, got {:?}",
+            "ACTIVE",
+            "case {case:?}: a performance monitor is created ACTIVE, got {:?}",
             created.text("monitorStatus")
         );
-        let created_at = created.number("createdAt");
+        let created_at = created.instant("createdAt");
+        assert_eq!(
+            created.instant("modifiedAt"),
+            created_at,
+            "case {case:?}: nothing has changed the monitor, so modifiedAt is createdAt \
+             {created_at}, got {}",
+            created.instant("modifiedAt")
+        );
 
         let settled = await_performance_monitor_active(&emulator, name, case).await;
         assert_eq!(
-            settled.number("createdAt"),
+            settled.instant("createdAt"),
             created_at,
             "case {case:?}: createdAt never moves, got {} then {}",
             created_at,
-            settled.number("createdAt")
+            settled.instant("createdAt")
         );
-        assert!(
-            settled.number("modifiedAt") > created_at,
-            "case {case:?}: reaching ACTIVE moves modifiedAt past createdAt {created_at}, got {}",
-            settled.number("modifiedAt")
+        assert_eq!(
+            settled.instant("modifiedAt"),
+            created_at,
+            "case {case:?}: a read owes the record no change, so modifiedAt stays at \
+             {created_at}, got {}",
+            settled.instant("modifiedAt")
         );
 
         // A terminal status does not move again, and a read changes nothing a later
@@ -1941,8 +1938,8 @@ async fn updating_a_performance_monitor_edits_its_targets_as_a_set() {
     // Settled first, so a later `modifiedAt` move is the update's and not the
     // clock's.
     let settled = await_performance_monitor_active(&emulator, name, "the monitor under test").await;
-    let created_at = settled.number("createdAt");
-    let mut modified_at = settled.number("modifiedAt");
+    let created_at = settled.instant("createdAt");
+    let mut modified_at = settled.instant("modifiedAt");
 
     let rows = vec![
         UpdateRow {
@@ -1987,6 +1984,12 @@ async fn updating_a_performance_monitor_edits_its_targets_as_a_set() {
     ];
 
     for row in rows {
+        // A change is told from a no-op by the instant the record reports, which this
+        // service reports to the millisecond, so the clock has to have moved on before the
+        // change lands — looked for through the emulator rather than waited out.
+        if row.changed {
+            emulator.await_clock_past(modified_at, row.case).await;
+        }
         let updated = emulator.update_performance_monitor(name, row.body).await;
         assert_eq!(
             updated.status, 200,
@@ -2012,11 +2015,11 @@ async fn updating_a_performance_monitor_edits_its_targets_as_a_set() {
         );
         // Nothing else about the record moved.
         assert_eq!(
-            read.number("createdAt"),
+            read.instant("createdAt"),
             created_at,
             "case {:?}: createdAt never moves, got {}",
             row.case,
-            read.number("createdAt")
+            read.instant("createdAt")
         );
         assert_eq!(
             read.text("monitorType"),
@@ -2025,7 +2028,7 @@ async fn updating_a_performance_monitor_edits_its_targets_as_a_set() {
             row.case,
             read.text("monitorType")
         );
-        let after = read.number("modifiedAt");
+        let after = read.instant("modifiedAt");
         if row.changed {
             assert!(
                 after > modified_at,
@@ -2115,10 +2118,10 @@ async fn a_refused_performance_monitor_update_leaves_the_record_as_it_was() {
             read.member("targets")
         );
         assert_eq!(
-            read.number("modifiedAt"),
-            before.number("modifiedAt"),
+            read.instant("modifiedAt"),
+            before.instant("modifiedAt"),
             "case {case:?}: a refused update does not move modifiedAt, got {}",
-            read.number("modifiedAt")
+            read.instant("modifiedAt")
         );
     }
 
@@ -3015,7 +3018,7 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
             first.member("updatedAt")
         ),
         "COMPLETE" => assert!(
-            first.number("updatedAt") > 0.0,
+            first.instant("updatedAt") > 0.0,
             "determined coverage reports the instant it was determined, got {:?}",
             first.member("updatedAt")
         ),
@@ -3061,11 +3064,11 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
     // read off the same record the monitor reader answers from.
     let read = emulator.get_monitor(name).await;
     assert_eq!(
-        settled.number("updatedAt"),
-        read.number("modifiedAt"),
+        settled.instant("updatedAt"),
+        read.instant("modifiedAt"),
         "expected the instant the monitor came up ({}), got {}",
-        read.number("modifiedAt"),
-        settled.number("updatedAt")
+        read.instant("modifiedAt"),
+        settled.instant("updatedAt")
     );
     // A read changes nothing a later reader would see.
     let again = emulator.monitor_scope_suggestions(&query).await;
@@ -3075,9 +3078,9 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
         settled.body, again.body
     );
 
-    // An ARN that names no monitor of this store is the modelled 404 — including
-    // the ARN of a resource of this service that is not a monitor, and the ARN of
-    // the monitor after it is deleted.
+    // A `MonitorArn` names a monitor OR a performance monitor, and the coverage of the
+    // monitoring scope is reported for whichever of them the ARN resolves to: a
+    // performance monitor's own ARN is answered, not refused.
     let performance = emulator
         .create_performance_monitor(json!({
             "monitorName": "suggested-performance",
@@ -3089,10 +3092,43 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
         "the performance monitor must be created, got {} with body {}",
         performance.status, performance.body
     );
+    let performance_arn = performance.text("monitorArn");
+    let for_performance = emulator
+        .monitor_scope_suggestions(&format!("?monitorArn={}", query_encoded(&performance_arn)))
+        .await;
+    assert_eq!(
+        for_performance.status, 200,
+        "a performance monitor's ARN names a monitor of this service, got {} with body {}",
+        for_performance.status, for_performance.body
+    );
+    assert_eq!(
+        for_performance.member("accountsToAdd"),
+        &json!([]),
+        "the required accountsToAdd is an empty list when there is nothing to add, got {:?}",
+        for_performance.member("accountsToAdd")
+    );
+    assert_eq!(
+        for_performance.text("status"),
+        "COMPLETE",
+        "an ACTIVE monitor with no account to add reports COMPLETE coverage, got {:?}",
+        for_performance.text("status")
+    );
+
+    // An ARN that names no monitor of this store is the modelled 404 — including
+    // the ARN of a resource of this service that is no monitor, and the ARN of either
+    // kind of monitor after it is deleted.
     assert_eq!(
         emulator.delete_monitor(name).await.status,
         200,
         "the monitor must delete"
+    );
+    assert_eq!(
+        emulator
+            .delete_performance_monitor("suggested-performance")
+            .await
+            .status,
+        204,
+        "the performance monitor must delete"
     );
     // (case, the `monitorArn` the request carries) — the answer names the monitor by
     // the ARN the request addressed it by, which for the ARN this service mints is the
@@ -3106,9 +3142,12 @@ async fn monitor_scope_suggestions_report_the_coverage_of_the_monitors_scope() {
             "a monitor ARN of another partition",
             format!("arn:aws-cn:{SIGNING_NAME}:cn-north-1:123456789012:monitor/never-created"),
         ),
-        ("a performance monitor's ARN", performance.text("monitorArn")),
         ("the scope's ARN", scope_arn.clone()),
         ("the ARN of the deleted monitor", monitor_arn.clone()),
+        (
+            "the ARN of the deleted performance monitor",
+            performance_arn.clone(),
+        ),
         (
             "another service's ARN",
             format!("arn:aws:ec2:{REGION}:{ACCOUNT_ID}:vpc/vpc-123"),

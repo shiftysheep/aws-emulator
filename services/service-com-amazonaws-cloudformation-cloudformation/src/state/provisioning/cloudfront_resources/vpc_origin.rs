@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::{Created, Refusal, Removal, StoredResource};
+use super::{Created, Readiness, Refusal, Removal, StoredResource};
 
 /// The resource type this module provisions.
 pub(crate) const CLOUDFRONT_VPC_ORIGIN: &str = crate::state::template::CLOUDFRONT_VPC_ORIGIN;
@@ -168,6 +168,78 @@ pub(super) async fn remove(
         Err(refusal) if refusal.code == ILLEGAL_DELETE => Ok(Removal::Pending(reported_status(
             &reported,
         ))),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The status CloudFront reports a VPC origin in once its endpoint has reached the edge
+/// locations, and the one it reports while that is still happening (`VpcOrigin$Status`, read
+/// off the service's own answer).
+///
+/// A create answers [`DEPLOYING`]; CloudFront moves the origin to [`DEPLOYED`] on its own clock,
+/// and until it does it refuses the DELETE of that origin ([`ILLEGAL_DELETE`]).
+const DEPLOYED: &str = "Deployed";
+/// See [`DEPLOYED`].
+const DEPLOYING: &str = "Deploying";
+
+/// Whether CloudFront reports the VPC origin this stack created up.
+///
+/// It is ASKED rather than assumed, because the status is the value the stack PUBLISHES for the
+/// resource (`Status` is one of the type's own return values) and because CloudFront refuses the
+/// delete of an origin whose endpoint has not reached the edge locations yet ([`ILLEGAL_DELETE`])
+/// — so a stack that reported the resource created while it was still [`DEPLOYING`] publishes a
+/// transient status to whatever reads its outputs and holds a resource its own rollback cannot
+/// take away yet. A status outside the two the service reports is one no wait resolves.
+pub(super) async fn readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    id: &str,
+) -> Result<Readiness, Refusal> {
+    let Some(status) = status_of(ctx, region, id).await? else {
+        return Ok(Readiness::Failed(format!(
+            "CloudFront holds no VPC origin {id}"
+        )));
+    };
+    if status == DEPLOYED {
+        return Ok(Readiness::Ready);
+    }
+    if status == DEPLOYING {
+        return Ok(Readiness::Pending(status));
+    }
+    Ok(Readiness::Failed(format!(
+        "CloudFront reports the VPC origin {id} in status {status}"
+    )))
+}
+
+/// The attributes CloudFront publishes for the VPC origin it now reports up.
+///
+/// The ARN, the id and the instants are the ones the create answered; the STATUS is the one it
+/// was created in, so that one value is read again once the origin is deployed — which is what
+/// makes the `Status` a stack output carries the status the service reports for it.
+pub(super) async fn ready_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut attributes = BTreeMap::new();
+    if let Some(status) = status_of(ctx, region, id).await? {
+        attributes.insert("Status".to_string(), status);
+    }
+    Ok(attributes)
+}
+
+/// The `Status` CloudFront reports for the VPC origin `id`, or `None` where this account holds
+/// no origin under that id — judged on that service's own not-found code ([`ENTITY_NOT_FOUND`])
+/// and never on a message.
+async fn status_of(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    id: &str,
+) -> Result<Option<String>, Refusal> {
+    let path = vpc_origin_path(id);
+    match super::call_cloudfront(ctx, region, "GET", &path, None, None).await {
+        Ok(answered) => Ok(Some(reported_status(&answered))),
+        Err(refusal) if refusal.code == ENTITY_NOT_FOUND => Ok(None),
         Err(refusal) => Err(refusal),
     }
 }

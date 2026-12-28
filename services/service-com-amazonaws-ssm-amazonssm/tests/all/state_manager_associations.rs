@@ -1144,10 +1144,11 @@ async fn parameters_the_document_doesnt_declare_or_requires_are_refused() {
     }
 }
 
-/// A schedule has to be one of the forms this service reads a schedule expression in, and a
-/// rate has to reach the interval State Manager applies an association on; each refusal is
-/// worded the way that form's refusal is worded — an expression claiming NO form at all being
-/// refused for the forms there are ([`associations::UNSUPPORTED_SCHEDULE_FORM`]).
+/// A schedule has to be one of the forms this service reads a schedule expression in, a rate has
+/// to reach the interval State Manager applies an association on, and a cron expression has to
+/// state an occurrence pattern State Manager applies one on; each refusal is worded the way that
+/// form's refusal is worded — an expression claiming NO form at all being refused for the forms
+/// there are ([`associations::UNSUPPORTED_SCHEDULE_FORM`]).
 #[tokio::test]
 async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
     // One row per form: cron expressions over the six fields the service's cron-and-rate
@@ -1158,7 +1159,22 @@ async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
     let refused = |message: String| Some(message);
     let rows: Vec<(&str, &str, Option<String>)> = vec![
         ("a daily cron expression", "cron(0 2 ? * * *)", None),
-        ("a cron expression on a weekday", "cron(15 10 ? * MON-FRI *)", None),
+        (
+            "a cron expression over a RANGE of weekdays, which is no occurrence pattern State \
+             Manager applies an association on",
+            "cron(15 10 ? * MON-FRI *)",
+            refused(associations::cron_not_accepted_message(
+                "cron(15 10 ? * MON-FRI *)",
+            )),
+        ),
+        (
+            "a cron expression over a LIST of weekdays, refused for the same reason",
+            "cron(15 10 ? * MON,WED *)",
+            refused(associations::cron_not_accepted_message(
+                "cron(15 10 ? * MON,WED *)",
+            )),
+        ),
+        ("a cron expression on one named weekday", "cron(15 10 ? * WED *)", None),
         ("a cron expression on the second Thursday", "cron(0 0 ? * THU#2 *)", None),
         ("a cron expression with a step", "cron(0/30 * ? * * *)", None),
         ("a cron expression stating its seconds", "cron(0 0 2 ? * SUN *)", None),

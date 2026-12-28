@@ -109,21 +109,25 @@ fn invalid(message: impl Into<String>) -> UpdateNotificationRuleError {
     .into()
 }
 
-/// The modelled error this operation answers a refused `Arn` with. The CLASS is
-/// [`crate::state::rule_arn_refusal`]'s — an ARN naming a resource type these actions
-/// cannot be granted on is an authorization failure, any other value outside the member's
-/// modelled expression is a malformed parameter — so every operation that names a rule by
-/// ARN answers one submitted value with the same code, status and text.
+/// HTTP 403 `AccessDeniedException`: the caller may not act on the resource the request
+/// named.
+fn access_denied(message: impl Into<String>) -> UpdateNotificationRuleError {
+    UpdateNotificationRuleErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The modelled error this operation answers a refused `Arn` with: the class comes from the
+/// condition the value broke, as [`crate::state::rule_arn_refusal`] names it, so every
+/// operation that names a rule by ARN answers one submitted value with the same code, status
+/// and text.
+///
+/// Which class reaches which modelled shape, and the text it is stated with, live once in
+/// [`crate::state::RuleArnRefusal::into_error`]; this operation supplies only its own two
+/// error constructors, because the error enum is per-operation.
 fn refused_arn(refusal: crate::state::RuleArnRefusal) -> UpdateNotificationRuleError {
-    match refusal {
-        crate::state::RuleArnRefusal::NotAuthorized(message) => {
-            UpdateNotificationRuleErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: Some(message),
-            })
-            .into()
-        }
-        crate::state::RuleArnRefusal::OutsideModelledForm(message) => invalid(message),
-    }
+    refusal.into_error(access_denied, invalid)
 }
 
 /// HTTP 400 `ConfigurationException`: "Some or all of the configuration is incomplete,

@@ -293,16 +293,31 @@ fn sheet_fault(error: &::csv::Error, fault: SheetFault) -> SheetFault {
     fault
 }
 
-/// Which column `header` names, or `None` for a heading the import template publishes no
-/// column for.
-pub fn column_of(header: &str) -> Option<SheetColumn> {
+/// `header` as a heading is READ: trimmed, without regard to ASCII case, and with the
+/// optional leading namespace label taken off.
+///
+/// The one normalization of a heading of this service's comma-separated files, so the
+/// enrichment file's own headings ([`super::import_file_enrichment_sheet`]) are read exactly
+/// as the import template's are rather than by a second reading of the same grammar.
+#[must_use]
+pub fn without_namespace(header: &str) -> String {
     let header = header.trim().to_ascii_lowercase();
     // The namespace label is optional, so it is stripped where it is spelled and the rest
     // of the name is read the same way either way.
-    let scoped = header
+    match header
         .strip_prefix(COLUMN_NAMESPACE)
         .and_then(|rest| rest.strip_prefix(COLUMN_SEPARATOR))
-        .unwrap_or(&header);
+    {
+        Some(scoped) => scoped.trim().to_string(),
+        None => header,
+    }
+}
+
+/// Which column `header` names, or `None` for a heading the import template publishes no
+/// column for.
+pub fn column_of(header: &str) -> Option<SheetColumn> {
+    let scoped = without_namespace(header);
+    let scoped = scoped.as_str();
     let Some((entity, property)) = scoped.split_once(COLUMN_SEPARATOR) else {
         // A heading behind no entity label names a property of the ROW: which account holds
         // the records it carries, and which Region they live in.

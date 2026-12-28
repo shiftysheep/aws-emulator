@@ -413,7 +413,7 @@ const REPLACE_UNHEALTHY_FILTER: &str = "replace-unhealthy-instances";
 const TYPE_FILTER: &str = "type";
 
 /// The name [`filter_values`] answers for the filter the request called `name`, or `None`
-/// when this operation documents no such filter.
+/// when this operation answers no such filter.
 ///
 /// The five names come from `DescribeFleetsRequest$Filters`:
 ///
@@ -421,16 +421,22 @@ const TYPE_FILTER: &str = "type";
 /// smithy_query(query="doc",shape="DescribeFleetsRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
 /// ```
 ///
+/// The TAG family is answered beside them, whether or not that list enumerates it: a describe
+/// narrows on the members of the record it reports, and `FleetData$Tags` ("The tags for an EC2
+/// Fleet resource") is one of them. The family keeps its whole name, the key being part of
+/// what it selects on, and is resolved in ONE place for the whole crate
+/// ([`crate::state::is_tag_filter_name`]).
+///
 /// "Filter names are case-sensitive" (`Filter$Name`), so the comparison is exact.
 fn canonical_filter_name(name: &str) -> Option<&str> {
-    matches!(
+    (matches!(
         name,
         ACTIVITY_STATUS_FILTER
             | EXCESS_CAPACITY_FILTER
             | FLEET_STATE_FILTER
             | REPLACE_UNHEALTHY_FILTER
             | TYPE_FILTER
-    )
+    ) || crate::state::is_tag_filter_name(name))
     .then_some(name)
 }
 
@@ -446,6 +452,14 @@ fn filter_values<'a>(
     name: &str,
 ) -> Vec<::std::borrow::Cow<'a, str>> {
     use ::std::borrow::Cow;
+
+    // The tag family first, off the tags the reported fleet carries, through the one resolver
+    // the whole crate answers it with.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, record.fleet.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
 
     let text = |value: Option<&'a String>| -> Vec<Cow<'a, str>> {
         value

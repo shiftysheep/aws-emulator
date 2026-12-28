@@ -687,19 +687,29 @@ async fn a_principal_arn_outside_its_pattern_states_the_modelled_pattern() {
 ///
 /// The rows differ along what the rule generalises over: the repository (a plain name and a
 /// namespaced one), the bytes the upload carried (so the digest differs per row) and how
-/// many parts carried them.
+/// many parts carried them — one, and two where the first carries the part-size floor ECR
+/// holds every part but the last to ("Layer parts must be at least 5 MiB in size",
+/// `LayerPartTooSmallException`).
 #[tokio::test]
 async fn a_layer_already_held_names_the_upload_id_the_request_sent() {
     let router = emulator();
+    // The smallest a part may be unless it is the last of its upload, spelled out rather than
+    // imported.
+    const MIN_PART: usize = 5 * 1024 * 1024;
     // (case, repository, the layer's bytes, how many parts carry them)
     let rows: Vec<(&str, &str, Vec<u8>, usize)> = vec![
         ("a single-part layer", "layers/one", vec![1_u8; 32], 1),
-        ("a two-part layer", "layers/two", vec![2_u8; 64], 2),
+        (
+            "a two-part layer whose first part carries the floor",
+            "layers/two",
+            vec![2_u8; 2 * MIN_PART],
+            2,
+        ),
         (
             "a namespaced repository and a longer layer",
             "team-a/layers/three",
             vec![3_u8; 300],
-            3,
+            1,
         ),
     ];
 

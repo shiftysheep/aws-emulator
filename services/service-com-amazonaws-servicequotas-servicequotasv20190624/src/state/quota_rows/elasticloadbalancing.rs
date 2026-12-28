@@ -143,8 +143,9 @@ fn elb_description(counted: &str) -> String {
 /// reserved capacity of one Gateway Load Balancer per availability zone (`L-9E6F9012`, which
 /// spells the capacity units out in the plural where the quota's own name parenthesises the
 /// singular). The target plane of one Network Load Balancer target group the second binding
-/// displaced is carried by `L-CE3125E5`, a code whose own quota no source available here
-/// names; the security-group plane of a load balancer, the load balancers one target group
+/// displaced names no other code that listing states, so it is left to the
+/// default-quota-set gap; the security-group plane of a load balancer, the load balancers one
+/// target group
 /// may be used by and the listener plane of a Gateway Load Balancer the others displaced name
 /// no other code that listing states, so all three are left to the default-quota-set gap.
 ///
@@ -153,6 +154,14 @@ fn elb_description(counted: &str) -> String {
 /// reserved-capacity planes as adjustable and both condition planes of a rule as fixed, so
 /// each row carries the adjustability the
 /// listing reports for its own code rather than the one its constructor defaults to.
+///
+/// It states two further bindings: the REGISTERED-INSTANCE plane of a CLASSIC Load Balancer
+/// is the quota published under `L-CE3125E5`, under the resource count it states for the
+/// plane, and the PROXY plane of the Region the quota published under `L-643C34F9`, at the
+/// limit it states for it and under the resource count it states for the plane. The target
+/// plane of one Network Load
+/// Balancer target group the first displaced names no other code that listing states, so it
+/// is left to the default-quota-set gap.
 pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
     // One per-Region plane of a load-balancer type, metered like every other counted
     // plane ([`resource_count_plane`]) and worded the way this service words a plane of
@@ -206,8 +215,8 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
         // per-balancer row (`L-9E6F9012`) spells the capacity units out in the PLURAL while
         // the quota's own name parenthesises the singular initialism, which is how this row
         // carries each. The target plane of one Network Load Balancer target group this code
-        // had carried is carried by `L-CE3125E5` below, a code whose own quota no source
-        // available here names.
+        // had carried names no other code that listing states, so it is left to the
+        // default-quota-set gap.
         unmetered(
             "L-0BB7B635",
             "Reserved Application Load Balancer Capacity Units (LCU) per Application Load \
@@ -304,6 +313,21 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             .fixed()
             .metric(elb_plane_metric("ListenersPerNetworkLoadBalancer"))
             .describe(&elb_description("listeners per Network Load Balancer")),
+        // The PROXY plane of the Region, published under the code, at the limit and over the
+        // window the recorded listing states for it: the load-balancing proxies
+        // one account may have in a Region, metered like this service's other per-Region
+        // planes. That listing states neither the series its count is published under nor a
+        // sentence for the row, so each is the form of its own CLASS — the `Resource`
+        // dimension this service's sourced per-Region rows carry, the quota's own name with
+        // the spaces taken out, and this service's per-Region plane voice — and each is
+        // replaced the moment its own can be sourced.
+        metered(
+            "L-643C34F9",
+            "Proxies per Region",
+            25.0,
+            "ProxiesPerRegion",
+            "proxies",
+        ),
         // The per-Region NETWORK Load Balancer plane, published under the code, under the
         // name and under the resource count the recorded listing states for it, and with no
         // window, as that listing publishes it. Its limit is the one the "Quotas for your
@@ -498,16 +522,18 @@ pub(in crate::state) fn elasticloadbalancing_quotas() -> Vec<QuotaRow> {
             50.0,
             "listeners per Application Load Balancer",
         ),
-        // The quota this code publishes is one no source available here names, so the row
-        // carries the plane the sourced `L-0BB7B635` binding above displaced: the target
-        // plane of one Network Load Balancer target group, with that plane's own resource
-        // count. It is not a claim that AWS publishes that plane under this code — see the
-        // module header — and it is replaced the moment this code's own quota can be sourced.
+        // The REGISTERED-INSTANCE plane of a Classic Load Balancer, published under the code,
+        // under the name and under the resource count the recorded listing states for it: the
+        // instances a single Classic Load Balancer may have registered with it, metered like
+        // this service's other planes of ONE balancer and at the limit this catalog has
+        // published the plane at, which that listing states for the code. The target plane of
+        // one Network Load Balancer target group this code had carried names no other code
+        // that listing states, so it is left to the default-quota-set gap.
         plane(
             "L-CE3125E5",
-            "Targets per target group per Network Load Balancer",
+            "Registered Instances per Classic Load Balancer",
             1000.0,
-            "targets per target group per Network Load Balancer",
+            "registered instances per Classic Load Balancer",
         ),
         // The CLASSIC Load Balancer plane of the Region, published under the code, the
         // limit and the resource count the recorded listing states for it; the trust store's

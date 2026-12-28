@@ -56,6 +56,16 @@ const AUTO_VERIFY_MEMBERS: [(&str, &str); 2] = [
     ("autoVerifyPhone", "phone_number"),
 ];
 
+/// How Amazon Cognito states that a reply asked for a registrant's value to be taken as
+/// verified while leaving that registrant's own confirmation to be answered
+/// ([`Decision::refusal`]).
+///
+/// One fixed sentence naming the two values a pool verifies and the bypass they travel with:
+/// it reports the rule the reply broke and quotes nothing of the reply, of the registration
+/// or of the pool.
+pub const AUTO_VERIFY_NEEDS_AUTO_CONFIRM_MESSAGE: &str =
+    "Phone or email cannot be auto verified, when user is not being auto confirmed.";
+
 /// Which registration asked a pool to evaluate a new user, which is what the event's
 /// `triggerSource` reports: the trigger's name and the stage that reached it.
 ///
@@ -336,6 +346,16 @@ impl Decision {
     /// The refusal this decision earns, or `None` where the account it decided
     /// about can carry it.
     ///
+    /// The reply's OWN consistency is judged first: a value is taken as verified
+    /// for a registrant whose account the pool itself vouches for, which is the
+    /// account the reply also bypassed the confirmation of — a registrant still
+    /// owing the answer that proves it signed itself up has had nothing proven,
+    /// so a reply that asks for a verification without that bypass asks for a
+    /// verified value on an unconfirmed account and is one the registering
+    /// operation cannot act on ([`AUTO_VERIFY_NEEDS_AUTO_CONFIRM_MESSAGE`]).
+    /// Stated once for a reply naming either value or both, the sentence being
+    /// about the combination rather than about one member.
+    ///
     /// A verified flag records whether the value of its own attribute was
     /// confirmed, so a function that asks for an attribute to be taken as
     /// verified asks the pool to vouch for a value — and there is none to vouch
@@ -360,6 +380,11 @@ impl Decision {
     pub fn refusal(&self, user: &User, registration: Registration) -> Option<Failure> {
         if !registration.honours_asked_for() {
             return None;
+        }
+        if !self.verified_attributes.is_empty() && !self.confirm_user {
+            return Some(Failure::Unrecognized(
+                AUTO_VERIFY_NEEDS_AUTO_CONFIRM_MESSAGE.to_string(),
+            ));
         }
         self.verified_attributes
             .iter()

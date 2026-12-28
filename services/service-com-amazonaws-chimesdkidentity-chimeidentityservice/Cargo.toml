@@ -55,6 +55,15 @@ regex = "1.13"
 # endpoint register's hand-off to it: the application a `ResourceArn` addresses is Pinpoint's
 # resource, created and deleted through Pinpoint's own operations.
 service-com-amazonaws-pinpoint-pinpoint = { path = "../service-com-amazonaws-pinpoint-pinpoint" }
+# The four other Amazon Chime members that bind the family's shared `/tags` routes, mounted
+# BESIDE this service on one engine by the suites that pin what a SIBLING answers for one of this
+# service's ARNs: the refusal is read out of the family's shared directory by whichever member a
+# tagging call reached, so only a real sibling can answer it. They live here rather than in the
+# router's test binary, which stands at the link-size ceiling the merge gate enforces.
+service-com-amazonaws-chimesdkmessaging-chimemessagingservice = { workspace = true }
+service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice = { workspace = true }
+service-com-amazonaws-chimesdkmediapipelines-chimesdkmediapipelinesservice = { workspace = true }
+service-com-amazonaws-chimesdkvoice-chimesdktelephonyservice = { workspace = true }
 
 [lints]
 workspace = true

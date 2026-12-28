@@ -196,41 +196,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque on the wire; it carries the collection it was issued for and
         // the last key the previous page returned, so this page resumes at the next one. A
         // token this service did not issue for this collection is refused rather than
-        // silently treated as a first page.
-        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
-            None => None,
-            Some(token) => {
-                let Some(cursor) = crate::state::decode_page_token(
-                    crate::state::ASSOCIATIONS_PAGE_SCOPE,
-                    token,
-                ) else {
-                    return Err(ListPublisherAssociationsErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "nextToken is not a pagination token this service issued \
-                                      for this collection"
-                                .to_string(),
-                            reason: "CannotParse".to_string(),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: "not a pagination token this service issued for this \
-                                          collection"
-                                    .to_string(),
-                            }]),
-                        },
-                    )
-                    .into());
-                };
-                Some(cursor)
-            }
-        };
+        // silently treated as a first page — by the one paging rule every list of this
+        // service shares.
+        let resume_after = crate::state::resume_after(
+            crate::state::ASSOCIATIONS_PAGE_SCOPE,
+            crate::state::COLLECTION_SCOPE_NOUN,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListPublisherAssociationsErrorModeled::ValidationException)?;
 
-        // Absent `maxResults` pages at the model's own maximum rather than serialising
-        // every association of the account into one response.
-        let page_size = input
-            .max_results
-            .map_or(crate::state::DEFAULT_PAGE_SIZE, |requested| {
-                requested.max(1) as usize
-            });
         // "Pass publisherArn to list only the associations for that publisher; omit it to
         // list associations across all publishers."
         let selected = state.associations.values().filter(|association| {
@@ -241,27 +215,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
         // `associations` is keyed by the associated record's ARN, so iteration is in ARN
         // order and "after the last key of the previous page" is a well-defined resume
-        // point.
-        let mut page: Vec<PublisherAssociation> = selected
-            .filter(|association| {
-                resume_after
-                    .as_deref()
-                    .is_none_or(|after| association.record_arn.as_str() > after)
-            })
-            .take(page_size.saturating_add(1))
-            .cloned()
-            .collect();
-        let next_token = if page.len() > page_size {
-            page.pop();
-            page.last().map(|association| {
-                crate::state::encode_page_token(
-                    crate::state::ASSOCIATIONS_PAGE_SCOPE,
-                    &association.record_arn,
-                )
-            })
-        } else {
-            None
-        };
+        // point. The page is cut to the `maxResults` the request asked for (the model's own
+        // maximum when it named none) with the token the entries left over owe. What each
+        // entry reports is the stored association as the MODEL declares it, the placement the
+        // store keeps beside it being this service's own
+        // ([`crate::state::StoredAssociation`]).
+        let (page, next_token) = crate::state::take_page(
+            crate::state::ASSOCIATIONS_PAGE_SCOPE,
+            crate::state::page_size(input.max_results),
+            selected
+                .filter(|association| {
+                    resume_after
+                        .as_deref()
+                        .is_none_or(|after| association.record_arn.as_str() > after)
+                })
+                .map(crate::state::StoredAssociation::reported),
+            |association: &PublisherAssociation| association.record_arn.as_str(),
+        );
 
         Ok(ListPublisherAssociationsOutput {
             items: page,

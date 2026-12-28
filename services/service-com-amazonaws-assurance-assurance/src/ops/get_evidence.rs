@@ -3,10 +3,10 @@
 //! @op GetEvidence
 //! IMPLEMENTED: reports one version of one evidence item of a project — the version the
 //! request named, or the newest one when it named none — exactly as
-//! [`crate::ops::put_evidence`] stored it. An environment or a project no create minted, an
-//! `evidenceId` the project holds nothing under, and a version that evidence does not hold
-//! are each the modelled `ResourceNotFoundException`. This operation only reports: it writes
-//! nothing, so reading evidence leaves every later caller the same answer.
+//! [`crate::ops::put_evidence`] stored it. The environment, the project, the `evidenceId` and
+//! the version together ADDRESS that evidence, so an address no evidence resolves under is the
+//! modelled `ResourceNotFoundException` about the evidence itself. This operation only
+//! reports: it writes nothing, so reading evidence leaves every later caller the same answer.
 //!
 //! ## Shape of an operation
 //!
@@ -179,37 +179,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        // Evidence is addressed by an environment, a project and an id, so each is resolved
-        // in turn and the refusal names the one that resolved to nothing.
-        let environment = store.environment(&input.environment_arn).ok_or_else(|| {
+        // Evidence is addressed by an environment, a PROJECT, an id and a version, and this
+        // read reports on the evidence that whole address names. So the address is resolved as
+        // one: whichever part of it holds no such evidence — an environment or a project no
+        // create minted, an id the project holds nothing under, a version the document does
+        // not hold — the read is answered about the EVIDENCE it was addressed at, in the fixed
+        // wording of that refusal, rather than about the part of the address that was missing.
+        let not_found = || {
             GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::environment_not_found_message(&input.environment_arn),
+                message: crate::state::evidence::evidence_not_found_message(),
             })
-        })?;
-        let project = environment.projects.get(&input.project).ok_or_else(|| {
-            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::project_not_found_message(&input.project),
-            })
-        })?;
-        let item = project.evidence.get(&input.evidence_id).ok_or_else(|| {
-            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::evidence::evidence_not_found_message(&input.evidence_id),
-            })
-        })?;
-        // "Specifies the version. Omit to get the latest version" — so a request that named
-        // none is served the newest version, and one that named a version the document does
-        // not hold is answered about that version rather than about the document.
-        let version = item.version(input.evidence_version).ok_or_else(|| {
-            GetEvidenceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: match input.evidence_version {
-                    Some(addressed) => crate::state::evidence::evidence_version_not_found_message(
-                        &input.evidence_id,
-                        addressed,
-                    ),
-                    None => crate::state::evidence::evidence_not_found_message(&input.evidence_id),
-                },
-            })
-        })?;
+        };
+        let addressed = store
+            .environment(&input.environment_arn)
+            .and_then(|environment| environment.projects.get(&input.project))
+            .and_then(|project| project.evidence.get(&input.evidence_id))
+            // "Specifies the version. Omit to get the latest version" — so a request that
+            // named none is served the newest version.
+            .and_then(|item| item.version(input.evidence_version).map(|held| (item, held)));
+        let (item, version) = addressed.ok_or_else(not_found)?;
 
         Ok(GetEvidenceOutput {
             evidence_id: item.evidence_id.clone(),

@@ -440,7 +440,7 @@ async fn an_identifier_the_store_does_not_hold_is_the_modelled_not_found() {
             method: "GET",
             uri: "/profiles/holder/entries/nosuchentry",
             body: None,
-            resource_type: "ProfileEntry",
+            resource_type: "Entry",
             identifier: "nosuchentry",
         },
         MissingCase {
@@ -448,7 +448,7 @@ async fn an_identifier_the_store_does_not_hold_is_the_modelled_not_found() {
             method: "DELETE",
             uri: "/profiles/holder/entries/nosuchentry",
             body: None,
-            resource_type: "ProfileEntry",
+            resource_type: "Entry",
             identifier: "nosuchentry",
         },
         MissingCase {

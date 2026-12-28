@@ -92,6 +92,10 @@
 //! `StepExecutions` list. A key that BOUNDS the start time states a bound, and a value that is
 //! no timestamp states none at all, so such a filter narrows nothing rather than refusing the
 //! read or emptying it.
+//!
+//! One filter may also DEPEND on another: a key narrowing by a position inside one parent
+//! step's iterations names nothing unless the parent step itself is named, so it is admitted
+//! only beside `ParentStepExecutionId` (`InvalidFilterKey`).
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -169,7 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::automation::{
-            duplicate_filter_values_rejection, duplicate_step_execution_filter_key,
+            duplicate_automation_filter_key, duplicate_filter_values_rejection,
             is_step_execution_filter_key, step_execution_page_size, StepExecutionRecord,
         };
         use crate::state::{
@@ -208,10 +212,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every key above is one this report narrows by, so a key named TWICE is a
         // conjunction the request may not express rather than a key the operation does not
         // know: the refusal names the repeated key, through the one statement of that
-        // refusal ([`crate::state::automation::duplicate_step_execution_filter_key`]).
+        // refusal ([`crate::state::automation::duplicate_automation_filter_key`]).
         if let Some(why) =
-            duplicate_step_execution_filter_key(filters.iter().map(|filter| filter.key.as_str()))
+            duplicate_automation_filter_key(filters.iter().map(|filter| filter.key.as_str()))
         {
+            return Err(crate::scaffolded::Scaffolded::invalid_filter_key(why));
+        }
+        // One filter may depend on another: "the parent step iteration" a filter narrows by is a
+        // position WITHIN one parent step, so it names nothing until the parent step itself is
+        // named ([`crate::state::automation::dependent_step_filter_rejection`]). Read with the
+        // keys, because it is a property of the key set rather than of any one value.
+        if let Some(why) = crate::state::automation::dependent_step_filter_rejection(
+            filters.iter().map(|filter| filter.key.as_str()),
+        ) {
             return Err(crate::scaffolded::Scaffolded::invalid_filter_key(why));
         }
         for filter in filters {

@@ -159,23 +159,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // policy itself matches it; the build workflow and the test are then looked up
         // under that policy, so neither an id of another policy's workflow nor an id of
         // another policy's test names anything here.
-        if store.automated_reasoning_policy(&input.policy_arn).is_none() {
+        if store
+            .automated_reasoning_policy(&input.policy_arn)
+            .is_none()
+        {
             return Err(not_found(
                 crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND.to_string(),
             ));
         }
-        if store
-            .automated_reasoning_policy_build_workflow(
-                &input.policy_arn,
-                &input.build_workflow_id,
-                now,
-            )
-            .is_none()
-        {
+        // The policy definition the build workflow under test BUILT, which is what the test's
+        // content is checked against: a test validates a model response against the policy
+        // that build produced ([`crate::state::automated_reasoning_policy_check`]). A build
+        // that published no definition at all — one started before the policy had one — leaves
+        // the policy itself as what there is to check against, so the draft's own definition
+        // is read in its place.
+        let Some(workflow) = store.automated_reasoning_policy_build_workflow(
+            &input.policy_arn,
+            &input.build_workflow_id,
+            now,
+        ) else {
             return Err(not_found(
                 crate::state::REQUEST_BUILD_WORKFLOW_NOT_FOUND.to_string(),
             ));
-        }
+        };
+        let built = workflow.built_definition().cloned();
+        let definition = built.or_else(|| {
+            store
+                .automated_reasoning_policy(&input.policy_arn)
+                .and_then(|policy| policy.definition.clone())
+        });
         if store
             .automated_reasoning_policy_test_case(&input.policy_arn, &input.test_case_id)
             .is_none()
@@ -208,8 +220,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         };
-        let Some(test_case) =
-            store.automated_reasoning_policy_test_case(&input.policy_arn, &input.test_case_id)
+        // Which VERSION of the policy holds each rule, so a rule the finding names is
+        // addressed by the revision that contains it.
+        let rule_version_arns =
+            store.automated_reasoning_policy_rule_version_arns(&input.policy_arn);
+        let Some(test_case) = store
+            .automated_reasoning_policy_test_case(&input.policy_arn, &input.test_case_id)
+            .cloned()
         else {
             return Err(not_found(
                 crate::state::automated_reasoning_policy_test_result_not_found_message(
@@ -217,9 +234,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         };
+        // Everything this read reports has been read out of the store, so the lock it was read
+        // under is released before the test is CHECKED against the policy: the check holds
+        // nothing another caller of this service needs, and spends a budget of its own
+        // ([`crate::state::CHECK_STEPS_PER_REQUEST`]).
+        drop(store);
+        let mut steps = crate::state::CHECK_STEPS_PER_REQUEST;
 
         Ok(GetAutomatedReasoningPolicyTestResultOutput {
-            test_result: crate::state::automated_reasoning_policy_test_result(&run, test_case),
+            test_result: crate::state::automated_reasoning_policy_test_result(
+                &run,
+                &test_case,
+                &crate::state::AutomatedReasoningPolicyUnderTest::read(
+                    definition.as_ref(),
+                    &input.policy_arn,
+                    &input.build_workflow_id,
+                    &rule_version_arns,
+                ),
+                &mut steps,
+                // The read of ONE result is the call that serves a finding's translation and
+                // the rules that support or contradict it; a listing reports the verdict
+                // without them.
+                crate::state::TestFindingsDetail::Reported,
+            ),
         })
     }
 }

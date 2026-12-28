@@ -79,7 +79,8 @@ const MIRRORED_RELEASE: &str = "nginx:1.31";
 /// the registry resolves, not which blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The error class a container runtime reports a failed image fetch under, which is the fixed

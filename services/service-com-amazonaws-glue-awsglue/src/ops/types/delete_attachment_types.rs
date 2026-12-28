@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DeleteAttachmentRequest")]
+// `skip_validation = ["AssetIdentifier"]`: an `AssetId` is RESOLVED by this surface and not
+// constraint-checked on the wire, for the reason given on `GetAssetInput`. `IterableFormName`
+// and `AttachmentName` keep their modelled bounds at the boundary, so a form name past its own
+// maximum is still the boundary's clause.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DeleteAttachmentRequest",
+    skip_validation = ["AssetIdentifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteAttachmentInput {
     pub asset_identifier: String,

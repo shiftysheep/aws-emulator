@@ -83,10 +83,14 @@ const TEXT_SEPARATOR: char = super::data::DEFAULT_FIELD_DELIMITER;
 /// value for it: Hive's own name for the partition a null key value belongs to.
 pub const HIVE_DEFAULT_PARTITION: &str = "__HIVE_DEFAULT_PARTITION__";
 
-/// How many objects one statement may write. The EMULATOR's own bound: one object per
-/// partition the rows fall into, and the partition values are the query's own, so without
-/// it one statement could make this process write an object per row.
-const MAX_WRITTEN_OBJECTS: usize = 1_024;
+/// How many objects one statement's output may be written as.
+///
+/// The EMULATOR's own bound: one object per partition the rows fall into — for a Hive table's
+/// own partition directories and for the partitions of a table of an open table format alike —
+/// and the partition values are the query's own, so without it one statement could make this
+/// process write an object per row. Far above the partitions one statement of a client's
+/// writes.
+pub const MAX_WRITTEN_OBJECTS: usize = 1_024;
 
 impl OutputFormat {
     /// The format the `format` property value `name` names, or why it names none this
@@ -292,6 +296,18 @@ pub struct WrittenPartition {
     pub rows: Vec<usize>,
 }
 
+/// The refusal for a statement whose output falls into more objects than this emulator writes
+/// for one query ([`MAX_WRITTEN_OBJECTS`]): one object per partition its rows fall into, which
+/// is what a statement over a partitioned table — of Hive's layout or of an open table format —
+/// produces.
+#[must_use]
+pub fn too_many_objects() -> Failure {
+    Failure::emulator(format!(
+        "this statement's output falls into more than the {MAX_WRITTEN_OBJECTS} objects this \
+         emulator writes for one query"
+    ))
+}
+
 /// The partitions the rows of `values` fall into, by the LAST `keys` values of each row.
 ///
 /// Hive's own partitioning: a partitioned table's partition keys are the last columns of
@@ -322,10 +338,7 @@ pub fn partitioned(rows: &[Vec<Option<&str>>], keys: usize) -> Result<Vec<Writte
             }
             None => {
                 if partitions.len() >= MAX_WRITTEN_OBJECTS {
-                    return Err(Failure::emulator(format!(
-                        "this statement's output falls into more than the \
-                         {MAX_WRITTEN_OBJECTS} objects this emulator writes for one query"
-                    )));
+                    return Err(too_many_objects());
                 }
                 at.insert(values.clone(), partitions.len());
                 partitions.push(WrittenPartition {

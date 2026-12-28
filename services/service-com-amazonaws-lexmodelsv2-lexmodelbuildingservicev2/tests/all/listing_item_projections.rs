@@ -14,9 +14,10 @@
 //!   description the SERVICE states for it, in every locale of every bot and every version,
 //!   so a client addresses it by that id without searching the listing first — while an
 //!   intent a caller authors carries a minted id of its own;
-//! * `SlotSummary.lastUpdatedDateTime` is the instant the slot's definition was last WRITTEN,
-//!   so a slot that has only been created reports the instant of that create and one that has
-//!   been updated reports the instant of the update;
+//! * `SlotSummary.lastUpdatedDateTime` is the instant an UPDATE last replaced the slot's
+//!   definition, so a slot that has only been created carries no such member at all, while
+//!   one that has been updated reports the instant of the update — the instant the slot's
+//!   own reader reports as the last write of its definition;
 //! * a user turn's input reports the session-state container the dialog state of the turn
 //!   lives in, with the container's own members unset where the imported file states none;
 //! * a value read out of a caller's test set file is reported only where it satisfies what
@@ -222,7 +223,7 @@ async fn every_locale_reports_its_fallback_intent_under_the_identifier_the_servi
 }
 
 #[tokio::test]
-async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
+async fn a_slot_summary_reports_an_update_and_omits_the_member_until_one_happens() {
     let router = emulator();
     let bot_id = host_locale(&router, "SlotUpdateInstantBot", "en_US").await;
     let intent_id = create_intent(
@@ -319,16 +320,19 @@ async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
                  got {summary:?}"
             );
         } else {
-            // The create is the first write of the definition, so a slot nothing has
-            // updated since reports the instant it was created at — never no member at all.
-            assert!(
-                at.is_some_and(|at| (at - created_at).abs() < 1e-3),
-                "case {case:?}: a slot that has only been created must report the instant it \
-                 was created at, got {summary:?}"
+            // The member marks an update that happened, so a slot nothing has updated since
+            // it was created carries no instant for it — the create is not an update.
+            assert_eq!(
+                reported,
+                Value::Null,
+                "case {case:?}: a slot that has only been created must carry no \
+                 lastUpdatedDateTime, got {summary:?}"
             );
         }
 
-        // What the listing says about the slot is what a read of the slot itself says.
+        // What the listing says about an UPDATED slot is what a read of the slot itself
+        // says; a read of a slot nothing has updated reports the instant it was created at,
+        // which the summary does not carry.
         let (status, described) = call(
             &router,
             "GET",
@@ -340,12 +344,20 @@ async fn a_slot_summary_reports_the_instant_its_definition_was_last_written() {
             status, 200,
             "case {case:?}: expected DescribeSlot to answer 200, got {status} {described:?}"
         );
-        assert_eq!(
-            member(&described, "lastUpdatedDateTime"),
-            reported,
-            "case {case:?}: the listing and the read must report the same update instant, \
-             got {described:?}"
-        );
+        if updated {
+            assert_eq!(
+                member(&described, "lastUpdatedDateTime"),
+                reported,
+                "case {case:?}: the listing and the read must report the same update \
+                 instant, got {described:?}"
+            );
+        } else {
+            assert!(
+                (seconds(&described, "lastUpdatedDateTime") - created_at).abs() < 1e-3,
+                "case {case:?}: a read of a slot nothing has updated must report the \
+                 instant it was created at ({created_at}), got {described:?}"
+            );
+        }
     }
 }
 

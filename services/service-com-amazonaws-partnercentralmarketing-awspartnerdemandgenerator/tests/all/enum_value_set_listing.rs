@@ -12,20 +12,29 @@
 //!
 //! The expected listings below are that rule applied to each type's declared values
 //! (`smithy_query(query="shape",shape="Catalog,Platform,CampaignSortName,SortOrder,\
-//! CampaignState")`), which is what makes them a table rather than a transcript: the rows
-//! span a two-value type whose listing reverses the declaration, a three-value type whose
-//! values are rotated, a four-value type whose two values COLLIDE (so the later-declared one
-//! is listed first), and a type whose listing happens to coincide with the declaration.
-//! Which value set a member takes is asserted against the model-derived `*_VALUES` constants
-//! of `ops::types`.
+//! CampaignState,AssetLanguage,CustomerSegment,CampaignTemplateCollection")`), which is what
+//! makes them a table rather than a transcript: the rows span a two-value type whose listing
+//! reverses the declaration, a three-value type whose values are rotated, a four-value type
+//! whose two values COLLIDE (so the later-declared one is listed first), and a type whose
+//! listing happens to coincide with the declaration. Which value set a member takes is
+//! asserted against the model-derived `*_VALUES` constants of `ops::types`.
+//!
+//! A type carried as the ELEMENT of a collection member is listed the same way, inside the
+//! set that member's elements have to satisfy — asserted below over the types this model
+//! only ever carries that way, which is where the listing of a FOURTEEN-value type holding
+//! two pairs of colliding values is pinned. That the set a collection aggregate states is the
+//! element shape's whole one, and that it is stated at the member with no code, is
+//! `collection_element_refusals.rs`.
 
 use ciborium::value::Value as CborValue;
 
 use service_com_amazonaws_partnercentralmarketing_awspartnerdemandgenerator::ops::types::{
     CampaignSort, GetCampaignTemplateInput, ListCampaignsInput, ListSocialConnectionsInput,
-    CAMPAIGN_SORT_NAME_VALUES, CAMPAIGN_STATE_VALUES, CATALOG_VALUES,
-    GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA, LIST_CAMPAIGNS_INPUT_SCHEMA,
-    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA, PLATFORM_VALUES, SORT_ORDER_VALUES,
+    SearchCampaignTemplatesInput, ASSET_LANGUAGE_VALUES, CAMPAIGN_SORT_NAME_VALUES,
+    CAMPAIGN_STATE_VALUES, CAMPAIGN_TEMPLATE_COLLECTION_VALUES, CATALOG_VALUES,
+    CUSTOMER_SEGMENT_VALUES, GET_CAMPAIGN_TEMPLATE_INPUT_SCHEMA, LIST_CAMPAIGNS_INPUT_SCHEMA,
+    LIST_SOCIAL_CONNECTIONS_INPUT_SCHEMA, PLATFORM_VALUES,
+    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA, SORT_ORDER_VALUES,
 };
 
 use crate::campaign_lifecycle::{assert_envelope, Answer, Emulator, CATALOG};
@@ -100,6 +109,20 @@ fn refused(case: &str, answered: &Answer) -> (String, String) {
         }),
         entry_message,
     )
+}
+
+/// Require a row's listing to hold exactly the values the model admits for that type,
+/// whatever ORDER the row expects them listed in — so a row can only ever permute the
+/// model's set.
+fn assert_same_values(case: &str, listed: &[&str], declared: &[&str]) {
+    let mut admitted: Vec<&str> = listed.to_vec();
+    admitted.sort_unstable();
+    let mut modelled: Vec<&str> = declared.to_vec();
+    modelled.sort_unstable();
+    assert_eq!(
+        admitted, modelled,
+        "case {case:?}: the row lists values the model does not admit"
+    );
 }
 
 /// RULE: a refusal lists an enumerated type's values in the order this service lists that
@@ -222,19 +245,134 @@ async fn an_enumerated_types_values_are_listed_in_this_services_own_order() {
     for (row, answered) in &rows {
         let case = row.case;
         let (message, entry) = refused(case, answered);
-        // The values are the ones the model admits, whatever order they are listed in.
-        let mut admitted: Vec<&str> = row.listed.to_vec();
-        admitted.sort_unstable();
-        let mut modelled: Vec<&str> = row.declared.to_vec();
-        modelled.sort_unstable();
-        assert_eq!(
-            admitted, modelled,
-            "case {case:?}: the row lists values the model does not admit"
-        );
+        assert_same_values(case, row.listed, row.declared);
         let listed = format!("Member must satisfy enum value set: [{}]", row.listed.join(", "));
         assert!(
             entry.contains(&listed),
             "case {case:?}: expected the entry to list {listed:?}, got {entry:?}"
+        );
+        let clause = format!("Value at '{}' failed to satisfy constraint: {entry}", row.member);
+        assert_eq!(
+            message,
+            format!("1 validation error detected: {clause}"),
+            "case {case:?}: expected the sentence to state {clause:?}, got {message:?}"
+        );
+    }
+}
+
+/// What the set a collection member's elements have to satisfy opens with.
+const SET_OPEN: &str = "Member must satisfy constraint: [";
+
+/// The requirement that closes that set: every element of a list the model does not declare
+/// `@sparse` also has to BE there.
+const PRESENT: &str = "Member must not be null";
+
+/// One refused request and the enumerated type one ELEMENT of a collection member of it
+/// belongs to.
+struct ElementRow {
+    case: &'static str,
+    /// The collection member as the REQUEST names it, which the one entry names.
+    member: &'static str,
+    /// The values the element type admits, listed in the order a clause lists them.
+    listed: &'static [&'static str],
+    /// The same values as the model declares them, which the listing permutes.
+    declared: &'static [&'static str],
+}
+
+/// RULE: the order belongs to the enumerated TYPE, so a type carried as the ELEMENT of a
+/// collection member is listed that same way inside the set that member's elements have to
+/// satisfy.
+///
+/// The rows are the enumerated types this model carries ONLY that way, so this is where
+/// each of their listings is pinned: a two-value type, a four-value type, and a
+/// fourteen-value type holding TWO pairs of values that share a bucket — each pair listed
+/// from the head it was pushed onto, so the later-declared of the two comes first. Each
+/// expected listing is the bucket order of the type's own declared values
+/// (`smithy_query(query="shape",shape="AssetLanguage,CustomerSegment,\
+/// CampaignTemplateCollection")`), and is checked to hold exactly the values the model
+/// admits.
+#[tokio::test]
+async fn an_enumerated_element_types_values_are_listed_in_that_same_order() {
+    let emulator = Emulator::new();
+    let rows: Vec<(ElementRow, Answer)> = vec![
+        (
+            ElementRow {
+                // The widest set of this model, whose buckets are 1, 4, 9, 11, 12, 14, 17,
+                // 23, 25, 27, 29 (`zh-Hans` and `es-419`) and 30 (`zh-Hant` and `tr`).
+                case: "a Language element off the asset-language value set",
+                member: "Language",
+                listed: &[
+                    "de", "ko", "en", "it", "fr", "es", "ar", "ja", "pt-BR", "id", "zh-Hans",
+                    "es-419", "zh-Hant", "tr",
+                ],
+                declared: ASSET_LANGUAGE_VALUES,
+            },
+            emulator
+                .call(
+                    "SearchCampaignTemplates",
+                    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+                    &SearchCampaignTemplatesInput {
+                        catalog: CATALOG.to_string(),
+                        language: Some(vec!["xx".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+        (
+            ElementRow {
+                // Four values, no two of them sharing a bucket: 1, 8, 12, 28.
+                case: "a CustomerSegments element off the customer-segment value set",
+                member: "CustomerSegments",
+                listed: &["ENTERPRISE", "SMB", "ISV", "PUBLIC_SECTOR"],
+                declared: CUSTOMER_SEGMENT_VALUES,
+            },
+            emulator
+                .call(
+                    "SearchCampaignTemplates",
+                    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+                    &SearchCampaignTemplatesInput {
+                        catalog: CATALOG.to_string(),
+                        // A `CompanySize` value, which this member does not admit.
+                        customer_segments: Some(vec!["STARTUP".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+        (
+            ElementRow {
+                // Two values, at buckets 8 and 16.
+                case: "a Collection element off the template-collection value set",
+                member: "Collection",
+                listed: &["GENERAL", "BUILD_WITH_AI"],
+                declared: CAMPAIGN_TEMPLATE_COLLECTION_VALUES,
+            },
+            emulator
+                .call(
+                    "SearchCampaignTemplates",
+                    SEARCH_CAMPAIGN_TEMPLATES_INPUT_SCHEMA,
+                    &SearchCampaignTemplatesInput {
+                        catalog: CATALOG.to_string(),
+                        collection: Some(vec!["general".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .await,
+        ),
+    ];
+
+    for (row, answered) in &rows {
+        let case = row.case;
+        let (message, entry) = refused(case, answered);
+        assert_same_values(case, row.listed, row.declared);
+        let stated = format!(
+            "{SET_OPEN}Member must satisfy enum value set: [{}], {PRESENT}]",
+            row.listed.join(", ")
+        );
+        assert_eq!(
+            entry, stated,
+            "case {case:?}: expected the entry to state {stated:?}, got {entry:?}"
         );
         let clause = format!("Value at '{}' failed to satisfy constraint: {entry}", row.member);
         assert_eq!(

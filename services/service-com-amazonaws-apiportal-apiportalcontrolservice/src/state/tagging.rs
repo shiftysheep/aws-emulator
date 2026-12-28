@@ -24,6 +24,19 @@ use super::ComAmazonawsApiportalApiportalcontrolserviceState;
 /// empty map reads identically whichever resource it was sent for.
 pub const EMPTY_TAGS_MAP_MESSAGE: &str = "Invalid request input, expected non-empty tags map";
 
+/// The `ResourceNotFoundException` message every ARN-addressed tagging operation refuses a
+/// `resourceArn` this store holds no record under with.
+///
+/// All three tagging operations address their resource through one shared, resource-agnostic
+/// path — `/tags/{resourceArn}` (`smithy_query(query="operation",
+/// operation="ListTagsForResource,TagResource,UntagResource")`) — whose only input about the
+/// resource is the ARN itself, so the refusal is resource-INDEPENDENT: the whole sentence is
+/// fixed text, naming no resource type and echoing no id, so the same refusal reads identically
+/// whichever taggable resource kind the ARN named. The typed readers of this control plane name
+/// their resource instead ([`super::PRODUCT_NOT_FOUND_MESSAGE`] and its siblings), because each
+/// of those serves exactly one resource kind.
+pub const TAGGING_RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
+
 /// A tag set as a response reports it: always present, and empty for a resource that
 /// carries no tags.
 ///

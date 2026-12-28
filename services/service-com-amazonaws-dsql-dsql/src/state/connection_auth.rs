@@ -129,15 +129,22 @@ const ACCESS_DENIED_MESSAGE: &str = "unable to accept connection, access denied"
 /// basic, in UTC, which is what `X-Amz-Date` carries.
 const AMZ_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 
-/// Whether the cluster reached at `endpoint_host` accepts the `password` a
+/// Whether the cluster ANNOUNCED at `announced_hosts` accepts the `password` a
 /// session presented for `user` at `now`.
+///
+/// `announced_hosts` is every address the control plane published for that one
+/// cluster — its own data-plane `endpoint` and its VPC connection endpoint
+/// ([`super::cluster_vpc_endpoint`]) — because an auth token is presigned against
+/// the HOST its holder is about to connect to, and both of those hosts lead to
+/// this one cluster. A token presigned against any other address proves nothing
+/// about this cluster.
 ///
 /// `Ok` admits the login; `Err` is the refusal, worded as Aurora DSQL words it,
 /// for the wire to report and close the connection with.
 pub fn admits(
     password: &str,
     user: &str,
-    endpoint_host: &str,
+    announced_hosts: &[&str],
     now: SystemTime,
 ) -> Result<(), StatedRefusal> {
     // A password that is not an auth token at all names no action, no host and no
@@ -155,9 +162,13 @@ pub fn admits(
             token.action
         ))));
     }
-    // The token is presigned against ONE host: the cluster's own endpoint. A
-    // token minted for another address proves nothing about this cluster.
-    if !token.names_host(endpoint_host) {
+    // The token is presigned against ONE host, which has to be one of the
+    // addresses this cluster is announced at: a token minted for any other
+    // address proves nothing about this cluster.
+    if !announced_hosts
+        .iter()
+        .any(|announced| token.names_host(announced))
+    {
         return Err(access_denied(None));
     }
     // The lifetime, spent at connect: a token presented after the instant it was
@@ -471,7 +482,7 @@ mod tests {
         ];
         for (case, action, user, lifetime, elapsed, admitted) in rows {
             let presented = token(action, HOST, at, *lifetime);
-            let verdict = admits(&presented, user, HOST, at + *elapsed);
+            let verdict = admits(&presented, user, &[HOST], at + *elapsed);
             assert_eq!(
                 verdict.is_ok(),
                 *admitted,
@@ -490,7 +501,7 @@ mod tests {
         let expired = admits(
             &token(ADMIN_ACTION, HOST, at, 20),
             ADMIN_USER,
-            HOST,
+            &[HOST],
             at + Duration::from_secs(35),
         )
         .expect_err("a token past its lifetime is refused");
@@ -506,7 +517,7 @@ mod tests {
             expired.hint
         );
 
-        let mismapped = admits(&token(CONNECT_ACTION, HOST, at, 900), ADMIN_USER, HOST, at)
+        let mismapped = admits(&token(CONNECT_ACTION, HOST, at, 900), ADMIN_USER, &[HOST], at)
             .expect_err("a connect token is refused for the admin role");
         assert_eq!(
             mismapped.hint.as_deref(),
@@ -524,7 +535,7 @@ mod tests {
         // request is allowed: its lifetime has not begun, so it authenticates
         // nothing.
         let ahead = at + MAX_CLOCK_SKEW + Duration::from_secs(60);
-        let not_yet = admits(&token(ADMIN_ACTION, HOST, ahead, 900), ADMIN_USER, HOST, at)
+        let not_yet = admits(&token(ADMIN_ACTION, HOST, ahead, 900), ADMIN_USER, &[HOST], at)
             .expect_err("a token signed past the allowed skew is refused");
         assert_eq!(
             not_yet.hint.as_deref(),
@@ -549,7 +560,7 @@ mod tests {
         let inside = admits(
             &token(ADMIN_ACTION, HOST, at + Duration::from_secs(60), 900),
             ADMIN_USER,
-            HOST,
+            &[HOST],
             at,
         );
         assert!(
@@ -626,7 +637,7 @@ mod tests {
             ),
         ];
         for (case, presented) in rows {
-            let refusal = admits(presented, ADMIN_USER, HOST, at)
+            let refusal = admits(presented, ADMIN_USER, &[HOST], at)
                 .expect_err(&format!("case {case:?}: the login must be refused"));
             assert_eq!(
                 refusal.message, ACCESS_DENIED_MESSAGE,
@@ -658,13 +669,62 @@ mod tests {
             let verdict = admits(
                 &token(ADMIN_ACTION, signed_for, at, 900),
                 ADMIN_USER,
-                endpoint,
+                &[endpoint],
                 at,
             );
             assert!(
                 verdict.is_ok(),
                 "case {case:?}: a token presigned for {signed_for:?} must be accepted at \
                  {endpoint:?}, got {verdict:?}"
+            );
+        }
+    }
+
+    /// RULE: a session is admitted on a token presigned against ANY address the control plane
+    /// announced that cluster at — its own data-plane `endpoint` and its VPC connection
+    /// endpoint both lead to the one cluster, and a client presigns against the host it is
+    /// about to dial — and on none of any other address.
+    ///
+    /// The rows span the two announced hosts, the spellings a client writes one in, and the
+    /// addresses outside the set: another cluster's announced name, the zone the names stand
+    /// in on its own, and a host of somebody else's.
+    #[test]
+    fn a_token_for_any_announced_host_of_the_cluster_is_admitted() {
+        let at = signed_at();
+        // The two addresses one cluster is announced at: the host this emulator is served at,
+        // and that cluster's own VPC connection name under it.
+        let endpoint = "127.0.0.1";
+        let vpc = "01m93hacn8xtx3p0wr6fwq7r0x.dsql-r0hc.us-east-1.localhost";
+        let announced = [endpoint, vpc];
+        // (case, the host the token was presigned against, whether the login is admitted)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the cluster's own endpoint", endpoint, true),
+            ("the cluster's VPC connection endpoint", vpc, true),
+            (
+                "the VPC connection endpoint in another case",
+                "01M93HACN8XTX3P0WR6FWQ7R0X.dsql-r0hc.us-east-1.LOCALHOST",
+                true,
+            ),
+            (
+                "another cluster's VPC connection endpoint",
+                "abcdefghijklmnopqrstuvwxyz.dsql-7cwu.us-east-1.localhost",
+                false,
+            ),
+            ("the zone the names stand in", "localhost", false),
+            ("a host of somebody else's", "cluster.example.com", false),
+        ];
+        for (case, signed_for, admitted) in rows {
+            let verdict = admits(
+                &token(ADMIN_ACTION, signed_for, at, 900),
+                ADMIN_USER,
+                &announced,
+                at,
+            );
+            assert_eq!(
+                verdict.is_ok(),
+                *admitted,
+                "case {case:?}: a token presigned for {signed_for:?} must be admitted={admitted}, \
+                 got {verdict:?}"
             );
         }
     }

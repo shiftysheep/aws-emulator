@@ -271,15 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // use is refused with the modelled `ResourceInUse`, never overwritten: otherwise
             // the caller reads a 200 for a job it did not create and loses the one it did.
             // Checked before the store's bound, so the per-name rule answers the same whatever
-            // the store holds.
-            if store
-                .compilation_jobs
-                .contains_key(&input.compilation_job_name)
-            {
+            // the store holds. The sentence is the one every job family answers a held name
+            // with, over the ARN of the job already holding it (`crate::state::job_name`).
+            if let Some(existing) = store.compilation_jobs.get(&input.compilation_job_name) {
                 return Err(CreateCompilationJobErrorModeled::ResourceInUse(ResourceInUse {
-                    message: Some(crate::state::compilation_job_name_in_use(
-                        &input.compilation_job_name,
-                    )),
+                    message: Some(crate::state::job_name_in_use(&existing.arn)),
                 })
                 .into());
             }

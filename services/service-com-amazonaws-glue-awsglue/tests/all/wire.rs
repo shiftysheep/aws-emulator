@@ -326,6 +326,36 @@ pub fn catalog_refusal_document(sentence: &str) -> String {
     serde_json::json!({ "Message": sentence }).to_string()
 }
 
+/// The operations of the business-metadata surface whose refusal carries its SENTENCE in the
+/// modelled `Message` with nothing wrapping it, where every other operation of that surface
+/// carries the catalog's own refusal document around it ([`catalog_refusal_document`]).
+///
+/// RECORDED, per operation: which front end answers for an operation is a property of the
+/// operation and cannot be read off the model, every operation of this surface declaring the
+/// same error shapes. The recordings behind it are `UpdateGlossary`'s and
+/// `UpdateGlossaryTerm`'s refusal of an identifier that resolves to nothing and
+/// `DisassociateGlossaryTerms`' refusal of an asset that does not exist, each of which carries
+/// `$.Message` as the sentence alone.
+pub const CATALOG_SENTENCE_OPERATIONS: [&str; 3] = [
+    "DisassociateGlossaryTerms",
+    "UpdateGlossary",
+    "UpdateGlossaryTerm",
+];
+
+/// The whole value the modelled `Message` of a refusal of `operation` about an ENTITY carries:
+/// the sentence alone for [`CATALOG_SENTENCE_OPERATIONS`], and the catalog's own refusal
+/// document around it for every other operation of that surface.
+///
+/// One copy, shared: every suite that reads one of those refusals expects the same form for the
+/// same operation.
+pub fn catalog_refusal_message(operation: &str, sentence: &str) -> String {
+    if CATALOG_SENTENCE_OPERATIONS.contains(&operation) {
+        sentence.to_string()
+    } else {
+        catalog_refusal_document(sentence)
+    }
+}
+
 /// The wording of a CONSTRAINT refusal, which the awsJson protocols carry in the error
 /// shape's lowercase `message` member — the member the boundary validator's own refusals
 /// and every refusal stated in AWS's validation wording come back in, where a MODELLED Glue

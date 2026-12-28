@@ -17,7 +17,8 @@
 //!   ONE store, so a call that wrote another queue's associations fails here;
 //! * the resources a call names: held, of the minted form but naming nothing (the instance, the
 //!   queue, a quick connect, a quick connect of ANOTHER instance, and one named beside
-//!   identifiers that do resolve), and of no form this service mints;
+//!   identifiers that do resolve), each refused in the sentence of the resource that was
+//!   addressed, and of no form this service mints;
 //! * the bound a queue's association set keeps, at it, one past it, and re-associating at it.
 
 use serde_json::json;
@@ -360,7 +361,7 @@ async fn the_resources_an_association_names_are_resolved_before_anything_is_writ
             named: resolves(),
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: format!("Queue not found: {ABSENT_ID}"),
         },
         Row {
             case: "a quick connect of the minted form that names nothing",

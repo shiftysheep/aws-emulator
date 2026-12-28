@@ -792,7 +792,7 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
     for (family, wanted) in [
         ("ebs capacity", 7),
         ("ebs modifications", 3),
-        ("ecr rates", 9),
+        ("ecr rates", 8),
         ("efs planes", 10),
         ("eks specified-at", 2),
         ("elb planes", 25),
@@ -820,15 +820,10 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-9CF3C2EB"),
         ("ecr", "Rate of GetDownloadUrlForLayer requests", "L-AD52DFB2"),
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
-        ("ecr", "Layer parts per image layer", "L-24725E9A"),
+        ("ecr", "Layer parts", "L-24725E9A"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-3F15A733"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
         ("elasticfilesystem", "VPCs per file system", "L-207AE8E0"),
-        (
-            "elasticloadbalancing",
-            "Targets per target group per Network Load Balancer",
-            "L-0BB7B635",
-        ),
         ("elasticloadbalancing", "Target Groups per Region", "L-A8F7060B"),
     ];
     // The planes this catalog can cite no code for at all: published under NO row, rather
@@ -851,7 +846,11 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("ebs", "Rate of CreateVolume requests"),
         ("ebs", "Rate of AttachVolume requests"),
         ("ecr", "Maximum image layer size"),
-        ("ecr", "Images per repository"),
+        (
+            "elasticloadbalancing",
+            "Targets per target group per Network Load Balancer",
+        ),
+        ("ecr", "Rate of DeleteRepository requests"),
         ("ecr", "Filters per lifecycle policy rule"),
         ("ecr", "Rate of DescribeImages requests"),
         ("ecr", "Rate of ListImages requests"),

@@ -1757,6 +1757,32 @@ pub(crate) fn one_violation_message(member: &str, requirement: &str) -> String {
     one_error_envelope(&clause_at(member, requirement))
 }
 
+/// The whole message a member whose value is SHORTER than the `@length` minimum the model
+/// declares on it is refused with — for a HANDLER judging a member the framework's validating
+/// walk no longer sees (one carrying `skip_validation`) — or `None` for a value that is at least
+/// `minimum` characters long.
+///
+/// The bound is rendered through the ONE rendering a violation the walk raised reads
+/// ([`requirement`]) and wrapped in the same one-violation envelope
+/// ([`one_violation_message`]), so a value under the bound reads exactly as it did while the
+/// walk judged it: the member's own constraint failure, with the submitted value withheld.
+///
+/// Only the MINIMUM: a value past such a member's maximum is one this service's own surfaces
+/// read before any bound is reported — an identifier past it is answered as the identifier it
+/// could not read (`crate::state::failed_to_parse_arn_message`) — so the ceiling is not stated
+/// here.
+pub(crate) fn declared_minimum_length_refusal(
+    member: &str,
+    characters: usize,
+    minimum: i64,
+) -> Option<String> {
+    let length = i64::try_from(characters).unwrap_or(i64::MAX);
+    (length < minimum)
+        .then(|| requirement(&ViolationKind::MinLength(minimum)))
+        .flatten()
+        .map(|requirement| one_violation_message(member, &requirement))
+}
+
 /// The whole message this service refuses a request whose COLLECTION member `collection` of
 /// `operation` carries an element outside that member's element constraint set with — the
 /// clause at the collection member, carrying the element shape's whole declared set, in the

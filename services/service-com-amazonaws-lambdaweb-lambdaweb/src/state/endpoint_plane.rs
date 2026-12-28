@@ -753,9 +753,15 @@ pub async fn serve_request(
             &function.region,
             &serving.log_group,
             &super::function_logs::RunLog {
+                // The Region the environment that produced these records runs in: the one
+                // the addressed function belongs to, which is the Region this run's own
+                // records are delivered in.
+                region: &function.region,
                 revision_id: &serving.revision_id,
                 request_id: &request_id,
+                endpoint_name,
                 output: &report.output,
+                serving_from: report.serving_from,
                 initialization: match &report.outcome {
                     // The code raised while it was being loaded: the phase failed, and the
                     // message its own error worded is what the record carries.

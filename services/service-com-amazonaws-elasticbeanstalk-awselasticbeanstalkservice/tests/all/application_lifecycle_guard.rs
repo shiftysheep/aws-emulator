@@ -54,7 +54,9 @@
 
 use serde_json::json;
 
-use crate::harness::{form_encoded, Answer, Emulator, POLL_INTERVAL, STATUS_DEADLINE, TEST_REGION};
+use crate::harness::{
+    form_encoded, xml_decoded, Answer, Emulator, POLL_INTERVAL, STATUS_DEADLINE, TEST_REGION,
+};
 // The ONE statement of the sentence this guard refuses with, which the suite that
 // pins the refusal on its own already writes out (`state_guard_refusals`): read from
 // there so a change to the handler's wording fails both suites rather than moving
@@ -316,7 +318,10 @@ pub(crate) async fn described_applications(
     described
         .values_at("Applications/member/ApplicationName")
         .into_iter()
-        .map(str::to_string)
+        // As a client reads them: the envelope escapes every character XML reserves,
+        // so a name carrying one comes back under the name it was created with
+        // ([`crate::harness::xml_decoded`]).
+        .map(xml_decoded)
         .collect()
 }
 
@@ -342,7 +347,7 @@ pub(crate) async fn environment_status(
     .await;
     described
         .value("Environments/member/Status")
-        .map(str::to_string)
+        .map(xml_decoded)
 }
 
 /// Look again until the environment reports `expected`, under [`STATUS_DEADLINE`] —

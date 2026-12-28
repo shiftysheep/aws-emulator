@@ -551,7 +551,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store guard lives in THIS block and no longer: everything the run needs is
         // copied out of the record here, and the run below happens with no guard held, so
         // one caller's handler cannot stall another caller's request.
-        let (invocation, slot, function_name, metered, kms_key_arn, version) = {
+        let (invocation, slot, function_name, metered, kms_key_arn) = {
             let mut store = state.lock();
         let (record, version) = crate::state::resolve_function(
             &mut store,
@@ -833,7 +833,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let started = start_durable_execution(
                 record,
                 input.durable_execution_name.as_deref(),
-                &version,
+                &executed_version,
                 &payload,
                 // The execution keeps the tenant the invocation named and the X-Ray chain it
                 // runs under — the very context the queued delivery reports to the handler in
@@ -1212,14 +1212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // over as it is written (`crate::state::live_answer`).
             live: None,
         };
-            (
-                invocation,
-                admitted.slot,
-                function_name,
-                metered,
-                kms_key_arn,
-                version,
-            )
+            (invocation, admitted.slot, function_name, metered, kms_key_arn)
         };
         // The slot this invocation holds, released when it goes out of scope — which is when
         // this invocation is answered, however it ends. "Keep the connection open until the
@@ -1268,7 +1261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(record) => start_durable_execution(
                     record,
                     input.durable_execution_name.as_deref(),
-                    &version,
+                    &executed_version,
                     &invocation.payload,
                     // The execution keeps the tenant this invocation named and the X-Ray chain
                     // it runs under, which is the context the run itself reports in
@@ -1671,16 +1664,25 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
 /// starting invocation contributes to the execution: the `TenantId` it named, which is part of
 /// whose execution a held name is, and the X-Ray tracing header it runs under, which the
 /// execution keeps and `GetDurableExecution` reports.
+///
+/// `executed_version` is the version THIS invocation resolved to and runs on — a version
+/// number or `$LATEST`, never the qualifier the call named, since the modelled
+/// `DurableExecutionArn` pattern admits no alias name there. It is the version the execution
+/// is registered and read under, and the version whose configuration says whether the
+/// function is durable at all: an invocation of an alias that splits its invocations between
+/// two versions resolves per invocation (`crate::state::alias_routing`), so the execution it
+/// starts belongs to the version its run actually happened on rather than to whichever
+/// version the alias names.
 fn start_durable_execution(
     record: &mut crate::state::FunctionRecord,
     requested_name: Option<&str>,
-    version: &str,
+    executed_version: &str,
     payload: &[u8],
     context: &crate::state::DurableExecutionStartContext<'_>,
     now: ::std::time::SystemTime,
 ) -> Result<StartedDurableExecution, InvokeError> {
     let durable = record
-        .config_of(version)
+        .config_of(executed_version)
         .is_some_and(|config| config.durable_config.is_some());
     if !durable {
         return Ok(StartedDurableExecution::default());
@@ -1688,13 +1690,8 @@ fn start_durable_execution(
     let name = requested_name
         .map(str::to_string)
         .unwrap_or_else(crate::state::mint_durable_execution_name);
-    // The execution runs under the VERSION the call resolved, not under the qualifier it
-    // named: the modelled `DurableExecutionArn` pattern admits `$LATEST` or a version
-    // number there and no alias name, and an alias names the version it invokes.
-    let resolved = record
-        .resolved_version(version)
-        .unwrap_or_else(|| version.to_string());
-    match record.start_durable_execution_for_tenant(&name, &resolved, payload, context, now) {
+    match record.start_durable_execution_for_tenant(&name, executed_version, payload, context, now)
+    {
         crate::state::DurableExecutionStart::Started(arn) => Ok(StartedDurableExecution {
             durable_execution_arn: Some(arn),
             // The token the execution was minted with, read off the record that holds it: it

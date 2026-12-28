@@ -194,7 +194,7 @@ async fn a_repository_is_reachable_only_in_its_own_region() {
             "PutImage",
             json!({
                 "repositoryName": name,
-                "imageManifest": "{\"schemaVersion\":2}",
+                "imageManifest": "{\"schemaVersion\":2,\"layers\":[{\"size\":1}]}",
                 "imageTag": "v1",
             }),
         ),
@@ -251,7 +251,8 @@ async fn two_regions_holding_one_name_hold_two_repositories() {
         "PutImage",
         &json!({
             "repositoryName": name,
-            "imageManifest": "{\"schemaVersion\":2,\"image\":\"first\"}",
+            "imageManifest":
+                "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"image\":\"first\"}",
             "imageTag": "v1",
         }),
     )

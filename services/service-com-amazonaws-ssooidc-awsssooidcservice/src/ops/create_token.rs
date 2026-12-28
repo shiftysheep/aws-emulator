@@ -233,9 +233,14 @@ enum PresentedGrant {
 /// not a fact about the caller's credentials. A `grantType` outside the ones this
 /// operation serves is settled here too, so nothing further is read for a request no
 /// grant of this service could satisfy.
+///
+/// `region` is the region of the endpoint the request was addressed to: a token this
+/// service issued is a grant only at the endpoint that issued it, so which records
+/// resolve at all is a question about that endpoint.
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
     input: &CreateTokenInput,
+    region: &str,
 ) -> Result<PresentedGrant, CreateTokenError> {
     match input.grant_type.as_str() {
         st::GRANT_TYPE_DEVICE_CODE => {
@@ -260,6 +265,21 @@ fn presented_grant(
                 return Err(invalid_request(st::DESCRIPTION_REFRESH_TOKEN_REQUIRED));
             };
             if !store.refresh_tokens.contains_key(refresh_token) {
+                return Err(invalid_grant(st::DESCRIPTION_INVALID_REFRESH_TOKEN));
+            }
+            // A token this service issued "was issued by and is only usable by calling
+            // IAM Identity Center endpoints" in the region that minted it, so a grant
+            // minted at another region's endpoint is no grant of THIS one. This
+            // operation models no region-specific refusal — `InvalidRequestRegionException`
+            // is declared for `CreateTokenWithIAM` alone — so the grant is refused as
+            // what it is here: a `refreshToken` this endpoint cannot resolve, the same
+            // answer an unknown, a spent and another client's token get, and the rotation
+            // below never runs, so the chain's region binding cannot migrate to the
+            // endpoint its holder last presented it to.
+            if store
+                .refresh_grant_issued_elsewhere(refresh_token, region)
+                .is_some()
+            {
                 return Err(invalid_grant(st::DESCRIPTION_INVALID_REFRESH_TOKEN));
             }
             Ok(PresentedGrant::RefreshToken(refresh_token.to_string()))
@@ -358,7 +378,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The grant the request is built on is settled first, against this
         // service's own records; only then is the caller's credential read.
-        let grant = presented_grant(&store, &input)?;
+        let grant = presented_grant(&store, &input, &region)?;
 
         // Every grant is then presented by an authenticated client: "Creates and
         // returns access and refresh tokens for clients that are authenticated
@@ -498,6 +518,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             PresentedGrant::RefreshToken(refresh_token) => {
                 let refresh_token = refresh_token.as_str();
                 let narrowed = (!requested_scopes.is_empty()).then_some(requested_scopes);
+                // The grant was settled as one of THIS endpoint above, so the region
+                // the new pair is recorded as issued by is the one that issued the
+                // grant being spent.
                 match store.rotate_refresh_token(
                     refresh_token,
                     &input.client_id,

@@ -52,7 +52,11 @@
 //! At most one delivery of one ENVIRONMENT runs at a time ([`claim_delivery`]) —
 //! an environment runs one daemon — while the deliveries of two environments run
 //! beside each other, as two environments' instances do; and a pass is bounded in
-//! what it takes on ([`MAX_ENVIRONMENTS_PER_PASS`], [`MAX_TASKS_PER_PASS`]).
+//! what it takes on ([`MAX_ENVIRONMENTS_PER_PASS`], [`MAX_TASKS_PER_PASS`]). The
+//! bound is a bound on ONE pass and not on which environments run a daemon: the
+//! passes go round the store in ROTATION, so every environment's queue is read
+//! whatever a store holds beside it
+//! ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::worker_daemons`]).
 
 use super::*;
 
@@ -94,13 +98,17 @@ const ATTRIBUTE_SENDER_ID: &str = "SenderId";
 /// An EMULATOR cadence, not a span the service documents: the daemon polls its
 /// queue continuously, and this is how often this process looks. Short enough
 /// that a task sent to the queue is handed to the application at once, and long
-/// enough that an idle environment costs one queue read per interval.
+/// enough that an idle environment costs one queue read per interval — which is
+/// all it costs, because what a delivery needs beyond that read is read only once
+/// a task is in hand ([`RunningApplication`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How many environments ONE pass drains, and how many tasks it takes from each
 /// of their queues: bounds on the work one pass does. The pass is the polling
 /// TASK's own, so the environment bound is as wide as the environments one store
-/// holds daemons for rather than as narrow as a request could afford.
+/// holds daemons for rather than as narrow as a request could afford — and a store
+/// holding more than this many is read in rotation, a pass at a time, so the bound
+/// leaves no environment unread.
 const MAX_ENVIRONMENTS_PER_PASS: usize = 64;
 /// See [`MAX_ENVIRONMENTS_PER_PASS`]. Ten is the most messages one Amazon SQS
 /// read may ask for.
@@ -136,36 +144,114 @@ pub struct WorkerDaemon {
 }
 
 impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
-    /// The daemons this store's environments run, at most `limit` of them.
+    /// The daemons this store's environments run, at most `limit` of them,
+    /// starting with the environment that follows `after`.
     ///
     /// A worker environment runs one as soon as its LAUNCH has completed — the
     /// daemon runs on the instances that launch provisioned — and a terminated
     /// environment runs none, since it runs nothing at all. An environment whose
     /// inventory holds no work queue has nothing to read, and so is not one.
     ///
+    /// EVERY one of them runs a daemon, which is what `after` is for: one pass is
+    /// bounded ([`MAX_ENVIRONMENTS_PER_PASS`]), so a store holding more worker
+    /// environments than one pass takes on is read in ROTATION — each pass starts
+    /// after the environment the pass before it stopped at and wraps round the end
+    /// — rather than reading the same first few queues for ever and leaving every
+    /// environment behind them with a daemon that never looks at its queue. `None`
+    /// starts at the beginning, which is where a store that has not been passed
+    /// over yet starts.
+    ///
+    /// An environment that has nothing to hand a task TO runs no daemon either:
+    /// the application its instances run is read when a task is in hand
+    /// ([`RunningApplication`]), and an environment this emulator can start none
+    /// for would have to put every task it took back, so its queue is left alone
+    /// instead of read.
+    ///
     /// The spans and the path come from the environment's RESOLVED configuration
     /// ([`Self::resolved_configuration_settings`]), so an option the caller left
     /// out is the value the published catalog states for it — the same value
     /// `DescribeConfigurationSettings` reads back.
-    pub(super) fn worker_daemons(&self, limit: usize) -> Vec<WorkerDaemon> {
-        self.environments
+    pub(super) fn worker_daemons(&self, after: Option<&str>, limit: usize) -> WorkerDaemonPass {
+        // The environments that RUN a daemon, by id — found with a cheap read of
+        // each environment's own record, so the configuration of one is resolved
+        // and its application read only for the environments this pass takes on.
+        let running: Vec<&str> = self
+            .environments
             .values()
             .filter(|environment| !environment.is_terminated())
             .filter(|environment| environment.initial_launch_phase().is_none())
-            .filter_map(|environment| self.worker_daemon_of(environment))
-            .take(limit)
-            .collect()
+            .filter(|environment| self.holds_a_work_queue(environment))
+            .filter(|environment| self.runs_an_application(environment))
+            .map(|environment| environment.environment_id.as_str())
+            .collect();
+        if running.is_empty() || limit == 0 {
+            return WorkerDaemonPass::default();
+        }
+        // Where this pass starts: the first environment past the one the pass
+        // before it stopped at, and the beginning again once there is none —
+        // which is both how the rotation wraps and where a pass whose environment
+        // has since gone picks up.
+        let start = after
+            .and_then(|after| running.iter().position(|environment| *environment > after))
+            .unwrap_or(0);
+        let taken: Vec<&str> = running
+            .iter()
+            .copied()
+            .cycle()
+            .skip(start)
+            .take(running.len().min(limit))
+            .collect();
+        WorkerDaemonPass {
+            // The LAST environment this pass took on, whatever came of resolving
+            // it: where the next pass starts is what this pass covered, so an
+            // environment at the end of the window that resolves to no daemon
+            // cannot hold the rotation still.
+            passed: taken.last().map(|environment_id| (*environment_id).to_string()),
+            daemons: taken
+                .iter()
+                .filter_map(|environment_id| self.environments.get(*environment_id))
+                .filter_map(|environment| self.worker_daemon_of(environment))
+                .collect(),
+        }
+    }
+
+    /// Whether `environment`'s own inventory holds the tier's work queue, which is
+    /// what the daemon reads ([`QUEUE_ROLE_WORKER`]).
+    fn holds_a_work_queue(&self, environment: &Environment) -> bool {
+        environment
+            .resources
+            .as_ref()
+            .is_some_and(|resources| work_queue_of(resources).is_some())
+    }
+
+    /// Whether this emulator can start the application `environment`'s instances
+    /// run — the release it reports deployed, or the sample application where it
+    /// reports none — WITHOUT reading that application, which copies the bundle
+    /// ([`Self::running_application`]).
+    ///
+    /// The conditions are that read's own: a version this service holds no
+    /// readable bundle for, and which does not deploy the sample application, is
+    /// one no application can be started from.
+    fn runs_an_application(&self, environment: &Environment) -> bool {
+        let Some(version_label) = environment.version_label.as_deref() else {
+            // "If not specified, Elastic Beanstalk attempts to deploy the sample
+            // application", which this emulator carries.
+            return true;
+        };
+        self.application_versions
+            .get(&(
+                environment.application_name.clone(),
+                version_label.to_string(),
+            ))
+            .is_some_and(|version| {
+                version.bundle.is_some() || version.deploys_the_sample_application()
+            })
     }
 
     /// The daemon `environment` runs, or `None` for an environment that runs
     /// none.
     fn worker_daemon_of(&self, environment: &Environment) -> Option<WorkerDaemon> {
-        let queue = environment
-            .resources
-            .as_ref()?
-            .queues
-            .iter()
-            .find(|queue| queue.role == QUEUE_ROLE_WORKER)?;
+        let queue = work_queue_of(environment.resources.as_ref()?)?;
         let settings = self.resolved_configuration_settings(
             &environment.region,
             environment.solution_stack_name.as_deref(),
@@ -184,6 +270,31 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             error_visibility_timeout: sqsd_seconds(&settings, OPTION_ERROR_VISIBILITY_TIMEOUT),
         })
     }
+}
+
+/// What ONE pass of a store's daemons takes on: the daemons it runs, and the last
+/// environment it covered.
+///
+/// The two travel together because the rotation turns on the SECOND: the next pass
+/// starts after the environment this one stopped at, whatever came of resolving the
+/// daemons of the window ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::worker_daemons`]).
+#[derive(Debug, Default)]
+pub(super) struct WorkerDaemonPass {
+    pub(super) daemons: Vec<WorkerDaemon>,
+    /// The last environment the window covered, `None` for a pass that covered
+    /// none — which leaves the rotation where it was, since there was nothing to
+    /// move it past.
+    pub(super) passed: Option<String>,
+}
+
+/// The tier's WORK queue in the resource inventory `resources`, which is the queue
+/// the daemon reads — stated once, so the cheap read that decides whether an
+/// environment runs a daemon and the read that builds it cannot differ.
+fn work_queue_of(resources: &EnvironmentResources) -> Option<&EnvironmentQueue> {
+    resources
+        .queues
+        .iter()
+        .find(|queue| queue.role == QUEUE_ROLE_WORKER)
 }
 
 /// The value the configuration `settings` puts in force for the sqsd option
@@ -224,6 +335,11 @@ fn sqsd_seconds(settings: &[ConfigurationOptionSetting], option_name: &str) -> i
 /// await: the queue reads are in-process calls into Amazon SQS and the application
 /// is RUN, neither of which may happen under this service's lock. Call it with no
 /// state guard held.
+///
+/// One pass is BOUNDED ([`MAX_ENVIRONMENTS_PER_PASS`]), so where it starts rotates:
+/// this pass takes on the environments after the one the pass before it stopped at,
+/// which is what gives every environment of a store its daemon rather than the
+/// first few of them.
 pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &::smithy_server_runtime::EmbeddedEmulator,
@@ -234,8 +350,18 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
         return;
     };
     state.lock().materialize_due_transitions();
-    let daemons = state.lock().worker_daemons(MAX_ENVIRONMENTS_PER_PASS);
-    for daemon in daemons {
+    // Where the pass before this one stopped, so the environments of a store are
+    // read in rotation and none of them is left behind a bound
+    // ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::worker_daemons`]).
+    let held = passes(engine);
+    let after = held.as_ref().and_then(|held| held.lock().passed.clone());
+    let pass = state
+        .lock()
+        .worker_daemons(after.as_deref(), MAX_ENVIRONMENTS_PER_PASS);
+    if let (Some(held), Some(passed)) = (held.as_ref(), pass.passed) {
+        held.lock().passed = Some(passed);
+    }
+    for daemon in pass.daemons {
         // ONE delivery in flight per ENVIRONMENT: an environment runs one daemon,
         // and that daemon is the environment's own — so a pass that finds this
         // environment's daemon still handing a task over leaves it to finish and
@@ -244,33 +370,30 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
         let Some(claim) = claim_delivery(engine, &daemon.environment_id) else {
             continue;
         };
-        // The application this environment's INSTANCES run, which is what the
-        // daemon on them hands a task to: the release the environment reports
-        // deployed, and the sample application an environment that named no
-        // version runs instead ([`super::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::running_application`]) —
-        // the same application its own address is answered by, so a worker
-        // environment's queue is drained by whichever application its instances
-        // are running.
-        let application = state.lock().running_application(&daemon.environment_id);
-        let Some(application) = application else {
-            // The environment runs no application this emulator can start, so
-            // there is nothing to hand a task to: the tasks stay in the queue.
-            continue;
-        };
-        // The application makes its own AWS calls as the role the environment's
-        // instances run as, exactly as it does when its address is dialled
+        // WHERE the application this environment's instances run is read from
+        // once there is a task to hand to it — resolved then rather than now
+        // ([`RunningApplication`]).
+        //
+        // The seam that application makes its own AWS calls over is resolved
+        // HERE, because it is built from the ENGINE: the role the environment's
+        // instances run as, exactly as when its address is dialled
         // ([`super::application_identity`]).
-        let application = application.running_as(application_aws_access(
-            engine,
-            callback,
-            // The pass belongs to the environment rather than to a call, so it
-            // holds no credential store of its own: the session last minted for
-            // the environment is the one its application presents.
-            None,
-            &daemon.region,
-            &daemon.environment_id,
-        ));
-        deliver_beside_the_pass(callback, daemon, application, claim).await;
+        let running = RunningApplication {
+            held: state.clone(),
+            environment_id: daemon.environment_id.clone(),
+            aws: application_aws_access(
+                engine,
+                callback,
+                // The pass belongs to the environment rather than to a call, so
+                // it holds no credential store of its own: the session last
+                // minted for the environment is the one its application
+                // presents.
+                None,
+                &daemon.region,
+                &daemon.environment_id,
+            ),
+        };
+        deliver_beside_the_pass(callback, daemon, running, claim).await;
     }
 }
 
@@ -291,7 +414,7 @@ pub async fn deliver_worker_tasks<Eng: Send + Sync + 'static>(
 async fn deliver_beside_the_pass(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     daemon: WorkerDaemon,
-    application: DeployedApplication,
+    running: RunningApplication,
     claim: DeliveryClaim,
 ) {
     if ::tokio::runtime::Handle::try_current().is_ok() {
@@ -300,12 +423,51 @@ async fn deliver_beside_the_pass(
             // Given up when this delivery is over, however it ends, so the next
             // pass finds this environment's daemon free again.
             let _claim = claim;
-            deliver_one_queue(&callback, &daemon, &application).await;
+            deliver_one_queue(&callback, &daemon, running).await;
         });
         return;
     }
     let _claim = claim;
-    deliver_one_queue(callback, &daemon, &application).await;
+    deliver_one_queue(callback, &daemon, running).await;
+}
+
+/// WHERE the application an environment's instances run is read from, read once a
+/// task is in hand.
+///
+/// Reading it COPIES the deployed bundle and re-derives the configuration that
+/// bundle runs under
+/// ([`super::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::running_application`]),
+/// which is work an environment whose queue hands nothing over has nothing to do
+/// with — and a daemon polls its queue whether or not there is anything on it. So
+/// the pass carries this instead of the application itself, and a pass over an
+/// environment with no task costs one queue read and nothing besides, however much
+/// that environment deploys and however many environments a store holds daemons
+/// for.
+struct RunningApplication {
+    /// The store the environment's release is read out of, as the handle it is:
+    /// the lock is taken for the read alone, never held across an await.
+    held: ::engine::ServiceState<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>,
+    environment_id: String,
+    /// What an AWS call of the application's OWN travels over, resolved by the
+    /// pass because it is built from the engine
+    /// ([`super::application_identity::application_aws_access`]).
+    aws: Option<::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess>,
+}
+
+impl RunningApplication {
+    /// The application this environment's INSTANCES run, which is what the daemon
+    /// on them hands a task to: the release the environment reports deployed, and
+    /// the sample application an environment that named no version runs instead —
+    /// the same application its own address is answered by, so a worker
+    /// environment's queue is drained by whichever application its instances are
+    /// running.
+    ///
+    /// `None` for an environment that runs no application this emulator can start,
+    /// which has nothing to hand a task to.
+    fn read(self) -> Option<DeployedApplication> {
+        let application = self.held.lock().running_application(&self.environment_id)?;
+        Some(application.running_as(self.aws))
+    }
 }
 
 /// Take what one environment's work queue holds and hand each task to its
@@ -313,7 +475,7 @@ async fn deliver_beside_the_pass(
 async fn deliver_one_queue(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     daemon: &WorkerDaemon,
-    application: &DeployedApplication,
+    running: RunningApplication,
 ) {
     let client = ::service_common::sqs_client::sqs_client_over_callback(callback, &daemon.region);
     let read = client
@@ -335,6 +497,28 @@ async fn deliver_one_queue(
             );
             return;
         }
+    };
+    if answered.messages().is_empty() {
+        // The queue handed nothing over, so there is no task for the application
+        // and no reason to read which application that is.
+        return;
+    }
+    let Some(application) = running.read() else {
+        // The release this environment reports deployed stopped being one an
+        // application can be started from between the pass that took this
+        // environment on and this read — the pass leaves an environment that runs
+        // no such application alone
+        // ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::worker_daemons`]),
+        // so this is that race and nothing else. There is nothing to hand these
+        // tasks to, so each of them goes back to the queue the way a task the
+        // application did not carry out does, rather than staying invisible for the
+        // whole span the read above hid it for.
+        for message in answered.messages() {
+            if let Some(receipt) = message.receipt_handle() {
+                returned_to_the_queue(&client, daemon, receipt).await;
+            }
+        }
+        return;
     };
     for message in answered.messages() {
         let Some(receipt) = message.receipt_handle() else {
@@ -368,20 +552,33 @@ async fn deliver_one_queue(
         // becomes visible again after the daemon's own error visibility timeout
         // and is offered once more, each delivery counting against the queue's
         // redrive policy.
-        if let Err(failure) = client
-            .change_message_visibility()
-            .queue_url(&daemon.queue_url)
-            .receipt_handle(receipt)
-            .visibility_timeout(daemon.error_visibility_timeout)
-            .send()
-            .await
-        {
-            ::tracing::debug!(
-                queue = %daemon.queue_url,
-                detail = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
-                "the refused task could not be returned to this environment's work queue",
-            );
-        }
+        returned_to_the_queue(&client, daemon, receipt).await;
+    }
+}
+
+/// RETURN one task to the environment's work queue: it becomes visible again after
+/// the daemon's own error visibility timeout and is offered once more, each
+/// delivery counting against that queue's redrive policy — which is what carries a
+/// task the application never carries out to the dead-letter queue that policy
+/// names.
+async fn returned_to_the_queue(
+    client: &::aws_sdk_sqs::Client,
+    daemon: &WorkerDaemon,
+    receipt: &str,
+) {
+    if let Err(failure) = client
+        .change_message_visibility()
+        .queue_url(&daemon.queue_url)
+        .receipt_handle(receipt)
+        .visibility_timeout(daemon.error_visibility_timeout)
+        .send()
+        .await
+    {
+        ::tracing::debug!(
+            queue = %daemon.queue_url,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+            "the refused task could not be returned to this environment's work queue",
+        );
     }
 }
 
@@ -459,6 +656,11 @@ pub struct WorkerDaemonPasses {
     /// ([`drive_worker_daemons`]), so one store is polled by one task however
     /// many calls it serves.
     polled: bool,
+    /// The environment the pass before this one stopped at, which the next pass
+    /// starts after: one pass is bounded, so this is what rotates the bound over
+    /// every environment of the store rather than over its first few
+    /// ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::worker_daemons`]).
+    passed: Option<String>,
 }
 
 /// The claim ONE environment's daemon holds while it is handing a task over, given
@@ -564,6 +766,255 @@ pub fn drive_worker_daemons<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worker environment of a store that deploys `version_label`, launched and
+    /// SETTLED — the state an environment runs its daemon in — identified by the
+    /// ordinal its id and its name carry.
+    ///
+    /// Everything the rotation rule does not turn on is left at what a launch
+    /// stating none of it resolves to, and the launch's own provisioning is what
+    /// puts the work queue in the environment's inventory. A launch that names no
+    /// version deploys the sample application, which this emulator carries.
+    fn settled_worker_deploying(
+        state: &mut ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        ordinal: usize,
+        version_label: Option<&str>,
+    ) -> String {
+        let environment_id = format!("e-rotation{ordinal:04}");
+        let environment_name = format!("rotation-{ordinal:04}");
+        let mut environment = Environment::launching(EnvironmentLaunch {
+            environment_id: environment_id.clone(),
+            environment_name: environment_name.clone(),
+            sequence: ordinal as u64,
+            region: "us-west-2",
+            cname_prefix: environment_name,
+            cname_prefix_stated: false,
+            application_name: ROTATION_APPLICATION,
+            version_label: version_label.map(str::to_string),
+            solution_stack_name: None,
+            platform_arn: None,
+            template_name: None,
+            description: None,
+            tier: Some(EnvironmentTier {
+                name: Some("Worker".to_string()),
+                r#type: Some("SQS/HTTP".to_string()),
+                version: Some("1.0".to_string()),
+            }),
+            option_settings: Vec::new(),
+            operations_role: None,
+            tags: Vec::new(),
+            environment_links: Vec::new(),
+            request_id: "the rotation request",
+        });
+        // The launch the CLOCK has already settled: the daemon runs on the
+        // instances that launch provisioned ([`Environment::initial_launch_phase`]).
+        environment.status = STATUS_READY.to_string();
+        environment.pending_status = None;
+        state
+            .environments
+            .insert(environment_id.clone(), environment);
+        environment_id
+    }
+
+    /// The same environment deploying the sample application, which is what a
+    /// launch that names no version of its own runs.
+    fn settled_worker(
+        state: &mut ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        ordinal: usize,
+    ) -> String {
+        settled_worker_deploying(state, ordinal, None)
+    }
+
+    /// The application the rotation's environments are launched under.
+    const ROTATION_APPLICATION: &str = "the rotation application";
+
+    /// Record a version of [`ROTATION_APPLICATION`] whose bundle this service
+    /// holds NO readable files for and which is not the sample application — the
+    /// release an environment can have no application started from.
+    fn version_with_no_readable_bundle(
+        state: &mut ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        version_label: &str,
+    ) {
+        let at = now();
+        state.application_versions.insert(
+            (ROTATION_APPLICATION.to_string(), version_label.to_string()),
+            ApplicationVersion {
+                application_name: ROTATION_APPLICATION.to_string(),
+                version_label: version_label.to_string(),
+                arn: String::new(),
+                description: None,
+                // A location of the CALLER's, so this is that caller's archive
+                // rather than the sample application's.
+                source_bundle: Some(S3Location {
+                    s3_bucket: Some("the-callers-own-bucket".to_string()),
+                    s3_key: Some("bundles/unread.zip".to_string()),
+                }),
+                bundle: None,
+                undeployable_bundle: false,
+                process: None,
+                status: VERSION_STATUS_UNPROCESSED.to_string(),
+                date_created: at,
+                date_updated: at,
+                tags: Vec::new(),
+                sequence: 1,
+                pending_processing: None,
+            },
+        );
+    }
+
+    /// RULE: an environment with no application to hand a task TO runs no daemon,
+    /// so its queue is not read at all — and it does not hold the rotation still
+    /// either: the environments beside it are reached just the same.
+    #[test]
+    fn an_environment_with_no_application_runs_no_daemon_and_holds_no_rotation() {
+        let mut state = ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::default();
+        // Three environments: one deploying a release this service holds no
+        // readable bundle for, between two that run the sample application.
+        let unreadable = "v-unreadable";
+        version_with_no_readable_bundle(&mut state, unreadable);
+        let first = settled_worker(&mut state, 0);
+        let without = settled_worker_deploying(&mut state, 1, Some(unreadable));
+        let last = settled_worker(&mut state, 2);
+
+        // One pass wide enough for all three: the one with no application is not
+        // among the daemons, and the two beside it are.
+        let taken = state.worker_daemons(None, 8);
+        let reached: Vec<String> = taken
+            .daemons
+            .iter()
+            .map(|daemon| daemon.environment_id.clone())
+            .collect();
+        assert_eq!(
+            reached,
+            vec![first.clone(), last.clone()],
+            "expected the environments that run an application and no others, got {reached:?}"
+        );
+        assert!(
+            !reached.contains(&without),
+            "an environment with no application to hand a task to must run no daemon, got \
+             {reached:?}"
+        );
+
+        // And a pass that takes on ONE at a time still reaches both of them, so
+        // the environment without an application is not a pass the rotation spends
+        // on nothing.
+        let mut after: Option<String> = None;
+        let mut rotated: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let taken = state.worker_daemons(after.as_deref(), 1);
+            rotated.extend(
+                taken
+                    .daemons
+                    .iter()
+                    .map(|daemon| daemon.environment_id.clone()),
+            );
+            after = taken.passed;
+        }
+        assert_eq!(
+            rotated,
+            vec![first, last],
+            "expected the rotation to reach each environment that runs a daemon, got {rotated:?}"
+        );
+    }
+
+    /// One row: how many worker environments the store holds, and how many of them
+    /// ONE pass takes on.
+    struct RotationRow {
+        case: &'static str,
+        environments: usize,
+        /// The bound on one pass, which [`MAX_ENVIRONMENTS_PER_PASS`] is one value
+        /// of: the rule is about the bound, not about its size.
+        limit: usize,
+    }
+
+    /// RULE: every environment that runs a daemon is reached. One pass is bounded
+    /// ([`MAX_ENVIRONMENTS_PER_PASS`]), so the passes go round the store in
+    /// ROTATION — each starts after the environment the one before it stopped at
+    /// and wraps at the end — and a store holding more worker environments than one
+    /// pass takes on has every one of its queues read within as many passes as the
+    /// bound divides it into, rather than its first few read for ever and the rest
+    /// left with a daemon that never looks.
+    #[test]
+    fn every_worker_environment_is_reached_however_many_the_store_holds() {
+        // The rows span what the rule generalises over: a store with nothing to
+        // poll, one holding fewer environments than a pass takes on, one holding
+        // exactly that many, and ones holding more — including a count the bound
+        // does not divide, where the last pass wraps past the end.
+        let rows = [
+            RotationRow {
+                case: "a store holding no environment at all",
+                environments: 0,
+                limit: 4,
+            },
+            RotationRow {
+                case: "fewer environments than one pass takes on",
+                environments: 3,
+                limit: 4,
+            },
+            RotationRow {
+                case: "exactly as many as one pass takes on",
+                environments: 4,
+                limit: 4,
+            },
+            RotationRow {
+                case: "twice as many as one pass takes on",
+                environments: 8,
+                limit: 4,
+            },
+            RotationRow {
+                case: "more than one pass takes on, and not a whole number of passes",
+                environments: 7,
+                limit: 3,
+            },
+            RotationRow {
+                case: "many environments and a pass that takes on one",
+                environments: 5,
+                limit: 1,
+            },
+        ];
+        for row in rows {
+            let RotationRow {
+                case,
+                environments,
+                limit,
+            } = row;
+            let mut state = ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::default();
+            let mut expected: Vec<String> = (0..environments)
+                .map(|ordinal| settled_worker(&mut state, ordinal))
+                .collect();
+            expected.sort();
+
+            // As many passes as the bound divides the store into, each starting
+            // where the one before it stopped — and at least one, so a store with
+            // nothing to poll is passed over too.
+            let mut reached: ::std::collections::BTreeSet<String> =
+                ::std::collections::BTreeSet::new();
+            let mut after: Option<String> = None;
+            for pass in 0..environments.div_ceil(limit).max(1) {
+                let taken = state.worker_daemons(after.as_deref(), limit);
+                assert_eq!(
+                    taken.daemons.len(),
+                    environments.min(limit),
+                    "case {case:?} (pass {pass}): expected a pass to take on what the bound \
+                     allows, got {:?}",
+                    taken
+                        .daemons
+                        .iter()
+                        .map(|daemon| daemon.environment_id.clone())
+                        .collect::<Vec<String>>()
+                );
+                for daemon in &taken.daemons {
+                    reached.insert(daemon.environment_id.clone());
+                }
+                after = taken.passed;
+            }
+            let reached: Vec<String> = reached.into_iter().collect();
+            assert_eq!(
+                reached, expected,
+                "case {case:?}: expected every worker environment to be reached, got {reached:?}"
+            );
+        }
+    }
 
     /// RULE: a delivery is claimed PER ENVIRONMENT — one environment runs one
     /// daemon, so that environment has at most one delivery in flight, while the

@@ -46,12 +46,15 @@
 //! not include cookies states none, "in which case CloudFront doesn't include cookies in the
 //! logs".
 //!
-//! The OBJECT is written by the one write a vended-log delivery makes into a bucket
-//! ([`::service_common::vended_logs::delivered_object`]): the lines newline-delimited and
-//! gzipped, under the media type a gzip object carries. Delivery is BEST EFFORT, as it is for
-//! every log plane here: the viewer has already been answered, so a bucket a client has since
-//! deleted, or a write the object store refuses, loses the file and is reported in tracing
-//! rather than failing the request.
+//! The OBJECT is written by the one write a vended-log delivery makes into a bucket it knows by
+//! NAME ([`::service_common::vended_logs::delivered_object_wherever_it_lives`]): the lines
+//! newline-delimited and gzipped, under the media type a gzip object carries, addressed at the
+//! endpoint that serves a bucket wherever it lives — the same endpoint the configuration's
+//! bucket was resolved and granted to at (`crate::state::standard_logging`), because the address
+//! `Bucket` carries need not state the Region the bucket lives in. Delivery is BEST EFFORT, as
+//! it is for every log plane here: the viewer has already been answered, so a bucket a client
+//! has since deleted, or a write the object store refuses, loses the file and is reported in
+//! tracing rather than failing the request.
 //!
 //! What the plane may ADD to the object store is bounded whatever a caller asks for, since a
 //! viewer request needs no credential: one file per served request up to
@@ -115,7 +118,7 @@ const VERSION_LINE: &str = "#Version: 1.0";
 const FIELDS_PREFIX: &str = "#Fields: ";
 
 /// What a standard access-log file's name ends with: the gzip stream
-/// [`::service_common::vended_logs::delivered_object`] writes it as.
+/// [`::service_common::vended_logs::delivered_object_wherever_it_lives`] writes it as.
 const FILE_SUFFIX: &str = ".gz";
 
 /// The delimiter one record's values are separated by, and the one the `#Fields` line uses for
@@ -163,9 +166,13 @@ static DELIVERED_FILES: ::std::sync::atomic::AtomicUsize =
 pub struct Destination {
     /// The bucket the files are delivered into, as `LoggingConfig$Bucket`'s address names
     /// it.
+    ///
+    /// The NAME alone: the Region the bucket lives in is not part of the configuration — the
+    /// documented address form states none, and a form that states one states where a client
+    /// wrote the address rather than where Amazon S3 holds the bucket — so the file is written
+    /// wherever that bucket lives ([`deliver`]), at the same endpoint the bucket was resolved
+    /// and granted to at (`crate::state::standard_logging`).
     bucket: String,
-    /// The Region that address addresses the bucket in.
-    region: String,
     /// `LoggingConfig$Prefix`, with no trailing separator: the layout below puts one between
     /// the prefix and the file's own name.
     prefix: String,
@@ -189,10 +196,10 @@ impl Destination {
             return None;
         }
         let host = logging.bucket.as_deref().map(str::trim).unwrap_or_default();
-        let (bucket, region) = crate::service::origin_access::s3_bucket_address(host)?;
+        let (bucket, _addressed_region) =
+            crate::service::origin_access::s3_bucket_address(host)?;
         Some(Self {
             bucket,
-            region,
             prefix: logging
                 .prefix
                 .as_deref()
@@ -242,13 +249,15 @@ pub(super) async fn deliver(
         logged.at,
         logged.request_id,
     );
-    // The one write a vended-log delivery makes into a bucket
-    // ([`::service_common::vended_logs::delivered_object`]): the lines newline-delimited and
-    // gzipped, put with the media type a gzip object carries, best effort — which is exactly
-    // what a log file delivered into a bucket is, whichever plane produced it.
-    ::service_common::vended_logs::delivered_object(
+    // The one write a vended-log delivery makes into a bucket it knows by NAME
+    // ([`::service_common::vended_logs::delivered_object_wherever_it_lives`]): the lines
+    // newline-delimited and gzipped, put with the media type a gzip object carries, at the
+    // endpoint that serves a bucket wherever it lives — which is where the configuration's
+    // bucket was resolved and granted to (`crate::state::standard_logging`), since the address
+    // this member carries need not state the Region the bucket lives in. Best effort, which is
+    // exactly what a log file delivered into a bucket is, whichever plane produced it.
+    ::service_common::vended_logs::delivered_object_wherever_it_lives(
         ctx,
-        &destination.region,
         &destination.bucket,
         &key,
         &file_lines(logged, destination.include_cookies),

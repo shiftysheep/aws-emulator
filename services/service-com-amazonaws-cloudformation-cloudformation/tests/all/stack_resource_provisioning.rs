@@ -84,14 +84,33 @@ pub(crate) async fn s3_as(
     path: &str,
     body: &[u8],
 ) -> S3Answer {
+    s3_in(router, REGION, access_key_id, method, path, body).await
+}
+
+/// [`s3_as`] addressed to ONE Region's endpoint and signed for that same Region, rather than to
+/// the Region every other suite of this target works in.
+///
+/// Amazon S3 serves a bucket at the endpoint of the Region it was created in and judges the
+/// Region a request's credential scope names against the endpoint it reached, so a suite that
+/// deploys outside the default Region stages its objects at THAT Region's endpoint — the
+/// parameterised form of the one caller above, so there is still one spelling of an S3 request
+/// in this target.
+pub(crate) async fn s3_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    access_key_id: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> S3Answer {
     let request = http::Request::builder()
         .method(method)
-        .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))
-        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .uri(format!("https://s3.{region}.amazonaws.com{path}"))
+        .header("host", format!("s3.{region}.amazonaws.com"))
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/s3/aws4_request, \
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/s3/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )

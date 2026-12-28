@@ -72,7 +72,7 @@ pub fn vpc_endpoint_name_addresses(
             .iter()
             .flatten()
             .filter_map(|entry| entry.dns_name.as_deref())
-            .any(|name| name.trim_end_matches('.').eq_ignore_ascii_case(&asked));
+            .any(|name| endpoint_name_answers(name, &asked));
         if !answers {
             continue;
         }
@@ -106,6 +106,75 @@ pub fn vpc_endpoint_name_addresses(
         );
     }
     None
+}
+
+/// The addresses the interface VPC ENDPOINT `vpc_endpoint_id` ANSWERS ON, whatever name it was
+/// reached by: the addresses of the endpoint network interfaces it is served through, in the
+/// order the endpoint reports them.
+///
+/// An interface endpoint IS its endpoint network interfaces, so every name of it — its own
+/// endpoint-specific names, each private DNS name it intercepts, and a record another service
+/// publishes POINTING AT the endpoint ("a list of VpcEndpointIds of an API (RestApi) against
+/// which to create Route53 ALIASes", which is such a record) — stands for exactly these
+/// addresses. This is the reading for that last case: a service that publishes a name of its own
+/// for one of its resources AT an endpoint of this account resolves it here rather than holding a
+/// copy of the endpoint's interfaces.
+///
+/// Empty for an id the account has no endpoint under, for an endpoint still being provisioned —
+/// its addresses are answered once it is in service, as its own names are — and for one served
+/// through no interface at all.
+#[must_use]
+pub fn vpc_endpoint_interface_addresses(
+    store: &ComAmazonawsEc2Amazonec2State,
+    vpc_endpoint_id: &str,
+) -> Vec<String> {
+    let Some(endpoint) = store.vpc_endpoints.get(vpc_endpoint_id) else {
+        return Vec::new();
+    };
+    if endpoint.state.as_deref() != Some(VPC_ENDPOINT_STATE_AVAILABLE) {
+        return Vec::new();
+    }
+    endpoint
+        .network_interface_ids
+        .iter()
+        .flatten()
+        .filter_map(|interface_id| store.network_interfaces.get(interface_id))
+        .flat_map(|interface| {
+            interface
+                .private_ip_address
+                .clone()
+                .into_iter()
+                .chain(interface.ipv6_address.clone())
+        })
+        .collect()
+}
+
+/// Whether the name `published` an endpoint announces ANSWERS the query for `asked`.
+///
+/// The name itself does, as a resolver compares a DNS name: without the root dot either
+/// spelling may carry and without regard to case (RFC 4343).
+///
+/// A name the SERVICE publishes as a WILDCARD answers for every name under the domain it
+/// covers as well (RFC 4592 §2.1.1: a `*` label matches any name below its owner that no
+/// closer name covers). That is the one record such a service's private hosted zone holds —
+/// the Amazon API Gateway `execute-api` plane answers every REST API of a Region at a host of
+/// its own, the Glue sessions plane every session, Amazon S3 every bucket — so an endpoint
+/// that intercepts the wildcard answers for each of those per-resource hosts inside its VPC,
+/// which is what makes one of them reachable there at all. The wildcard does NOT answer for
+/// the domain itself, which is a name of its own and not one below the `*` label.
+///
+/// `asked` is already the queried name read as a DNS name is: trimmed, without the root dot
+/// and case-folded ([`vpc_endpoint_name_addresses`]).
+fn endpoint_name_answers(published: &str, asked: &str) -> bool {
+    let published = published.trim().trim_end_matches('.');
+    if published.eq_ignore_ascii_case(asked) {
+        return true;
+    }
+    let Some(domain) = published.strip_prefix("*.") else {
+        return false;
+    };
+    let under = format!(".{}", domain.to_ascii_lowercase());
+    asked.len() > under.len() && asked.ends_with(&under)
 }
 
 /// The Availability Zone the name `asked` of `endpoint` names, or `None` for a name that names
@@ -185,5 +254,90 @@ pub fn register_as_the_vpc_endpoint_names<Eng: Send + Sync + 'static>(engine: &E
         crate::state::service_state(engine),
     ) {
         register.registering(EC2_ENDPOINT_PREFIX, Arc::new(VpcEndpointNames(state)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a name an endpoint announces answers the query for that name itself, and a name the
+    /// SERVICE publishes as a WILDCARD answers for every name BELOW the domain it covers (RFC
+    /// 4592 §2.1.1) — which is how one record of an endpoint's private hosted zone covers every
+    /// per-resource host a service answers under its own domain — while the domain itself, a name
+    /// beside it and a name of another zone are none of its.
+    ///
+    /// The rows span what the reading generalises over: the form of the published name (a plain
+    /// host, a wildcard), how far below the wildcard's domain the asked name sits (one label,
+    /// several), the spellings a resolver hands a published name in (the root dot, another case),
+    /// and the names outside the class (the wildcard's own domain, a name whose last labels only
+    /// end with it, another zone's name).
+    #[test]
+    fn a_published_name_answers_for_itself_and_a_wildcard_for_every_name_below_it() {
+        // (case, the name the endpoint announces, the name asked about, whether it answers)
+        let rows: &[(&str, &str, &str, bool)] = &[
+            (
+                "the plain name the endpoint announces",
+                "logs.us-west-2.amazonaws.com",
+                "logs.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "the same name announced with the root dot",
+                "logs.us-west-2.amazonaws.com.",
+                "logs.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "the same name announced in another case",
+                "LOGS.US-WEST-2.AMAZONAWS.COM",
+                "logs.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "a per-resource host one label below a wildcard",
+                "*.execute-api.us-west-2.amazonaws.com",
+                "abc1230000.execute-api.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "a host several labels below a wildcard",
+                "*.s3.us-west-2.amazonaws.com",
+                "object.bucket.s3.us-west-2.amazonaws.com",
+                true,
+            ),
+            (
+                "the domain the wildcard covers, which is a name of its own",
+                "*.execute-api.us-west-2.amazonaws.com",
+                "execute-api.us-west-2.amazonaws.com",
+                false,
+            ),
+            (
+                "a name that merely ends with the wildcard's domain",
+                "*.execute-api.us-west-2.amazonaws.com",
+                "notexecute-api.us-west-2.amazonaws.com",
+                false,
+            ),
+            (
+                "a name of another zone entirely",
+                "*.execute-api.us-west-2.amazonaws.com",
+                "api.example.com",
+                false,
+            ),
+            (
+                "another name under the same domain as a plain published name",
+                "logs.us-west-2.amazonaws.com",
+                "abc.logs.us-west-2.amazonaws.com",
+                false,
+            ),
+        ];
+        for (case, published, asked, expected) in rows {
+            let answers = endpoint_name_answers(published, asked);
+            assert_eq!(
+                answers, *expected,
+                "case {case:?}: expected {published:?} to answer {asked:?} = {expected}, got \
+                 {answers}"
+            );
+        }
     }
 }

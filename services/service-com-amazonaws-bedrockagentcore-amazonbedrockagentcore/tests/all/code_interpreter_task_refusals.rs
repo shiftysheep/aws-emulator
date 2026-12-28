@@ -22,8 +22,9 @@
 //!   `Task not found: <taskId>`, whose only variable part is the id the REQUEST carried;
 //! * a `stopTask` that DID stop a task answers `isError` false with the fixed text
 //!   `Successfully canceled a command execution task`, and the task then reports the status a
-//!   cancellation leaves it in — RECORDED: `canceled`, with both streams empty and with
-//!   neither an `exitCode` nor an `executionTime`, because the command it carried never ran.
+//!   KILLED command leaves — RECORDED: `failed`, with both streams empty and with the exit
+//!   code a process ended by the kill signal reports (128 + 9), because the stop signalled the
+//!   command chain rather than withdrawing it.
 //!
 //! `TaskStatus`'s values are `submitted | working | completed | canceled | failed` (source:
 //! `smithy_query(query="shape", shape="TaskStatus")`), and the rows below span every status
@@ -144,9 +145,182 @@ async fn poll_until(
     }
 }
 
+/// Whether this session has PERFORMED the task's command yet, read out of the store the
+/// handlers share: the clock owes the performing, and a call of the session materialises it,
+/// so this is how a case tells a task whose command is being waited out from one whose command
+/// has not started. The test reaching into the store, not an emulator behaviour.
+fn command_performed(engine: &engine::InMemoryEngine, session_id: &str, task_id: &str) -> bool {
+    let state = agentcore::state::service_state(engine).expect("the service state");
+    let store = state.lock();
+    store
+        .code_interpreters
+        .get(SYSTEM_INTERPRETER)
+        .and_then(|held| held.sessions.get(session_id))
+        .and_then(|session| session.tasks.get(task_id))
+        .expect("the task that was just submitted")
+        .outcome
+        .is_some()
+}
+
+/// Poll the session until it has performed `task_id`'s command, or the deadline passes: each
+/// round is a call of the session, which is what materialises the performing the clock owes.
+async fn poll_until_performed(
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    case: &str,
+    session: &str,
+    task_id: &str,
+) {
+    let started = Instant::now();
+    loop {
+        let read = tool(router, case, session, "getTask", json!({"taskId": task_id})).await;
+        if command_performed(engine, session, task_id) {
+            return;
+        }
+        assert!(
+            started.elapsed() < CONVERGENCE_DEADLINE,
+            "case {case:?}: the session never performed the task's command, got {read}"
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// One row of the table below: a task to stop, and whether the stop is to reach it while its
+/// command is being waited out rather than before the command has started at all.
+struct Stopped {
+    case: &'static str,
+    command: &'static str,
+    /// `true` to let the session PERFORM the command — one whose own wait keeps it working —
+    /// before the stop reaches it, `false` to stop it before its command falls due.
+    running: bool,
+}
+
+/// RULE: a `stopTask` KILLS the task's command chain rather than withdrawing it, so a task a
+/// stop ended settles in the status a killed command leaves — `failed`, carrying the status a
+/// process the kill signal ended exits with and nothing on either stream, because the command
+/// never reached its own end and what it would have written never arrived.
+///
+/// Rows span what the rule generalises over: WHERE in its lifecycle the stop reaches the task
+/// (one whose command has not fallen due and one whose command is being waited out), the FORM
+/// of the command (a chain, a script that writes before its wait, one whose own last word is a
+/// non-zero status) and the status the command would have come to had nothing stopped it.
+/// Every row is answered the same way, which is what the rule says.
+#[tokio::test]
+async fn a_stopped_task_reports_the_status_a_killed_command_leaves() {
+    let (router, engine) = emulator();
+    let session = start_session(&router, json!({})).await;
+
+    let rows = [
+        Stopped {
+            case: "a chain whose command has not fallen due",
+            command: "sleep 300 && printf x > twin.txt",
+            running: false,
+        },
+        Stopped {
+            case: "a script whose wait keeps it working",
+            command: "sh -c 'sleep 300; printf x > waited.txt'",
+            running: true,
+        },
+        Stopped {
+            case: "a script that writes before its wait",
+            command: "sh -c 'echo early; sleep 300'",
+            running: true,
+        },
+        Stopped {
+            case: "a script whose own last word is a non-zero status",
+            command: "sh -c 'sleep 300; exit 3'",
+            running: false,
+        },
+    ];
+
+    for Stopped {
+        case,
+        command,
+        running,
+    } in rows
+    {
+        let task_id = submit(&router, case, &session, command).await;
+        if running {
+            make_task_due(&engine, &session, &task_id);
+            poll_until_performed(&router, &engine, case, &session, &task_id).await;
+        } else {
+            // Held well away from falling due, so the stop reaches a command that has not
+            // started whatever this host's speed.
+            hold_task(&engine, &session, &task_id);
+        }
+
+        let stopped = tool(
+            &router,
+            case,
+            &session,
+            "stopTask",
+            json!({"taskId": task_id.clone()}),
+        )
+        .await;
+        assert!(
+            !is_error(&stopped),
+            "case {case:?}: a stop that ended a task is not an error result, got {stopped}"
+        );
+        assert_eq!(
+            text_of(&stopped),
+            "Successfully canceled a command execution task",
+            "case {case:?}: expected the fixed success sentence, got {:?}",
+            text_of(&stopped)
+        );
+
+        // The stop and every later read of the task agree: one killed command, reported the
+        // same way by the call that ended it and by the call that reads it back.
+        let read_back = tool(
+            &router,
+            case,
+            &session,
+            "getTask",
+            json!({"taskId": task_id.clone()}),
+        )
+        .await;
+        for (reported_by, report) in [("the stop", &stopped), ("a later read", &read_back)] {
+            assert_eq!(
+                (
+                    structured_text(report, "taskStatus"),
+                    structured(report, "exitCode").clone(),
+                    structured_text(report, "stdout"),
+                    structured_text(report, "stderr"),
+                    structured(report, "executionTime").clone(),
+                ),
+                (
+                    "failed".to_string(),
+                    Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
+                    String::new(),
+                    String::new(),
+                    Value::Null,
+                ),
+                "case {case:?}: {reported_by} must report the task as a killed command ended \
+                 it, got {report}"
+            );
+        }
+    }
+
+    // The chain the first row's stop reached before its command started wrote nothing: the
+    // command never ran, so the file it would have written is not in the workspace.
+    let marker = tool(
+        &router,
+        "the-held-chain's-file",
+        &session,
+        "executeCommand",
+        json!({"command": "cat twin.txt"}),
+    )
+    .await;
+    assert_ne!(
+        structured(&marker, "exitCode").as_i64(),
+        Some(0),
+        "a command a stop reached before it started must never have run, got {marker}"
+    );
+}
+
 /// RULE: a `stopTask` that stops a task answers the tool plane's fixed success sentence,
-/// and the stopped task then reports the status a cancellation leaves it in — `canceled`,
-/// with no exit code and no execution time, because its command never ran.
+/// and the stopped task then reports the status a KILLED command leaves — `failed`, with the
+/// exit code the kill signal left and no execution time, because its command never reached
+/// its own end.
 #[tokio::test]
 async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     let (router, engine) = emulator();
@@ -180,17 +354,20 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     );
     assert_eq!(
         structured_text(&stopped, "taskStatus"),
-        "canceled",
-        "expected the status a cancellation leaves the task in, got {stopped}"
+        "failed",
+        "expected the status a killed command leaves the task in, got {stopped}"
     );
     assert_eq!(
         (
             structured(&stopped, "exitCode").clone(),
             structured(&stopped, "executionTime").clone()
         ),
-        (Value::Null, Value::Null),
-        "a cancelled task's command never ran, so it exited with nothing and spent no time, \
-         got {stopped}"
+        (
+            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
+            Value::Null
+        ),
+        "a killed task reports the status the kill signal left and no time a completed run \
+         would be timed by, got {stopped}"
     );
     assert_eq!(
         (
@@ -208,8 +385,9 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     );
 
     // A later read of the same task agrees with the stop: the status, the two empty streams
-    // and the absence of any exit status are the task's own, not the stop call's wording —
-    // and the read is NOT an error result, because the caller asked for the cancellation.
+    // and the status the kill left are the task's own, not the stop call's wording — and the
+    // read reads as the task's own run does, which for a task that ended non-zero is an error
+    // result, while the STOP that asked for it was not.
     let read_back = tool(
         &router,
         "read-the-stopped-task",
@@ -219,8 +397,8 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
     )
     .await;
     assert!(
-        !is_error(&read_back),
-        "a read of a cancelled task is not an error result, got {read_back}"
+        is_error(&read_back),
+        "a read of a task a kill ended non-zero reads as that run does, got {read_back}"
     );
     assert_eq!(
         (
@@ -232,14 +410,14 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
             structured(&read_back, "taskId").clone(),
         ),
         (
-            "canceled".to_string(),
+            "failed".to_string(),
             String::new(),
             String::new(),
-            Value::Null,
+            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE),
             Value::Null,
             Value::Null
         ),
-        "expected the cancelled task's own report, got {read_back}"
+        "expected the killed task's own report, got {read_back}"
     );
 }
 
@@ -247,9 +425,8 @@ async fn a_stop_that_cancels_answers_the_fixed_success_sentence() {
 /// cannot-be-canceled reason with that status in it, under the `stop_task` lead-in.
 ///
 /// The table's rows are the two statuses a command's own run settles in — one that ran to
-/// success and one that ended non-zero — and the third status a stop can arrive at, a task
-/// an earlier stop already cancelled, follows the table, because reaching it takes a stop of
-/// its own.
+/// success and one that ended non-zero — and the status a stop of its own arrives at, a task
+/// an earlier stop already killed, follows the table, because reaching it takes a stop.
 #[tokio::test]
 async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
     let (router, engine) = emulator();
@@ -321,7 +498,7 @@ async fn a_stop_of_a_settled_task_names_the_status_it_is_in() {
     assert_eq!(
         text_of(&second),
         "Error executing tool stop_task: Task cannot be canceled (current status: \
-         TaskStatus.CANCELED)",
+         TaskStatus.FAILED)",
         "case {case:?}: expected the fixed reason naming the status the stop left, got {:?}",
         text_of(&second)
     );

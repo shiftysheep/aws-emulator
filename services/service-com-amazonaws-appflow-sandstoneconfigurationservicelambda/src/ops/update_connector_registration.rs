@@ -183,8 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The registration this call re-points is RESOLVED FIRST: an update is addressed to a
         // registration the account holds, so a label it holds none under is that absence
         // whatever configuration the request carries — reading a configuration into a
-        // registration that is not there decides nothing. The lookup is repeated under the
-        // guard below, where the update is applied, because the guard is released in between.
+        // registration that is not there decides nothing. AppFlow words THAT absence
+        // generically: the sentence is fixed from end to end and interpolates nothing at all,
+        // not even the label the request addressed ([`crate::state::DESIRED_RESOURCE_ABSENT`]),
+        // which is why it is not the sentence a `DescribeConnector` or an
+        // `UnregisterConnector` states for the same missing registration. The lookup is
+        // repeated under the guard below, where the update is applied, because the guard is
+        // released in between.
         if !state
             .lock()
             .registered_connectors
@@ -193,9 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateConnectorRegistrationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::no_connector_with_label(
-                            &input.connector_label,
-                        )),
+                        message: Some(crate::state::DESIRED_RESOURCE_ABSENT.to_string()),
                     },
                 )
                 .into(),
@@ -288,9 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateConnectorRegistrationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::no_connector_with_label(
-                            &input.connector_label,
-                        )),
+                        message: Some(crate::state::DESIRED_RESOURCE_ABSENT.to_string()),
                     },
                 )
                 .into(),

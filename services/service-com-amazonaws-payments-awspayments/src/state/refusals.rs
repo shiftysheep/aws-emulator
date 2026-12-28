@@ -133,18 +133,35 @@ pub fn enum_value_set<T: ::std::fmt::Display>(declared: &[T]) -> String {
     )
 }
 
-/// `ValidationExceptionField$message` on each of the two members when a request names
-/// both ways of identifying a financial record, or neither.
+/// `ValidationExceptionField$message` on each of a set of mutually exclusive members when a
+/// request sets more than one of them, or none.
 ///
 /// Both `GetFinancialRecord` and the `FinancialRecordKey` union state the same rule:
 /// "specify exactly one member: the ID that Amazon Web Services Payments issued, in
 /// `identifier`, or the invoice ID that Amazon Web Services Invoicing issued, in
 /// `invoiceIdentifier`. If you specify both or neither, the request fails with
-/// `ValidationException`." The rule is about the TWO of them together, so each one's
-/// entry states it, naming both members and how many of them a request sets — and
-/// nothing of what the request carried.
-pub const EXACTLY_ONE_IDENTIFIER: &str =
-    "Exactly one of identifier or invoiceIdentifier must be set";
+/// `ValidationException`." The rule is about ALL of them together, so each one's entry
+/// states it, naming every member the rule is about — and nothing of what the request
+/// carried.
+///
+/// `members` is those members, in the order the model declares them: the two identifier
+/// members of a request ([`crate::ops::get_financial_record`]), or the alternatives a UNION
+/// declares, which the request gate reads off that union's own schema
+/// ([`crate::service::union_arity`]). So the half of the rule a body spells as two members of
+/// a request and the half it spells inside a union state ONE sentence, and a union of any
+/// arity states it over its own alternatives.
+pub fn exactly_one_of(members: &[&str]) -> String {
+    format!("Exactly one of {} must be set", any_one_of(members))
+}
+
+/// `a`, `a or b`, `a, b or c`: how a sentence names the alternatives of a rule.
+fn any_one_of(members: &[&str]) -> String {
+    match members.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
 
 /// `ValidationExceptionField$message` for a member that names one of this service's
 /// resources by EITHER its ARN or its bare id — the whole requirement of such a member in

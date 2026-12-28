@@ -734,6 +734,78 @@ EventEmitter.prototype.emit = function (type) {
 
 EventEmitter.EventEmitter = EventEmitter;
 EventEmitter.defaultMaxListeners = 10;
+
+// The MODULE's own functions, which are statics of the class the module exports: the two ways
+// a program awaits an emitter's events instead of registering a listener for them, and the two
+// readings it takes of one. They are own members of the exported class, which is where the
+// module's own `import { once } from 'node:events'` binds them from.
+
+// "Creates a Promise that is fulfilled when the EventEmitter emits the given event": the
+// arguments that emit carried, or a rejection with what an `error` event carried.
+EventEmitter.once = function (emitter, type) {
+    return new Promise(function (settle, fail) {
+        emitter.once(type, function () {
+            settle(Array.prototype.slice.call(arguments));
+        });
+        if (type !== 'error') {
+            emitter.once('error', function (reason) { fail(reason); });
+        }
+    });
+};
+
+// "Returns an AsyncIterator that iterates eventName events": every emit, in order, with the
+// ones that happened before the consumer asked for them held until it does.
+EventEmitter.on = function (emitter, type) {
+    var waiting = [];
+    var readers = [];
+    var failure = null;
+    emitter.on(type, function () {
+        var args = Array.prototype.slice.call(arguments);
+        if (readers.length > 0) {
+            readers.shift().settle({ value: args, done: false });
+            return;
+        }
+        waiting.push(args);
+    });
+    if (type !== 'error') {
+        emitter.on('error', function (reason) {
+            failure = reason;
+            while (readers.length > 0) {
+                readers.shift().fail(reason);
+            }
+        });
+    }
+    var iterator = {
+        next: function () {
+            if (waiting.length > 0) {
+                return Promise.resolve({ value: waiting.shift(), done: false });
+            }
+            if (failure !== null) {
+                return Promise.reject(failure);
+            }
+            return new Promise(function (settle, fail) {
+                readers.push({ settle: settle, fail: fail });
+            });
+        },
+        return: function () {
+            emitter.removeAllListeners(type);
+            return Promise.resolve({ value: undefined, done: true });
+        }
+    };
+    iterator[Symbol.asyncIterator] = function () { return iterator; };
+    return iterator;
+};
+
+EventEmitter.listenerCount = function (emitter, type) {
+    return emitter.listenerCount(type);
+};
+EventEmitter.getEventListeners = function (emitter, type) {
+    return emitter.listeners(type);
+};
+// "This symbol shall be used to install a listener for only monitoring 'error' events."
+EventEmitter.errorMonitor = Symbol('events.errorMonitor');
+EventEmitter.captureRejectionSymbol = Symbol.for('nodejs.rejection');
+
 module.exports = EventEmitter;
 "##;
 
@@ -968,27 +1040,253 @@ exports.URL = URL;
 exports.URLSearchParams = URLSearchParams;
 exports.fileURLToPath = fileURLToPath;
 exports.pathToFileURL = pathToFileURL;
-exports.parse = function (text) {
-    var held = new URL(String(text));
-    return {
-        protocol: held.protocol,
-        host: held.host,
-        hostname: held.hostname,
-        port: held.port === '' ? null : held.port,
-        pathname: held.pathname,
-        search: held.search === '' ? null : held.search,
-        query: held.search === '' ? null : held.search.slice(1),
-        hash: held.hash === '' ? null : held.hash,
-        href: held.href,
-        path: held.pathname + held.search
+
+// ------------------------------------------------------------------ the legacy API
+
+// `url.parse`, `url.format` and `url.resolve` are the LEGACY API, and they are NOT the WHATWG
+// parser above: that one takes an absolute URL and refuses everything else, while the legacy
+// one takes ANY string — a relative reference, a path with no scheme, a scheme with no
+// authority — and reports the parts it found, leaving the rest unset. Code written against it
+// relies on exactly that: `url.parse('/a/b?c=1')` is a path with a query and no host, and
+// `url.resolve('/a/b/c', '../d')` is reference resolution over paths, neither of which is a URL
+// the WHATWG parser would accept.
+//
+// So the legacy functions are their own reading of a string. It is the generic syntax of a URI
+// reference: the fragment, then the query, then a scheme, then — only where the reference
+// states an authority with `//` — the authority, with whatever is left being the path.
+
+// A scheme: a letter followed by letters, digits and the three marks, ending at its colon.
+var SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+// The schemes whose reference ALWAYS states an authority after the scheme, which is what makes
+// `http:example.com/` parse as a host rather than as a path. Source: the "special schemes" of
+// the WHATWG URL standard, which is the set the legacy parser treats this way.
+var AUTHORITY_SCHEMES = ['http:', 'https:', 'ws:', 'wss:', 'ftp:', 'file:', 'gopher:'];
+
+// One URI reference, taken apart. `slashesDenoteHost` is the legacy parser's second
+// behaviour: a reference with NO scheme that opens with `//` states a host only when the
+// caller asks for it to be read that way.
+function parseReference(text, slashesDenoteHost) {
+    var rest = typeof text === 'string' ? text : String(text);
+    var held = {
+        protocol: null,
+        slashes: null,
+        auth: null,
+        host: null,
+        port: null,
+        hostname: null,
+        hash: null,
+        search: null,
+        query: null,
+        pathname: null,
+        path: null,
+        href: ''
     };
+    var cut = rest.indexOf('#');
+    if (cut >= 0) {
+        held.hash = rest.slice(cut);
+        rest = rest.slice(0, cut);
+    }
+    cut = rest.indexOf('?');
+    if (cut >= 0) {
+        held.search = rest.slice(cut);
+        held.query = rest.slice(cut + 1);
+        rest = rest.slice(0, cut);
+    }
+    var scheme = SCHEME.exec(rest);
+    if (scheme !== null) {
+        held.protocol = scheme[0].toLowerCase();
+        rest = rest.slice(scheme[0].length);
+    }
+    var opensAuthority = rest.slice(0, 2) === '//';
+    var statesAuthority = opensAuthority
+        && (held.protocol !== null ? true : slashesDenoteHost === true);
+    if (!statesAuthority && held.protocol !== null && !opensAuthority
+        && AUTHORITY_SCHEMES.indexOf(held.protocol) >= 0 && rest !== '') {
+        // A scheme that always states an authority: what follows it is the authority even
+        // where the reference left the two slashes out.
+        statesAuthority = true;
+    }
+    if (statesAuthority) {
+        held.slashes = true;
+        rest = opensAuthority ? rest.slice(2) : rest;
+        var ends = rest.length;
+        var slash = rest.indexOf('/');
+        if (slash >= 0 && slash < ends) {
+            ends = slash;
+        }
+        var authority = rest.slice(0, ends);
+        rest = rest.slice(ends);
+        var at = authority.lastIndexOf('@');
+        if (at >= 0) {
+            held.auth = authority.slice(0, at);
+            authority = authority.slice(at + 1);
+        }
+        held.host = authority.toLowerCase();
+        var colon = authority.lastIndexOf(':');
+        // A colon inside a bracketed IPv6 literal is part of the address, not a port.
+        var bracketed = authority.lastIndexOf(']');
+        if (colon > bracketed) {
+            held.port = authority.slice(colon + 1);
+            held.hostname = authority.slice(0, colon).toLowerCase();
+        } else {
+            held.hostname = authority.toLowerCase();
+        }
+        if (rest === '') {
+            rest = '/';
+        }
+    }
+    held.pathname = rest === '' ? null : rest;
+    if (held.pathname !== null || held.search !== null) {
+        held.path = (held.pathname === null ? '' : held.pathname)
+            + (held.search === null ? '' : held.search);
+    }
+    held.href = formatReference(held);
+    return held;
+}
+
+// One of those references written back out, which is what `url.format` of it answers.
+function formatReference(held) {
+    var protocol = held.protocol === null || held.protocol === undefined ? '' : held.protocol;
+    if (protocol !== '' && protocol.charAt(protocol.length - 1) !== ':') {
+        protocol += ':';
+    }
+    var host = held.host === null || held.host === undefined
+        ? (held.hostname === null || held.hostname === undefined
+            ? ''
+            : held.hostname + (held.port === null || held.port === undefined
+                ? ''
+                : ':' + held.port))
+        : held.host;
+    var authority = '';
+    if (host !== '' || held.slashes === true) {
+        var auth = held.auth === null || held.auth === undefined ? '' : held.auth + '@';
+        authority = '//' + auth + host;
+    }
+    var search = held.search === null || held.search === undefined
+        ? (held.query === null || held.query === undefined || held.query === ''
+            ? ''
+            : '?' + (typeof held.query === 'string'
+                ? held.query
+                : new URLSearchParams(held.query).toString()))
+        : held.search;
+    if (search !== '' && search.charAt(0) !== '?') {
+        search = '?' + search;
+    }
+    var hash = held.hash === null || held.hash === undefined ? '' : held.hash;
+    if (hash !== '' && hash.charAt(0) !== '#') {
+        hash = '#' + hash;
+    }
+    var pathname = held.pathname === null || held.pathname === undefined ? '' : held.pathname;
+    if (authority !== '' && pathname !== '' && pathname.charAt(0) !== '/') {
+        pathname = '/' + pathname;
+    }
+    return protocol + authority + pathname + search + hash;
+}
+
+// A path with its `.` and `..` segments resolved, which is what reference resolution leaves
+// behind. One pass over the segments, so a path of any depth costs no stack.
+function withoutDotSegments(path) {
+    var segments = path.split('/');
+    var kept = [];
+    for (var index = 0; index < segments.length; index += 1) {
+        var segment = segments[index];
+        if (segment === '.') {
+            if (index === segments.length - 1) {
+                kept.push('');
+            }
+            continue;
+        }
+        if (segment === '..') {
+            if (kept.length > 1) {
+                kept.pop();
+            }
+            if (index === segments.length - 1) {
+                kept.push('');
+            }
+            continue;
+        }
+        kept.push(segment);
+    }
+    return kept.join('/');
+}
+
+// "Resolves a target URL relative to a base URL": the reference resolution the generic syntax
+// states — a target that names a scheme is already absolute, one that opens an authority takes
+// the base's scheme, one that opens with `/` takes the base's authority, one that is only a
+// query or a fragment replaces that part of the base, and anything else is merged onto the
+// base's own directory and has its dot segments resolved.
+function resolveReference(base, target) {
+    var from = parseReference(base, true);
+    var to = parseReference(target, true);
+    if (to.protocol !== null && (to.protocol !== from.protocol || to.slashes === true)) {
+        return formatReference(to);
+    }
+    var held = {
+        protocol: from.protocol,
+        slashes: from.slashes,
+        auth: from.auth,
+        host: from.host,
+        port: from.port,
+        hostname: from.hostname,
+        pathname: from.pathname,
+        search: from.search,
+        query: from.query,
+        hash: to.hash
+    };
+    if (to.host !== null) {
+        held.auth = to.auth;
+        held.host = to.host;
+        held.port = to.port;
+        held.hostname = to.hostname;
+        held.slashes = true;
+        held.pathname = to.pathname;
+        held.search = to.search;
+        held.query = to.query;
+        return formatReference(held);
+    }
+    if (to.pathname === null) {
+        if (to.search !== null) {
+            held.search = to.search;
+            held.query = to.query;
+        }
+        return formatReference(held);
+    }
+    held.search = to.search;
+    held.query = to.query;
+    if (to.pathname.charAt(0) === '/') {
+        held.pathname = withoutDotSegments(to.pathname);
+        return formatReference(held);
+    }
+    var directory = from.pathname === null ? '/' : from.pathname.replace(/[^/]*$/, '');
+    if (from.host !== null && directory.charAt(0) !== '/') {
+        directory = '/' + directory;
+    }
+    held.pathname = withoutDotSegments(directory + to.pathname);
+    return formatReference(held);
+}
+
+exports.parse = function (text, parseQueryString, slashesDenoteHost) {
+    var held = parseReference(text, slashesDenoteHost);
+    if (parseQueryString === true) {
+        held.query = querystring.parse(held.search === null ? '' : held.search.slice(1));
+    }
+    return held;
 };
 exports.format = function (held) {
-    return held instanceof URL ? held.toString() : String(held.href);
+    if (held instanceof URL) {
+        return held.toString();
+    }
+    if (typeof held === 'string') {
+        return formatReference(parseReference(held, true));
+    }
+    return formatReference(held === null || held === undefined ? {} : held);
 };
-exports.resolve = function (base, target) {
-    return new URL(String(target), String(base)).toString();
+exports.resolve = resolveReference;
+exports.resolveObject = function (base, target) {
+    return parseReference(resolveReference(base, target), true);
 };
+exports.Url = function Url() { return undefined; };
 "##;
 
 /// The MODULE REGISTRY a guest's own files are resolved and loaded through: Node's module

@@ -11,15 +11,15 @@
 //! series at all; the datapoints land in the one metric store, so `GetMetricStatistics`,
 //! `GetMetricData` and `ListMetrics` all answer for them.**
 //!
-//! The sibling suite `logs_metric_filter_over_a_vended_log_group.rs` varies ONE filter over the
-//! shape of the filter and of the runs filling the group. This one varies what that suite holds
-//! fixed: how many filters the group holds (several at once, over the same delivered records),
+//! The retired sibling suite `logs_metric_filter_over_a_vended_log_group.rs` varied ONE filter
+//! over the shape of the filter and of the runs filling the group. This one varies what that suite
+//! held fixed: how many filters the group holds (several at once, over the same delivered records),
 //! how their namespaces relate (two filters sharing one namespace under different metric names,
 //! two more in a second namespace), which record of a run each pattern selects (the event that
 //! opens a run, the two that end it, a nested member of a record's own detail), the form of the
-//! value (a literal 1, a weight of 2 per matching record), and which reader the series is read
-//! back through. A group holding exactly one filter whose pattern counts the failures — the
-//! recorded shape an issue happens to mention — is one row of the table.
+//! value (a literal 1, a weight of 2 per matching record, a non-integer weight of 2.5), and which
+//! reader the series is read back through. A group holding exactly one filter whose pattern counts
+//! the failures — the recorded shape an issue happens to mention — is one row of the table.
 //!
 //! Three crates have to agree for the rule to hold (Step Functions vends a run's history,
 //! CloudWatch Logs ingests it and extracts through the group's filters, CloudWatch answers for
@@ -526,6 +526,20 @@ fn filters() -> Vec<Filter> {
             dimensions: &[],
             reads: &[(&[], None)],
         },
+        // A `metricValue` is not an integer count: the published value is whatever the
+        // transformation states, so a non-integer literal weighs each matching record by that
+        // amount and the `Sum` is the total it published while the `SampleCount` stays the number
+        // of records that matched.
+        Filter {
+            case: "a non-integer literal weighing each matching record",
+            name: "weigh-successes",
+            pattern: r#"{ $.type = "ExecutionSucceeded" }"#,
+            namespace: OTHER_NAMESPACE,
+            metric: "WeightedSuccesses",
+            metric_value: "2.5",
+            dimensions: &[],
+            reads: &[(&[], Some((5.0, 2.0)))],
+        },
     ]
 }
 
@@ -717,6 +731,7 @@ async fn every_filter_of_a_vended_log_group_publishes_the_records_it_matches() {
             vec![
                 ("BoomFailures", vec!["Error".to_string()]),
                 ("WeightedFailures", Vec::new()),
+                ("WeightedSuccesses", Vec::new()),
             ],
         ),
     ] {

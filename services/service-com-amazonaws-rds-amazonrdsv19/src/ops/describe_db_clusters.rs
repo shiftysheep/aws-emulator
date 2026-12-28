@@ -265,7 +265,10 @@ fn matches_filter(record: &crate::state::DbClusterRecord, filter: &Filter) -> bo
         "db-cluster-id" => *wanted == record.identifier || *wanted == record.arn(),
         "db-cluster-resource-id" => *wanted == record.resource_id,
         "engine" => *wanted == record.engine,
-        "domain" => record.domain.as_ref().is_some_and(|stored| stored == wanted),
+        "domain" => record
+            .domain
+            .as_ref()
+            .is_some_and(|joined| joined.directory_id() == *wanted),
         // "Accepts clone group identifiers": only a cluster CLONE belongs to a clone group,
         // and nothing in this crate clones a cluster, so no cluster it holds carries one —
         // `DBCluster$CloneGroupId` is reported for none of them. A request filtering on a

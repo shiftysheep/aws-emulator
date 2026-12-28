@@ -38,11 +38,14 @@
 //! ([`crate::state::validate_window`]), so this operation refuses the same
 //! windows, with the same wording, as every other operation taking a required
 //! `[StartTime, EndTime]`: one running backwards, and one naming instants no
-//! recorded data could carry. Nothing is refused for being OLD — "the start time
-//! can't be more than 30 days old" is how far back the service REPORTS insights,
-//! so a window reaching further back selects no insight and is answered with an
-//! empty `InsightSummaries` list, which is the successful answer for a window
-//! holding none.
+//! recorded data could carry. Beside those it enforces the bound the service
+//! publishes on how far BACK the window may point — "the start time can't be
+//! more than 30 days old", the same sentence standing on `EndTime` — which is
+//! the interval insights are searched over
+//! ([`crate::state::MAX_INSIGHT_LOOKBACK_DAYS`]): a bound older than it names a
+//! period nothing was looked for in, so the request is refused before any
+//! result lookup rather than answered with an empty listing a caller cannot
+//! tell from "this window holds no insight".
 //!
 //! ## Shape of an operation
 //!
@@ -275,16 +278,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The crate's ONE window check, so every operation taking a required
         // `[StartTime, EndTime]` refuses the same windows with the same
         // wording: one running backwards, and one naming instants no recorded
-        // data could carry. A window reaching far BACK is not among them —
-        // "the start time can't be more than 30 days old" states how far back
-        // insights are reported, so an older window selects none and is
-        // answered with an empty listing rather than refused.
-        if let Err(window) = crate::state::validate_window(
-            window_start,
-            window_end,
-            crate::state::now_epoch_seconds(),
-        ) {
+        // data could carry.
+        let now = crate::state::now_epoch_seconds();
+        if let Err(window) = crate::state::validate_window(window_start, window_end, now) {
             return Err(refuse(window.message(window_start, window_end)));
+        }
+
+        // And the bound this read publishes on how far BACK its window may
+        // point: "the start time can't be more than 30 days old", the same
+        // sentence standing on its `EndTime`
+        // (`smithy_query(query="shape",shape="GetInsightSummariesRequest")`).
+        // That is the interval the service searches, so a bound older than it
+        // names a period no insight was looked for in and is refused — before
+        // any result lookup — rather than answered with an empty listing a
+        // caller cannot tell from "no insight in this window". The member at
+        // fault is named in the order the request states the window in.
+        for (member, at) in [("StartTime", window_start), ("EndTime", window_end)] {
+            if let Err(message) = crate::state::validate_window_lookback(
+                member,
+                at,
+                now,
+                crate::state::MAX_INSIGHT_LOOKBACK_DAYS,
+            ) {
+                return Err(refuse(message));
+            }
         }
 
         // A token this service issued names the insight the next page starts

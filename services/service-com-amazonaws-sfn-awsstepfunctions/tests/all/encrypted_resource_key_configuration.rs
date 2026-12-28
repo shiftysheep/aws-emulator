@@ -174,6 +174,12 @@ async fn drive(chain: &Chain, calls: &[(&str, Value)]) {
 /// Services account that owns the KMS key permission to use it in all cryptographic
 /// operations"), narrowed so one action or one encryption context can be granted while
 /// everything else is withheld.
+///
+/// Beside it the account keeps its own `kms:PutKeyPolicy`, UNCONDITIONED: the legs below
+/// replace this very document, replacing a key policy is a permission the key policy itself
+/// grants ("Required permissions: kms:PutKeyPolicy (key policy)"), and a `PutKeyPolicy` call
+/// carries none of the encryption context a row's condition is written against. It grants no
+/// cryptographic action, so what a row withholds is unchanged.
 fn conditioned_policy(actions: &[&str], condition: Option<Value>) -> Value {
     let mut statement = json!({
         "Sid": "EnableIAMUserPermissions",
@@ -185,7 +191,19 @@ fn conditioned_policy(actions: &[&str], condition: Option<Value>) -> Value {
     if let Some(condition) = condition {
         statement["Condition"] = condition;
     }
-    json!({ "Version": "2012-10-17", "Statement": [statement] })
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            statement,
+            {
+                "Sid": "AccountAdministersTheKeyPolicy",
+                "Effect": "Allow",
+                "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+                "Action": "kms:PutKeyPolicy",
+                "Resource": "*"
+            },
+        ]
+    })
 }
 
 /// The `CreateStateMachine` request for `name` on `encryption`.

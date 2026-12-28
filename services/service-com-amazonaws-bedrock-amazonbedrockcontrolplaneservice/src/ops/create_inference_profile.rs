@@ -241,7 +241,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // profile acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("inferenceProfileName", &input.inference_profile_name),
+            crate::state::token_member("description", &input.description),
+            crate::state::token_member("modelSource", &input.model_source),
+            crate::state::token_member("tags", &input.tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for a profile this token has not been
+        // used for, so it is refused rather than answered with the profile the first request
+        // minted; a token whose profile is gone names none, so it is bound to nothing and
+        // mints again.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         if let Some(minted) = input
             .client_request_token
             .as_ref()
@@ -253,6 +269,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned()
         {
             if let Some(existing) = store.inference_profiles.get(&minted) {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &region,
+                    input.client_request_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(CreateInferenceProfileErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::token_bound_to_another_request_message(
+                                Self::NAME,
+                                &changed,
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateInferenceProfileOutput {
                     inference_profile_arn: existing.arn.clone(),
                     status: Some(existing.status.to_string()),
@@ -312,7 +344,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .inference_profile_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store.inference_profiles.insert(arn.clone(), record);
 

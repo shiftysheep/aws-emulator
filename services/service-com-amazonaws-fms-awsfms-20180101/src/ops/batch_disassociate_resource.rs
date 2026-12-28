@@ -42,7 +42,11 @@
 //! service leaves the Region or the account field empty is no failure here
 //! either, while a URI naming a declared resource type under another service's
 //! ARN namespace is one, since that type names the one service that owns
-//! resources of it.
+//! resources of it. The Region it judges those fields against is the resource
+//! SET's own — the Region its ARN names and its `ResourceSetStatus` is derived
+//! from — and not the Region the request was signed for, so the reason a
+//! non-member item is reported with is a property of the set rather than of the
+//! caller.
 //!
 //! How many items one call may carry is BOUNDED
 //! ([`crate::state::MAX_RESOURCE_SET_ITEMS_PER_CALL`]), so the per-call work
@@ -205,12 +209,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
+        // The Region the REQUEST addresses, which is what the authorization gate
+        // names in its refusal. It is NOT what decides which resources the set
+        // may hold: that is the set's own Region, read off the stored record
+        // below (`crate::state::ResourceSetBatchBasis::region`).
+        let request_region = crate::state::request_region(ctx.parts());
         // The accounts the discoverable inventory reports resources in, read
         // BEFORE this service's store is locked: that read locks the stores of
         // the services that own those resources, and this service holds no lock
         // of its own while it does (see `crate::state::discoverable_accounts`).
-        let discoverable = crate::state::discoverable_accounts(&*self.engine, &region);
+        let discoverable = crate::state::discoverable_accounts(&*self.engine, &request_region);
         // The accounts AWS Organizations records as belonging to the caller's
         // organization, read here for the same lock-order reason: that read takes
         // the Organizations store's lock, so it is made before this store's guard
@@ -219,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The authorization gate, BEFORE the resource set is looked up and before
         // any item is examined.
-        crate::state::require_administrator_at(&store, &region, now)?;
+        crate::state::require_administrator_at(&store, &request_region, now)?;
 
         // The batch is bounded before anything is classified: the model declares
         // no length for `Items`, so this is where the per-call work is capped.
@@ -265,13 +273,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The set's own `ResourceTypeList` and its current membership, both read
-        // ONCE before anything is written, through the step both batch
-        // membership operations share
+        // The set's own Region, its `ResourceTypeList` and its current
+        // membership, all read ONCE before anything is written, through the step
+        // both batch membership operations share
         // ([`crate::state::resource_set_batch_basis`]) — including its not-found
         // channel, so no change here can classify a batch against an empty
-        // `ResourceTypeList`.
+        // `ResourceTypeList`. The Region is the SET's, read from the same record
+        // under the same held lock as the mutation gate above: a resource set is
+        // a regional resource holding the resources of ITS Region, so what a
+        // non-member item is reported as cannot depend on the Region the call was
+        // signed for.
         let crate::state::ResourceSetBatchBasis {
+            region,
             resource_types,
             held,
         } = crate::state::resource_set_batch_basis(&store, &id)

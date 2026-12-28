@@ -93,12 +93,15 @@ pub fn server_interface_description(directory_id: &str) -> String {
 /// directories placed in one subnet are given two different addresses, which neither could be
 /// if this service counted them itself.
 ///
-/// Called by a create AFTER it has released this service's store, so no guard is held across
-/// the hops. A hop that could not be made is evidence of nothing and gates no create: the
-/// directory keeps the placement the request named and simply has no interface in that
-/// subnet, rather than an identifier naming no interface anywhere.
+/// Called off the create that ordered it, once that call has been answered
+/// ([`super::directory_network_provisioning`]): the interfaces a directory's servers answer on
+/// are part of the BUILD those servers come up in, so `callback` is the emulator this service
+/// runs within rather than a request's context, and no store guard is held across the hops. A
+/// hop that could not be made is evidence of nothing and gates no create: the directory keeps
+/// the placement the request named and simply has no interface in that subnet, rather than an
+/// identifier naming no interface anywhere.
 pub async fn provision_server_interfaces(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     directory_id: &str,
     subnet_networks: &BTreeMap<String, SubnetNetwork>,
@@ -108,7 +111,7 @@ pub async fn provision_server_interfaces(
     if subnet_networks.is_empty() {
         return placed;
     }
-    let Some(client) = ec2(ctx, region) else {
+    let Some(client) = ec2(callback, region) else {
         ::tracing::warn!(
             "the request names no Region label, so no network interface can be created for \
              the directory's servers"
@@ -172,18 +175,20 @@ pub async fn provision_server_interfaces(
 /// reported back: the directory those servers belonged to is gone by now, so there is no
 /// record left to name it and nothing for a caller to reconcile against.
 ///
-/// Called with this service's store RELEASED, so no guard is held across the hops, and BEFORE
-/// the group those interfaces carry is released: EC2 refuses to delete a security group an
-/// interface still holds.
+/// Called with this service's store RELEASED, so no guard is held across the hops, off the call
+/// that ordered the teardown ([`super::directory_network_provisioning`]) — so `callback` is the
+/// emulator this service runs within rather than a request's context — and BEFORE the group
+/// those interfaces carry is released: EC2 refuses to delete a security group an interface
+/// still holds.
 pub async fn release_server_interfaces(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     interface_ids: &[String],
 ) {
     if interface_ids.is_empty() {
         return;
     }
-    let Some(client) = ec2(ctx, region) else {
+    let Some(client) = ec2(callback, region) else {
         ::tracing::warn!(
             "the request names no Region label, so the network interfaces of the directory's \
              servers cannot be released"

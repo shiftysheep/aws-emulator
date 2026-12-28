@@ -187,8 +187,9 @@ async fn a_create_takes_an_offset_only_with_the_cron_interval_option() {
     }
 }
 
-/// An ENTRY of a batch create is held to the same rule, and the batch reports that entry as
-/// failed beside the entries it did create.
+/// An ENTRY of a batch create is held to the same rule: the offset without the option is a
+/// fault of the REQUEST, so the call is refused in whole and the entries beside it are not
+/// created either.
 #[tokio::test]
 async fn a_batch_entry_takes_an_offset_only_with_the_cron_interval_option() {
     let (router, _engine) = service();
@@ -207,29 +208,35 @@ async fn a_batch_entry_takes_an_offset_only_with_the_cron_interval_option() {
         }),
     )
     .await;
+    assert_offset_refused("a batch of three", status, &response);
+    assert_eq!(
+        association_count(&router, "a batch of three").await,
+        0,
+        "case a batch of three: a refused batch persists nothing, got {response}"
+    );
+
+    // The same batch WITHOUT that entry is served, so the refusal is the entry's and not the
+    // batch's shape.
+    let (status, response) = call(
+        &router,
+        "CreateAssociationBatch",
+        &json!({
+            "Entries": [
+                { "Name": AGENT, "ScheduleExpression": "cron(0 2 ? * SUN *)",
+                  "ScheduleOffset": 2, "ApplyOnlyAtCronInterval": true },
+                { "Name": AGENT, "AssociationName": "no-offset-at-all" },
+            ]
+        }),
+    )
+    .await;
     assert_eq!(
         status, 200,
-        "the batch must be served, got {status} {response}"
-    );
-    let successful = response["Successful"].as_array().cloned().unwrap_or_default();
-    let failed = response["Failed"].as_array().cloned().unwrap_or_default();
-    assert_eq!(
-        (successful.len(), failed.len()),
-        (2, 1),
-        "case a batch of three: the entry naming an offset without the option is the one that \
-         fails, got {response}"
+        "case a batch of two sound entries: the batch must be served, got {status} {response}"
     );
     assert_eq!(
-        failed[0]["Message"].as_str(),
-        Some(OFFSET_NEEDS_THE_OPTION),
-        "case a batch of three: the failed entry states the rule, got {}",
-        failed[0]
-    );
-    assert_eq!(
-        failed[0]["Entry"]["ScheduleOffset"],
-        json!(2),
-        "case a batch of three: the failed entry is the one that named the offset, got {}",
-        failed[0]
+        response["Successful"].as_array().map(Vec::len),
+        Some(2),
+        "case a batch of two sound entries: both are created, got {response}"
     );
 }
 

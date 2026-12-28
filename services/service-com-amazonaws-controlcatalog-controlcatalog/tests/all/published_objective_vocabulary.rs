@@ -68,7 +68,7 @@ struct PublishedSet {
 /// The published common-control sets this suite drives the rule over.
 const PUBLISHED_SETS: &[PublishedSet] = &[
     // The authentication objective: eleven published identifiers, every one of them named
-    // by the recorded page and ten of them quoted in full — the published set is the whole
+    // and quoted in full by the recorded page — the published set is the whole
     // membership the page may carry, and the named records are the ones whose published
     // text is known.
     PublishedSet {
@@ -187,12 +187,15 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
                      identity, device type, or other identity and authentication criteria.",
                 ),
             },
-            // The one record of this set the recording names without quoting its paragraph
-            // in full, so only its published name is read back here.
+            // The session-management record of this set: the recording quotes its paragraph
+            // in full, so the paragraph is read back here beside the name.
             PublishedRecord {
                 identifier: "ae752lw2nxmap2m7cr6j3pygu",
                 name: "Secure session management",
-                description: None,
+                description: Some(
+                    "Manage user sessions securely, including the length of time a session \
+                     can remain active, and how often users must re-authenticate.",
+                ),
             },
         ],
     },

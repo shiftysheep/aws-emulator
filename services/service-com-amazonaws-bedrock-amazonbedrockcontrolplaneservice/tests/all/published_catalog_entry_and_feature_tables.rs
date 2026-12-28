@@ -57,6 +57,18 @@ const PATH: &str = "/foundation-models";
 /// The schema an entry that documents no provider-specific request field states.
 const EMPTY_SCHEMA: &str = "{}";
 
+/// What an entry that states no schema DOCUMENT at all reports: the empty string, a published
+/// value of its own and not a schema.
+const UNSPECIFIED_SCHEMA: &str = "";
+
+/// The field set the Claude generation published with an EFFORT control states for itself: the
+/// effort an answer is produced under, beside the line's sampling parameter marked as one a
+/// client is not to present.
+const CLAUDE_EFFORT_SCHEMA: &str = concat!(
+    r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+    r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
+);
+
 /// The field set the Anthropic Claude line publishes for every model it serves, bounded by the
 /// 64,000-token ceiling that line publishes: the sampling cut-off its API accepts and the
 /// reasoning budget a request may spend, which stops one token under the ceiling.
@@ -156,9 +168,18 @@ const ENTRY_CASES: &[EntryCase] = &[
         max_tokens_maximum: None,
     },
     EntryCase {
-        model_id: "qwen.qwen3-coder-480b-a35b-v1:0",
+        model_id: "mistral.ministral-3-8b-instruct",
         note: "an entry that states the empty schema beside the halt set",
         schema: Some(EMPTY_SCHEMA),
+        states_a_halt_set: true,
+        max_tokens_default: None,
+        max_tokens_maximum: None,
+    },
+    EntryCase {
+        model_id: "qwen.qwen3-coder-480b-a35b-v1:0",
+        note: "an entry that states no schema DOCUMENT, reported as the empty string, beside \
+               the halt set",
+        schema: Some(UNSPECIFIED_SCHEMA),
         states_a_halt_set: true,
         max_tokens_default: None,
         max_tokens_maximum: None,
@@ -185,12 +206,12 @@ const ENTRY_CASES: &[EntryCase] = &[
     },
     EntryCase {
         model_id: "anthropic.claude-opus-4-8",
-        note: "a model of that same line whose entry states the halt set, so the line's \
-               figures and field set are the line's and the entry's answers are its own",
-        schema: Some(CLAUDE_LINE_SCHEMA),
+        note: "a model of that same line whose entry states the halt set and an EFFORT control \
+               of its own, so the entry answers the field set and both generation figures",
+        schema: Some(CLAUDE_EFFORT_SCHEMA),
         states_a_halt_set: true,
-        max_tokens_default: Some(64_000),
-        max_tokens_maximum: Some(64_000),
+        max_tokens_default: Some(4096),
+        max_tokens_maximum: Some(128_000),
     },
     EntryCase {
         model_id: "amazon.nova-micro-v1:0",

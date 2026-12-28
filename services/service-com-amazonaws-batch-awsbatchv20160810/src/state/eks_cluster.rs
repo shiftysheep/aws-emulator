@@ -164,8 +164,8 @@ pub fn eks_cluster_name(cluster_arn: &str) -> &str {
 /// `EksAccessEntryDesiredState$DISABLED` states the rule and the reason: the value "is rejected
 /// if the cluster's `authenticationMode` is `API`, because such a cluster doesn't support the
 /// `aws-auth` ConfigMap" — with Batch's access entry gone, nothing would authenticate Batch to
-/// the cluster at all. The sentence names the cluster and the mode read out of Amazon EKS, so
-/// it carries no value of any one call.
+/// the cluster at all, which is why such a cluster REQUIRES one
+/// ([`DISABLED_ACCESS_ENTRY_ON_API_CLUSTER`]).
 pub fn disabled_access_entry_detail(
     configuration: &EksConfiguration,
     facts: &EksClusterFacts,
@@ -178,17 +178,20 @@ pub fn disabled_access_entry_detail(
         .then(|| DISABLED_ACCESS_ENTRY_ON_API_CLUSTER.to_string())
 }
 
-/// The sentence that refusal states.
+/// The two sentences that refusal states, as AWS Batch words them for this error class: the
+/// `desiredState` that cannot be asked for and the `authenticationMode` that cannot serve it,
+/// then the remedy — on such a cluster an access entry is what grants Batch its access, so one
+/// is REQUIRED.
 ///
-/// WHOLE and FIXED, and the model's own: `EksAccessEntryDesiredState$DISABLED` is "rejected if
-/// the cluster's `authenticationMode` is `API`, because such a cluster doesn't support the
-/// `aws-auth` ConfigMap". It states the RULE — the `desiredState` that is rejected and the
-/// `authenticationMode` that rejects it, both members of the model's own enums — and reads
-/// nothing out of the request or the cluster, so every caller that asks for the one
-/// configuration the cluster cannot serve reads the same one.
+/// WHOLE and FIXED: the `desiredState` and the `authenticationMode` it names are the only pair
+/// this condition holds for, both members of the model's own enums
+/// (`EksAccessEntryDesiredState$DISABLED`, which is "rejected if the cluster's
+/// `authenticationMode` is `API`, because such a cluster doesn't support the `aws-auth`
+/// ConfigMap"), so nothing here is read out of the request or out of the cluster and every
+/// caller that asks for the one configuration the cluster cannot serve reads the same text.
 pub const DISABLED_ACCESS_ENTRY_ON_API_CLUSTER: &str =
-    "accessEntry desiredState DISABLED is rejected because the cluster's authenticationMode is \
-     API, and such a cluster doesn't support the aws-auth ConfigMap.";
+    "EKS Access Entry desiredState cannot be DISABLED when cluster authentication mode is API. \
+     Clusters with API authentication mode require an Access Entry for Batch access.";
 
 /// Which way the Batch-managed access entry of ONE cluster is owed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,6 +658,13 @@ fn eks_client(
 mod tests {
     use super::*;
 
+    /// The two sentences AWS Batch answers this refusal with, spelled out here rather than read
+    /// off the implementation's own constant, so a sentence of the emulator's own invention
+    /// cannot make this suite pass.
+    const AWS_REFUSAL: &str = "EKS Access Entry desiredState cannot be DISABLED when cluster \
+                               authentication mode is API. Clusters with API authentication mode \
+                               require an Access Entry for Batch access.";
+
     /// The cluster Amazon EKS answers for, at one authentication mode.
     fn facts(authentication_mode: &str) -> EksClusterFacts {
         EksClusterFacts {
@@ -713,9 +723,9 @@ mod tests {
     }
 
     /// RULE: an `accessEntry` that asks Batch to STOP managing the entry is refused on a cluster
-    /// that authenticates only through access entries, naming that cluster and its mode, and is
-    /// accepted on every mode that also carries the `aws-auth` ConfigMap; no other
-    /// `desiredState` is refused on any mode.
+    /// that authenticates only through access entries, with the two sentences AWS words that
+    /// refusal with, and is accepted on every mode that also carries the `aws-auth` ConfigMap; no
+    /// other `desiredState` is refused on any mode.
     #[test]
     fn a_disabled_access_entry_is_refused_only_where_the_configmap_is_absent() {
         // (case, the desiredState, the cluster's authenticationMode, refused)
@@ -741,6 +751,12 @@ mod tests {
                 false,
             ),
             ("no accessEntry at all on an API cluster", None, "API", false),
+            (
+                "disabled on a cluster whose mode Amazon EKS stated nothing for",
+                Some(ACCESS_ENTRY_DISABLED),
+                "",
+                false,
+            ),
         ];
 
         for (case, desired_state, mode, refused) in rows {
@@ -753,8 +769,8 @@ mod tests {
             );
             if let Some(detail) = detail.as_deref() {
                 assert_eq!(
-                    detail, DISABLED_ACCESS_ENTRY_ON_API_CLUSTER,
-                    "case {case}: expected the rule's own sentence, got {detail:?}"
+                    detail, AWS_REFUSAL,
+                    "case {case}: expected {AWS_REFUSAL:?}, got {detail:?}"
                 );
             }
         }

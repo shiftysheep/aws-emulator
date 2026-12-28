@@ -303,7 +303,7 @@ async fn an_association_refusal_names_the_action_the_product_and_the_version() {
             "case {case:?}: expected the {expected_code} refusal, got {reported:?}"
         );
         let expected = format!(
-            "Service action {action} {state_of_it} Product {} and ProvisioningArtifact {}",
+            "Service action {action} {state_of_it} product {} and provisioningArtifact {}",
             version.product_id, version.provisioning_artifact_id
         );
         assert_eq!(
@@ -394,8 +394,8 @@ async fn a_removal_naming_an_action_this_account_does_not_hold_is_refused_on_exi
         )
         .await;
         let expected = format!(
-            "Service action {stored} is not associated with Product {} and \
-             ProvisioningArtifact {}",
+            "Service action {stored} is not associated with product {} and \
+             provisioningArtifact {}",
             version.product_id, version.provisioning_artifact_id
         );
         assert_eq!(

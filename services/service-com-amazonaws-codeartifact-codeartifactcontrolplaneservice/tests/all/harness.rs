@@ -106,6 +106,44 @@ pub fn external_connection_not_found(connection: &str) -> String {
     format!("External connection '{connection}' not found.")
 }
 
+// ---------------------------------------------------------------------------
+// The words a `400 ValidationException` is stated in
+//
+// The envelope and the clause are the same text whichever member, operation or constraint a
+// refusal is about, so the suites that assert one read them from here rather than each
+// spelling the wording out again.
+// ---------------------------------------------------------------------------
+
+/// The one clause a broken requirement contributes: the value the caller submitted, the member
+/// it was carried at, and the requirement it failed.
+pub fn validation_clause(value: &str, member: &str, requirement: &str) -> String {
+    format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The requirement half of a `@pattern` clause, over the expression as a clause advertises it
+/// (the model's, without the anchors it wraps it in to demand a whole-value match).
+pub fn pattern_requirement(pattern: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// The requirement half of a `@length` CEILING clause.
+pub fn length_at_most(max: usize) -> String {
+    format!("Member must have length less than or equal to {max}")
+}
+
+/// The requirement half of a `@length` FLOOR clause.
+pub fn length_at_least(min: usize) -> String {
+    format!("Member must have length greater than or equal to {min}")
+}
+
+/// The counted envelope over `clauses`, joined the way AWS joins them.
+pub fn validation_envelope(clauses: &[String]) -> String {
+    match clauses.len() {
+        1 => format!("1 validation error detected: {}", clauses[0]),
+        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
+    }
+}
+
 /// One HTTP answer, reduced to what a client branches on.
 #[derive(Debug)]
 pub struct Answer {

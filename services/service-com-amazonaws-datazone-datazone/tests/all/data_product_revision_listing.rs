@@ -32,7 +32,7 @@ use service_com_amazonaws_datazone_datazone::state::{
 
 /// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
 /// find (`crate::state::ResourceKind::DataProduct`).
-const DATA_PRODUCT_NOT_FOUND: &str = "Data product not found";
+const DATA_PRODUCT_NOT_FOUND: &str = "Requested dataProduct cannot be found in domain";
 
 /// The instant the fixture's seeded revisions are recorded at, in epoch milliseconds, and
 /// how far apart it spaces them. A fixed, deterministic value: nothing here asserts on the

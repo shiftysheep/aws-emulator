@@ -1,0 +1,47 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: codebuild__kms.report-export-is-written-by-the-project-service-role-under-the-customer-key
+Issue-Key: codebuild__kms.report-export-is-written-by-the-project-service-role-under-the-customer-key|run#36|AssertionError|assert time.monotonic() < deadline, f"build still {build.get('currentPhase')!r}"
+Issue-Finder-Service: com.amazonaws.kms#TrentService
+Issue-Trace-Services: com.amazonaws.codebuild#CodeBuild_20161006 com.amazonaws.kms#TrentService
+Issue-Commit: b838bd4bb44a0b764a5c3521c6728dafa26c9829
+
+# codebuild__kms: a build on a project whose report group exports to S3 under a customer CMK never leaves currentPhase QUEUED, so no report, no export and no SSE-KMS sealing is ever observable
+
+> _Note: this issue was identified against the code base at commit `b838bd4bb44a0b764a5c3521c6728dafa26c9829`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartBuild
+
+## Description
+1 cause.
+
+Cause 1 of 1: a build accepted by StartBuild on a project whose buildspec `reports` section targets a report group configured with exportConfig.exportConfigType S3 + s3Destination{bucket, path, packaging NONE, encryptionKey = a customer CMK, encryptionDisabled false} rests for ever at currentPhase QUEUED with buildComplete false, so the report is never ingested, the raw export object is never written, and the SSE-KMS sealing under the group's key can never be observed. Failing check id for this cause: codebuild__kms.report-export-is-written-by-the-project-service-role-under-the-customer-key.
+
+AWS: Smithy com.amazonaws.codebuild#Build.currentPhase is a build phase drawn from BuildPhaseType (SUBMITTED | QUEUED | PROVISIONING | DOWNLOAD_SOURCE | INSTALL | PRE_BUILD | BUILD | POST_BUILD | UPLOAD_ARTIFACTS | FINALIZING | COMPLETED); Build.buildStatus targets StatusType (SUCCEEDED | FAILED | FAULT | TIMED_OUT | IN_PROGRESS | STOPPED); Build.buildComplete (Boolean, default false) is "Whether the build is complete. True if complete; otherwise, false"; Build.endTime is "When the build process ended"; Build.queuedTimeoutInMinutes is "The number of minutes a build is allowed to be queued before it times out"; Build.reportArns is "An array of the ARNs associated with this build's reports". Smithy S3ReportExportConfig.encryptionKey is "The encryption key for the report's encrypted raw data" and packaging NONE means "CodeBuild creates the raw data in the output bucket". A build is therefore a terminal-state resource: it leaves QUEUED, walks those phases, ingests its report, settles on a terminal StatusType with buildComplete=true, endTime set and currentPhase COMPLETED; queuedTimeoutInMinutes bounds the QUEUED phase, so a build nothing claims must leave QUEUED as TIMED_OUT rather than sit in it. Recorded behavior for the rest: the build SUCCEEDS, BatchGetBuilds reports exactly one reportArns entry, and the group's raw result file lands under the configured s3Destination path written BY THE PROJECT'S SERVICE ROLE (a bucket policy denying s3:PutObject to every other principal still lets it land), sealed SSE-KMS under the group's encryptionKey (HeadObject reports ServerSideEncryption 'aws:kms' and SSEKMSKeyId = the group key's ARN — the ARN is a per-run value; the requirement is that it is the group's key), with the object body the build's JUnit XML verbatim.
+
+Emulator: StartBuild is accepted (HTTP 200), then BatchGetBuilds reports currentPhase 'QUEUED' for the whole poll budget (up to 600 s) and the check dies on its poll guard with "AssertionError: build still 'QUEUED'". buildComplete never becomes true, no terminal StatusType is reached, endTime is never set, queuedTimeoutInMinutes is never enforced on the stuck build, reportArns stays empty, and no object ever appears under the export prefix, so neither the service-role attribution nor the SSE-KMS key id can be compared.
+
+Why: a CI client that gates on buildStatus SUCCEEDED and then reads the exported JUnit XML out of a locked-down, CMK-encrypted bucket waits for ever — every waiter (aws codebuild wait, BatchGetBuilds poll loops, CodePipeline/Step Functions build stages) times out instead of reporting a pass or a fail, and the compliance property the report group's encryptionKey exists to provide (exported test data at rest sealed under the customer CMK) can never be observed or audited.
+
+Fix: the CodeBuild build-run state machine and its queue — the code that claims a queued build, advances it through BuildPhaseType, ingests the buildspec's declared reports, writes the group's raw export under s3Destination as the project's serviceRole with that CMK, settles the build on a terminal StatusType with buildComplete=true and endTime set, and enforces queuedTimeoutInMinutes on a build nothing claims. Not CreateProject/CreateReportGroup validation and not the BatchGetBuilds serializer: the project, the group and the bucket policy are all accepted and the reader faithfully reports the stuck record.
+
+NOT COVERED by anything open. The open 20261226T160239Z-codebuild-kms-a-build-whose-report-group-exports.md names exactly this scenario but reports it reaching a terminal state and FAILING in UPLOAD_ARTIFACTS; the build now never leaves QUEUED, so that issue's replay key (an assertion on buildStatus) is not this failure and the suite did not mark this check as owned. The open 20261228T002908Z-codebuild-kms-a-build-on-a-project-whose--r2.md concerns a project-level alias-form encryptionKey, not a report group's export key, and 20261226T080039Z-codebuild-builds-started-by-startbuild-never-leave-buildstatus.md reports the same symptom under the bare `codebuild` token with a disjoint key list.
+
+Traces: codebuild__kms.report-export-is-written-by-the-project-service-role-under-the-customer-key, which stops on the never-settling build before any report or export exists to inspect.
+
+## Evidence
+Expected (AWS): after StartBuild on a NO_ARTIFACTS project whose buildspec declares a reports section for a report group exporting to S3 under a customer CMK, BatchGetBuilds eventually reports buildStatus SUCCEEDED with buildComplete=true, endTime set and currentPhase COMPLETED, and exactly one reportArns entry; one object appears under the export prefix whose HeadObject reports (ServerSideEncryption, SSEKMSKeyId) == ('aws:kms', <the group's key ARN>) and whose body is the build's JUnit XML verbatim; BatchGetReports records exportConfig.s3Destination with that bucket and encryptionKey. A build nothing claims leaves QUEUED as TIMED_OUT once queuedTimeoutInMinutes elapses.
+
+Actual (emulator): "AssertionError: build still 'QUEUED'", raised at the poll guard `assert time.monotonic() < deadline, f"build still {build.get('currentPhase')!r}"` in check_codebuild__kms_report_export_is_written_by_the_project_service_role_under_the_customer_key.py line 220, after StartBuild returned 200 and BatchGetBuilds was polled every 2 s for the whole budget. buildComplete never became true, so the check never reached its buildStatus, reportArns, HeadObject or body assertions. Everything before the build succeeds: CreateKey, CreateBucket + tagging, the codebuild-trusting service role with kms:GenerateDataKey/Encrypt/Decrypt on the key and s3:PutObject on the bucket, CreateReportGroup with the S3 exportConfig, the bucket policy denying s3:PutObject to every principal other than that role (confirmed in force — the check's own principal is refused AccessDenied), and CreateProject. Project names, bucket names, key ARNs and build-id UUIDs are per-run values and are not part of the requirement; the fixed requirement is that the build leaves QUEUED, settles terminally, and writes its report export under the group's CMK.
+
+## Steps to Reproduce
+1. Boot the ASSEMBLED emulator from this checkout (KMS, S3 and IAM mounted beside CodeBuild).
+2. KMS CreateKey. S3 CreateBucket. IAM CreateRole trusting codebuild.amazonaws.com, with s3:PutObject on the bucket, s3:GetBucketAcl/GetBucketLocation on the bucket, kms:GenerateDataKey/Encrypt/Decrypt on the key, and codebuild:CreateReport/UpdateReport/BatchPutTestCases on the report group.
+3. PutBucketPolicy denying s3:PutObject to every principal whose aws:PrincipalArn is not that role.
+4. CreateReportGroup(type=TEST, exportConfig={exportConfigType: S3, s3Destination: {bucket, path: 'exports', packaging: 'NONE', encryptionKey: <CMK ARN>, encryptionDisabled: false}}).
+5. CreateProject with source {type: NO_SOURCE, buildspec: a version 0.2 spec whose build phase writes junit.xml and whose reports section targets that group ARN}, artifacts {type: NO_ARTIFACTS}, environment {LINUX_CONTAINER, BUILD_GENERAL1_SMALL, aws/codebuild/standard:7.0}, serviceRole = that role, timeoutInMinutes 5.
+6. StartBuild and poll BatchGetBuilds(ids=[<build id>]) reading currentPhase, buildStatus and buildComplete. Observed: currentPhase stays 'QUEUED' and buildComplete stays false indefinitely — the build neither advances nor times out of QUEUED. Expected: it settles terminally with buildComplete=true and one reportArns entry.
+7. ListObjectsV2 under 'exports/'. Observed: no object. Expected: exactly one object, HeadObject reporting SSE-KMS under the group's encryptionKey and the body equal to the build's JUnit XML.
+8. Re-replay codebuild__kms.report-export-is-written-by-the-project-service-role-under-the-customer-key.

@@ -5,8 +5,8 @@
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
 //! another router of this account and region already holds cannot be given to a SECOND router,
 //! so a create under it collides with the router that is already there and is refused 400
-//! `ValidationException` — Amazon Bedrock reports the taken name as a fault of the submitted
-//! name rather than as a resource-state conflict — in the sentence
+//! `ConflictException` — Amazon Bedrock reports the taken name as the conflict with the router
+//! that holds it — in the sentence
 //! naming the name asked for and the ID of the router holding it. WHAT ELSE the second request
 //! carries does not change that: the same criteria or another, the optional members or none, a
 //! `clientRequestToken` or none, all collide with the same router and earn the same refusal.
@@ -55,27 +55,22 @@ const MODEL_ARNS: &[&str] = &[
 ];
 
 /// The class a create under a name another router of the account and region already holds is
-/// refused under: Amazon Bedrock reports the taken name as a fault of the submitted name, the
-/// modelled `ValidationException` (`@httpError 400`), rather than as a resource-state
-/// conflict.
+/// refused under: Amazon Bedrock reports the taken name as the conflict with the router that
+/// holds it, the modelled `ConflictException` (`@httpError 400`).
 ///
 /// `pub(crate)` for the sibling suite that reads WHICH of a create's faults the one sentence
 /// reports ([`crate::prompt_router_create_refusal_classes`]).
-pub(crate) const COLLISION_CLASS: &str = "ValidationException";
+pub(crate) const COLLISION_CLASS: &str = "ConflictException";
 
 /// The sentence Amazon Bedrock answers a create whose name another router already holds. The
-/// fixed text is `Failed to create the resource because the prompt router with name ` and
-/// ` already exists.`; the one variable part is the name THE REQUEST asked for — what the
-/// refusal states is that the name is taken, so nothing of the router holding it is in it.
+/// fixed text is `A router named `, ` already exists: ` and the closing `.`; the variable parts
+/// are the name THE REQUEST asked for and the ID of the router that already holds it.
 ///
 /// `pub(crate)` because the sibling suite that reads WHICH of a create's faults the one
 /// sentence reports ([`crate::prompt_router_create_refusal_classes`]) compares against this
 /// same wording: one statement of it, not one per suite.
-pub(crate) fn already_exists(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
+pub(crate) fn already_exists(prompt_router_name: &str, held_by: &str) -> String {
+    format!("A router named {prompt_router_name} already exists: {held_by}.")
 }
 
 /// The router ID inside `arn`: the resource half, which is what the collision sentence names
@@ -231,10 +226,10 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             refused.status, refused.body
         );
         // Whatever else the second create carries, it collides with the router that already
-        // holds the name: the refusal of the submitted name, in the sentence stating that a
-        // prompt router of that name already exists.
+        // holds the name: the resource-state conflict with that router, in the sentence
+        // naming the name asked for and the id of the router holding it.
         let held_id = router_id(&arn).to_string();
-        let expected = already_exists(&row.name);
+        let expected = already_exists(&row.name, &held_id);
         assert_eq!(
             refused.error.as_deref(),
             Some(COLLISION_CLASS),
@@ -251,11 +246,11 @@ async fn a_name_another_router_holds_is_the_conflict_with_that_router() {
             "case {case}: expected the message {expected:?}, got {:?}",
             refused.body
         );
-        // The sentence's one variable part is the name the request asked for, and it states
-        // nothing of the router that holds it.
+        // The sentence's variable parts are the name the request asked for and the id of the
+        // router that holds it.
         assert!(
-            !stated.contains(held_id.as_str()),
-            "case {case}: the sentence states nothing of the router holding the name \
+            stated.contains(held_id.as_str()),
+            "case {case}: the sentence names the router holding the name \
              ({held_id}), got {stated:?}"
         );
         assert!(
@@ -413,7 +408,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
          router holding it, got {:?}",
         refused.error
     );
-    let expected = already_exists(held);
+    let expected = already_exists(held, router_id(&held_arn));
     let stated = refused
         .body
         .get("message")
@@ -436,7 +431,7 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
         resubmitted.status,
         resubmitted.body
     );
-    let expected = already_exists(held);
+    let expected = already_exists(held, router_id(&held_arn));
     let stated = resubmitted
         .body
         .get("message")
@@ -449,17 +444,17 @@ async fn a_name_that_only_resembles_a_held_one_is_admitted() {
     );
 }
 
-/// RULE, read off the REQUEST rather than off the store: the sentence states the name THE
-/// REQUEST asked for and nothing of the router that holds it, so several routers of one account
-/// each earn a sentence naming their own name — and the router holding it is left readable,
-/// which is how a caller recovers.
+/// RULE, read off the REQUEST and off the STORE: the sentence states the name THE
+/// REQUEST asked for and the id of the router that holds it, so several routers of one account
+/// each earn a sentence naming their own name and their own holder — and the router holding it
+/// is left readable, which is how a caller recovers.
 ///
 /// The rows are several names held by several routers, with the collisions driven in a
-/// different order than the creates, so a sentence that named the last minted router, a
-/// constant, or the id of the holder fails: only the name the request asked for satisfies every
-/// row.
+/// different order than the creates, so a sentence that named the last minted router or a
+/// constant fails: only the pair the request asked for and the router holding that name
+/// satisfies every row.
 #[tokio::test]
-async fn the_conflict_states_the_name_the_request_asked_for() {
+async fn the_conflict_states_the_name_the_request_asked_for_and_the_router_holding_it() {
     let emu = emulator();
 
     let names = ["holder one", "holder_two", "holder-3", "4"];
@@ -492,7 +487,7 @@ async fn the_conflict_states_the_name_the_request_asked_for() {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let expected = already_exists(name);
+        let expected = already_exists(name, router_id(arn));
         assert_eq!(
             stated, expected,
             "case {case}: expected the message {expected:?}, got {:?}",
@@ -515,8 +510,100 @@ async fn the_conflict_states_the_name_the_request_asked_for() {
             read.body
         );
         assert!(
-            !stated.contains(router_id(arn)),
-            "case {case}: the sentence states nothing of the holder's id, got {stated:?}"
+            stated.contains(router_id(arn)),
+            "case {case}: the sentence names the holder's id, got {stated:?}"
+        );
+    }
+}
+
+/// RULE: the id the conflict names RESOLVES — it is the id of the router that holds the name,
+/// so a caller that reads the sentence can address that router and find the name it asked for
+/// on it. That is what the id is FOR, and it is what tells this sentence from one carrying any
+/// other twelve-digit value.
+///
+/// The rows span what the rule generalises over: how many routers the account holds when the
+/// collision happens (the holder alone, and the holder behind several later routers), so a
+/// sentence naming the newest router or the last one minted satisfies no row but one. Each row
+/// takes the id out of the sentence, puts it back into the resource half of a prompt-router
+/// ARN, and reads THAT router: the name on it is the name the refused create asked for.
+#[tokio::test]
+async fn the_id_the_conflict_names_addresses_the_router_holding_the_name() {
+    /// The id the sentence `A router named <name> already exists: <id>.` names.
+    fn stated_id(sentence: &str) -> &str {
+        sentence
+            .rsplit_once(": ")
+            .map_or("", |(_, tail)| tail.trim_end_matches('.'))
+    }
+
+    /// `arn` with its resource half replaced by `id`, which is how a caller turns the id the
+    /// sentence names back into something a read is taken by.
+    fn arn_of_id(arn: &str, id: &str) -> String {
+        match arn.rsplit_once('/') {
+            Some((prefix, _)) => format!("{prefix}/{id}"),
+            None => id.to_string(),
+        }
+    }
+
+    let emu = emulator();
+    // (case, the name the holder takes, how many routers are minted AFTER it)
+    let rows: &[(&str, &str, usize)] = &[
+        ("the holder is the only router of the account", "sole holder", 0),
+        ("the holder is behind three later routers", "earlier holder", 3),
+    ];
+    for (case, name, later) in rows {
+        let holder = create(&emu, create_body(name, 0.0)).await;
+        assert_eq!(
+            holder.status, 200,
+            "case {case}: the create holding {name:?} must be admitted, got {} {:?}",
+            holder.status, holder.body
+        );
+        let held_arn = holder.text("promptRouterArn");
+
+        for index in 0..*later {
+            let fresh = format!("{name} later {index}");
+            let minted = create(&emu, create_body(&fresh, 5.0)).await;
+            assert_eq!(
+                minted.status, 200,
+                "case {case}: the create under {fresh:?} must be admitted, got {} {:?}",
+                minted.status, minted.body
+            );
+        }
+
+        let refused = create(&emu, create_body(name, 20.0)).await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some(COLLISION_CLASS)),
+            "case {case}: the create under the held name is the conflict with its holder, got \
+             {} {:?}",
+            refused.status,
+            refused.body
+        );
+        let stated = refused
+            .body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let named = stated_id(&stated);
+        assert_eq!(
+            named,
+            router_id(&held_arn),
+            "case {case}: the sentence must name the holder's id, got {stated:?}"
+        );
+
+        // And that id addresses the holder: read the router the id names and find the name the
+        // refused create asked for on it.
+        let addressed = get(&emu, &arn_of_id(&held_arn, named)).await;
+        assert_eq!(
+            addressed.status, 200,
+            "case {case}: the router the sentence's id names must read back, got {} {:?}",
+            addressed.status, addressed.body
+        );
+        assert_eq!(
+            addressed.body.get("promptRouterName").and_then(Value::as_str),
+            Some(*name),
+            "case {case}: the router the sentence's id names must hold {name:?}, got {:?}",
+            addressed.body
         );
     }
 }

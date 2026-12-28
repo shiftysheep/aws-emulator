@@ -470,14 +470,22 @@ impl Emulator {
 
 /// A key policy granting `actions` to every principal: a document that grants the listed
 /// actions on the key directly, to whoever asks, and nothing else.
+///
+/// Beside them it keeps `kms:PutKeyPolicy`, which the rows that NARROW a key's policy and
+/// widen it again need: replacing a key's policy is a permission that policy grants
+/// ("Required permissions: kms:PutKeyPolicy (key policy)"), so a document that granted it to
+/// nobody would be the last one the key could take. It decides no row — the rows are about
+/// the data-plane actions a queue's key permits.
 fn key_policy_allowing(actions: &[&str]) -> String {
+    let mut granted: Vec<&str> = actions.to_vec();
+    granted.push("kms:PutKeyPolicy");
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Sid": "grant",
             "Effect": "Allow",
             "Principal": "*",
-            "Action": actions,
+            "Action": granted,
             "Resource": "*",
         }],
     })

@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 // already exposes: a sibling suite drives the service through the same front
 // door rather than standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use crate::relational_database_engine_endpoint::{published_endpoint, served_socket};
 use service_com_amazonaws_lightsail_lightsail_20161128::state;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
@@ -40,12 +41,6 @@ const ACCOUNT: &str = "000000000000";
 /// The Region a request that carries no credential scope is served in
 /// (`crate::state::DEFAULT_REGION`).
 const DEFAULT_REGION: &str = "us-east-1";
-
-/// The address every announced master endpoint must carry: the host this
-/// emulator is REACHED on, since the core binds its listeners on the
-/// operator-chosen interface, loopback by default, which is what this suite
-/// runs under.
-const LOOPBACK: &str = "127.0.0.1";
 
 /// The three-letter day tokens a weekly maintenance window names
 /// (`crate::state::MAINTENANCE_WINDOW_DAYS`).
@@ -556,9 +551,9 @@ async fn a_restored_database_is_read_back_exactly() {
         );
         assert_eq!(
             database["supportCode"].as_str(),
-            Some(state::support_code(restored_name).as_str()),
-            "case {case}: expected the support code to name this database, got \
-             {database:?}"
+            Some(state::support_code(&state::backing_database_id(id)).as_str()),
+            "case {case}: expected the support code to name the DB instance behind this \
+             database, got {database:?}"
         );
         assert_ne!(
             database["arn"], source["arn"],
@@ -629,40 +624,26 @@ async fn a_restored_database_is_read_back_exactly() {
         }
 
         // The endpoint a client connects to is announced once the restored
-        // database is serving: an address inside this emulator, a port its own
-        // engine is listening on there, and an endpoint of its OWN — a restore
-        // is a database of its own and serves no other database's engine.
-        let port = database["masterEndpoint"]["port"].as_i64().unwrap_or_else(|| {
-            panic!("case {case}: expected a master endpoint port, got {database:?}")
-        });
-        assert!(
-            (1..=65535).contains(&port),
-            "case {case}: expected the port the database is listening on, got {port}"
-        );
-        let address = database["masterEndpoint"]["address"]
-            .as_str()
-            .unwrap_or_else(|| {
-                panic!("case {case}: expected a master endpoint address, got {database:?}")
-            });
-        assert_eq!(
-            address, LOOPBACK,
-            "case {case}: expected an address this emulator answers on, got {address}"
-        );
+        // database is serving: the port its own engine listens on, on a DNS name
+        // this emulator announces that database at, and an endpoint of its OWN —
+        // a restore is a database of its own and serves no other database's
+        // engine.
+        let (address, port) = published_endpoint(case, &database);
         assert_ne!(
             database["masterEndpoint"], source["masterEndpoint"],
             "case {case}: two databases never share a master endpoint, got {database:?} against \
              {source:?}"
         );
         // And it is an endpoint that ANSWERS: the restored database's own engine
-        // is served there, so the announcement is checked by dialling it — the
-        // loopback address the assertion above pinned.
-        let port = u16::try_from(port)
-            .unwrap_or_else(|_| panic!("case {case}: expected a port a client can dial, got {port}"));
-        let dialled = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+        // is served on the socket the core bound for it, which is what a client
+        // of this suite dials — the loopback interface the core binds its
+        // listeners on, which `served_socket` asserts.
+        let (served_address, served_port) = served_socket(&emulator, case, restored_name);
+        let dialled = tokio::net::TcpStream::connect(("127.0.0.1", served_port)).await;
         assert!(
             dialled.is_ok(),
-            "case {case}: expected the announced endpoint {address}:{port} to accept a \
-             connection, got {dialled:?}"
+            "case {case}: expected the endpoint announced as {address}:{port} to accept a \
+             connection at {served_address}:{served_port}, got {dialled:?}"
         );
 
         // Nothing was modified about the database or the snapshot the restore

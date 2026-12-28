@@ -32,8 +32,8 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    create_baseline, error_code, provisioning_in_flight, settled_domain, Emulator, PREFIX,
-    RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+    change_in_flight, create_baseline, error_code, provisioning_in_flight, settled_domain,
+    Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
 /// The option blocks and members the service fills in for a domain created without
@@ -648,6 +648,11 @@ async fn a_change_waits_while_the_cluster_is_provisioned_and_then_applies() {
         "case UpdateDomainConfig({name:?}): expected 200, got {} with {:?}",
         updated.status, updated.body
     );
+    // What is read next is the change being APPLIED to a running cluster, so it is held
+    // resting in flight: a change that moves a setting of that cluster is one the service
+    // provisions nothing for, and so has in force from the call that accepted it
+    // ([`change_in_flight`]).
+    change_in_flight(&emulator, name);
     assert_eq!(
         progress(&emulator, name).await["ConfigChangeStatus"].as_str(),
         Some("ApplyingChanges"),

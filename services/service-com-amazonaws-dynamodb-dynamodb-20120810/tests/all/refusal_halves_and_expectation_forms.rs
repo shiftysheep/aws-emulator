@@ -12,10 +12,10 @@
 //!    and the text the request carried is the variable one, so a request that carried nothing
 //!    is named behind the separator as the nothing it is;
 //! 2. a clause about the EXPECTATION one `Expected` entry states (`Value` beside `Exists`) is
-//!    a refusal of the parameter's semantics rather than of a modelled constraint, and it is
-//!    stated BARE — outside the `<N> validation error(s) detected: ` envelope, which counts
-//!    violations of the members the model constrains — by every write that states its
-//!    condition through that map, the keyed DELETE included.
+//!    COUNTED in the `<N> validation error(s) detected: ` envelope — `Expected` is a member of
+//!    the request the write validates, so a clause about one of its entries is one of that
+//!    request's counted validation errors — by every write that states its condition through
+//!    that map, the keyed DELETE included.
 //!
 //! The rows span what each rule generalises over: for rule 1, the FORM the unreadable text
 //! takes (no characters, whitespace, a word, a sign, a hexadecimal spelling) and the POSITION
@@ -43,6 +43,9 @@ const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value"
 
 /// The clause every refusal of a parameter value opens with.
 const INVALID: &str = "One or more parameter values were invalid";
+
+/// The count preamble a write's refusal of its own `Expected` map opens with.
+const ENVELOPE: &str = "1 validation error detected: ";
 
 /// An emulator holding [`TABLE`], ready to serve.
 async fn seeded() -> MultiServiceRouter {
@@ -106,9 +109,9 @@ async fn the_numeric_sentence_carries_its_separator_whatever_text_follows_it() {
 }
 
 /// RULE 2: every clause of the expectation family is the same sentence on all three writes, and
-/// each is stated BARE — a refusal about what an `Expected` entry EXPECTS reports no member the
-/// model constrains, so there is no violation for the `<N> validation error(s) detected: `
-/// envelope to count.
+/// each is COUNTED in that write's `<N> validation error(s) detected: ` envelope — an entry whose
+/// `Value`/`Exists` pair cannot be read as an expectation is one violated parameter of the member
+/// the write states its condition through.
 #[tokio::test]
 async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
     let router = seeded().await;
@@ -125,17 +128,26 @@ async fn an_expectations_clause_is_stated_in_the_form_the_write_words_it_in() {
         (
             "an expectation of existence with no value",
             json!({"Exists": true}),
-            format!("{INVALID}: Value must be provided when Exists is true for Attribute: guard"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is true for Attribute: \
+                 guard"
+            ),
         ),
         (
             "a value beside an expectation of absence",
             json!({"Exists": false, "Value": {"S": "beta"}}),
-            format!("{INVALID}: Value cannot be used when Exists is false for Attribute: guard"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value cannot be used when Exists is false for Attribute: \
+                 guard"
+            ),
         ),
         (
             "an entry stating neither member",
             json!({}),
-            format!("{INVALID}: Value must be provided when Exists is null for Attribute: guard"),
+            format!(
+                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                 guard"
+            ),
         ),
     ];
 

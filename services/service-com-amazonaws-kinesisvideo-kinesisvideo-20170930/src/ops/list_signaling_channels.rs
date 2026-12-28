@@ -181,28 +181,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // `ComparisonOperator` models exactly one value, BEGINS_WITH, so the whole
-        // condition reduces to a name prefix. A condition carrying no value cannot be
-        // evaluated at all.
-        let prefix = match input.channel_name_condition.as_ref() {
-            None => None,
-            Some(condition) => match condition.comparison_value.as_deref() {
-                Some(value) => Some(value.to_string()),
-                None => {
-                    return Err(
-                        ListSignalingChannelsErrorModeled::InvalidArgumentException(
-                            InvalidArgumentException {
-                                message: Some(
-                                    "ChannelNameCondition requires a ComparisonValue."
-                                        .to_string(),
-                                ),
-                            },
-                        )
-                        .into(),
-                    )
-                }
-            },
-        };
+        // What this listing filters by, read under the ONE name-condition rule every
+        // name-filtered listing of this service shares
+        // ([`crate::state::name_prefix`]); the only thing left here is wording its
+        // single failure as this operation's own error.
+        let prefix = crate::state::name_prefix(
+            input
+                .channel_name_condition
+                .as_ref()
+                .map(|condition| condition.comparison_value.as_deref()),
+            "ChannelNameCondition",
+        )
+        .map_err(|refused| {
+            ListSignalingChannelsErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(refused.message()),
+                },
+            )
+        })?;
 
         let mut store = state.lock();
         store.settle_clock();
@@ -221,11 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .is_none_or(|after| channel.channel_name.as_str() > after)
             })
-            .filter(|channel| {
-                prefix
-                    .as_deref()
-                    .is_none_or(|prefix| channel.channel_name.starts_with(prefix))
-            })
+            .filter(|channel| prefix.matches(&channel.channel_name))
             .map(crate::state::SignalingChannel::to_channel_info);
 
         // The page and its token, taken under the ONE truncation rule every listing of

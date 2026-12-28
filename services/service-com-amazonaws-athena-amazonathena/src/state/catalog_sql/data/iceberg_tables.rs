@@ -107,6 +107,11 @@ pub(super) struct DataFile {
     /// The sequence number the file was added at (`sequence_number`), `None` for the same
     /// reason.
     pub sequence: Option<i64>,
+    /// WHICH PARTITION of the table the file holds, as the `partition` record of its manifest
+    /// entry states it: one entry per field of the table's partition spec, in the order the
+    /// manifest's own schema declares them. EMPTY for a file of a table that partitions
+    /// nothing, whose partition record holds no field at all.
+    pub partition: Vec<(String, ::service_common::iceberg_partitioning::Value)>,
 }
 
 impl DataFile {
@@ -344,6 +349,11 @@ fn data_file_of(entry: &::apache_avro::types::Value) -> Option<DataFile> {
         bytes: number(file, "file_size_in_bytes").unwrap_or_default(),
         snapshot: number(entry, "snapshot_id"),
         sequence: number(entry, "sequence_number"),
+        // WHICH PARTITION the file holds, read through the workspace's one reading of such a
+        // record, so a writer of the container and this reader cannot disagree about it.
+        partition: field(file, "partition")
+            .map(::service_common::iceberg_manifest::partition_values)
+            .unwrap_or_default(),
     })
 }
 
@@ -844,6 +854,7 @@ mod tests {
                     bytes: ENTRY_BYTES,
                     snapshot: Some(ENTRY_SNAPSHOT),
                     sequence: None,
+                    partition: Vec::new(),
                 }),
             ),
             (
@@ -856,6 +867,7 @@ mod tests {
                     bytes: ENTRY_BYTES,
                     snapshot: Some(ENTRY_SNAPSHOT),
                     sequence: None,
+                    partition: Vec::new(),
                 }),
             ),
             (
@@ -868,6 +880,7 @@ mod tests {
                     bytes: ENTRY_BYTES,
                     snapshot: Some(ENTRY_SNAPSHOT),
                     sequence: None,
+                    partition: Vec::new(),
                 }),
             ),
             (

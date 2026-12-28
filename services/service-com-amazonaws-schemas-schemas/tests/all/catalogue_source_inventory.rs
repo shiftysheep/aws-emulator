@@ -662,7 +662,7 @@ fn membership_rows() -> Vec<MembershipRow> {
             own: &["CapacityBlockDelivered", "EC2InstanceStateChangeNotification"],
             cloud_trail_family: true,
             legacy_api_call: true,
-            pinned: Some((7, "CapacityBlockDelivered")),
+            pinned: Some((8, "CapacityBlockDelivered")),
         },
         MembershipRow {
             source: "aws.ecs",
@@ -672,7 +672,7 @@ fn membership_rows() -> Vec<MembershipRow> {
             ],
             cloud_trail_family: true,
             legacy_api_call: true,
-            pinned: Some((7, "ECSContainerInstanceHealthChange")),
+            pinned: Some((8, "ECSContainerInstanceHealthChange")),
         },
     ]
 }
@@ -822,6 +822,170 @@ async fn a_newly_held_sources_block_does_not_displace_the_next_source() {
                 block.iter().all(|name| name.starts_with(earlier)),
                 "case limit={limit:?} {earlier:?}: a source's entries are contiguous, got \
                  {block:?}"
+            );
+        }
+    }
+}
+
+/// Every KIND of record CloudTrail delivers to EventBridge, as the catalogue publishes
+/// the event name of each: the API call itself, a console action, a console sign-in, an
+/// Insights event, a model-context-protocol event, a network-activity event and a
+/// service event.
+///
+/// Source: the recorded pages of the published `aws.events` catalogue, which list all
+/// seven of these for a source that carries the CloudTrail-delivered family. Written out
+/// here rather than read from `CLOUD_TRAIL_EVENT_FAMILY`, so the case pins WHICH kinds
+/// the catalogue publishes instead of restating whatever the seed happens to hold.
+const CLOUD_TRAIL_RECORD_KINDS: &[&str] = &[
+    "AWSAPICallviaCloudTrail",
+    "AWSConsoleActionviaCloudTrail",
+    "AWSConsoleSignInviaCloudTrail",
+    "AWSInsightviaCloudTrail",
+    "AWSMcpEventviaCloudTrail",
+    "AWSNetworkActivityEventviaCloudTrail",
+    "AWSServiceEventviaCloudTrail",
+];
+
+/// What the catalogue publishes for one source that carries the CloudTrail-delivered
+/// family: the event types of its own that stand beside the whole of
+/// [`CLOUD_TRAIL_RECORD_KINDS`].
+struct FamilyRow {
+    source: &'static str,
+    /// The event types published for it as `<EventName>`, beside every record kind.
+    own: &'static [&'static str],
+}
+
+/// The sources the record-kind case runs over.
+///
+/// Source: the recorded pages of the published `aws.events` catalogue, one source at a
+/// time. They differ along what the rule generalises over: a source the catalogue
+/// publishes the family alone for, one that publishes a whole lifecycle family of its own
+/// beside it, one that publishes a single event type of its own beside it, one that
+/// publishes two, a namespace of two dotted words and one carrying a hyphen. The first
+/// three rows are the sources an issue reported the catalogue publishes entries for that
+/// the emulator held none or only part of; the rest it did not cite.
+fn family_rows() -> Vec<FamilyRow> {
+    vec![
+        FamilyRow {
+            source: "aws.agent-discovery",
+            own: &[],
+        },
+        FamilyRow {
+            source: "aws.aidevops",
+            own: &[
+                "InvestigationCancelled",
+                "InvestigationCompleted",
+                "InvestigationCreated",
+                "InvestigationFailed",
+                "InvestigationInProgress",
+                "InvestigationLinked",
+                "InvestigationPendingTriage",
+            ],
+        },
+        FamilyRow {
+            source: "aws.amazon.connect",
+            own: &["AmazonConnectContactEvent"],
+        },
+        FamilyRow {
+            source: "aws.abuse",
+            own: &[],
+        },
+        FamilyRow {
+            source: "aws.access-insights",
+            own: &[],
+        },
+        FamilyRow {
+            source: "aws.airflow",
+            own: &[],
+        },
+        FamilyRow {
+            source: "aws.a4b",
+            own: &["RoomDeviceCalendarErrorStatus", "RoomStateChange"],
+        },
+        FamilyRow {
+            source: "aws.aoss",
+            own: &[
+                "OCUUtilizationApproachingMaxLimit",
+                "OCUUtilizationReachedMaxLimit",
+            ],
+        },
+    ]
+}
+
+/// RULE: for an event source the catalogue publishes CloudTrail-delivered schemas for, it
+/// publishes ONE entry per kind of record CloudTrail delivers — not the API call alone —
+/// beside the event types that source publishes of its own; and a source the catalogue
+/// publishes no CloudTrail-delivered schema for carries no entry of any of those kinds.
+#[tokio::test]
+async fn a_cloud_trail_source_publishes_one_entry_per_kind_of_record() {
+    let emulator = Emulator::new();
+    let walked = walk(&emulator, &catalogue_uri(), None, schema_names).await;
+
+    for row in family_rows() {
+        let mut expected: Vec<String> = CLOUD_TRAIL_RECORD_KINDS
+            .iter()
+            .chain(row.own.iter())
+            .map(|event| format!("{}@{event}", row.source))
+            .collect();
+        expected.sort();
+
+        let listed = walk(&emulator, &source_listing_uri(row.source), None, schema_names).await;
+        assert_eq!(
+            listed, expected,
+            "case {:?}: the catalogue must publish every record kind beside the source's \
+             own event types, got {listed:?}",
+            row.source
+        );
+
+        // The same block inside a walk of the WHOLE registry, so a kind the catalogue
+        // publishes and the store does not hold is also caught where it shifts every
+        // later entry of the walk onto an offset that is not its own.
+        let prefix = format!("{}@", row.source);
+        let block: Vec<String> = walked
+            .iter()
+            .filter(|name| name.starts_with(&prefix))
+            .cloned()
+            .collect();
+        assert_eq!(
+            block, expected,
+            "case {:?}: a walk of the whole registry reads the same block, got {block:?}",
+            row.source
+        );
+
+        // Every kind stands behind a readable schema of its own, described under the name
+        // the listing reported.
+        for kind in CLOUD_TRAIL_RECORD_KINDS {
+            let name = format!("{}@{kind}", row.source);
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, &name), None)
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {name:?}: expected 200 from DescribeSchema, got {} {:?}",
+                described.status, described.body
+            );
+            assert_eq!(
+                described.str_at("SchemaName"),
+                name,
+                "case {name:?}: the read answers the schema the listing named, got {:?}",
+                described.body
+            );
+        }
+    }
+
+    // And the rule is per source, not every source: a source the catalogue publishes only
+    // its own event types for carries no entry of any record kind.
+    for source in ["aws.access-analyzer", "aws.ec2fleet", "aws.regions"] {
+        for kind in CLOUD_TRAIL_RECORD_KINDS {
+            let name = format!("{source}@{kind}");
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, &name), None)
+                .await;
+            assert_eq!(
+                described.status, 404,
+                "case {name:?}: the catalogue publishes no CloudTrail-delivered row for \
+                 this source, got {} {:?}",
+                described.status, described.body
             );
         }
     }

@@ -110,11 +110,17 @@ fn code_signing_config_arn_requests(arn: &str) -> Vec<(&'static str, &'static st
 }
 
 /// Every operation of this service that carries a `LayerName` on the shape it TARGETS, with
-/// the request that puts `name` in it. `ListLayerVersions` and `GetLayerVersion` are left out on
-/// purpose: their own validator reads the member on the other shape the model declares for a
-/// layer's name, whose bound is its own (see `layer_name_published_pattern`).
+/// the request that puts `name` in it. `ListLayerVersions` is left out on purpose: its own
+/// validator reads the member on the other shape the model declares for a layer's name, whose
+/// bound is its own (see `layer_name_published_pattern`).
 fn layer_name_requests(name: &str) -> Vec<(&'static str, &'static str, String, Value)> {
     vec![
+        (
+            "GetLayerVersion",
+            "GET",
+            format!("/2018-10-31/layers/{name}/versions/1"),
+            Value::Null,
+        ),
         (
             "DeleteLayerVersion",
             "DELETE",

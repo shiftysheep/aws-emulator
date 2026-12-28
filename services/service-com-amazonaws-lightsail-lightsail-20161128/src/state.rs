@@ -2526,20 +2526,16 @@ impl ComAmazonawsLightsailLightsail20161128State {
 
     /// An identifier shaped like the UUID Lightsail answers with for an instance
     /// or an operation.
+    ///
+    /// The 8-4-4-4-12 rendering is the one owner of that form
+    /// ([`hyphenated_uuid`]), so a record id and every other value this service
+    /// writes in it are cut the same way.
     pub fn mint_uuid(&mut self) -> String {
         self.next_id = self.next_id.wrapping_add(1);
         let mut hasher = Sha256::new();
         hasher.update(self.next_id.to_be_bytes());
         hasher.update(process_seed().to_be_bytes());
-        let hex = hex::encode(hasher.finalize());
-        format!(
-            "{}-{}-{}-{}-{}",
-            &hex[0..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..32]
-        )
+        hyphenated_uuid(&hex::encode(hasher.finalize()))
     }
 
     /// The peering of the Lightsail VPC in `region`, for a reporting operation.

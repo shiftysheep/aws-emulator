@@ -9,7 +9,6 @@
 //! it belongs: the autoscaler's own in
 //! `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/autoscaler_scale_in_stabilization.rs`,
 //! and the assembled-emulator prefix it needed by
-//! `eks_addon_configuration_runs_in_the_dialled_cluster.rs` and
 //! `eks_nodegroup_nodes_join_the_cluster_api.rs` beside it.
 //!
 //! This test binary links every service crate and every suite of this directory and

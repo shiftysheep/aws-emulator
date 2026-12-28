@@ -50,6 +50,14 @@
 //! type names the one service that owns resources of it
 //! (see [`crate::state::resource_set_item_failure_reason`]).
 //!
+//! The Region those fields are judged against is the resource SET's own — the
+//! Region its ARN names, which its `ResourceSetStatus` and the mutation gate
+//! above are derived from — and not the Region the request was signed for: a
+//! resource set is a regional resource holding the resources of its Region, so
+//! the same stored set admits and refuses the same items whichever Region the
+//! call that edits it addresses, and no call can accept a resource of one Region
+//! into the membership of a set that belongs to another.
+//!
 //! Both sizes a caller controls here are BOUNDED: how many items one call may
 //! carry ([`crate::state::MAX_RESOURCE_SET_ITEMS_PER_CALL`]) and how many
 //! resources one resource set may hold ([`MAX_RESOURCES_PER_RESOURCE_SET`]), so
@@ -232,12 +240,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
+        // The Region the REQUEST addresses, which is what the authorization gate
+        // names in its refusal. It is NOT what decides which resources the set
+        // may hold: that is the set's own Region, read off the stored record
+        // below (`crate::state::ResourceSetBatchBasis::region`).
+        let request_region = crate::state::request_region(ctx.parts());
         // The accounts the discoverable inventory reports resources in, read
         // BEFORE this service's store is locked: that read locks the stores of
         // the services that own those resources, and this service holds no lock
         // of its own while it does (see `crate::state::discoverable_accounts`).
-        let discoverable = crate::state::discoverable_accounts(&*self.engine, &region);
+        let discoverable = crate::state::discoverable_accounts(&*self.engine, &request_region);
         // The accounts AWS Organizations records as belonging to the caller's
         // organization, read here for the same lock-order reason: that read takes
         // the Organizations store's lock, so it is made before this store's guard
@@ -246,7 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The authorization gate, BEFORE the resource set is looked up and before
         // any item is examined.
-        crate::state::require_administrator_at(&store, &region, now)?;
+        crate::state::require_administrator_at(&store, &request_region, now)?;
 
         // The batch is bounded before anything is classified: the model declares
         // no length for `Items`, so this is where the per-call work is capped.
@@ -290,13 +302,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The set's own `ResourceTypeList` and its current membership, both read
-        // ONCE before anything is written, through the step both batch
-        // membership operations share
+        // The set's own Region, its `ResourceTypeList` and its current
+        // membership, all read ONCE before anything is written, through the step
+        // both batch membership operations share
         // ([`crate::state::resource_set_batch_basis`]) — including its not-found
         // channel, so no change here can classify a batch against an empty
-        // `ResourceTypeList`.
+        // `ResourceTypeList`. The Region is the SET's, read from the same record
+        // under the same held lock as the mutation gate above: a resource set is
+        // a regional resource holding the resources of ITS Region, so which items
+        // it can hold cannot depend on the Region the editing call was signed
+        // for.
         let crate::state::ResourceSetBatchBasis {
+            region,
             resource_types,
             held,
         } = crate::state::resource_set_batch_basis(&store, &id)

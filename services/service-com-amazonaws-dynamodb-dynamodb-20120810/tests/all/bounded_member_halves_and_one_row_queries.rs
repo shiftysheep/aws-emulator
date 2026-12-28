@@ -69,13 +69,9 @@ async fn refusal(
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// That sentence over `literal`: the sentence, its separator and the literal the request sent
-/// behind it — the separator INTRODUCING that literal, so a surface that names a text only where
-/// the request carried one ends the sentence at its fixed half where the literal has nothing to
-/// name.
+/// behind it — the separator INTRODUCING that literal, and the item API's positions, the batch
+/// write among them, naming a literal with nothing to name behind it as the nothing it is.
 fn conversion_clause(literal: &str) -> String {
-    if literal.trim().is_empty() {
-        return NOT_NUMERIC.to_string();
-    }
     format!("{NOT_NUMERIC}: {literal}")
 }
 
@@ -90,8 +86,9 @@ async fn a_numeric_literal_is_named_behind_the_separator_that_introduces_it() {
     for literal in ["", "abc", "-", "1.2.3", "1e", "0x10"] {
         let clause = conversion_clause(literal);
         // Each surface states a clause about a value it was handed in its own form: a
-        // batched write states it bare and names a text only where the request carried one, a
-        // single-item write counts it in the envelope and names the nothing behind the separator.
+        // batched write states it bare, a
+        // single-item write counts it in the envelope — and both name the nothing behind the
+        // separator.
         let surfaces: Vec<(&str, &str, Value, String)> = vec![
             (
                 "a key a batched write deletes",

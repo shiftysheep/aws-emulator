@@ -352,7 +352,8 @@ async fn prepared() -> Prepared {
             "PutImage",
             json!({
                 "repositoryName": MIRRORED_REPOSITORY,
-                "imageManifest": json!({"schemaVersion": 2}).to_string(),
+                "imageManifest": json!({"schemaVersion": 2, "layers": [{"size": 1}]})
+                    .to_string(),
                 "imageTag": PRIVATE_ONLY_TAG,
             }),
         )

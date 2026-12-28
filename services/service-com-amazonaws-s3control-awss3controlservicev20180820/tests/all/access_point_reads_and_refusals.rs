@@ -41,6 +41,8 @@ use crate::access_point_lifecycle::{
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::ACCESS_POINT_NAME_LEN;
 
+use crate::unparsable_uri_echo::Reading;
+
 /// The keys `GetAccessPoint$Endpoints` reports, and the address each one names:
 /// the endpoint variants S3 publishes for an access point, every one of them at
 /// the `host[:port]` THIS emulator serves its data plane at — a client reads this
@@ -68,11 +70,6 @@ fn expected_endpoints() -> BTreeMap<String, String> {
 /// one kind `CreateAccessPoint` makes: `Scope` (directory buckets) is refused
 /// and no data source is ever attached.
 const REGULAR: &str = "Regular";
-
-/// The path segment every route of this service is bound under, and the one part
-/// of a request path a refusal's `URI` member does NOT carry: that member names
-/// the resource the request addressed, relative to the service root.
-const API_VERSION_PREFIX: &str = "/v20180820/";
 
 /// A name at the longest length the wire can ADDRESS an access point by — the
 /// maximum of `ACCESS_POINT_NAME_LEN` (50), which
@@ -356,8 +353,10 @@ async fn every_entry_of_a_listing_carries_what_a_read_of_it_carries() {
 }
 
 /// What a name outside the rules is answered with: the error code a client
-/// branches on and the message beside it. `None` means the name is served.
-type NameRefusal = Option<(&'static str, &'static str)>;
+/// branches on, the message beside it, and which reading of the path segment
+/// refused it — which is what decides the path the refusal echoes
+/// (`crate::unparsable_uri_echo`). `None` means the name is served.
+type NameRefusal = Option<(&'static str, &'static str, Reading)>;
 
 #[tokio::test]
 async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
@@ -368,9 +367,21 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
     // The rules split across the stages that read the name: parsing the path
     // reads the name as part of the host it addresses, within the length a name
     // may have, and the parsed name is then held to the name's own rules.
-    const UNPARSEABLE: NameRefusal = Some(("InvalidURI", "Couldn't parse the specified URI."));
-    const INVALID_NAME: NameRefusal =
-        Some(("InvalidRequest", "Your Amazon S3 AccessPoint name is invalid"));
+    const TOO_LONG: NameRefusal = Some((
+        "InvalidURI",
+        "Couldn't parse the specified URI.",
+        Reading::Length,
+    ));
+    const UNPARSEABLE: NameRefusal = Some((
+        "InvalidURI",
+        "Couldn't parse the specified URI.",
+        Reading::Form,
+    ));
+    const INVALID_NAME: NameRefusal = Some((
+        "InvalidRequest",
+        "Your Amazon S3 AccessPoint name is invalid",
+        Reading::Form,
+    ));
 
     // Each published length bound, one past each of them, and one row per rule.
     let rows: Vec<(&str, String, NameRefusal)> = vec![
@@ -378,13 +389,13 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
         ("one under the shortest length", "a".repeat(shortest - 1), INVALID_NAME),
         ("one inside the longest length", "b".repeat(longest - 1), None),
         ("at the longest length", "c".repeat(longest), None),
-        ("one past the longest length", "d".repeat(longest + 1), UNPARSEABLE),
-        ("far past the longest length", "e".repeat(longest * 3), UNPARSEABLE),
+        ("one past the longest length", "d".repeat(longest + 1), TOO_LONG),
+        ("far past the longest length", "e".repeat(longest * 3), TOO_LONG),
         // The bound the MODEL states for the member the name arrives in
         // (`smithy_query(query="shape", shape="AccessPointName")`: len 3..255),
         // which the general purpose routes are far inside.
-        ("at the modelled maximum", "f".repeat(255), UNPARSEABLE),
-        ("one past the modelled maximum", "g".repeat(256), UNPARSEABLE),
+        ("at the modelled maximum", "f".repeat(255), TOO_LONG),
+        ("one past the modelled maximum", "g".repeat(256), TOO_LONG),
         ("digits and hyphens", "ap-7-9".to_string(), None),
         ("an upper-case letter", "Reports-ap".to_string(), UNPARSEABLE),
         ("an underscore", "reports_ap".to_string(), UNPARSEABLE),
@@ -403,7 +414,7 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
         );
         emulator.provision_bucket(case, "reports");
         let path = format!("/v20180820/accesspoint/{name}");
-        let Some((code, message)) = refusal else {
+        let Some((code, message, reading)) = refusal else {
             let created = emulator.call("PUT", &path, ACCOUNT, &body).await;
             assert_eq!(
                 created.status, 200,
@@ -442,15 +453,15 @@ async fn the_two_rules_an_access_point_name_is_held_to_are_refused_apart() {
                 "case {case:?} on {route}: expected the fixed message, got body {}",
                 refused.body
             );
-            // The `URI` member names the resource the caller addressed, under
-            // the service root: the path without the API-version segment and
-            // without a leading separator, whatever the length of the name
-            // segment and whichever of the name's rules it broke.
-            let named = uri.strip_prefix(API_VERSION_PREFIX);
+            // The `URI` member echoes the path the reading that refused the name
+            // leaves the caller to change: the request path as received where the
+            // segment was too long to be read as a name at all, the resource path
+            // under the service root where the name was read and then refused.
+            let named = reading.echoed(&uri);
             assert_eq!(
                 refused.text("URI").as_deref(),
-                named,
-                "case {case:?} on {route}: expected the refusal to name {named:?}, got body {}",
+                Some(named.as_str()),
+                "case {case:?} on {route}: expected the refusal to echo {named:?}, got body {}",
                 refused.body
             );
             assert!(

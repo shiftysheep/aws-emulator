@@ -84,8 +84,12 @@ pub mod configuration_id;
 // `service/subresource_addressing.rs`.
 pub mod subresource_addressing;
 // The refusal a request earns for the REGION its SigV4 credential scope names, when that is
-// not the Region of the bucket it addressed — see `service/credential_scope_region.rs`.
+// not the Region whose endpoint the request reached — see
+// `service/credential_scope_region.rs`.
 pub mod credential_scope_region;
+// The redirect a request earns for addressing a bucket that ANOTHER Region's endpoint serves —
+// see `service/bucket_region_redirect.rs`.
+pub mod bucket_region_redirect;
 // How the body of a write ARRIVED — the `aws-chunked` framing an SDK streams an object's
 // bytes in, and the checksum trailer it declares — see `service/chunked_upload.rs`.
 pub mod chunked_upload;
@@ -317,20 +321,28 @@ const ADDRESSABLE_BUCKET_NAME_CHARS: ::std::ops::RangeInclusive<usize> = 3..=255
 
 /// Whether `name` is a name Amazon S3 can ADDRESS a bucket by at all.
 ///
-/// The syntax a bucket name has to have for a request to be ABOUT a bucket: between
-/// [`ADDRESSABLE_BUCKET_NAME_CHARS`] characters, made of "uppercase letters, lowercase
-/// letters, numbers, periods (.), hyphens (-), and underscores (_)", and starting with a
-/// letter or a number — the legacy US East (N. Virginia) naming rules, which are the WIDER
-/// set: a bucket created under them still exists and only a path-style request can address
-/// it, so S3 cannot refuse the name a request addresses it by. A name outside that set names
-/// no bucket in any account, so a request carrying one is refused for the NAME
+/// The syntax a bucket name has to have for a request to be ABOUT a bucket — the two sentences
+/// of the legacy US East (N. Virginia) naming rules that are about the TEXT of a name: between
+/// [`ADDRESSABLE_BUCKET_NAME_CHARS`] characters and made of "uppercase letters, lowercase
+/// letters, numbers, periods (.), hyphens (-), and underscores (_)". Those rules are the WIDER
+/// set: a bucket created under them still exists and only a path-style request can address it,
+/// so S3 cannot refuse the name a request addresses it by. A name outside that set names no
+/// bucket in any account, so a request carrying one is refused for the NAME
 /// ([`wire::UnwrappedXmlRestXml::invalid_bucket_name_violation`]) rather than answered about
 /// a bucket that is merely absent.
 ///
-/// NOT the rules a bucket may be CREATED under today, which are narrower in every direction
-/// — lowercase only, at most 63 characters, no underscore, no reserved prefix or suffix, not
-/// an IP address: `CreateBucket` applies those to the name it is asked to mint, through the
-/// one reading every service in this workspace judges a caller-supplied bucket name by
+/// Every OTHER sentence of the naming rules is about the name a bucket may be CREATED under and
+/// is NOT read here — which character a name may begin and end with, two adjacent periods, a
+/// name formatted as an IP address, the reserved prefixes and suffixes: recorded behaviour
+/// answers a configuration read of such a name about the BUCKET, which is not there, and only a
+/// name outside the two sentences above about the NAME. A name is addressed as a host name only
+/// where it is DNS-compliant, and the path-style form addresses the rest.
+///
+/// The rules a bucket may be CREATED under today are narrower in every direction — lowercase
+/// only, between 3 and 63 characters, no underscore, each label beginning and ending with a
+/// letter or a number, no IP-address form, no reserved prefix or suffix: `CreateBucket` applies
+/// those to the name it is asked to mint, through the one reading every service in this
+/// workspace judges a caller-supplied bucket name by
 /// (`service_common::s3_bucket_name::is_well_formed`). A name no new bucket may carry is
 /// still a name an existing bucket can be addressed by, so a read of it is answered about
 /// the bucket rather than about the name.
@@ -342,10 +354,20 @@ pub fn names_a_bucket(name: &str) -> bool {
     name.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-' || byte == b'_'
     }) && ADDRESSABLE_BUCKET_NAME_CHARS.contains(&name.len())
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// Whether `segment` is the namespace THIS EMULATOR addresses its own data planes under rather
+/// than a bucket of this service (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`,
+/// which is the marker a bucket's website surface is served behind on this emulator's own
+/// endpoint — see [`website_endpoint::website_plane_prefix`]).
+///
+/// The syntax S3 can address a bucket by admits the segment ([`names_a_bucket`]), because a
+/// bucket name may carry an underscore; what it does not admit is this emulator's own reserved
+/// namespace, which no bucket of any account is reached under. It is read where an UNSIGNED
+/// request's claim is decided, which is the one place an address alone says whose request it is:
+/// everything under that namespace belongs to the plane it names.
+fn addresses_this_emulators_own_namespace(segment: &str) -> bool {
+    segment == ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
 }
 
 /// The bucket a request names in the `{Bucket}` label of `path`, as the request spelled it —
@@ -1054,6 +1076,13 @@ fn element_of(member_path_segment: &str) -> String {
     }
 }
 
+/// The violation PATH of the `Type` a create's `CreateBucketConfiguration$Bucket` states, as the
+/// constraint walk spells a member path: the member names of the containers it travelled
+/// through, each with its first character lower-cased ([`element_of`] recovers the element from
+/// one). It is the SUFFIX of that path, so the input member the value arrived on is matched
+/// separately, the way every other row of [`published_refusal`] matches one.
+const CREATE_BUCKET_CONFIGURATION_BUCKET_TYPE_PATH: &str = "bucket.type";
+
 /// The refusal S3 publishes for the request field `violation` names, or `None` for a field
 /// it publishes none for.
 ///
@@ -1225,6 +1254,28 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_ARGUMENT_CODE,
             crate::state::INVALID_LEGAL_HOLD_STATUS_MESSAGE.to_string(),
         ),
+        // The `Type` a create's `CreateBucketConfiguration$Bucket` states — "the type of bucket
+        // that will be created" (`BucketInfo$Type`, an enum publishing the one value
+        // `Directory`): a value outside that set names no kind of bucket S3 can create, which S3
+        // reports against that member in the fixed sentence it publishes for it rather than as a
+        // document that does not validate — a caller told its XML is malformed re-sends the same
+        // value forever, where this sentence names the element to change. Recorded behaviour, and
+        // the sentence is fixed text with nothing of the request in it.
+        //
+        // Matched on the whole PATH rather than on the input member alone, because the create's
+        // configuration carries a `Type` in each of its two placement containers and this is the
+        // one S3 words this way; the `Location` container's own is judged beside the zone it
+        // names, where what it disagrees with is known (`crate::ops::create_bucket`).
+        "createBucketConfiguration"
+            if violation
+                .path
+                .ends_with(CREATE_BUCKET_CONFIGURATION_BUCKET_TYPE_PATH) =>
+        {
+            (
+                crate::state::INVALID_REQUEST_CODE,
+                "Invalid Bucket Type value for Bucket configuration.".to_string(),
+            )
+        }
         // The CONTINUATION TOKEN a paged listing resumes at, refused for its LENGTH: the one
         // token shape of this model that publishes bounds on one is the DIRECTORY-BUCKET
         // listing's (`smithy_query(query="shape",shape="Token,DirectoryBucketToken")` reports
@@ -1536,30 +1587,75 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 &crate::state::MAX_ANNOTATION_RESULTS_BOUNDS,
             ),
         ),
-        // `PutBucketAcl`'s and `PutObjectAcl`'s `AccessControlPolicy` document: the two members
-        // of it the model confines to a published set are what a grant is made OF —
-        // `Grant$Permission` names the permission granted (`Permission` publishes the five S3
-        // grants) and `Grantee$Type` the kind of grantee it is granted to (`Type` publishes the
-        // three). A value outside its set is no grant S3 can hold, which S3 refuses against the
-        // ACL rather than against the shape of the document: the document validates as a
-        // document and it is the GRANT that is not one, so the code is the one S3 publishes for
-        // an ACL that does not validate ([`crate::state::MALFORMED_ACL_CODE`]) rather than the
-        // schema refusal below, under that code's own FIXED published sentence — the same
-        // refusal the handler's own validator answers these two faults with for a grant named in
-        // the `x-amz-grant-*` headers ([`crate::state::AclRejection::message`]), so the boundary
-        // and the handler cannot word one refusal two ways.
+        // `PutBucketAcl`'s and `PutObjectAcl`'s `AccessControlPolicy` document: a document S3
+        // cannot hold as an access control list is refused against the ACL rather than against
+        // the shape of the document — the code is the one S3 publishes for an ACL that does not
+        // validate ([`crate::state::MALFORMED_ACL_CODE`]) rather than the schema refusal below,
+        // under that code's own FIXED published sentence, which is the same sentence the schema
+        // refusal carries. That covers every rule of this document the model can state: the two
+        // members it confines to a published set — `Grant$Permission` names the permission
+        // granted (`Permission` publishes the five S3 grants) and `Grantee$Type` the kind of
+        // grantee it is granted to (`Type` publishes the three), so a value outside either is no
+        // grant S3 can hold — and a member the published schema REQUIRES that the document
+        // leaves out, `Grantee$Type` above all, which leaves a grantee whose kind nothing
+        // states. It is the same refusal the handler's own validator answers these faults with
+        // for a grant named in the `x-amz-grant-*` headers
+        // ([`crate::state::AclRejection::message`]), and the same one the wrapper in front of
+        // these two calls answers a document the codec could build nothing from
+        // ([`readable_document::unreadable_document_refusal`]), so no layer words one refusal
+        // two ways.
         //
-        // Nothing else in the document is refused here: every other rule it breaks is one the
-        // model cannot state, which the handler refuses itself (the grant count, a grantee
-        // whose `Type` and members disagree, a group URI that is not predefined, and an owner
-        // that does not own the resource).
-        "accessControlPolicy" => {
-            if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
-                return None;
-            }
+        // Every other rule this document breaks is one the model cannot state, which the
+        // handler refuses itself (the grant count, a grantee whose `Type` and members disagree,
+        // a group URI that is not predefined, and an owner that does not own the resource).
+        "accessControlPolicy" => (
+            crate::state::MALFORMED_ACL_CODE,
+            crate::state::MALFORMED_ACL_MESSAGE.to_string(),
+        ),
+        // `PutBucketDefaultStorageClass`'s `DefaultStorageClassConfiguration` document: the one
+        // member of it the model confines to a published set is the class the bucket is to write
+        // new objects into, and `BucketDefaultStorageClass` publishes exactly two of them
+        // ("valid values are STANDARD and INTELLIGENT_TIERING",
+        // `DefaultStorageClassConfiguration$DefaultStorageClass`) — a narrower set than the
+        // `StorageClass` vocabulary a write may name. A value that IS one of this service's
+        // storage classes and is not one of those two names a class this configuration cannot
+        // carry: S3 reports it against the CLASS, in the fixed sentence it publishes for one
+        // that is not valid for this configuration
+        // ([`crate::state::INVALID_DEFAULT_STORAGE_CLASS_MESSAGE`]), with the member and the
+        // value as sent in the `<ArgumentName>` / `<ArgumentValue>` pair beside it
+        // ([`refused_argument`]), because what the caller has to change is the class. Text
+        // naming no storage class of this service at all is the other fault — the element's text
+        // is outside the vocabulary the published schema declares for it, so the DOCUMENT is
+        // what did not validate, which is the refusal this function falls through to
+        // ([`crate::state::default_storage_class_is_unaccepted`] tells the two apart, and the
+        // lifecycle transition's own target class is split the same way above).
+        "defaultStorageClassConfiguration"
+            if matches!(violation.kind, ViolationKind::EnumValue(_))
+                && crate::state::default_storage_class_is_unaccepted(rejected) =>
+        {
             (
-                crate::state::MALFORMED_ACL_CODE,
-                crate::state::MALFORMED_ACL_MESSAGE.to_string(),
+                crate::state::INVALID_ARGUMENT_CODE,
+                crate::state::INVALID_DEFAULT_STORAGE_CLASS_MESSAGE.to_string(),
+            )
+        }
+        // `PutBucketAccelerateConfiguration`'s `AccelerateConfiguration` document: its one member
+        // is the transfer-acceleration STATE the bucket is to be set to, and an element the
+        // document OPENED AND CLOSED around nothing states no state at all — the same thing a
+        // container that names no `Status` states, which S3 reports by naming the element that
+        // must be specified ([`crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE`], under that
+        // code's own fixed sentence) rather than as a document that did not validate. That is
+        // the refusal this operation's own handler answers an absent element with, so the
+        // boundary and the handler cannot word one refusal two ways. A value the element DOES
+        // state that is outside the two `BucketAccelerateStatus` publishes is the other fault:
+        // the element's text is outside the vocabulary the published schema declares for it, so
+        // what did not validate is the DOCUMENT, which is the refusal this function falls
+        // through to.
+        "accelerateConfiguration"
+            if matches!(violation.kind, ViolationKind::EnumValue(_)) && rejected.is_empty() =>
+        {
+            (
+                crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE,
+                crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE.to_string(),
             )
         }
         // The `Tagging` document the two TAG-SET writes carry: `Tag$Key` targets `ObjectKey`,
@@ -1798,6 +1894,70 @@ fn addresses_object(path: &str) -> bool {
         None => false,
     }
 }
+
+/// The suffix an ACCESS POINT's ALIAS ends in: "bucket names must not end with the suffix
+/// `-s3alias`. This suffix is reserved for access point alias names" (Amazon S3 User Guide,
+/// *General purpose bucket naming rules*).
+///
+/// It is the one reserved suffix the API documents as standing IN PLACE OF a bucket name:
+/// "access points - when you use this action with an access point for general purpose buckets,
+/// you must provide the alias of the access point in place of the bucket name"
+/// (`HeadBucketRequest$Bucket`, and the same sentence on every bucket-scoped request of this
+/// model). So S3 reads a name of this form as the ADDRESS of an access point rather than as a
+/// bucket's name, which is what [`crate::ops::head_bucket`] answers such a request about.
+///
+/// Held against the published catalog it belongs to
+/// (`service_common::s3_bucket_name::RESERVED_SUFFIXES`) by
+/// `tests/all/bucket_scoped_refusal_verdicts.rs`, so the two cannot drift.
+pub(crate) const ACCESS_POINT_ALIAS_SUFFIX: &str = "-s3alias";
+
+/// Whether `name` is spelled as an ACCESS POINT's ALIAS ([`ACCESS_POINT_ALIAS_SUFFIX`]).
+///
+/// `pub(crate)`: `HeadBucket` answers a request naming one that reaches no access point about
+/// the address rather than about a bucket, and the access-point addresses this emulator DOES
+/// hold are resolved before any seam asks this ([`addressed_bucket_in`]), so a name reaching
+/// this reached no access point.
+pub(crate) fn names_an_access_point_alias(name: &str) -> bool {
+    name.ends_with(ACCESS_POINT_ALIAS_SUFFIX)
+}
+
+/// Whether `name` is a name the published naming rules RESERVE to another S3 resource kind: an
+/// access point alias, an Object Lambda Access Point alias or a Multi-Region Access Point alias.
+///
+/// Each of those kinds is addressed by a name ending in the suffix reserved to it
+/// (`service_common::s3_bucket_name::RESERVED_SUFFIXES` is the published catalog, which is also
+/// what `CreateBucket` refuses such a name by), so an address carrying one names that kind of
+/// resource and not a general purpose bucket. None of them carries a general purpose bucket's
+/// SUB-RESOURCES, which is what the seam that reads this answers such a request about
+/// ([`subresource_addressing::unserved_subresource_fault`]); the bucket-scoped calls that are
+/// NOT sub-resource calls are answered about the address as before.
+///
+/// The two reserved suffixes this does NOT read are the ones that name a BUCKET this emulator
+/// serves rather than another kind of resource: the DIRECTORY bucket's
+/// ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]), created by this model's own `CreateBucket` and
+/// addressed by its own sub-resources — the session among them — and the TABLE bucket's, whose
+/// warehouse this service serves objects out of
+/// (`tests/all/table_bucket_object_writes.rs`). WHICH sub-resources a directory bucket serves is
+/// the catalog [`directory_bucket`] holds, judged against the bucket this emulator actually
+/// holds.
+pub(crate) fn names_another_resource_kind(name: &str) -> bool {
+    ::service_common::s3_bucket_name::RESERVED_SUFFIXES
+        .iter()
+        .filter(|suffix| !SUFFIXES_OF_A_BUCKET_THIS_SERVICE_SERVES.contains(*suffix))
+        .any(|suffix| name.ends_with(suffix))
+}
+
+/// The reserved suffixes that name a BUCKET this service serves rather than a resource of
+/// another kind — see [`names_another_resource_kind`].
+const SUFFIXES_OF_A_BUCKET_THIS_SERVICE_SERVES: [&str; 2] = [
+    crate::state::DIRECTORY_BUCKET_SUFFIX,
+    TABLE_BUCKET_SUFFIX,
+];
+
+/// The suffix a TABLE bucket's name ends in: "bucket names must not end with the suffix
+/// `--table-s3`" (Amazon S3 User Guide, *General purpose bucket naming rules*), the namespace
+/// reserved to the table buckets this emulator serves a warehouse of.
+const TABLE_BUCKET_SUFFIX: &str = "--table-s3";
 
 /// Whether the `{Key+}` `path` carries below its bucket segment is made ONLY of path
 /// separators (`/`, `//`, …) — a key that is nothing but slashes.
@@ -2094,6 +2254,23 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
             crate::state::ENCODING_TYPE_PARAMETER,
             violation.value.clone().unwrap_or_default(),
         ),
+        // The CLASS a bucket's default storage class configuration states, for the half of that
+        // refusal that is about the class rather than about the document
+        // ([`crate::state::default_storage_class_is_unaccepted`]): the document names the member
+        // the class arrived in ([`crate::state::DEFAULT_STORAGE_CLASS_ARGUMENT`]) and echoes the
+        // class as the document spelled it, exactly as it does for the fields above — the fixed
+        // sentence beside it names neither.
+        "defaultStorageClassConfiguration"
+            if violation
+                .value
+                .as_deref()
+                .is_some_and(crate::state::default_storage_class_is_unaccepted) =>
+        {
+            (
+                crate::state::DEFAULT_STORAGE_CLASS_ARGUMENT,
+                violation.value.clone().unwrap_or_default(),
+            )
+        }
         // `ListObjectAnnotations`' page bound, which the model binds to the query parameter
         // [`crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT`] and bounds with a range of its own,
         // so a value outside that range is refused by the boundary: the document names the
@@ -2482,13 +2659,20 @@ fn front_door<Eng: Send + Sync + 'static>(
         Box::new(expected_bucket_owner::RefuseExpectedBucketOwner::new()),
     );
     // And the refusal a request earns for the REGION its credential scope names, when that is
-    // not the Region whose endpoint serves the bucket it addressed
-    // ([`credential_scope_region`]): held here for the same reason and under a key of the same
-    // kind, because the scope stands in front of every operation of this service that addresses
-    // a bucket.
+    // not the Region whose endpoint it reached ([`credential_scope_region`]): held here for the
+    // same reason and under a key of the same kind, because the scope stands in front of every
+    // operation of this service that addresses a bucket.
     table.add_operation(
         credential_scope_region::REFUSE_CREDENTIAL_SCOPE_REGION,
         Box::new(credential_scope_region::RefuseCredentialScopeRegion::new()),
+    );
+    // And the REDIRECT it earns for addressing a bucket that another Region's endpoint serves
+    // ([`bucket_region_redirect`]): held here for the same reason and under a key of the same
+    // kind, because where a bucket is served stands in front of every operation of this service
+    // that addresses one.
+    table.add_operation(
+        bucket_region_redirect::REDIRECT_TO_BUCKET_REGION,
+        Box::new(bucket_region_redirect::RedirectToBucketRegion::new()),
     );
     // And the refusal it earns when that value is a well-formed account id that is not the
     // owner of the bucket it addressed ([`expected_bucket_owner::RefuseForeignBucketOwner`]):
@@ -2724,17 +2908,32 @@ impl EmulatedService<::engine::InMemoryEngine> {
         })
     }
 
-    /// The refusal `req` earns for the REGION its SigV4 credential scope names, served as the
-    /// operation that answers it ([`credential_scope_region`]), or `None` for a request this
-    /// rule has nothing to say about.
+    /// What `req` earns for the REGION it names against the Region whose endpoint it reached
+    /// and the Region of the bucket it addressed, served as the operation that answers it, or
+    /// `None` for a request this rule has nothing to say about.
     ///
-    /// A bucket is served at the endpoint of the Region it was created in, and a credential
-    /// scope names the Region its signature was derived for — so a scope naming another Region
-    /// than the addressed bucket's is a request built for an endpoint that is not this one, and
-    /// S3 refuses it for the authorization header. The bucket is read in the PATH-STYLE form
-    /// every route of this service is bound in ([`Self::path_style_path`]), so a
-    /// virtual-hosted-style request and an access point's address are judged about the bucket
-    /// they reach.
+    /// Two different answers, because two different things can be wrong with where a call was
+    /// made, and a client acts on each differently:
+    ///
+    /// * its credential scope names another Region than the endpoint it REACHED — the scope is
+    ///   part of the signing key, so such a request was built for another endpoint and S3
+    ///   refuses it for the authorization header ([`credential_scope_region`]). Judged first,
+    ///   because a request S3 cannot have signed at this endpoint is answered about its head
+    ///   before anything it addressed;
+    /// * the endpoint it reached is not the one that serves the bucket it addressed — a bucket
+    ///   is served only at the endpoint of the Region it was created in, so such a request is
+    ///   REDIRECTED to that Region ([`bucket_region_redirect`]), with nothing wrong about its
+    ///   authorization header at all.
+    ///
+    /// WHICH Region's endpoint the request reached is its host's where that host names one
+    /// ([`bucket_region_redirect::endpoint_region`]), and otherwise the one its own credential
+    /// scope names, which is this service's reading of the endpoint a client addressed
+    /// ([`crate::state::request_region`]) — so a client reaching this emulator under a local
+    /// name is judged on the endpoint its scope says it built the call for.
+    ///
+    /// The bucket is read in the PATH-STYLE form every route of this service is bound in
+    /// ([`Self::path_style_path`]), so a virtual-hosted-style request and an access point's
+    /// address are judged about the bucket they reach.
     ///
     /// Four requests are not judged: one presenting no credential scope this emulator can read
     /// (the ANONYMOUS caller, which names no Region at all), one addressing no bucket this
@@ -2746,10 +2945,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// reproduce, for the reason the body states.
     ///
     /// Read-only: the guard is taken, the bucket's Region is read, and nothing is written.
-    fn refuses_the_credential_scope_region(
-        &self,
-        req: &RtRequest,
-    ) -> Option<&dyn ErasedOperation> {
+    fn refuses_the_addressed_region(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
         // A credential that travels in the QUERY is a PRESIGNED URL, which is handed to a
         // caller already built and which that caller cannot re-sign: the Region in it is the
         // Region of the call that MINTED it, and the holder of the URL has no scope of its own
@@ -2766,7 +2962,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // process cannot reproduce is one it cannot establish is the sender's, and with request
         // authentication off no key pair is published at all, so no request is judged here and
         // this rule never demands of a request a signature the rest of the emulator does not
-        // verify.
+        // verify. The scope is what BOTH answers below rest on — it decides the header refusal,
+        // and it names the endpoint of the redirect for a request whose host names no Region —
+        // so the whole seam is behind that one narrowing rather than half of it.
         let scope = sigv4::request_credential_scope(req)?;
         ::service_common::sigv4_sent_bytes::published_secret(&scope.access_key_id)?;
         let signed_for = scope.region;
@@ -2775,18 +2973,29 @@ impl EmulatedService<::engine::InMemoryEngine> {
         }
         // The GLOBAL endpoint is "not an endpoint for any one Region", so it expects no Region
         // of its own and a request addressed to it is left alone.
-        if crate::state::host_addresses_global_endpoint(request_host_of(req).unwrap_or_default()) {
+        let host = request_host_of(req).unwrap_or_default();
+        if crate::state::host_addresses_global_endpoint(host) {
             return None;
         }
         let path = self.path_style_path(req);
         let bucket = first_path_segment(&path)?;
-        let expected = self.addressed_bucket_region(bucket)?;
-        if signed_for == expected {
+        let held = self.addressed_bucket_region(bucket)?;
+        // WHICH Region's endpoint this request reached: the one its host names where it names
+        // one, and otherwise the one its own scope names — the reading this service takes of
+        // the endpoint a client addressed.
+        let reached = bucket_region_redirect::endpoint_region(host).unwrap_or(&signed_for);
+        if reached != signed_for {
+            credential_scope_region::remember(&signed_for, reached);
+            return self
+                .door
+                .get(credential_scope_region::REFUSE_CREDENTIAL_SCOPE_REGION);
+        }
+        if reached == held {
             return None;
         }
-        credential_scope_region::remember(&signed_for, &expected);
+        bucket_region_redirect::remember(&held);
         self.door
-            .get(credential_scope_region::REFUSE_CREDENTIAL_SCOPE_REGION)
+            .get(bucket_region_redirect::REDIRECT_TO_BUCKET_REGION)
     }
 
     /// The Region the bucket `name` was created in, as this store holds it, or `None` for a
@@ -3540,6 +3749,7 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
                         && first_path_segment(parts.uri.path()).is_some_and(|segment| {
                             let bucket = sigv4::percent_decoded(segment);
                             names_a_bucket(&bucket)
+                                && !addresses_this_emulators_own_namespace(&bucket)
                                 && (self.addresses_a_bucket(&bucket)
                                     || unattributed_claim::selects_a_readable_subresource(
                                         parts.method.as_str(),
@@ -3763,11 +3973,32 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // model's routing table, which would otherwise match such a request to whichever route
         // shares its method and bare path. After the conflict above, which is what leaves ONE
         // sub-resource to judge. See [`subresource_addressing`].
+        //
+        // A request that addresses a bucket whose NAME the published rules RESERVE to another
+        // S3 resource kind selects a sub-resource of a bucket at an address that names no
+        // bucket: an access point alias and the two other alias forms name that kind of
+        // resource, and none of them carries a general purpose bucket's sub-resources, so no
+        // method serves any operation on one there
+        // ([`subresource_addressing::unserved_subresource_fault`], and
+        // [`names_another_resource_kind`] carries which names those are). The address is read
+        // in the PATH-STYLE form every route of this service is bound in
+        // ([`Self::path_style_path`]), so a virtual-hosted-style request — whose bucket is the
+        // first label of its host — addresses the same resource a path-style one does.
+        let path_style = self.path_style_path(req);
+        let addressed_subresource_fault = addressed_bucket_name(&path_style)
+            .filter(|name| names_another_resource_kind(name))
+            .and_then(|_| {
+                subresource_addressing::unserved_subresource_fault(
+                    req.method(),
+                    wire::request_query(req.uri()),
+                )
+            });
         if subresource_addressing::addressing_fault(
             req.method(),
             wire::request_query(req.uri()),
         )
         .is_some()
+            || addressed_subresource_fault.is_some()
         {
             if let Some(refusal) = self
                 .door
@@ -3776,13 +4007,14 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
                 return Some(refusal);
             }
         }
-        // A request signed for another REGION than the one whose endpoint serves the bucket it
-        // addressed is refused for its authorization header, whichever operation its address
-        // names and before any policy is read: the Region is part of the signing key, so a
-        // scope naming another one was built for another endpoint. After the bucket NAME, which
-        // is part of the address, and before anything about the caller's session. See
-        // [`credential_scope_region`].
-        if let Some(refusal) = self.refuses_the_credential_scope_region(req) {
+        // Where a request was MADE, against where the bucket it addressed is served: a request
+        // whose credential scope names another Region than the endpoint it reached is refused
+        // for its authorization header, and one that reached an endpoint other than the
+        // bucket's own is redirected to the Region the bucket is in — whichever operation its
+        // address names and before any policy is read. After the bucket NAME, which is part of
+        // the address, and before anything about the caller's session. See
+        // [`credential_scope_region`] and [`bucket_region_redirect`].
+        if let Some(refusal) = self.refuses_the_addressed_region(req) {
             unsigned_request::remember(unsigned_request::Admission::RefusedByThisService);
             return Some(refusal);
         }

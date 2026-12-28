@@ -423,6 +423,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .map(|identifier| monitored_alarm::snapshot_of(&*self.engine, &identifier.name));
 
+        // An update that names an alarm configures this health check with THAT alarm, so
+        // the name is resolved against CloudWatch in the same read — a name the account's
+        // alarms do not answer to is refused below, before anything is written, rather
+        // than leaving the check monitoring an alarm that is not there.
+        let unresolved_alarm = input
+            .alarm_identifier
+            .as_ref()
+            .and_then(|identifier| {
+                monitored_alarm::unresolved_alarm_refusal(&*self.engine, identifier)
+            });
+
         // The compare-and-set, under the store guard, in a scope of its own: the
         // guard is gone by the time the assessment below AWAITS, because a probe
         // of this health check's endpoint is a call into another service of this
@@ -491,6 +502,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // here: a configuration an update would leave behind is refused in the
             // same words a create states for it.
             if let Some(message) = health_check_config_problem(&config) {
+                return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(message),
+                })
+                .into());
+            }
+            // The alarm this update would configure the check with has to be one the
+            // account holds: the resolution above read CloudWatch's own alarms, and a
+            // name none of them answers to is refused here — with the store guard still
+            // held and before any write, so the health check keeps the configuration, the
+            // copied alarm settings and the `HealthCheckVersion` it had. Asked of the
+            // configuration the update LEAVES BEHIND, so it is only the alarm a check of
+            // the alarm-reading type ends up monitoring that has to resolve; a request
+            // naming an alarm a check of any other type has no behaviour for is already
+            // refused by the gate above.
+            if let Some(message) = unresolved_alarm
+                .filter(|_| monitored_alarm::monitored_alarm_name(&config).is_some())
+            {
                 return Err(UpdateHealthCheckErrorModeled::InvalidInput(InvalidInput {
                     message: Some(message),
                 })

@@ -259,12 +259,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .insert(input.approval_rule_template_name.clone());
 
         // The association is PUBLISHED onto the account's default event bus as a change
-        // to the TEMPLATE, naming the API call that made it and the one repository it
-        // reached.
+        // to the TEMPLATE, naming what happened to the template and the one repository the
+        // change reached.
         let reached = store.reached_repositories([input.repository_name.as_str()]);
         let published = store.approval_rule_template_change(
             &input.approval_rule_template_name,
-            crate::state::approval_rule_template_events::EVENT_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORY,
+            crate::state::approval_rule_template_events::EVENT_APPROVAL_RULE_TEMPLATE_ASSOCIATED_WITH_REPOSITORY,
             &crate::state::caller_identity_arn(&*self.engine, ctx),
             &crate::state::region_of(ctx.parts()),
             &reached,

@@ -15,14 +15,36 @@ use super::*;
 /// The percentile a `pNN` / `pNN.NN` extended statistic names, in percent, or `None` for a
 /// name that is not one. The `p` is matched EXACTLY: the percentile form is spelled with a
 /// lower-case `p`, so an upper-case `P90` names no statistic this service supports. The number
-/// is a plain decimal in `0..=100`, so `f64`'s sign and exponent forms (`p+9`, `p1e2`) cannot
-/// slip through where a percentile is expected.
+/// is a plain decimal, so `f64`'s sign and exponent forms (`p+9`, `p1e2`) cannot slip through
+/// where a percentile is expected.
 ///
 /// "The percentile statistics. Specify values between p0.0 and p100."
-/// (`GetMetricStatisticsInput$ExtendedStatistics`)
+/// (`GetMetricStatisticsInput$ExtendedStatistics`) — the top of the range is the WHOLE number
+/// 100, so the percentage a percentile names is taken up to, but not including, the next whole
+/// number ([`percentile_percentage`]): `p100.99` names a place in the distribution's top
+/// percent, while `p101` names a whole percent past the end of the distribution and is no
+/// statistic at all.
 pub fn parse_percentile(name: &str) -> Option<f64> {
-    percentage(name.strip_prefix(PERCENTILE_PREFIX)?)
+    percentile_percentage(name.strip_prefix(PERCENTILE_PREFIX)?)
 }
+
+/// The percentage a PERCENTILE statistic names: a decimal whose whole-number part is at most
+/// [`MAX_PERCENTILE`], or `None` for a number outside that.
+///
+/// A percentile is a place in the window's own distribution, and the distribution ENDS at its
+/// largest value, which `p100` names — so the percentage the form admits runs to that whole
+/// number and every fraction after it (`p100.01`, `p100.99` are the same end of the same
+/// distribution), while the next whole percent (`p101`) is past the distribution and names
+/// nothing to compute. One bound for every member a percentile arrives on, for the reason this
+/// module holds one grammar: an alarm, a metric read and a metric stream cannot disagree about
+/// which names are percentiles.
+pub(super) fn percentile_percentage(text: &str) -> Option<f64> {
+    decimal(text).filter(|value| (0.0..f64::from(MAX_PERCENTILE + 1)).contains(value))
+}
+
+/// The largest WHOLE percent a percentile may name: "Specify values between p0.0 and p100."
+/// (`GetMetricStatisticsInput$ExtendedStatistics`).
+pub(super) const MAX_PERCENTILE: i32 = 100;
 
 /// How a percentile statistic is spelled, exactly: CloudWatch documents the form as `p0.0` to
 /// `p100` and supports no other casing of it.

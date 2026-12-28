@@ -814,30 +814,22 @@ async fn submitting_accepts_either_identifier_form_and_refuses_an_unknown_resour
 }
 
 #[tokio::test]
-async fn a_record_held_by_a_registry_stays_submittable_because_that_registry_is_not_deleted() {
-    // A registry is deleted only once it is empty, so a record never lives under a
-    // registry that is being deleted: the delete is refused while the record is there,
-    // which leaves the registry READY and its record submittable, and the registry can
-    // only be deleted after the record has been — at which point a submission names a
-    // record that is gone.
+async fn a_record_is_not_submittable_once_the_registry_holding_it_has_been_deleted() {
+    // The registry a record lives under is deleted whatever it holds — the model documents
+    // it being removed along with its registry records — so the delete is accepted while
+    // the record is there and the record goes with the registry: a submission naming it
+    // afterwards names a resource that is gone.
     let case = "a registry holding a record";
     let router = router();
     let registry_id = ready_registry(&router, case, json!({ "name": "doomed-registry" })).await;
     let record_id = draft_record(&router, case, &registry_id, "doomed", "MCP").await;
     let delete_registry_path = format!("/registries/{}", encode_label(&registry_id));
 
-    let refused_delete = call(&router, "DELETE", &delete_registry_path, None).await;
-    assert_eq!(
-        refused_delete.status, 409,
-        "case {case:?}: a registry holding records refuses the delete, got {} {:?}",
-        refused_delete.status, refused_delete.body
-    );
-
+    // Until the delete, the record is submittable.
     let submitted = submit_record(&router, &registry_id, &record_id).await;
     assert_eq!(
         submitted.status, 202,
-        "case {case:?}: the registry is untouched, so its record can still be submitted, \
-         got {} {:?}",
+        "case {case:?}: the record can be submitted while its registry is READY, got {} {:?}",
         submitted.status, submitted.body
     );
     assert_eq!(
@@ -847,33 +839,39 @@ async fn a_record_held_by_a_registry_stays_submittable_because_that_registry_is_
         submitted.body
     );
 
-    let deleted_record = call(
-        &router,
-        "DELETE",
-        &format!(
-            "/registries/{}/records/{}",
-            encode_label(&registry_id),
-            encode_label(&record_id)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(
-        deleted_record.status, 200,
-        "case {case:?}: DeleteRegistryRecord answers 200, got {} {:?}",
-        deleted_record.status, deleted_record.body
-    );
     let deleted = call(&router, "DELETE", &delete_registry_path, None).await;
     assert_eq!(
         deleted.status, 202,
-        "case {case:?}: an emptied registry is deleted with 202, got {} {:?}",
+        "case {case:?}: a registry holding a record is deleted with 202, got {} {:?}",
         deleted.status, deleted.body
     );
+    assert_eq!(
+        deleted.str_field("status"),
+        "DELETING",
+        "case {case:?}: deletion is asynchronous, so the status is DELETING, got {:?}",
+        deleted.body
+    );
+
+    // Wait for the removal the clock owes, then the record is gone with its registry.
+    let started = std::time::Instant::now();
+    loop {
+        let read = get_registry(&router, &registry_id).await;
+        if read.status == 404 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TRANSITION_DEADLINE,
+            "case {case:?}: the registry was never removed, last answer {} {:?}",
+            read.status,
+            read.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 
     let refused = submit_record(&router, &registry_id, &record_id).await;
     assert_eq!(
         refused.status, 404,
-        "case {case:?}: a record that is gone cannot be submitted, got {} {:?}",
+        "case {case:?}: a record whose registry is gone cannot be submitted, got {} {:?}",
         refused.status, refused.body
     );
     assert_eq!(
@@ -883,8 +881,8 @@ async fn a_record_held_by_a_registry_stays_submittable_because_that_registry_is_
         refused.error_code
     );
     assert!(
-        refused.message().contains(&record_id),
-        "case {case:?}: the message must name the record, got {:?}",
+        refused.message().contains(&registry_id),
+        "case {case:?}: the message must name the registry that is gone, got {:?}",
         refused.message()
     );
 }

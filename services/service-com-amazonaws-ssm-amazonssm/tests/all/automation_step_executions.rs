@@ -562,7 +562,9 @@ async fn a_filter_selects_the_step_executions_that_meet_it() {
             vec!["decide", "left"],
         ),
         // No action of this emulator runs a step inside another step, so no step execution
-        // carries the parent details these three keys filter.
+        // carries the parent details these three keys filter. The two that narrow by a
+        // POSITION inside a parent step's iterations are admitted only beside the filter that
+        // names that parent step, so each is sent with it.
         (
             "the parent step of a step nothing ran inside".to_string(),
             json!([{"Key": "ParentStepExecutionId", "Values": [decide_id.clone()]}]),
@@ -570,12 +572,18 @@ async fn a_filter_selects_the_step_executions_that_meet_it() {
         ),
         (
             "an iteration of a parent step".to_string(),
-            json!([{"Key": "ParentStepIteration", "Values": ["1"]}]),
+            json!([
+                {"Key": "ParentStepExecutionId", "Values": [decide_id.clone()]},
+                {"Key": "ParentStepIteration", "Values": ["1"]},
+            ]),
             vec![],
         ),
         (
             "an iterator value of a parent step".to_string(),
-            json!([{"Key": "ParentStepIteratorValue", "Values": ["left"]}]),
+            json!([
+                {"Key": "ParentStepExecutionId", "Values": [decide_id.clone()]},
+                {"Key": "ParentStepIteratorValue", "Values": ["left"]},
+            ]),
             vec![],
         ),
         (
@@ -863,42 +871,39 @@ async fn a_report_refuses_what_it_cannot_serve() {
     // matches it against the steps instead. One row per way a value is not a value of that
     // member, with what the report answers — a bound that is no instant states no bound, so it
     // narrows nothing; a value no step holds selects no step. A STATUS value is matched the
-    // same way, which is asserted below.
+    // same way, which is asserted below. The two rows narrowing by a POSITION inside a parent
+    // step's iterations carry the filter naming that parent step beside them, because that is
+    // the only form in which such a filter is admitted at all.
     let unreadable_values = [
         (
             "a start bound that is no timestamp",
-            "StartTimeBefore",
-            "yesterday",
+            json!([{"Key": "StartTimeBefore", "Values": ["yesterday"]}]),
             vec!["decide", "left", "right", "neither"],
         ),
         (
             "an end bound that is no timestamp",
-            "StartTimeAfter",
-            "1 July 2024",
+            json!([{"Key": "StartTimeAfter", "Values": ["1 July 2024"]}]),
             vec!["decide", "left", "right", "neither"],
         ),
         (
             "an iteration no parent step reached",
-            "ParentStepIteration",
-            "first",
+            json!([
+                {"Key": "ParentStepExecutionId", "Values": [UNKNOWN_EXECUTION_ID]},
+                {"Key": "ParentStepIteration", "Values": ["first"]},
+            ]),
             Vec::new(),
         ),
         (
             "an iteration number no parent step reached",
-            "ParentStepIteration",
-            "7",
+            json!([
+                {"Key": "ParentStepExecutionId", "Values": [UNKNOWN_EXECUTION_ID]},
+                {"Key": "ParentStepIteration", "Values": ["7"]},
+            ]),
             Vec::new(),
         ),
     ];
-    for (case, key, value, expected) in unreadable_values {
-        let served = reported(
-            &router,
-            case,
-            &id,
-            &json!({"Filters": [{"Key": key, "Values": [value]}]}),
-        )
-        .await;
-        assert_eq!(
+    for (case, filters, expected) in unreadable_values {
+        let served = reported(&router, case, &id, &json!({ "Filters": filters })).await;        assert_eq!(
             names(&served),
             expected,
             "case {case:?}: expected {expected:?}, got {served:?}"

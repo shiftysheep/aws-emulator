@@ -8,13 +8,13 @@
 //! its buildspec runs, so the operation that minted it answers it `IN_PROGRESS`, and the
 //! `ListBuildsForProject` a client finds its project's builds through reports it while it runs.
 //! What a build's own `BatchGetBuilds` then answers is what the CLOCK owes that build by the
-//! time the read is served: the span its environment is provisioned in is waited out by the
-//! READER and not by the caller (`crate::state::build_provisioning`), so a build whose commands
-//! state time is still `IN_PROGRESS` on that read — walking the phases it has reached, with no
-//! `endTime` — while one whose commands state none reports the outcome they came to. A client
-//! that ACTS on the build it just minted still reaches a build that is running: a `StopBuild`
-//! in that window settles the build `STOPPED` rather than keeping an outcome it had already
-//! reached, because a call that WRITES never waits.
+//! time the read is served: the span its environment is provisioned in is READ off the record
+//! and never slept for (`crate::state::build_provisioning`), so the read a client takes
+//! straight after the mint reports the build still `IN_PROGRESS` — walking the phases it has
+//! reached, with no `endTime` — whatever its own commands state they take, and the client's own
+//! poll is what carries it to the outcome. A client that ACTS on the build it just minted
+//! therefore still reaches a build that is running: a `StopBuild` in that window settles the
+//! build `STOPPED` rather than keeping an outcome it had already reached.
 //!
 //! The rows span what the rule generalises over: the operation that minted the build
 //! (`StartBuild`, `RetryBuild` of a build that settled on its own, `RetryBuild` of a build a
@@ -176,39 +176,31 @@ struct Row {
     minted: Minted,
     /// The buildspec the row's project carries.
     buildspec: String,
-    /// Whether that buildspec's commands state TIME they take: such a build is still running
-    /// on the read that follows its bring-up, and one that states none has reached its
-    /// outcome by then.
-    states_time: bool,
     /// What the minted build comes to rest in once the clock owes it.
     outcome: &'static str,
 }
 
 /// Every pairing of the two things the rule generalises over.
 fn rows() -> Vec<Row> {
-    let specs: [(&str, String, bool, &'static str); 4] = [
+    let specs: [(&str, String, &'static str); 4] = [
         (
             "a buildspec declaring no command at all",
             "version: 0.2".to_string(),
-            false,
             SUCCEEDED,
         ),
         (
             "a command that states no time",
             buildspec(&["echo minted"]),
-            false,
             SUCCEEDED,
         ),
         (
             "a command that states no time and fails",
             buildspec(&["cat /no/such/file"]),
-            false,
             FAILED,
         ),
         (
             "a command that states two minutes",
             buildspec_taking(120),
-            true,
             SUCCEEDED,
         ),
     ];
@@ -225,12 +217,11 @@ fn rows() -> Vec<Row> {
     ];
     let mut rows = Vec::new();
     for (mint_name, minted) in mints {
-        for (spec_name, spec, states_time, outcome) in &specs {
+        for (spec_name, spec, outcome) in &specs {
             rows.push(Row {
                 case: format!("{mint_name} / {spec_name}"),
                 minted,
                 buildspec: spec.clone(),
-                states_time: *states_time,
                 outcome,
             });
         }
@@ -239,8 +230,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: the build a minting operation answers `IN_PROGRESS` is reported by the read that
-/// follows as the clock owes it — still running while its own commands state time, and in the
-/// outcome they came to once they state none.
+/// follows as the clock owes it — still coming up, whatever its own commands state, because
+/// the bring-up span is read off the record rather than waited out by the reader.
 #[tokio::test]
 async fn a_minted_build_is_read_back_in_flight_before_it_reaches_its_outcome() {
     let router = emulator();
@@ -266,24 +257,11 @@ async fn a_minted_build_is_read_back_in_flight_before_it_reaches_its_outcome() {
         }
 
         // The independent read a client makes about the build it was just handed, issued
-        // with nothing in between: the span its environment is provisioned in is waited out
-        // by the reader, so what comes back is what the clock owes the build by then — the
-        // build still running the time its own commands state, or the outcome they reached.
+        // with nothing in between: the span its environment is provisioned in is read off the
+        // record rather than waited out, so what comes back is the build still coming up —
+        // the state CodeBuild answers such a read with.
         let read = read_build(&router, case, &id).await;
-        if row.states_time {
-            assert_in_flight(case, "the first independent BatchGetBuilds", &read);
-        } else {
-            assert_eq!(
-                (
-                    read["buildStatus"].as_str(),
-                    read["buildComplete"].as_bool(),
-                    read["currentPhase"].as_str(),
-                ),
-                (Some(row.outcome), Some(true), Some(COMPLETED_PHASE)),
-                "case {case:?}: the first independent BatchGetBuilds of a build whose commands \
-                 state no time reports what they came to, got {read}"
-            );
-        }
+        assert_in_flight(case, "the first independent BatchGetBuilds", &read);
         // And the list a client finds its project's builds through reports it.
         let listed = listed_builds(&router, case, &project).await;
         assert!(
@@ -373,9 +351,9 @@ async fn a_build_stopped_straight_after_it_was_minted_settles_stopped() {
 }
 
 /// RULE: the span a minted build is held for is the ONLY thing between the mint and the
-/// build's own outcome, and the READER is what waits it out — so a build whose commands state
-/// no time reports what it came to on the very first read, whether that read waited the
-/// recorded span out or found it already past.
+/// build's own outcome, and it is READ off the record rather than waited out — so a build read
+/// back inside that span is still coming up, and the read taken once the span has elapsed
+/// reports what the build's own commands came to.
 ///
 /// The second half is asserted against a clock this test positions rather than against
 /// wall-clock timing: the service stores the instant a build became due, so moving a build's
@@ -393,20 +371,12 @@ async fn once_the_held_span_has_elapsed_the_next_read_reports_the_builds_own_out
     )
     .await;
 
-    // The read a client takes straight after the mint, with no span of its own to spend: the
-    // reader waits the remainder of the recorded bring-up out, so this answers the outcome.
+    // The read a client takes straight after the mint: the recorded bring-up has not fallen
+    // due, and nothing waits it out, so this answers the build still coming up.
     let minted = start_build(&router, json!({"projectName": project})).await;
     let id = id_of(case, "StartBuild", &minted);
     let waited = read_build(&router, case, &id).await;
-    assert_eq!(
-        (
-            waited["buildStatus"].as_str(),
-            waited["buildComplete"].as_bool(),
-            waited["currentPhase"].as_str(),
-        ),
-        (Some(SUCCEEDED), Some(true), Some(COMPLETED_PHASE)),
-        "case {case:?}: the first read reports the build's own outcome, got {waited}"
-    );
+    assert_in_flight(case, "the read taken inside the recorded bring-up", &waited);
 
     // The same build minted again with its span moved into the past: nothing else stands
     // between the mint and the outcome, so that read reports the identical record.

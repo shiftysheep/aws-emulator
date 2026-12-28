@@ -113,10 +113,13 @@ mod tests {
                 Some(b"attachment; filename=\"r\xe9sum\xe9.txt\""),
                 Some("attachment; filename=\"résumé.txt\""),
             ),
+            // And the UTF-8 spelling of that same text, whose octets no text copy holds
+            // either: each octet is one character of the stored text, so the bytes the field
+            // carried are recoverable from what the object holds and a read re-states them.
             (
                 "the UTF-8 spelling of that same text",
                 Some("attachment; filename=\"résumé.txt\"".as_bytes()),
-                Some("attachment; filename=\"résumé.txt\""),
+                Some("attachment; filename=\"rÃ©sumÃ©.txt\""),
             ),
             (
                 "a value carrying a tab",

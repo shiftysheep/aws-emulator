@@ -214,6 +214,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(reason));
         }
 
+        // A create carrying `Tags` WRITES those keys, so it asks the same question the
+        // crate's tagging writes ask: a key in the namespace the platform reserves for its
+        // own tags is refused as a WHOLE, before any channel flow is minted
+        // ([`crate::state::system_tag_mutation_refusal`]).
+        if let Some(payload) = crate::state::system_tag_mutation_refusal(
+            input.tags.iter().flatten().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(CreateChannelFlowErrorModeled::BadRequestException(payload).into());
+        }
+
         let idempotency_key = (
             input.app_instance_arn.clone(),
             input.client_request_token.clone(),

@@ -502,25 +502,25 @@ async fn a_layer_part_whose_first_byte_is_not_before_its_last_is_refused() {
 }
 
 /// The admitted side of the same rule, at its boundary: the smallest part ECR admits spans
-/// two bytes — one position smaller than the other — and every larger part is admitted too,
-/// each starting where the previous one ended.
+/// two bytes — one position smaller than the other — and every larger part is admitted too.
 ///
-/// The rows are the part sizes a client cuts a layer into, one part per row: the two-byte
-/// part at the boundary, one byte past it, and parts of tens and thousands of bytes.
+/// The rows are the part sizes a client sends, one part per row and one upload per part, so
+/// each size is the only — and therefore the LAST — part of its own upload: the two-byte part
+/// at the boundary, one byte past it, and parts of tens and thousands of bytes. Only the last
+/// part of an upload may be smaller than the part-size floor ECR holds the others to, which
+/// is what the push that follows each part then shows.
 #[tokio::test]
 async fn a_part_whose_first_byte_is_before_its_last_is_accepted() {
     let sizes: [usize; 5] = [2, 3, 2, 64, 1_024];
 
     let router = emulator();
-    let repository = "accepted-part-positions";
     let case = "parts whose first byte is before their last";
-    let upload_id = given_upload(&router, case, repository).await;
 
-    let mut content: Vec<u8> = Vec::new();
     for (index, size) in sizes.into_iter().enumerate() {
-        let part = layer_bytes(index + 70, size);
-        let first = i64::try_from(content.len()).expect("the test layer fits in an i64");
-        let last = first + i64::try_from(size).expect("a test part fits in an i64") - 1;
+        let repository = format!("accepted-part-positions-{index}");
+        let upload_id = given_upload(&router, case, &repository).await;
+        let content = layer_bytes(index + 70, size);
+        let last = i64::try_from(size).expect("a test part fits in an i64") - 1;
         let answer = ok(
             &router,
             case,
@@ -528,22 +528,21 @@ async fn a_part_whose_first_byte_is_before_its_last_is_accepted() {
             &json!({
                 "repositoryName": repository,
                 "uploadId": upload_id,
-                "partFirstByte": first,
+                "partFirstByte": 0,
                 "partLastByte": last,
-                "layerPartBlob": blob(&part),
+                "layerPartBlob": blob(&content),
             }),
         )
         .await;
         assert_eq!(
             at(&answer, "/lastByteReceived"),
             json!(last),
-            "case {case:?}: the part of {size} bytes at byte {first} is accepted and reports \
-             byte {last}, got {answer:?}"
+            "case {case:?}: the part of {size} bytes at byte 0 is accepted and reports byte \
+             {last}, got {answer:?}"
         );
-        content.extend_from_slice(&part);
-    }
 
-    assert_the_push_still_finishes(&router, case, repository, &upload_id, &content).await;
+        assert_the_push_still_finishes(&router, case, &repository, &upload_id, &content).await;
+    }
 }
 
 /// Neither refusal is a refusal of the UPLOAD: a request this layer refuses is answered

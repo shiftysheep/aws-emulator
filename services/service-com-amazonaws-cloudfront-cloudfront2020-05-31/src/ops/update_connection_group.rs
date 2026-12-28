@@ -15,6 +15,10 @@
 //! * `AnycastIpListId` names an Anycast static IP list, so a value this service cannot
 //!   resolve to one is an invalid argument — the same rule `CreateConnectionGroup` and
 //!   `ListConnectionGroups` apply to the id they take;
+//! * the account's DEFAULT connection group cannot be switched off: every distribution
+//!   tenant that names no group of its own is answered through it, so `Enabled` `false` on
+//!   that group is an invalid argument and the group keeps answering
+//!   ([`crate::state::cannot_disable_default_connection_group`]);
 //! * every updatable member is optional, so one the request leaves out keeps the value the
 //!   record held and one it states replaces it;
 //! * the group's identity (id, ARN, name, routing endpoint, creation time, whether it is
@@ -219,6 +223,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // "When you first create a distribution tenant and you don't specify a connection
+        // group, CloudFront will automatically create a default connection group for you":
+        // that group is where every tenant naming no group of its own is answered, so it
+        // cannot be switched off — an update asking `Enabled` `false` of the DEFAULT group is
+        // refused before any member of it is applied, and the group keeps the state it had.
+        if input.enabled == Some(false)
+            && store
+                .connection_groups
+                .get(&input.id)
+                .is_some_and(|group| group.is_default)
+        {
+            return Err(UpdateConnectionGroupErrorModeled::InvalidArgument(
+                crate::state::cannot_disable_default_connection_group(),
+            )
+            .into());
         }
 
         // "The ID of the Anycast static IP list": the member names an Anycast static IP

@@ -264,9 +264,11 @@ pub const TARGET_UNREACHABLE_STATUS: u16 = 502;
 /// no rule admits, so a connection no inbound rule of the groups governing the target admits
 /// from this load balancer arrives nowhere and is answered by nothing
 /// ([`crate::state::target_reachability`]). It is the same condition the periodic health check
-/// of such a registration reports — `Target.Timeout`, "Request timed out"
-/// (`crate::state::target_health`) — so the check that finds the target unreachable and the
-/// forward that cannot reach it word one condition one way.
+/// of such a registration reports — for the Application Load Balancer that serves this plane's
+/// HTTP requests, `Target.Timeout`, "Request timed out"
+/// (`crate::state::target_health`, which words such a check as the checking family does) — so
+/// the check that finds the target unreachable and the forward that cannot reach it word one
+/// condition one way.
 pub const TARGET_CONNECTION_TIMEOUT_STATUS: u16 = 504;
 
 /// The status an action this emulator cannot perform earns, rather than serving what is

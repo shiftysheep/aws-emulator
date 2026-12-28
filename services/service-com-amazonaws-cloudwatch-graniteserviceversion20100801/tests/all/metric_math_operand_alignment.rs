@@ -2,12 +2,14 @@
 
 //! How a metric-math expression over TWO series lines the two up, end to end over the wire.
 //!
-//! The rule under test: **a binary operator over two time series is evaluated per time stamp,
-//! reading an operand that reported nothing at a time stamp as 0 there, so the expression
-//! answers every time stamp AT LEAST ONE operand carries a datapoint at — whichever operator
-//! combines them. A time stamp neither operand reported is in neither series and is answered
-//! not at all, and a time stamp whose two values leave the operator no finite number (a quotient
-//! or a remainder whose divisor is the absent side's 0) carries no value either.**
+//! The rule under test: **a binary operator over two time series answers exactly the periods
+//! BOTH operands cover — the closed span between an operand's first and last reported datapoint,
+//! a series that reports nothing at all covering the whole window because it bounds nothing —
+//! reading an operand that covers a period but reports no datapoint in it as 0 there, whichever
+//! operator combines them. So two series that both report in the window answer their SHARED
+//! periods, a hole between two reported periods is still answered with the absent side read as 0,
+//! and a period whose two values leave the operator no finite number (a quotient or a remainder
+//! whose divisor is that 0) carries no value either.**
 //!
 //! "A math expression can use the `Id` of the other metrics or queries to refer to those
 //! metrics" (`smithy_query(query="doc",shape="MetricDataQuery",member="Expression")`) is how
@@ -15,10 +17,11 @@
 //! through `GetMetricData` over the datapoints `PutMetricData` wrote.
 //!
 //! The rows differ along what the rule generalises over: which operator combines the two series,
-//! which operand is the one with the hole, how the two series overlap (fully, partially, in one
-//! period only, in none at all, and against a series nothing was ever published into), how many
-//! datapoints each carries, the `Period` the two are folded into, and whether the expression
-//! scales the quotient or closes the hole with a `FILL`.
+//! which operand starts reporting later or stops reporting earlier, where the gap sits (before a
+//! series' first datapoint, inside it, after its last), how the two series overlap (fully,
+//! partially, in one period only, in none at all, and against a series nothing was ever published
+//! into), how many datapoints each carries, the `Period` the two are folded into, and whether the
+//! expression scales the quotient or closes the hole with a `FILL`.
 
 use std::collections::BTreeMap;
 
@@ -71,101 +74,134 @@ struct Row {
     period: i64,
     /// The `(offset from the base in seconds, value)` pairs the expression must answer with.
     expected: &'static [(f64, f64)],
-    /// Whether the expression's instants must equal the UNION of the two operands' own instants,
-    /// as the response itself reports them. False for a row some of whose buckets leave the
-    /// operator no finite number, which is a value the result cannot carry.
-    unions: bool,
+    /// What the expression's own instants are checked against, beside the row's expectation.
+    instants: Instants,
+}
+
+/// What a row's expression answers, in terms of the two READ operands the same response reports.
+enum Instants {
+    /// Exactly the periods both read operands cover.
+    SharedPeriods,
+    /// Some of those periods: a covered bucket left the operator no finite number, which is a
+    /// value no result can carry.
+    WithinSharedPeriods,
+    /// Nothing stated in terms of the read operands' spans: the expression's own operand is not a
+    /// series the response reports, because a `FILL` widened its span to the whole window.
+    PastThoseOfItsReadOperands,
 }
 
 /// The table: one row per way the rule's inputs differ.
 const ROWS: &[Row] = &[
     Row {
-        // The shape a 5xx rate is derived in: the numerator reported nothing in an earlier
-        // minute the denominator did, so the rate of that minute is the numerator's 0 over what
-        // the denominator reported.
-        case: "a scaled rate whose numerator is idle in an earlier period",
+        // The shape a 5xx error rate is derived in: the numerator starts reporting a minute after
+        // the denominator does, so the earlier minute is outside the numerator's span and the
+        // rate is answered only in the minute both report.
+        case: "a scaled rate whose numerator starts reporting later",
         left: &[(1.0, 6.0)],
         right: &[(0.0, 1.0), (1.0, 8.0)],
         expression: "100 * m1 / m2",
         period: 60,
-        expected: &[(0.0, 0.0), (MINUTE, 75.0)],
-        unions: true,
+        expected: &[(MINUTE, 75.0)],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // The other side of the same quotient: the denominator is the operand with the hole, and
-        // the filled 0 divides into no finite number, so that period carries no value.
-        case: "a scaled rate whose denominator is idle in an earlier period",
+        // The other side of the same quotient: the denominator is the operand that starts later,
+        // and the rate is the same single shared minute.
+        case: "a scaled rate whose denominator starts reporting later",
         left: &[(0.0, 10.0), (1.0, 4.0)],
         right: &[(1.0, 8.0)],
         expression: "100 * m1 / m2",
         period: 60,
         expected: &[(MINUTE, 50.0)],
-        unions: false,
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // The scaling is not what decides it: the bare quotient reads each absent operand the
-        // same way, so the numerator's hole is a 0 and the denominator's is a dropped period.
+        // Where the two spans OVERLAP, the hole inside the overlap is read as 0: the numerator
+        // covers the middle minute without reporting it, so the quotient of that minute is 0 and
+        // the minute past the denominator's last report is answered by neither.
         case: "a bare quotient over partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 5.0), (1.0, 2.0)],
         expression: "m1 / m2",
         period: 60,
         expected: &[(0.0, 2.0), (MINUTE, 0.0)],
-        unions: false,
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // A product over a period only one side reported is that side's value times the absent
-        // side's 0 — a datapoint of its own rather than a hole.
+        // A product is bounded the same way a quotient is: the period past the right operand's
+        // last report is outside the data the product is derived from.
         case: "a product over partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 3.0)],
         expression: "m1 * m2",
         period: 60,
-        expected: &[(0.0, 30.0), (2.0 * MINUTE, 0.0)],
-        unions: true,
+        expected: &[(0.0, 30.0)],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        case: "a remainder whose divisor is idle in an earlier period",
+        case: "a remainder whose divisor starts reporting later",
         left: &[(0.0, 10.0), (1.0, 7.0)],
         right: &[(1.0, 4.0)],
         expression: "m1 % m2",
         period: 60,
         expected: &[(MINUTE, 3.0)],
-        unions: false,
+        instants: Instants::SharedPeriods,
     },
     Row {
-        case: "a power whose base is idle in an earlier period",
+        case: "a power whose exponent starts reporting later",
         left: &[(0.0, 2.0), (1.0, 3.0)],
         right: &[(1.0, 4.0)],
         expression: "m1 ^ m2",
         period: 60,
-        expected: &[(0.0, 1.0), (MINUTE, 81.0)],
-        unions: true,
+        expected: &[(MINUTE, 81.0)],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // Series that share no period still answer both periods: each is one operand's value
-        // against the other's filled 0, so the one whose divisor is that 0 is dropped.
+        // Series whose spans do not meet share no period at all, so the expression answers
+        // nothing: a client cannot tell a period with no traffic from one with no errors, so
+        // neither period is reported as a number.
         case: "operands that overlap in no period",
         left: &[(0.0, 10.0)],
         right: &[(1.0, 5.0)],
         expression: "m1 / m2",
         period: 60,
-        expected: &[(MINUTE, 0.0)],
-        unions: false,
+        expected: &[],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // Against a series nothing was ever published into every bucket divides by that
-        // series' filled 0, so the quotient has no finite value anywhere.
+        // A series nothing was ever published into spans nothing and so bounds nothing: every
+        // bucket the other operand reports divides by that series' 0, which is no finite value.
         case: "a quotient against a series nothing was published into",
         left: &[(0.0, 10.0), (1.0, 4.0)],
         right: &[],
         expression: "m1 / m2",
         period: 60,
         expected: &[],
-        unions: false,
+        instants: Instants::WithinSharedPeriods,
     },
     Row {
-        // Fully overlapping series: nothing is filled at all, so every period is answered from
+        // The same unbounded operand under a PRODUCT, which leaves a finite number: every period
+        // the other operand reports is answered, valued by the absent side's 0.
+        case: "a product against a series nothing was published into",
+        left: &[(0.0, 10.0), (1.0, 4.0)],
+        right: &[],
+        expression: "m1 * m2",
+        period: 60,
+        expected: &[(0.0, 0.0), (MINUTE, 0.0)],
+        instants: Instants::SharedPeriods,
+    },
+    Row {
+        // And under a SUM, where it leaves the other operand's own series.
+        case: "a sum against a series nothing was published into",
+        left: &[(0.0, 10.0), (1.0, 4.0)],
+        right: &[],
+        expression: "m1 + m2",
+        period: 60,
+        expected: &[(0.0, 10.0), (MINUTE, 4.0)],
+        instants: Instants::SharedPeriods,
+    },
+    Row {
+        // Fully overlapping series: nothing is read as 0 at all, so every period is answered from
         // the two values it holds.
         case: "a quotient over series that overlap in every period",
         left: &[(0.0, 10.0), (1.0, 20.0), (2.0, 9.0)],
@@ -173,29 +209,46 @@ const ROWS: &[Row] = &[
         expression: "m1 / m2",
         period: 60,
         expected: &[(0.0, 2.0), (MINUTE, 5.0), (2.0 * MINUTE, 3.0)],
-        unions: true,
+        instants: Instants::SharedPeriods,
     },
     Row {
         // A wider period folds several minutes into one window, and the rule holds over those
-        // windows: the second window is the denominator's alone, so the numerator reads 0 there.
+        // windows: the second window is the denominator's alone and past the numerator's last
+        // report, so it is answered by neither.
         case: "a quotient read at a five-minute period",
         left: &[(0.0, 6.0), (1.0, 4.0)],
         right: &[(0.0, 4.0), (6.0, 2.0)],
         expression: "100 * m1 / m2",
         period: 300,
-        expected: &[(0.0, 250.0), (WIDEST_PERIOD, 0.0)],
-        unions: true,
+        expected: &[(0.0, 250.0)],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // The recorded shape: a hole INSIDE one series, which the product values 0 and keeps, so
-        // the result carries one bucket per period of the window rather than a shortened series.
+        // The recorded shape of a hole INSIDE one series, which the product values 0 and keeps,
+        // so the result carries a bucket per shared period rather than a shortened series.
         case: "a product over a series with a hole between two reported periods",
         left: &[(0.0, 10.0), (1.0, 20.0), (2.0, 40.0)],
         right: &[(0.0, 1.0), (2.0, 3.0)],
         expression: "m1 * m2",
         period: 60,
         expected: &[(0.0, 10.0), (MINUTE, 0.0), (2.0 * MINUTE, 120.0)],
-        unions: true,
+        instants: Instants::SharedPeriods,
+    },
+    Row {
+        // A hole several periods wide inside the overlap: every one of them is read as 0, so the
+        // gap is closed rather than shortening the series.
+        case: "a sum over a series with a two-period hole inside it",
+        left: &[(0.0, 10.0), (1.0, 20.0), (2.0, 30.0), (3.0, 40.0)],
+        right: &[(0.0, 1.0), (3.0, 4.0)],
+        expression: "m1 + m2",
+        period: 60,
+        expected: &[
+            (0.0, 11.0),
+            (MINUTE, 20.0),
+            (2.0 * MINUTE, 30.0),
+            (3.0 * MINUTE, 44.0),
+        ],
+        instants: Instants::SharedPeriods,
     },
     Row {
         // A period NEITHER operand reported is answered by neither: over two series nothing was
@@ -206,30 +259,30 @@ const ROWS: &[Row] = &[
         expression: "m1 + m2",
         period: 60,
         expected: &[],
-        unions: true,
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // A sum reads the absent operand the same way every other operator does, which is what
-        // makes the reading the TIME STAMP's rather than the operator's.
+        // A sum is bounded the same way every other operator is, which is what makes the bound
+        // the OPERANDS' rather than the operator's.
         case: "a sum over the same partially overlapping series",
         left: &[(0.0, 10.0), (2.0, 4.0)],
         right: &[(0.0, 3.0)],
         expression: "m1 + m2",
         period: 60,
-        expected: &[(0.0, 13.0), (2.0 * MINUTE, 4.0)],
-        unions: true,
+        expected: &[(0.0, 13.0)],
+        instants: Instants::SharedPeriods,
     },
     Row {
-        // What a client writes to get the dropped period back: filling the sparse operand gives
-        // it a datapoint in every period of the window, so the rate is answered wherever the
-        // other operand has one.
-        case: "a scaled rate whose idle numerator is filled with a zero",
+        // What a client writes to get the unshared period back: filling the sparse operand gives
+        // it a datapoint in every period of the window, so its span is the whole window and the
+        // rate is answered wherever the other operand reports.
+        case: "a scaled rate whose late numerator is filled with a zero",
         left: &[(1.0, 6.0)],
         right: &[(0.0, 1.0), (1.0, 8.0)],
         expression: "100 * FILL(m1, 0) / m2",
         period: 60,
         expected: &[(0.0, 0.0), (MINUTE, 75.0)],
-        unions: true,
+        instants: Instants::PastThoseOfItsReadOperands,
     },
 ];
 
@@ -332,8 +385,18 @@ fn offsets(results: &BTreeMap<String, (Vec<f64>, Vec<f64>)>, id: &str, base: f64
     found
 }
 
+/// Whether an operand whose reported instants are `reported` covers the period `at`: inside its
+/// first-to-last span, where a series that reports nothing covers every period because it bounds
+/// none.
+fn covers(reported: &[f64], at: f64) -> bool {
+    match (reported.first(), reported.last()) {
+        (Some(first), Some(last)) => *first - TOLERANCE <= at && at <= *last + TOLERANCE,
+        _ => true,
+    }
+}
+
 #[tokio::test]
-async fn a_two_series_expression_answers_every_instant_either_operand_reports() {
+async fn a_two_series_expression_answers_the_periods_both_operands_cover() {
     let router = build_router();
     let base = base_time();
 
@@ -369,42 +432,59 @@ async fn a_two_series_expression_answers_every_instant_either_operand_reports() 
             );
         }
 
-        // The invariant a client that zips the result with its operands relies on, on every row:
-        // an expression answers no instant NEITHER operand reports, as the very same response
-        // reports them.
+        // The invariant a client that zips the result with its operands relies on, read off the
+        // very same response: the expression answers only periods the two operands the response
+        // reports both COVER — inside each one's own first-to-last reported span, a series that
+        // reports nothing spanning (and so bounding) nothing.
         let left = offsets(&results, LEFT_ID, base);
         let right = offsets(&results, RIGHT_ID, base);
-        let union: Vec<f64> = {
+        let shared: Vec<f64> = {
             let mut all = left.clone();
             all.extend(right.iter().copied());
             all.sort_by(f64::total_cmp);
             all.dedup_by(|one, other| (*one - *other).abs() < TOLERANCE);
+            all.retain(|at| covers(&left, *at) && covers(&right, *at));
             all
         };
         let reached = offsets(&results, EXPRESSION_ID, base);
-        for at in &reached {
-            assert!(
-                union.iter().any(|other| (other - at).abs() < TOLERANCE),
-                "case {case:?} ({}): {at} is an instant neither operand reports ({left:?} and \
-                 {right:?}), got {reached:?}",
-                row.expression
-            );
-        }
-        // And where no bucket leaves the operator a value it cannot carry, the instants are
-        // exactly that union: a period only one operand reported is answered, not dropped.
-        if row.unions {
-            assert_eq!(
-                reached.len(),
-                union.len(),
-                "case {case:?} ({}): expected every instant either operand carries ({union:?}, \
-                 from {left:?} and {right:?}), got {reached:?}",
-                row.expression
-            );
-            for (at, wanted) in reached.iter().zip(&union) {
+        match row.instants {
+            Instants::SharedPeriods => {
+                assert_eq!(
+                    reached.len(),
+                    shared.len(),
+                    "case {case:?} ({}): expected exactly the periods both operands cover \
+                     ({shared:?}, from {left:?} and {right:?}), got {reached:?}",
+                    row.expression
+                );
+                for (at, wanted) in reached.iter().zip(&shared) {
+                    assert!(
+                        (at - wanted).abs() < TOLERANCE,
+                        "case {case:?} ({}): expected exactly the periods both operands cover \
+                         ({shared:?}, from {left:?} and {right:?}), got {reached:?}",
+                        row.expression
+                    );
+                }
+            }
+            Instants::WithinSharedPeriods => {
+                // A covered bucket whose two values leave the operator no finite number carries
+                // no datapoint, so the instants are some of the shared periods rather than all.
+                for at in &reached {
+                    assert!(
+                        shared.iter().any(|other| (other - at).abs() < TOLERANCE),
+                        "case {case:?} ({}): {at} is a period the operands do not share \
+                         ({left:?} and {right:?}), got {reached:?}",
+                        row.expression
+                    );
+                }
+            }
+            // The FILL row's own operand spans the window rather than the series the response
+            // reports, so its instants are stated by the row's expectation alone (asserted
+            // above) — which is exactly the period the unfilled operand does NOT share.
+            Instants::PastThoseOfItsReadOperands => {
                 assert!(
-                    (at - wanted).abs() < TOLERANCE,
-                    "case {case:?} ({}): expected every instant either operand carries \
-                     ({union:?}, from {left:?} and {right:?}), got {reached:?}",
+                    reached.len() > shared.len(),
+                    "case {case:?} ({}): a filled operand spans the window, so the rate must \
+                     reach past the periods the read operands share ({shared:?}), got {reached:?}",
                     row.expression
                 );
             }

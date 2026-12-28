@@ -168,7 +168,9 @@ async fn push_image(
     let mut manifest = json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-        "layers": [],
+        // An image has to have at least one layer (`PutImage`); this descriptor names no blob,
+        // so the rows still turn on the CONFIGURATION the image carries.
+        "layers": [{"size": 1}],
     });
     if let Some(configuration) = configuration {
         let digest = push_blob(router, repository, configuration.as_bytes(), case).await;

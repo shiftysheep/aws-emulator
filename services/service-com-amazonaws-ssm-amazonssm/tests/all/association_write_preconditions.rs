@@ -76,11 +76,6 @@ const UNKNOWN_NODE: &str = "i-0eee5555";
 /// A bucket the object store holds.
 const HELD_BUCKET: &str = "association-output-held";
 
-/// The description a batch entry carries for an output location that names no bucket the
-/// object store holds: `InvalidOutputLocation` declares no message member, so this is the
-/// error shape's own sentence, spelled out for the same reason as the others.
-const INVALID_OUTPUT_LOCATION: &str = "The output location isn't valid or doesn't exist.";
-
 /// The sentence AWS refuses a document a named node's platform does not run with, spelled out
 /// here rather than taken from the production formatter, so a change to its FIXED text fails
 /// this suite and not only a change to the facts it interpolates.
@@ -640,21 +635,17 @@ async fn an_association_output_location_has_to_name_a_bucket_that_is_there() {
         )
         .await;
         assert_refused(case, status, &parsed, "InvalidOutputLocation", "");
-        // And an entry of a batch reports it rather than throwing.
-        let reported = served(
+        // And an entry of a batch is a fault of the REQUEST, so the call is refused in whole
+        // with the same modelled error.
+        let (status, parsed) = call(
             &router,
-            case,
             "CreateAssociationBatch",
             &json!({
                 "Entries": [{ "Name": ANY_PLATFORM, "OutputLocation": location }],
             }),
         )
         .await;
-        assert_eq!(
-            reported["Failed"][0]["Message"].as_str(),
-            Some(INVALID_OUTPUT_LOCATION),
-            "case {case:?}: expected the entry to be reported failed, got {reported}"
-        );
+        assert_refused(case, status, &parsed, "InvalidOutputLocation", "");
     }
 
     // Nothing the refusals above carried reached the store: the association still holds the
@@ -870,10 +861,11 @@ async fn the_unknown_document_version_refusal_names_the_latest_version() {
                 ),
             }
         }
-        // The batch reports the same sentence for the entry it could not create.
-        let reported = served(
+        // The batch states the same sentence for the entry it could not create — as the
+        // operation's own refusal, because a version the document does not carry is a fault
+        // of the REQUEST.
+        let (status, parsed) = call(
             &router,
-            case,
             "CreateAssociationBatch",
             &json!({
                 "Entries": [{ "Name": document, "DocumentVersion": selector }],
@@ -881,15 +873,17 @@ async fn the_unknown_document_version_refusal_names_the_latest_version() {
         )
         .await;
         match &expected {
-            Some(message) => assert_eq!(
-                reported["Failed"][0]["Message"].as_str(),
-                Some(message.as_str()),
-                "case {case:?}: expected the entry to report {message:?}, got {reported}"
+            Some(message) => assert_refused(
+                case,
+                status,
+                &parsed,
+                "InvalidDocumentVersion",
+                message.as_str(),
             ),
             None => assert_eq!(
-                reported["Failed"],
+                parsed["Failed"],
                 json!([]),
-                "case {case:?}: expected no failed entry, got {reported}"
+                "case {case:?}: expected no failed entry, got {parsed}"
             ),
         }
     }

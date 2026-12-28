@@ -165,7 +165,11 @@ pub const EXPORTING_WAREHOUSE_ENVIRONMENTS: &[EnvironmentProfile] = &[
             PropertySpec::new("db", "The database a job reads or writes."),
             PropertySpec::new("dbSchema", "The schema of the database a job reads or writes."),
             PropertySpec::new("table", "The table a job reads or writes."),
+            // RECORDED, as the shared descriptors of a relational source record it
+            // ([`ConnectionFamily::listed_connection_options`]): the statement a READ runs is
+            // due of that read, the table a job may name instead is not.
             PropertySpec::new("query", "The query whose result set is read.")
+                .required()
                 .scoped_to(&[DATA_OPERATION_READ]),
             PropertySpec::new(
                 "staging_fs_url",
@@ -395,6 +399,66 @@ const HBASE_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
         "hbase_rpc_protection",
         "The protection the connector's own calls to the cluster are made under.",
     ),
+];
+
+/// The compute environments of the vendor's own WAREHOUSE this service maintains the connector
+/// of: the engine running a federated query, the Python shell runtime and the Spark runtime all
+/// load that one connector, so each is configured with the connector's own parameters — the
+/// bucket a query spills through, as every source queried that way is
+/// ([`FEDERATED_QUERY_SPILL_PROPERTIES`]), and the endpoint of the vendor's own API the
+/// connector calls — and each takes the options its driver reads a table, a view or a query
+/// through ([`BIGQUERY_CONNECTOR_OPTIONS`]).
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const BIGQUERY_ENVIRONMENTS: &[EnvironmentProfile] = &[
+    environment(COMPUTE_ENVIRONMENT_ATHENA)
+        .properties(BIGQUERY_CONNECTOR_PROPERTIES)
+        .options(BIGQUERY_CONNECTOR_OPTIONS),
+    environment(COMPUTE_ENVIRONMENT_PYTHON).properties(BIGQUERY_CONNECTOR_PROPERTIES),
+    environment(COMPUTE_ENVIRONMENT_SPARK)
+        .properties(BIGQUERY_CONNECTOR_PROPERTIES)
+        .options(BIGQUERY_CONNECTOR_OPTIONS),
+];
+
+/// What the connector reaching that warehouse is configured with; see [`BIGQUERY_ENVIRONMENTS`].
+const BIGQUERY_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
+    SPILL_BUCKET,
+    SPILL_PREFIX,
+    SPILL_KMS_KEY_ID,
+    SPILL_ENCRYPTION_SWITCH,
+    PropertySpec::new("big_query_endpoint", "BigQuery endpoint.")
+        .labelled("BigQuery Endpoint")
+        .documented(),
+];
+
+/// The options that connector's driver takes: the project the calls are billed to, the dataset a
+/// view is materialised in, the table or the query a job reads, the bucket a transfer is staged
+/// through, whether a view may be read at all, and how a write reaches the warehouse. See
+/// [`BIGQUERY_ENVIRONMENTS`].
+const BIGQUERY_CONNECTOR_OPTIONS: &[PropertySpec] = &[
+    PropertySpec::new(
+        "parentProject",
+        "The project the calls this connection makes are billed to.",
+    ),
+    PropertySpec::new(
+        "materializationDataset",
+        "The dataset a view a job reads is materialised in.",
+    ),
+    PropertySpec::new("query", "The query whose result set is read.")
+        .scoped_to(&[DATA_OPERATION_READ]),
+    PropertySpec::new("table", "The table a job reads or writes."),
+    PropertySpec::new(
+        "temporaryGcsBucket",
+        "The bucket a transfer between the warehouse and the job is staged through.",
+    ),
+    PropertySpec::new(
+        "viewsEnabled",
+        "Whether a job may read a view as well as a table.",
+    )
+    .admitting(BOOLEAN_CHOICES)
+    .defaulting_to("false"),
+    PropertySpec::new("writeMethod", "How a write reaches the warehouse.")
+        .scoped_to(&[DATA_OPERATION_WRITE]),
 ];
 
 /// The keys the Glue runtimes address a FEDERATED JDBC engine's create properties by. Both

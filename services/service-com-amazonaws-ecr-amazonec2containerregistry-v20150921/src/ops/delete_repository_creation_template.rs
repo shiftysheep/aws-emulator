@@ -151,13 +151,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The delete answers with the template it removed, so it has to come out of the
         // store the create and the update write: a prefix no template answers to — never
-        // created, or already deleted — is refused with `TemplateNotFoundException`, which
-        // is what makes a re-delete distinguishable from the first one. The prefix is
-        // resolved the way every other template operation resolves it, so the trailing
-        // slash ECR assumes does not hide a stored template.
-        let prefix = crate::state::normalize_prefix(&input.prefix);
+        // created, already deleted, or spelled differently from the prefix the registry stored
+        // the template under — is refused with `TemplateNotFoundException`, which is what makes
+        // a re-delete distinguishable from the first one. The prefix is resolved EXACTLY as the
+        // request spelled it: the slash ECR assumes at the end of a prefix decides which
+        // repository names that prefix covers (`crate::state::namespace_prefix_covers`), not
+        // which stored template a request addresses, so a spelling no stored template carries
+        // removes nothing.
         let mut store = state.lock();
-        let Some(removed) = store.creation_templates.remove(&prefix) else {
+        let Some(removed) = store.creation_templates.remove(&input.prefix) else {
             return Err(
                 DeleteRepositoryCreationTemplateErrorModeled::TemplateNotFoundException(
                     TemplateNotFoundException {

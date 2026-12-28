@@ -146,6 +146,9 @@ struct MapStageCase {
 /// (`ItemSelector`, the legacy `Parameters`), whether it groups them (`ItemBatcher`),
 /// which bounds it declares and in which form (the member, its reference-path form),
 /// how many items it iterates, and the type of the state itself.
+///
+/// A `Map` state whose items cannot be derived from its input fails rather than
+/// reporting stages, which `test_state_map_filter_rules` holds to.
 #[tokio::test]
 async fn a_map_state_reports_its_iteration_stages_and_the_bounds_it_declares() {
     let selector = r#""ItemSelector":{"ref.$":"$$.Map.Item.Value.ref","pos.$":"$$.Map.Item.Index"}"#;
@@ -247,16 +250,6 @@ async fn a_map_state_reports_its_iteration_stages_and_the_bounds_it_declares() {
                 ("afterItemSelector", Some("[]")),
             ],
             bounds: vec![("toleratedFailureCount", Some(0.0))],
-        },
-        MapStageCase {
-            case: "an ItemsPath that points at no array has no stage to report",
-            definition: map_state(r#""ItemsPath":"$.refs","MaxConcurrency":3"#),
-            input: r#"{"refs":{"not":"an array"}}"#,
-            mock: json!({ "result": "[]" }),
-            stages: vec![("afterItemsPath", None), ("afterItemSelector", None)],
-            // A bound the state declares is reported whether or not its items could
-            // be derived: the figure is the definition's own.
-            bounds: vec![("maxConcurrency", Some(3.0))],
         },
         MapStageCase {
             case: "a Task state has no iteration stage and no Map bound at all",

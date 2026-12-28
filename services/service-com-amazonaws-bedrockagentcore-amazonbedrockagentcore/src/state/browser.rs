@@ -119,11 +119,19 @@ pub fn effective_view_port(requested: Option<&ViewPort>) -> ViewPort {
 /// host the session's streams are reported on: the service lays a session's streams out
 /// per browser and session, with one trailing segment per stream
 /// (`/browser-streams/{browserIdentifier}/sessions/{sessionId}/<stream>`).
-const STREAM_PATH_PREFIX: &str = "browser-streams";
+///
+/// `pub(crate)` because the same layout is read BACK where a request to one of those
+/// addresses is served ([`super::browser_streams`]): the address a start announces and the
+/// address this emulator answers at are one layout, stated once.
+pub(crate) const STREAM_PATH_PREFIX: &str = "browser-streams";
+
+/// The segment a browser's SESSIONS are addressed under inside that path, between the
+/// browser and the session it names.
+pub(crate) const STREAM_SESSIONS_SEGMENT: &str = "sessions";
 
 /// The trailing segment of the stream a browser-automation client drives the session
 /// over.
-const AUTOMATION_STREAM_SEGMENT: &str = "automation";
+pub(crate) const AUTOMATION_STREAM_SEGMENT: &str = "automation";
 
 /// The scheme the automation stream is addressed over: the stream is the bidirectional
 /// channel a client "establish[es] a WebSocket connection to … for sending commands and
@@ -138,7 +146,7 @@ const AUTOMATION_STREAM_SCHEME: &str = "wss";
 const LIVE_VIEW_STREAM_SCHEME: &str = "https";
 
 /// The trailing segment of the stream an embedded live view reads the session from.
-const LIVE_VIEW_STREAM_SEGMENT: &str = "live-view";
+pub(crate) const LIVE_VIEW_STREAM_SEGMENT: &str = "live-view";
 
 /// The streams one browser session exposes: the addresses `StartBrowserSession`
 /// materialised for it and the automation stream's status, which is the ONE place
@@ -160,14 +168,16 @@ impl BrowserSessionStreamRecord {
     /// The streams a session gets when it is started: an endpoint per stream on
     /// `endpoint_host` — the authority this emulator announces an address of its own at,
     /// which is where a client dials a stream of one of its sessions
-    /// ([`crate::state::dialled_stream_host`]) — and an automation stream the started
+    /// ([`crate::state::dialled_stream_host`]) and where this emulator answers the live view
+    /// of it ([`crate::service::browser_live_view`]) — and an automation stream the started
     /// session can be driven over.
     ///
     /// The host of an endpoint is the endpoint's; its scheme, its layout and the session
     /// it addresses are the session's.
     pub fn materialized(endpoint_host: &str, browser_identifier: &str, session_id: &str) -> Self {
-        let session_path =
-            format!("{STREAM_PATH_PREFIX}/{browser_identifier}/sessions/{session_id}");
+        let session_path = format!(
+            "{STREAM_PATH_PREFIX}/{browser_identifier}/{STREAM_SESSIONS_SEGMENT}/{session_id}"
+        );
         Self {
             automation_endpoint: format!(
                 "{AUTOMATION_STREAM_SCHEME}://{endpoint_host}/{session_path}/{AUTOMATION_STREAM_SEGMENT}"

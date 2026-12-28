@@ -761,6 +761,7 @@ const KNOWN_PUBLISHED_SKU_CODES: &[&str] = &[
     "OR-HUZEI16",
     "OR-O5R8AD6",
     "OR-OSG3N6V",
+    "OR-P4PM9LO",
 ];
 
 /// How many hardware configurations the catalog publishes altogether.
@@ -1356,6 +1357,13 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         capacities: &[("c7i", 2), ("m7i", 2)],
         sku_code: "OR-M3W6TD7",
     },
+    // The configuration published as OR-P4PM9LO: three whole m7i hosts beside four
+    // whole r7i ones, the figures published under that code. It REPLACES the stand-in
+    // this service had chosen for the mixed general-purpose/memory-optimized multi-rack
+    // configuration of this generation (one c7i host beside three r7i ones), because
+    // the size of the offer is published data too ([`PUBLISHED_CONFIGURATIONS`]): a
+    // configuration whose own code becomes known takes that stand-in's place rather
+    // than being published beside it.
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_2,
@@ -1363,14 +1371,14 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 10.9,
-        weight_lbs: 1402,
+        power_kva: 13.2,
+        weight_lbs: 1430,
         supported_uplink_gbps: &[10, 40, 100],
-        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
-        s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
-        capacities: &[("c7i", 1), ("r7i", 3)],
-        sku_code: "OR-M7K2QB9",
+        capacities: &[("m7i", 3), ("r7i", 4)],
+        sku_code: "OR-P4PM9LO",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,

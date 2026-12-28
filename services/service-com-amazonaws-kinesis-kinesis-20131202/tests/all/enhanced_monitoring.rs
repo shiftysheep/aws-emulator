@@ -12,7 +12,9 @@
 //! (`DesiredShardLevelMetrics`) and persists the latter, so whatever a change stored is
 //! what every later read of that stream reports. Naming a metric that is already enhanced,
 //! or disabling one nothing enhanced, therefore leaves the same set behind. A value the
-//! enum does not accept is refused with a 400 and leaves the stored set exactly as it was;
+//! enum does not accept is refused with a 400 `ValidationException`, and a metric list the
+//! operation can resolve to no set — the catch-all beside a metric of its own — with a 400
+//! `InvalidArgumentException`; either refusal leaves the stored set exactly as it was;
 //! either call resolves its stream by `StreamName`, by `StreamARN` or by both inside the
 //! region the request was signed for, is `ResourceNotFoundException` for a stream this
 //! account and region do not hold, `InvalidArgumentException` for a request naming no
@@ -59,14 +61,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    counted, shard_id, stream_not_found_message, STREAM_CREATING,
-    STREAM_IDENTIFIER_REQUIRED_MESSAGE, THROUGHPUT_EXCEEDED_ERROR_CODE,
+    counted, shard_id, stream_not_found_message, METRIC_LIST_ALL_WITH_OTHERS_MESSAGE,
+    STREAM_CREATING, STREAM_IDENTIFIER_REQUIRED_MESSAGE, THROUGHPUT_EXCEEDED_ERROR_CODE,
 };
 use service_com_amazonaws_kinesis_kinesis_20131202::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::stream_tags::{
-    error_code, error_message, past_activation, poll_until, stream_arn, Emulator, REGION,
+    error_code, error_message, past_activation, poll_until, poll_until_active, stream_arn,
+    Emulator, REGION,
 };
 
 /// Every shard-level metric enhanced monitoring reports, spelled out here rather than read
@@ -518,6 +521,46 @@ async fn a_refused_metric_change_leaves_the_set_as_it_was() {
             subject: Subject::Enhanced,
         },
         Refusal {
+            // The recorded case: the catch-all beside a named metric states two sets at once,
+            // so the whole list names neither and nothing is enhanced.
+            case: "the-catch-all-beside-a-named-metric",
+            change: Change::Enable,
+            metrics: &[ALL, "IncomingBytes"],
+            code: "InvalidArgumentException",
+            says: |_, _| vec![METRIC_LIST_ALL_WITH_OTHERS_MESSAGE.to_string()],
+            subject: Subject::Enhanced,
+        },
+        Refusal {
+            // The same mix the other way round: which order the two arrive in is not what
+            // makes the list ambiguous.
+            case: "a-named-metric-beside-the-catch-all",
+            change: Change::Enable,
+            metrics: &["OutgoingRecords", ALL],
+            code: "InvalidArgumentException",
+            says: |_, _| vec![METRIC_LIST_ALL_WITH_OTHERS_MESSAGE.to_string()],
+            subject: Subject::Enhanced,
+        },
+        Refusal {
+            // Several named metrics beside it: how many stand there is not what decides it
+            // either.
+            case: "the-catch-all-beside-several-named-metrics",
+            change: Change::Enable,
+            metrics: &[ALL, "IncomingRecords", "OutgoingBytes", "IteratorAgeMilliseconds"],
+            code: "InvalidArgumentException",
+            says: |_, _| vec![METRIC_LIST_ALL_WITH_OTHERS_MESSAGE.to_string()],
+            subject: Subject::Enhanced,
+        },
+        Refusal {
+            // The same list at the DISABLING call, whose member catalogs the same values and
+            // whose catch-all stands for the same whole set.
+            case: "the-catch-all-beside-a-named-metric-disabling",
+            change: Change::Disable,
+            metrics: &[ALL, "IncomingBytes"],
+            code: "InvalidArgumentException",
+            says: |_, _| vec![METRIC_LIST_ALL_WITH_OTHERS_MESSAGE.to_string()],
+            subject: Subject::Enhanced,
+        },
+        Refusal {
             case: "no-such-stream",
             change: Change::Enable,
             metrics: &["IncomingBytes"],
@@ -555,7 +598,14 @@ async fn a_refused_metric_change_leaves_the_set_as_it_was() {
                 .await;
         }
     }
-    tokio::time::sleep(past_activation()).await;
+    // Look again until each stream reports the `ACTIVE` its create owes it, rather than waiting
+    // a duration: what the row needs is the CONDITION, which the emulator reaches on its own
+    // clock.
+    for row in &rows {
+        if let Subject::Enhanced = row.subject {
+            poll_until_active(&emulator, row.case, row.case).await;
+        }
+    }
 
     for row in &rows {
         let case = row.case;

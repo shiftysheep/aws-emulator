@@ -31,7 +31,13 @@
 //! list that both left a part's checksum out and names a part under the published minimum part
 //! size is answered for the checksum, and the same list with every checksum stated is answered
 //! for the size.
+//!
+//! The WHOLE-OBJECT checksum a completion states in a header is read the same way: its SHAPE
+//! first — a value that is not Base64 of the width the algorithm's digest has is a header whose
+//! value S3 cannot use at all — and only then as the statement about the object it is, compared
+//! against the checksum the assembly carries whichever member carried the value.
 
+use service_com_amazonaws_s3_amazons3::state::{composite_checksum, full_object_checksum};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{router, send, send_bytes, Answer};
@@ -56,6 +62,26 @@ const PART_ELEMENT: &str = "ChecksumCRC32";
 const OTHER_ELEMENT: &str = "ChecksumSHA1";
 /// See [`OTHER_ELEMENT`].
 const OTHER_ALGORITHM: &str = "sha1";
+/// The `ChecksumAlgorithm` value that member carries, as the model publishes it
+/// (`smithy_query(query="shape",shape="com.amazonaws.s3#ChecksumAlgorithm")`) — the spelling
+/// the list of submitted checksums names each value by.
+const OTHER_ALGORITHM_VALUE: &str = "SHA1";
+
+/// The request field S3 reports a refused checksum against: the checksum itself, named without
+/// an algorithm — the sentence names neither the part nor the member, so the pair beside it is
+/// what says which value to fix.
+const CHECKSUM_ARGUMENT: &str = "Checksum";
+
+/// The `<ArgumentValue>` such a refusal carries: the checksums submitted, each as its
+/// `ChecksumAlgorithm` value, a colon, the value as sent and a semicolon, in the model's own
+/// member order (`CompletedPart` declares `ChecksumCRC32` first and `ChecksumSHA1` after the
+/// CRC members).
+fn submitted_checksums(submitted: &[(&str, &str)]) -> String {
+    submitted
+        .iter()
+        .map(|(algorithm, value)| format!("{algorithm}:{value};"))
+        .collect()
+}
 
 /// The sentence S3 refuses a part checksum that is no digest at all, or a part stating several
 /// of them, with.
@@ -231,16 +257,16 @@ async fn a_parts_list_is_told_about_the_earlier_of_the_things_it_gets_wrong() {
     .await;
     assert_eq!(
         answered.element("ArgumentName").as_deref(),
-        Some(OTHER_ELEMENT),
+        Some(CHECKSUM_ARGUMENT),
         "case \"a part stating a value that is no digest at all\": the document must name the \
-         member at fault, got {:?}",
+         checksum argument, got {:?}",
         answered.element("ArgumentName")
     );
     assert_eq!(
         answered.element("ArgumentValue").as_deref(),
-        Some(NOT_A_DIGEST),
-        "case \"a part stating a value that is no digest at all\": the document must echo the \
-         value as sent, got {:?}",
+        Some(submitted_checksums(&[(OTHER_ALGORITHM_VALUE, NOT_A_DIGEST)]).as_str()),
+        "case \"a part stating a value that is no digest at all\": the document must list the \
+         checksums submitted, got {:?}",
         answered.element("ArgumentValue")
     );
 
@@ -271,6 +297,21 @@ async fn a_parts_list_is_told_about_the_earlier_of_the_things_it_gets_wrong() {
         &several.key,
     )
     .await;
+    // Both of them, in the model's member order: the argument reported is the checksum of the
+    // part rather than either member, so the value lists every checksum submitted for it.
+    assert_eq!(
+        answered.element("ArgumentValue").as_deref(),
+        Some(
+            submitted_checksums(&[
+                (ALGORITHM, several.digest.as_str()),
+                (OTHER_ALGORITHM_VALUE, &well_formed_sha1_of_other_bytes()),
+            ])
+            .as_str()
+        ),
+        "case \"a part stating two digests\": the document must list both checksums submitted, \
+         got {:?}",
+        answered.element("ArgumentValue")
+    );
 
     // A well-formed digest under ANOTHER algorithm, and nothing under the one the composition
     // needs: the value IS a digest, so it is computed over the part and compared — and that
@@ -531,5 +572,308 @@ async fn a_parts_list_stating_the_digest_the_part_really_has_completes() {
         "case \"a list stating the part's own digest\": the object must be readable afterwards, \
          got {}",
         read.status
+    );
+}
+
+/// The header the `ChecksumAlgorithm` value `algorithm` arrives in on a completion: every
+/// `Checksum*` member of this model binds `x-amz-checksum-` followed by the algorithm in lower
+/// case (`smithy_query(query="operation",operation="CompleteMultipartUpload")` reports
+/// `ChecksumCRC32 -> x-amz-checksum-crc32` and so on for all ten).
+fn checksum_header(algorithm: &str) -> String {
+    format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase())
+}
+
+/// The sentence S3 refuses a request header whose value it cannot use at all with: it names
+/// the header the caller has to change and nothing of the value.
+fn invalid_header_message(header: &str) -> String {
+    format!("Value for {header} header is invalid.")
+}
+
+/// The sentence S3 refuses a whole-object checksum that IS a digest and is not the object's
+/// with.
+fn mismatched_object_checksum_message(algorithm: &str) -> String {
+    format!(
+        "The {} you specified did not match the calculated checksum.",
+        algorithm.to_ascii_lowercase()
+    )
+}
+
+/// A well-formed digest of the width `algorithm` produces, over bytes that are not this
+/// suite's: the Base64 of as many zero bytes as the digest is wide, which is readable AS a
+/// digest under that algorithm and is not the object's.
+fn well_formed_digest_of_other_bytes(algorithm: &str) -> String {
+    let width = ::aws_smithy_types::base64::decode(
+        full_object_checksum(algorithm, b"".as_slice())
+            .unwrap_or_else(|| panic!("{algorithm} must have an implementation")),
+    )
+    .expect("a computed checksum must be Base64")
+    .len();
+    ::aws_smithy_types::base64::encode(vec![0u8; width])
+}
+
+/// One row of the whole-object checksum table: the header the completion carries, the value it
+/// carries in it, and the code and sentence S3 answers.
+struct ObjectChecksumCase {
+    case: &'static str,
+    algorithm: &'static str,
+    value: String,
+    code: &'static str,
+    message: String,
+}
+
+/// RULE: a whole-object checksum a completion states is read for its SHAPE first — a value
+/// that is not Base64 of the width the named algorithm's digest has, apart from the `-<parts>`
+/// suffix a composition is reported with, is a header whose value S3 cannot use at all — and
+/// only then as the statement about the object it is, compared against the checksum the
+/// assembly carries whichever member carried the value.
+///
+/// The rows differ along what the rule generalises over: WHICH member carries the value (the
+/// upload's own algorithm, another algorithm), HOW it fails to be a digest (not Base64 at all,
+/// Base64 of another algorithm's width, a part-count suffix that is no count), and — the two
+/// controls — a readable digest under another algorithm and a readable digest under the
+/// upload's own, each answered for the VALUE and named for the algorithm the object's checksum
+/// is computed in.
+#[tokio::test]
+async fn a_whole_object_checksum_is_read_for_its_shape_before_its_kind_or_its_value() {
+    let router = router();
+    bucket(&router, BUCKET).await;
+
+    let part_digest = full_object_checksum(ALGORITHM, PART_BODY)
+        .unwrap_or_else(|| panic!("{ALGORITHM} must have an implementation"));
+    let rows = vec![
+        ObjectChecksumCase {
+            case: "a value that is no Base64 at all",
+            algorithm: ALGORITHM,
+            value: NOT_A_DIGEST.to_string(),
+            code: "InvalidRequest",
+            message: invalid_header_message(&checksum_header(ALGORITHM)),
+        },
+        ObjectChecksumCase {
+            case: "a value of another algorithm's width",
+            algorithm: "SHA256",
+            value: part_digest.clone(),
+            code: "InvalidRequest",
+            message: invalid_header_message(&checksum_header("SHA256")),
+        },
+        ObjectChecksumCase {
+            case: "a part-count suffix that is no count",
+            algorithm: ALGORITHM,
+            value: format!("{part_digest}-one"),
+            code: "InvalidRequest",
+            message: invalid_header_message(&checksum_header(ALGORITHM)),
+        },
+        ObjectChecksumCase {
+            case: "a readable digest under another algorithm",
+            algorithm: OTHER_ALGORITHM_VALUE,
+            value: well_formed_digest_of_other_bytes(OTHER_ALGORITHM_VALUE),
+            code: "BadDigest",
+            message: mismatched_object_checksum_message(ALGORITHM),
+        },
+        ObjectChecksumCase {
+            case: "a readable digest that is not the object's",
+            algorithm: ALGORITHM,
+            value: well_formed_digest_of_other_bytes(ALGORITHM),
+            code: "BadDigest",
+            message: mismatched_object_checksum_message(ALGORITHM),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let key = format!("object-checksum/{index}.txt");
+        let staged = staged(&router, &key).await;
+        let header = checksum_header(row.algorithm);
+        let answered = complete(
+            &router,
+            BUCKET,
+            &staged.key,
+            &staged.upload_id,
+            &parts_list(&staged.etag, &[(PART_ELEMENT, staged.digest.clone())]),
+            &[(header.as_str(), row.value.as_str())],
+        )
+        .await;
+        assert_refused(
+            &router,
+            row.case,
+            &answered,
+            row.code,
+            &row.message,
+            &staged.key,
+        )
+        .await;
+    }
+}
+
+/// The sentence S3 refuses a header of the checksum family that names no algorithm with: it
+/// names the PREFIX the suffix has to belong to and nothing of the suffix the request spelled.
+const UNPUBLISHED_CHECKSUM_HEADER_MESSAGE: &str =
+    "The algorithm type you specified in x-amz-checksum- header is invalid.";
+
+/// RULE: a header of the checksum family whose suffix names no `ChecksumAlgorithm` the model
+/// publishes states a digest under an algorithm nothing computes, so there is no object value
+/// for it to be the checksum of: the completion is refused rather than served with the header
+/// ignored, and assembles nothing.
+///
+/// The rows differ along HOW the suffix misses the published set — a coinage, a near-miss of a
+/// published value, a digest algorithm the model does not list, and one spelled with the
+/// separator a header name may not carry inside a value — while the three the family uses for
+/// its own controls (`-algorithm`, `-type`, `-mode`) are not suffixes of this kind and are the
+/// control row at the end.
+#[tokio::test]
+async fn a_checksum_header_naming_no_algorithm_is_refused_and_assembles_nothing() {
+    let router = router();
+    bucket(&router, BUCKET).await;
+
+    for (index, suffix) in ["chacha20", "crc32d", "sha3-256", "crc-32"]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("x-amz-checksum-{suffix}");
+        let key = format!("unpublished-algorithm/{index}.txt");
+        let staged = staged(&router, &key).await;
+        let header = format!("x-amz-checksum-{suffix}");
+        let answered = complete(
+            &router,
+            BUCKET,
+            &staged.key,
+            &staged.upload_id,
+            &parts_list(&staged.etag, &[(PART_ELEMENT, staged.digest.clone())]),
+            &[(header.as_str(), "ImjKIA==")],
+        )
+        .await;
+        assert_refused(
+            &router,
+            &case,
+            &answered,
+            "InvalidRequest",
+            UNPUBLISHED_CHECKSUM_HEADER_MESSAGE,
+            &staged.key,
+        )
+        .await;
+    }
+
+    // The control: the family's own `-type` control is no such suffix, so a completion carrying
+    // it with the upload's own mode is served.
+    let staged = staged(&router, "unpublished-algorithm/control.txt").await;
+    let answered = complete(
+        &router,
+        BUCKET,
+        &staged.key,
+        &staged.upload_id,
+        &parts_list(&staged.etag, &[(PART_ELEMENT, staged.digest.clone())]),
+        &[("x-amz-checksum-type", "COMPOSITE")],
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case \"the family's own type control\": expected the completion to be served, got {} \
+         with body {:?}",
+        answered.status,
+        text(&answered)
+    );
+}
+
+/// RULE (the other side of it): the value the completion is ANSWERED with is accepted when the
+/// request states it — the composition's own `-<parts>` form for an upload whose checksum is
+/// composed of its parts', and the plain digest for one whose checksum is over the whole
+/// object — so the refusals above are about the value and not about the member being there.
+#[tokio::test]
+async fn a_completion_stating_the_object_checksum_it_really_has_is_served() {
+    let router = router();
+    bucket(&router, BUCKET).await;
+
+    // The COMPOSITE upload: the object's checksum is the digest of the parts' digests, reported
+    // with the number of parts after a dash.
+    let composed = staged(&router, "object-checksum/composed.txt").await;
+    let composite = composite_checksum::<[u8]>(ALGORITHM, &[PART_BODY])
+        .unwrap_or_else(|| panic!("{ALGORITHM} must have an implementation"));
+    let answered = complete(
+        &router,
+        BUCKET,
+        &composed.key,
+        &composed.upload_id,
+        &parts_list(&composed.etag, &[(PART_ELEMENT, composed.digest.clone())]),
+        &[(
+            checksum_header(ALGORITHM).as_str(),
+            composite.as_str(),
+        )],
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case \"a completion stating the composition it is answered\": expected the completion \
+         to be served, got {} with body {:?}",
+        answered.status,
+        text(&answered)
+    );
+    assert_eq!(
+        answered.element(PART_ELEMENT).as_deref(),
+        Some(composite.as_str()),
+        "case \"a completion stating the composition it is answered\": expected the composition \
+         to be reported back, got {:?}",
+        answered.element(PART_ELEMENT)
+    );
+
+    // The FULL_OBJECT upload: the object's checksum is the digest of the assembled bytes, with
+    // no suffix at all, and a composed upload's per-part checksums are not owed.
+    let key = "object-checksum/whole.txt";
+    let initiated = send(
+        &router,
+        "POST",
+        &format!("/{BUCKET}/{key}?uploads"),
+        &[
+            ("x-amz-checksum-algorithm", ALGORITHM),
+            ("x-amz-checksum-type", "FULL_OBJECT"),
+        ],
+        "",
+    )
+    .await;
+    assert_eq!(
+        initiated.status,
+        200,
+        "the full-object initiation must answer HTTP 200, got {} with body {:?}",
+        initiated.status,
+        text(&initiated)
+    );
+    let upload_id = initiated
+        .element("UploadId")
+        .expect("an initiation must report an UploadId");
+    let uploaded = send_bytes(
+        &router,
+        "PUT",
+        &format!("/{BUCKET}/{key}?partNumber=1&uploadId={upload_id}&x-id=UploadPart"),
+        &[],
+        PART_BODY,
+    )
+    .await;
+    let etag = uploaded
+        .header("etag")
+        .expect("a part upload must report an ETag header");
+    let whole = full_object_checksum(ALGORITHM, PART_BODY)
+        .unwrap_or_else(|| panic!("{ALGORITHM} must have an implementation"));
+    let answered = complete(
+        &router,
+        BUCKET,
+        key,
+        &upload_id,
+        &parts_list(&etag, &[]),
+        &[(checksum_header(ALGORITHM).as_str(), whole.as_str())],
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case \"a completion stating the whole-object digest it is answered\": expected the \
+         completion to be served, got {} with body {:?}",
+        answered.status,
+        text(&answered)
+    );
+    assert_eq!(
+        answered.element(PART_ELEMENT).as_deref(),
+        Some(whole.as_str()),
+        "case \"a completion stating the whole-object digest it is answered\": expected the \
+         digest to be reported back, got {:?}",
+        answered.element(PART_ELEMENT)
     );
 }

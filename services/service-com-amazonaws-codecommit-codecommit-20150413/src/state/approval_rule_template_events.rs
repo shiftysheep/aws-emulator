@@ -11,8 +11,8 @@
 //! change: the template's own lifecycle as [`EVENT_APPROVAL_RULE_TEMPLATE_CREATED`],
 //! [`EVENT_APPROVAL_RULE_TEMPLATE_UPDATED`] and
 //! [`EVENT_APPROVAL_RULE_TEMPLATE_DELETED`], and a change to which repositories hold the
-//! template by the API call that made it (`associateApprovalRuleTemplateWithRepository`
-//! and the three siblings below). Beside it the `detail` carries the template as the API
+//! template by the literal that change is published under (see the constants below).
+//! Beside it the `detail` carries the template as the API
 //! reports it — its name, the id the create minted, the digest of the content stored
 //! under it, and its creation and last-modified instants in the layout CodeCommit spells
 //! a template's dates in ([`template_event_date`]) — the identity whose call made the
@@ -51,18 +51,21 @@ pub const APPROVAL_RULE_TEMPLATE_CHANGE_DETAIL_TYPE: &str =
 
 /// `detail.event` values: the name each change to a template is published under.
 ///
-/// The template's own lifecycle is named by what happened to it, and a change to WHICH
-/// repositories hold the template is named by the API call that made it, so a consumer
-/// can tell a single-repository association from a batch of them.
+/// Each literal is the one this service publishes for THAT change, and nothing derives one
+/// from the name of the operation that made it: the template's own lifecycle and the
+/// association or disassociation of ONE repository are named for what happened to the
+/// TEMPLATE — it was created, updated, deleted, associated with a repository or
+/// disassociated from one — while the two BATCH calls are named for the call itself, which
+/// is what lets a consumer tell a batch of associations from a single one.
 pub const EVENT_APPROVAL_RULE_TEMPLATE_CREATED: &str = "approvalRuleTemplateCreated";
 pub const EVENT_APPROVAL_RULE_TEMPLATE_UPDATED: &str = "approvalRuleTemplateUpdated";
 pub const EVENT_APPROVAL_RULE_TEMPLATE_DELETED: &str = "approvalRuleTemplateDeleted";
-pub const EVENT_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORY: &str =
-    "associateApprovalRuleTemplateWithRepository";
+pub const EVENT_APPROVAL_RULE_TEMPLATE_ASSOCIATED_WITH_REPOSITORY: &str =
+    "approvalRuleTemplateAssociatedWithRepository";
 pub const EVENT_BATCH_ASSOCIATE_APPROVAL_RULE_TEMPLATE_WITH_REPOSITORIES: &str =
     "batchAssociateApprovalRuleTemplateWithRepositories";
-pub const EVENT_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORY: &str =
-    "disassociateApprovalRuleTemplateFromRepository";
+pub const EVENT_APPROVAL_RULE_TEMPLATE_DISASSOCIATED_FROM_REPOSITORY: &str =
+    "approvalRuleTemplateDisassociatedFromRepository";
 pub const EVENT_BATCH_DISASSOCIATE_APPROVAL_RULE_TEMPLATE_FROM_REPOSITORIES: &str =
     "batchDisassociateApprovalRuleTemplateFromRepositories";
 

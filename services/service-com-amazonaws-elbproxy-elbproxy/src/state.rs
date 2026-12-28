@@ -24,7 +24,8 @@
 //!   and the zone this emulator may announce a name in, rather than stored as a second copy of
 //!   that identity ([`Proxy::published_dns_name`], `published_dns_name`);
 //! * the status of each certificate a proxy presents, which the clock owes `active` the same
-//!   span after the call that made the association (`certificate_associations`);
+//!   span after the call that made the association and `disassociated` the same span after
+//!   the call that took it away (`certificate_associations`);
 //! * how far each update submitted against a proxy has got, which the clock carries on
 //!   whether or not anybody reads it, and which a newer update can overtake
 //!   (`proxy_updates`).

@@ -26,7 +26,7 @@ use context::ops::types::{
     GetTaskInput, GetTaskOutput, ImportDataDictionaryTaskConfiguration,
     ImportOntologyTaskConfiguration, ImportVerifiedQueriesTaskConfiguration, InputDocument,
     OntologyReference, StartTaskInput, StartTaskOutput, TaskInputConfiguration, TaskOutput,
-    UpdateAgentContextInput, UpdateAgentContextOutput, CANCEL_TASK_INPUT_SCHEMA,
+    TaskStatistics, UpdateAgentContextInput, UpdateAgentContextOutput, CANCEL_TASK_INPUT_SCHEMA,
     CREATE_AGENT_CONTEXT_INPUT_SCHEMA, GET_TASK_INPUT_SCHEMA, START_TASK_INPUT_SCHEMA,
     UPDATE_AGENT_CONTEXT_INPUT_SCHEMA,
 };
@@ -246,6 +246,89 @@ async fn a_cancel_of_a_task_that_has_not_stopped_settles_on_cancelled() {
             (stopped.status.as_str(), stopped.updated_at.as_secs_f64()),
             "case {case:?}: a cancel of a CANCELLED task returns it unchanged, got {:?}",
             final_call.status
+        );
+    }
+}
+
+/// A cancel drops the work the cancelled task had NOT done yet, and only that task's:
+/// "AWS Context keeps the change sets that the task already created", so the counts
+/// and the outputs the stopped task reports are the ones it had when the cancel was
+/// served, while a task nobody cancelled goes on to import every item it was started
+/// with.
+///
+/// Nothing here depends on how fast the host runs: the cancel's own answer says what
+/// the task had done at the instant it was served, whether or not the clock had
+/// started it, and the assertion is that the stop adds nothing to it.
+#[tokio::test]
+async fn a_cancel_drops_the_remaining_work_of_that_task_only() {
+    let wire = Wire::new();
+    let agent_context =
+        active_agent_context(&wire, "the agent context every task of this case runs in").await;
+
+    for row in cancellations() {
+        let case = row.case;
+        // Two tasks started from the same import: one is cancelled, the other is left
+        // for the clock to run.
+        let cancelled_task = start_task(&wire, case, &agent_context, row.input.clone()).await;
+        let left_running = start_task(&wire, case, &agent_context, row.input.clone()).await;
+
+        let cancelled: CancelTaskOutput = wire
+            .served(
+                case,
+                "CancelTask",
+                CANCEL_TASK_INPUT_SCHEMA,
+                &CancelTaskInput {
+                    agent_context_id: agent_context.clone(),
+                    task_id: cancelled_task.id.clone(),
+                },
+                200,
+            )
+            .await;
+        let at_cancel = final_counts(cancelled.statistics.clone());
+
+        let stopped = poll_until_terminal(&wire, case, &agent_context, &cancelled_task.id).await;
+        assert_eq!(
+            stopped.status, "CANCELLED",
+            "case {case:?}: a cancelled task stops CANCELLED, got {:?} ({:?})",
+            stopped.status, stopped.status_message
+        );
+        assert_eq!(
+            final_counts(stopped.statistics.clone()),
+            at_cancel,
+            "case {case:?}: a stopped task reports the documents and change sets it had when \
+             the cancel was served, expected {at_cancel:?}, got {:?}",
+            stopped.statistics
+        );
+        let kept = change_set_ids(stopped.outputs.clone());
+        assert_eq!(
+            i64::try_from(kept.len()).expect("a small count"),
+            at_cancel.1,
+            "case {case:?}: outputs name exactly the change sets the task kept, expected {} \
+             entr(y/ies), got {kept:?}",
+            at_cancel.1
+        );
+
+        // The cancel is about ONE task: the other task of the same agent context is
+        // neither stopped nor robbed of what it imports.
+        let ran = poll_until_terminal(&wire, case, &agent_context, &left_running.id).await;
+        assert_eq!(
+            ran.status, "COMPLETED",
+            "case {case:?}: a task nobody cancelled runs to COMPLETED, got {:?} ({:?})",
+            ran.status, ran.status_message
+        );
+        assert_eq!(
+            final_counts(ran.statistics.clone()).1,
+            i64::try_from(row.imported_items).expect("a small count"),
+            "case {case:?}: a task nobody cancelled imports every one of its {} item(s), got \
+             {:?}",
+            row.imported_items,
+            ran.statistics
+        );
+        let others = change_set_ids(ran.outputs.clone());
+        assert!(
+            kept.iter().all(|id| !others.contains(id)),
+            "case {case:?}: each task keeps the change sets it created itself, got {kept:?} \
+             against {others:?}"
         );
     }
 }
@@ -535,6 +618,21 @@ fn document(name: &str, content_type: &str, content: &str) -> InputDocument {
         content_type: content_type.to_string(),
         content: content.as_bytes().to_vec(),
     }
+}
+
+/// The counts a task's work decides, as the documents it analysed and the change sets
+/// it created: "The counts are final once the task is COMPLETED, FAILED, or
+/// CANCELLED."
+///
+/// `numberOfChangeSetsAutoApproved` is left out on purpose: a change set the task had
+/// already created goes on being applied after the task itself has stopped, so it is
+/// not a count the cancel freezes.
+fn final_counts(statistics: Option<TaskStatistics>) -> (i64, i64) {
+    let statistics = statistics.unwrap_or_default();
+    (
+        statistics.number_of_documents_analyzed.unwrap_or_default(),
+        statistics.number_of_change_sets_created.unwrap_or_default(),
+    )
 }
 
 /// The change set each of a task's outputs names, in the order reported.

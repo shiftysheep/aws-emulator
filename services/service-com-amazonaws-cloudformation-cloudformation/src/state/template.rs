@@ -3444,6 +3444,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The three Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate types that publish a
+    // read-only value: the app block and the application, each publishing the ARN that service
+    // builds around their name — what either `Ref` resolves to as well — beside the instant it
+    // was created, and the entitlement, publishing the two instants of its clock.
+    crate::state::provisioner::appstream_estate::APPSTREAM_APP_BLOCK,
+    crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION,
+    crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT,
     // The Amazon CodeGuru Profiler profiling group, publishing the one value its type returns:
     // the ARN that service identifies the group by, beside the `Ref` that carries its name.
     CODEGURUPROFILER_PROFILING_GROUP,
@@ -3624,6 +3631,10 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE,
     crate::state::provisioner::appflow_flows::APPFLOW_FLOW,
     crate::state::provisioner::appflow_connectors::APPFLOW_CONNECTOR,
+    // The Amazon CloudWatch Internet Monitor MONITOR, publishing the ARN that service holds it
+    // under, the two instants of its clock and the state of its measurement pipeline beside the
+    // sentence that goes with it.
+    crate::state::provisioner::internetmonitor_monitors::INTERNETMONITOR_MONITOR,
     // The Amazon AppIntegrations data integration, publishing the ARN that service builds
     // around the id it mints for the integration and that id itself, and the APPLICATION,
     // publishing the ARN it builds around the id it mints for the application and that id. (The
@@ -3903,6 +3914,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_CALL_ANALYTICS_CATEGORY,
+    // Amazon Translate's two resources, each publishing the ARN its `Ref` returns — the one
+    // that service reports for the resource — with the languages it read off the imported file
+    // beside it, and the import's own status for the parallel data resource.
+    crate::state::provisioner::translate_resources::TRANSLATE_PARALLEL_DATA,
+    crate::state::provisioner::translate_resources::TRANSLATE_TERMINOLOGY,
     TRANSFER_SERVER,
     // The four AWS Transfer Family resources beside the server, each publishing the
     // identifier that service assigned and the ARN it built around it.

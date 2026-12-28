@@ -60,8 +60,9 @@
 //! cannot cover gets nothing done and is refused with
 //! `ProvisionedThroughputExceededException`, as is one none of whose requests the
 //! ceilings could ever cover. The refusal carries the
-//! `ThrottlingReasons` entry for the ceiling that bound and the ARN of the table it
-//! bound on. `ReturnConsumedCapacity`
+//! `ThrottlingReasons` entry for the ceiling that bound and the ARN of the resource it
+//! bound on — the table, or the global secondary index whose own provisioning ran out
+//! ([`crate::state::write_throttled_resource`]). `ReturnConsumedCapacity`
 //! reports one `ConsumedCapacity` per table written and `ReturnItemCollectionMetrics=SIZE`
 //! one `ItemCollectionMetrics` list per table, both totalled from stored state by
 //! [`crate::state::WriteLedger`].
@@ -385,10 +386,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::DuplicateCollectionForm::Bare,
                     )
                     .map_err(crate::state::unenveloped)
-                    // ...and this surface names a rejected text only where the request carried
-                    // one, ending the sentence where it carried none
-                    // ([`crate::state::naming_only_a_text_the_request_carried`]).
-                    .map_err(crate::state::naming_only_a_text_the_request_carried)
                     .map_err(lift)?;
                 }
                 crate::state::canonicalize_item_as(
@@ -396,7 +393,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::DuplicateCollectionForm::Bare,
                 )
                 .map_err(crate::state::unenveloped)
-                .map_err(crate::state::naming_only_a_text_the_request_carried)
                 .map_err(lift)?;
                 if crate::state::item_size(&item) > crate::state::MAX_ITEM_SIZE_BYTES {
                     return Err(crate::scaffolded::Scaffolded::validation(
@@ -504,7 +500,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             crate::state::DuplicateCollectionForm::Bare,
                         )
                         .map_err(crate::state::unenveloped)
-                        .map_err(crate::state::naming_only_a_text_the_request_carried)
                         .map_err(lift)?;
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
                         // The HALF of the item-size quota that needs the table: what the
@@ -532,7 +527,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 crate::state::DuplicateCollectionForm::Bare,
                             )
                             .map_err(crate::state::unenveloped)
-                            .map_err(crate::state::naming_only_a_text_the_request_carried)
                             .map_err(lift)?;
                         }
                         let table = store.active_table(&region, &name, now).map_err(lift)?;
@@ -673,8 +667,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     BatchWriteItemErrorModeled::ProvisionedThroughputExceededException(
                         crate::state::throughput_exceeded(
-                            &crate::state::table_arn(&region, &name),
-                            throttle,
+                            &crate::state::write_throttled_resource(&region, &name, &throttle),
+                            &throttle,
                         ),
                     )
                     .into(),

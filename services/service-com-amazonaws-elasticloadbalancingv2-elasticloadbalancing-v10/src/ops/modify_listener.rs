@@ -265,11 +265,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         }
-        // `AlpnPolicy` is held to the same clauses the create holds it to: a TLS listener
-        // names ONE policy out of the catalogue the member publishes, so a list carrying more
-        // than one and a name outside that catalogue are each refused here — read from the
-        // request alone, before the listener is resolved, so the listener keeps the policy it
-        // already holds ([`crate::state::alpn_policy_names`]).
+        // `AlpnPolicy` is held to the same VALUE clauses the create holds it to: a TLS
+        // listener names ONE policy out of the catalogue the member publishes, so a list
+        // carrying more than one and a name outside that catalogue are each refused HERE,
+        // from the request alone and before the listener is resolved, so a request whose
+        // policy no listener could hold is refused on that policy rather than on which
+        // listener it named ([`crate::state::alpn_policy_names`]). WHICH listener may carry
+        // the policy needs the protocol this call leaves behind, so that clause is read
+        // below.
         if let Some(policies) = input.alpn_policy.as_deref() {
             crate::state::check_alpn_policy(policies).map_err(refuse_alpn_policy)?;
         }
@@ -317,6 +320,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.default_actions = actions;
         }
         if let Some(alpn_policy) = input.alpn_policy.clone() {
+            // "[TLS listeners] The name of the Application-Layer Protocol Negotiation (ALPN)
+            // policy" — judged against the protocol this call LEAVES the listener on, since a
+            // request may change both at once: a listener that terminates no TLS performs no
+            // handshake to negotiate an application protocol in, so a policy set on one could
+            // never take effect and the listener keeps the policy it already holds
+            // ([`crate::state::alpn_policy_names`]).
+            crate::state::check_alpn_policy_listener(updated.protocol.as_deref(), &alpn_policy)
+                .map_err(refuse_alpn_policy)?;
             updated.alpn_policy = alpn_policy;
         }
         if let Some(mutual_authentication) = input.mutual_authentication.clone() {
@@ -620,12 +631,14 @@ fn check_certificate_count(requested: &[Certificate]) -> Result<(), ModifyListen
 
 /// The refusal an `AlpnPolicy` rule in `crate::state` answered, under the code Elastic Load
 /// Balancing answers that CLASS of rule with: a list naming more policies than one listener
-/// holds is this service's own `ValidationError`, while a name the service publishes no
-/// policy under is the modelled `ALPNPolicyNotFound` — the same reading `CreateListener`
-/// answers the member's clauses under.
+/// holds, and a policy on a listener that negotiates none, are this service's own
+/// `ValidationError`, while a name the service publishes no policy under is the modelled
+/// `ALPNPolicyNotFound` — the same reading `CreateListener` answers the member's clauses
+/// under.
 fn refuse_alpn_policy(refusal: crate::state::AlpnPolicyRefusal) -> ModifyListenerError {
     match refusal {
-        crate::state::AlpnPolicyRefusal::TooMany(message) => {
+        crate::state::AlpnPolicyRefusal::TooMany(message)
+        | crate::state::AlpnPolicyRefusal::NotSecure(message) => {
             crate::scaffolded::Scaffolded::validation_error(message)
         }
         crate::state::AlpnPolicyRefusal::NotFound(message) => {

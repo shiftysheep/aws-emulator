@@ -31,11 +31,8 @@
 //! that each step ANSWERS.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -180,18 +177,18 @@ enum SignedWith {
 }
 
 impl SignedWith {
-    fn identity(&self) -> Credentials {
+    /// The key pair the request is signed with, and the security token that travels beside it
+    /// when the credential is a vended session.
+    fn key_pair(&self) -> (String, String, Option<String>) {
         match self {
             Self::Published => {
                 let (key_id, secret) = published();
-                Credentials::new(key_id, secret, None, None, "the published key pair")
+                (key_id.to_string(), secret.to_string(), None)
             }
-            Self::Vended(session) => Credentials::new(
-                &session.access_key_id,
-                &session.secret_key,
+            Self::Vended(session) => (
+                session.access_key_id.clone(),
+                session.secret_key.clone(),
                 Some(session.session_token.clone()),
-                None,
-                "the vended session",
             ),
         }
     }
@@ -221,44 +218,18 @@ fn signed(wire: &Wire<'_>, credential: &SignedWith) -> http::Request<Vec<u8>> {
     for (name, value) in &wire.headers {
         builder = builder.header(*name, value.as_str());
     }
-    let mut request = builder
+    let built = builder
         .body(wire.body.clone())
         .expect("the test request builds");
-    let identity = credential.identity().into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(wire.signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let fields: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        fields
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
+    let (key_id, secret, session_token) = credential.key_pair();
+    crate::sigv4_request_signing::signed_session_request(
+        built,
+        wire.signing_name,
+        REGION,
+        &key_id,
+        &secret,
+        session_token,
     )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
-    request
 }
 
 /// Dispatch one SIGNED control-plane call through the router's front door, where the signature

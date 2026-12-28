@@ -275,14 +275,16 @@ async fn at_least_assessments(
 /// Create an alarm whose state is decided by its missing-data treatment alone, and wait until
 /// CloudWatch reports it in `wanted`.
 ///
-/// "breaching — missing data points are treated as breaching the threshold" and
-/// "notBreaching — missing data points are treated as being within the threshold", so an alarm
-/// watching a series nobody publishes settles in exactly one state and stays there — which is
-/// what makes the row that reads it deterministic.
+/// "breaching — missing data points are treated as breaching the threshold",
+/// "notBreaching — missing data points are treated as being within the threshold" and
+/// `missing`, the default, under which the alarm is short of datapoints, so an alarm watching
+/// a series nobody publishes settles in exactly one state and stays there — which is what
+/// makes the row that reads it deterministic.
 async fn alarm_in_state(router: &MultiServiceRouter, case: &str, name: &str, wanted: &str) {
     let treatment = match wanted {
         "ALARM" => "breaching",
         "OK" => "notBreaching",
+        "INSUFFICIENT_DATA" => "missing",
         other => panic!("case {case:?}: no missing-data treatment settles an alarm in {other}"),
     };
     cloudwatch(
@@ -440,9 +442,24 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
         at_least_assessments(&router, "a child that goes unhealthy", &failing_child, 10, 2).await;
     Expected::AlwaysUnhealthy.holds("a child that goes unhealthy", &child_values);
 
-    // Two alarms, each settled in a state of its own, for the alarm-backed rows.
+    // The alarms the alarm-backed rows read, each settled in a state of its own — a check is
+    // only configured with an alarm the account HOLDS, so the rows that exercise the
+    // insufficient-data fallback name an alarm that holds too little data to decide.
     alarm_in_state(&router, "an alarm in ALARM", "endpoint-breached", "ALARM").await;
     alarm_in_state(&router, "an alarm in OK", "endpoint-within", "OK").await;
+    for name in [
+        "endpoint-unknown-unhealthy",
+        "endpoint-unknown-healthy",
+        "endpoint-unknown-last-known",
+    ] {
+        alarm_in_state(
+            &router,
+            "an alarm with insufficient data",
+            name,
+            "INSUFFICIENT_DATA",
+        )
+        .await;
+    }
 
     // The rows differ along the type, the threshold, the interval, the two members that
     // override the assessment, the alarm state read, the insufficient-data fallback and the
@@ -584,20 +601,22 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
             expected: Expected::AlwaysHealthy,
         },
         Row {
-            case: "an alarm-backed check whose alarm nobody created, falling back to Unhealthy",
+            case: "an alarm-backed check whose alarm has insufficient data, falling back to \
+                   Unhealthy",
             config: "<Type>CLOUDWATCH_METRIC</Type>\
                      <AlarmIdentifier><Region>us-east-1</Region>\
-                     <Name>no-such-alarm-unhealthy</Name></AlarmIdentifier>\
+                     <Name>endpoint-unknown-unhealthy</Name></AlarmIdentifier>\
                      <InsufficientDataHealthStatus>Unhealthy</InsufficientDataHealthStatus>"
                 .to_string(),
             period: DEFAULT_INTERVAL,
             expected: Expected::AlwaysUnhealthy,
         },
         Row {
-            case: "an alarm-backed check whose alarm nobody created, falling back to Healthy",
+            case: "an alarm-backed check whose alarm has insufficient data, falling back to \
+                   Healthy",
             config: "<Type>CLOUDWATCH_METRIC</Type>\
                      <AlarmIdentifier><Region>us-east-1</Region>\
-                     <Name>no-such-alarm-healthy</Name></AlarmIdentifier>\
+                     <Name>endpoint-unknown-healthy</Name></AlarmIdentifier>\
                      <InsufficientDataHealthStatus>Healthy</InsufficientDataHealthStatus>"
                 .to_string(),
             period: DEFAULT_INTERVAL,
@@ -607,7 +626,7 @@ async fn every_form_of_health_check_publishes_the_status_series_its_type_documen
             case: "an alarm-backed check falling back to its last known status",
             config: "<Type>CLOUDWATCH_METRIC</Type>\
                      <AlarmIdentifier><Region>us-east-1</Region>\
-                     <Name>no-such-alarm-last-known</Name></AlarmIdentifier>\
+                     <Name>endpoint-unknown-last-known</Name></AlarmIdentifier>\
                      <InsufficientDataHealthStatus>LastKnownStatus\
                      </InsufficientDataHealthStatus>"
                 .to_string(),

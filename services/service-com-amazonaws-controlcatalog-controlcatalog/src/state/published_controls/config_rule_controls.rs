@@ -599,6 +599,34 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     // --- inventory and availability of governed resources -------------------
     ControlSeed {
+        slug: "amplify-app-branch-auto-deletion-enabled",
+        name: "Checks if AWS Amplify apps automatically disconnect a branch in Amplify \
+               Hosting when you delete a branch from your Git repository",
+        description: "Checks if AWS Amplify apps automatically disconnect a branch in \
+                      Amplify Hosting when you delete a branch from your Git repository. \
+                      The rule is NON_COMPLIANT if \
+                      configuration.EnableBranchAutoDeletion is false.",
+        behavior: DETECTIVE,
+        severity: LOW,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("AMPLIFY_APP_BRANCH_AUTO_DELETION_ENABLED"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the third of its detective controls over
+        // AWS Amplify.
+        designators: &["CONFIG.AMPLIFY.DT.3"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::Amplify::App"],
+        governed_providers: AWS,
+        // Disconnecting a branch the Git repository no longer has is what keeps the
+        // branches an app hosts in step with the ones that exist, which is the common
+        // control every other control over automated discovery and tracking of the
+        // resources an account holds implements.
+        implements: "maintain-an-asset-inventory",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
+    ControlSeed {
         slug: "ec2-instance-managed-by-ssm",
         name: "Checks if your Amazon EC2 instances are managed by AWS Systems Manager \
                (SSM Agent)",
@@ -810,6 +838,11 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
 /// identifier names the control for every caller, in every partition and on every run. A
 /// row this table does not name is served under an identifier minted from its slug.
 pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "amplify-app-branch-auto-deletion-enabled",
+        identifier: "euxuvowxng7e4is06zzg6avbj",
+        release_time: Some(1_735_516_800),
+    },
     PublishedCatalogRecord {
         slug: "acm-certificate-transparent-logging-enabled",
         identifier: "807si05f8op37hy9qnk5nzylq",

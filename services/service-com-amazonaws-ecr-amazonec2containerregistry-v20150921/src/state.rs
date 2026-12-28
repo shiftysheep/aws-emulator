@@ -793,9 +793,14 @@ pub struct ImageRecord {
     pub activate_due_at: Option<SystemTime>,
     /// `lastRecordedPullTime`: when this registry last recorded a pull of this image over
     /// its Docker Registry v2 data plane, or `None` while it has recorded none — an image
-    /// nobody has pulled, and an image pulled only by a principal the registry's pull time
-    /// update exclusion list names. See `state/registry_v2.rs`.
+    /// nobody has pulled, an image pulled only by a principal the registry's pull time
+    /// update exclusion list names, and an image whose pull is recorded but whose refresh
+    /// of this member has not fallen due yet. See `state/registry_v2.rs`.
     pub last_recorded_pull_time: Option<SystemTime>,
+    /// The pull this registry has taken down but not yet refreshed into
+    /// [`Self::last_recorded_pull_time`], and the instant that refresh falls due, or `None`
+    /// when no refresh is owed. See [`RecordedPull`].
+    pub recorded_pull: Option<RecordedPull>,
     /// The copies of this image the push that stored it started, one per destination the
     /// registry's replication configuration sent this repository's images to at that
     /// instant — what `DescribeImageReplicationStatus` reports. Empty for an image pushed
@@ -854,6 +859,17 @@ pub const MAX_REGISTRY_CALLER_BYTES: usize = 512 * 1024 * 1024;
 /// that cap.
 pub const REPORTED_LAYER_PART_SIZE: i64 = 10 * 1024 * 1024;
 
+/// The smallest a layer part may be unless it is the LAST part of its upload: "Layer parts
+/// must be at least 5 MiB in size" (`LayerPartTooSmallException`, the error
+/// `CompleteLayerUpload` declares for an upload that breaks the rule).
+///
+/// Only the last part is exempt, because a layer's length is whatever its content is: a
+/// client cuts the layer into parts of at least this size and sends whatever is left over as
+/// the final one. The floor is therefore asked at the CLOSE of an upload, over the parts it
+/// accepted — every part a later part followed ([`LayerUpload::undersized_non_final_part`])
+/// — rather than per part, since a part is only known to be non-final once another arrives.
+pub const MIN_NON_FINAL_LAYER_PART_BYTES: usize = 5 * 1024 * 1024;
+
 /// See [`MAX_REPOSITORIES`]: the ceiling on how many bytes ONE in-flight upload
 /// accumulates. `UploadLayerPart` is the only thing that grows it — by up to 20971520
 /// bytes per call, the model's cap on `layerPartBlob` — and the bytes stay in memory
@@ -907,6 +923,15 @@ pub struct LayerUpload {
     /// holds and its length is both the byte count received and the offset the next
     /// part must start at — see [`LayerUpload::receive_part`].
     pub received_bytes: Vec<u8>,
+    /// How many bytes the part this upload accepted LAST carried, or `None` while it has
+    /// accepted none. Read when the next part arrives, which is the request that makes this
+    /// one non-final ([`MIN_NON_FINAL_LAYER_PART_BYTES`]).
+    pub last_part_bytes: Option<usize>,
+    /// Whether some part this upload accepted was followed by another part and carried
+    /// fewer than [`MIN_NON_FINAL_LAYER_PART_BYTES`] bytes — the one thing the close has to
+    /// know about the parts, kept as a flag rather than as the sizes themselves so an upload
+    /// cut into any number of parts costs the same.
+    pub undersized_non_final_part: bool,
 }
 
 /// Why a layer part is not accepted into an upload. The caller-facing error each one
@@ -967,8 +992,25 @@ impl LayerUpload {
         if self.received_bytes.len().saturating_add(blob.len()) > MAX_LAYER_UPLOAD_BYTES {
             return Err(LayerPartRejection::UploadTooLarge);
         }
+        // This part is what makes the previous one NON-final, so the floor every part but
+        // the last is held to is asked of that one here, while its size is still known
+        // ([`MIN_NON_FINAL_LAYER_PART_BYTES`]).
+        if self
+            .last_part_bytes
+            .is_some_and(|carried| carried < MIN_NON_FINAL_LAYER_PART_BYTES)
+        {
+            self.undersized_non_final_part = true;
+        }
+        self.last_part_bytes = Some(blob.len());
         self.received_bytes.extend_from_slice(blob);
         Ok(self.last_byte_received().unwrap_or(part_last_byte))
+    }
+
+    /// Whether a part this upload accepted was followed by another and carried fewer than
+    /// [`MIN_NON_FINAL_LAYER_PART_BYTES`] bytes, which is what the close of the upload
+    /// refuses: an upload may end on a short part, and nothing else about it may be short.
+    pub fn has_undersized_non_final_part(&self) -> bool {
+        self.undersized_non_final_part
     }
 }
 
@@ -4498,6 +4540,11 @@ pub use replication_filter::*;
 /// `crate::state::…` like every other part of this store.
 mod repository_name;
 pub use repository_name::*;
+/// What this registry requires of the DOCUMENT a push hands it as an `imageManifest`, in
+/// `state/image_manifest_contract.rs`. Declared and re-exported here, so a handler reaches it
+/// as `crate::state::…` like every other part of this store.
+mod image_manifest_contract;
+pub use image_manifest_contract::*;
 /// The endpoint this service ANNOUNCES its registry at, and the repository URI
 /// and `docker login` URL built on it, in `state/registry_address.rs`. Declared and
 /// re-exported here, so a handler reaches it as `crate::state::…` like every other part

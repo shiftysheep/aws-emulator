@@ -241,6 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Under `allViewerAndWhitelistCloudFront` every viewer header already reaches the
+        // origin, so what the `Headers` list adds is "the additional CloudFront headers …
+        // added by CloudFront": a name outside that namespace adds nothing CloudFront could
+        // send, and the configuration is refused naming that header before anything is minted
+        // ([`crate::state::non_cloudfront_whitelisted_header`] states the rule).
+        if let Some(header) = crate::state::non_cloudfront_whitelisted_header(&config) {
+            return Err(CreateOriginRequestPolicyErrorModeled::InvalidArgument(
+                crate::state::invalid_cloudfront_header(header),
+            )
+            .into());
+        }
+
         // "A unique name to identify the origin request policy": a name identifies ONE
         // policy, so a name another policy already holds cannot name a second one — the
         // policy that holds it is left exactly as it was.

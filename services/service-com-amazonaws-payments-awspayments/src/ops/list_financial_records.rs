@@ -125,8 +125,8 @@
 use super::types::*;
 use crate::state::{
     page, projections, query_scope, records, refusals, FinancialRecordRecord,
-    FinancialRecordSortField, FinancialRecordType, InvalidPaginationToken, SettlementStatus,
-    SortOrder,
+    FinancialRecordSortField, FinancialRecordType, InvalidPaginationToken, PageSize,
+    SettlementStatus, SortOrder,
 };
 use ::aws_smithy_types::DateTime;
 
@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (summaries, next_token) = page(
             &matched,
             input.next_token.as_deref(),
-            page_size(input.max_results),
+            PageSize::of(input.max_results, MAX_PAGE_SIZE),
             &held.page_token_key,
             &filter.scope(Self::NAME),
         )
@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The largest page this operation can answer with: the model constrains
 /// `maxResults` to the range 1..100, as `smithy_query(query="operation",
-/// operation="ListFinancialRecords")` reports.
+/// operation="ListFinancialRecords")` reports. [`PageSize`] holds the page inside it.
 const MAX_PAGE_SIZE: i32 = 100;
 
 /// The ordering a request that names no `sortOrder` is served in.
@@ -402,12 +402,6 @@ fn instant_part(at: Option<DateTime>) -> String {
         format!("{secs}.{nanos:09}")
     })
     .unwrap_or_default()
-}
-
-/// How many records one page carries, from the request's `maxResults`; see
-/// `list_payment_instruments` for why the clamp is here.
-fn page_size(max_results: i32) -> usize {
-    usize::try_from(max_results.clamp(1, MAX_PAGE_SIZE)).unwrap_or(1)
 }
 
 /// A 500 `InternalServerException`: the engine this operation was built from does

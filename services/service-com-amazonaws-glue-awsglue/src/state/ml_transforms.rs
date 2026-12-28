@@ -1042,22 +1042,45 @@ impl MlTaskRunEntry {
     /// is the one its budget running out puts it in ([`ML_TASK_RUN_STATUS_TIMEOUT`]). A run
     /// whose start DID carry its task out comes to rest in the end that start recorded
     /// ([`MlTaskRunEnd`]) — unless its budget ran out first, which terminates any run.
+    ///
+    /// A run reaches that end THROUGH the status of a task being carried out
+    /// ([`ML_TASK_RUN_STATUS_RUNNING`]), which is the status a started run moves on to from
+    /// `STARTING` and the one a cancel still has a task to stop in: the modelled statuses are
+    /// walked in order rather than jumped over, so a caller that polls a run observes it under
+    /// way before it observes it finished. Every step is owed one span after the one before,
+    /// so a pass made after several spans materialises all of them at once.
     pub fn settle_if_due(&mut self, now: SystemTime, budget: Duration) {
+        // At most one step per iteration, and each step either clears the due instant or sets
+        // the next one further out, so the walk terminates.
+        while self.settle_one_step_if_due(now, budget) {}
+    }
+
+    /// Materialise the ONE status [`Self::settles_at`] owed this run at `now`, answering
+    /// whether a step was taken. See [`Self::settle_if_due`].
+    fn settle_one_step_if_due(&mut self, now: SystemTime, budget: Duration) -> bool {
         let Some(owed) = self.settles_at else {
-            return;
+            return false;
         };
         let terminated_at = self.started_on.checked_add(budget);
         let due = terminated_at.map_or(owed, |terminated_at| owed.min(terminated_at));
         if due > now {
-            return;
+            return false;
         }
-        self.settles_at = None;
+        let out_of_budget = terminated_at.is_some_and(|terminated_at| terminated_at <= due);
         // A run that was CANCELLED is owed the end its cancel asked for, not the end its
         // budget running out would have put it in: it stops, and it failed on nothing, so it
         // carries no error string.
         if self.status == ML_TASK_RUN_STATUS_STOPPING {
             self.status = ML_TASK_RUN_STATUS_STOPPED.to_string();
-        } else if terminated_at.is_some_and(|terminated_at| terminated_at < owed) {
+        } else if !out_of_budget && self.status == ML_TASK_RUN_STATUS_STARTING {
+            // The run has been accepted and its task is now under way: a status of its own,
+            // not an end, so the run is still one a cancel can stop and the clock owes it its
+            // end a span later.
+            self.status = ML_TASK_RUN_STATUS_RUNNING.to_string();
+            self.settles_at = due.checked_add(ML_TASK_RUN_SETTLES_AFTER);
+            self.last_modified_on = due;
+            return true;
+        } else if out_of_budget {
             // The budget came first: the run spent what its transform's `Timeout` grants
             // before it was owed its own end, so it is terminated whatever that end was.
             self.status = ML_TASK_RUN_STATUS_TIMEOUT.to_string();
@@ -1077,18 +1100,22 @@ impl MlTaskRunEntry {
                 }
             }
         }
+        self.settles_at = None;
         self.completed_on = Some(due);
         self.last_modified_on = due;
+        true
     }
 
-    /// Whether this run is one a cancel can still stop: a run whose task the service is
-    /// working through, i.e. one of the modelled `TaskStatusType` values a run stands in
-    /// before it has finished ([`ML_TASK_RUN_STATUS_STARTING`] and
+    /// Whether this run is one a cancel still has a task to stop: a run whose task the
+    /// service is working through, i.e. one of the modelled `TaskStatusType` values a run
+    /// stands in before it has finished ([`ML_TASK_RUN_STATUS_STARTING`] and
     /// [`ML_TASK_RUN_STATUS_RUNNING`]).
     ///
     /// A run that has FINISHED — stopped, succeeded, failed or been terminated by its budget
     /// — has no task left to stop, and neither has one already stopping, so a cancel of any
-    /// of them changes nothing and is refused rather than reported as a cancel that happened.
+    /// of them leaves it exactly where it stands: "you can cancel a machine learning task run
+    /// at any time" (`CancelMLTaskRun`), so such a call is served and reports the status the
+    /// run really is in rather than stopping what has already ended.
     pub fn is_cancellable(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -1247,6 +1274,136 @@ mod tests {
             drawn,
             "expected every draw to mint its own id, got {minted:?}"
         );
+    }
+
+    /// A task run walks the modelled `TaskStatusType` values IN ORDER: the status its start
+    /// recorded, then the status of a task under way one span later, then the end the clock
+    /// owes it — so a caller polling a run observes it under way before it observes it
+    /// finished, and a run under way is still one a cancel has a task to stop.
+    ///
+    /// The rows span the ends a start can record ([`MlTaskRunEnd`]), because what the walk
+    /// generalises over is the end, not the route to it.
+    #[test]
+    fn a_task_run_walks_from_starting_through_running_to_the_end_the_clock_owes() {
+        // The transform's own `Timeout`, far enough out that the budget terminates nothing:
+        // what this table is about is the walk, not the budget.
+        let budget = ml_task_run_budget(2880);
+        let rows: [(&str, MlTaskRunEnd, &str); 3] = [
+            (
+                "a task nothing performed",
+                MlTaskRunEnd::Unperformed,
+                ML_TASK_RUN_STATUS_TIMEOUT,
+            ),
+            (
+                "a task the start carried out",
+                MlTaskRunEnd::Succeeded,
+                ML_TASK_RUN_STATUS_SUCCEEDED,
+            ),
+            (
+                "a task the start could not carry out",
+                MlTaskRunEnd::Failed("the labels could not be read".to_string()),
+                ML_TASK_RUN_STATUS_FAILED,
+            ),
+        ];
+
+        for (case, owed_end, terminal) in rows {
+            let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut run = task_run_started_at(started).ending(owed_end);
+
+            // Before the first span is out the run stands where the start put it.
+            run.settle_if_due(started + ML_TASK_RUN_SETTLES_AFTER / 2, budget);
+            assert_eq!(
+                run.status, ML_TASK_RUN_STATUS_STARTING,
+                "case {case}: a run whose next status is not due yet is still starting, got {:?}",
+                run.status
+            );
+
+            // One span out: the task is under way, which is a status of its own and not an
+            // end, so nothing has completed and the run is still cancellable.
+            run.settle_if_due(started + ML_TASK_RUN_SETTLES_AFTER, budget);
+            assert_eq!(
+                run.status, ML_TASK_RUN_STATUS_RUNNING,
+                "case {case}: one span out the task is under way, got {:?}",
+                run.status
+            );
+            assert_eq!(
+                run.completed_on, None,
+                "case {case}: a run under way has not completed, got {:?}",
+                run.completed_on
+            );
+            assert!(
+                run.is_cancellable(),
+                "case {case}: a run whose task is under way still has a task to stop"
+            );
+
+            // The span after that: the end the start recorded.
+            run.settle_if_due(started + 2 * ML_TASK_RUN_SETTLES_AFTER, budget);
+            assert_eq!(
+                run.status, terminal,
+                "case {case}: expected the run to come to rest in {terminal}, got {:?}",
+                run.status
+            );
+            assert_eq!(
+                run.completed_on,
+                Some(started + 2 * ML_TASK_RUN_SETTLES_AFTER),
+                "case {case}: a finished run completed when the clock owed it its end, got {:?}",
+                run.completed_on
+            );
+            assert!(
+                !run.is_cancellable(),
+                "case {case}: a run that has ended has no task left to stop"
+            );
+
+            // A pass made after several spans materialises every step at once, so a run
+            // nobody read is reported where the clock had already taken it.
+            let mut unread = task_run_started_at(started);
+            unread.settle_if_due(started + 20 * ML_TASK_RUN_SETTLES_AFTER, budget);
+            assert_eq!(
+                unread.status, ML_TASK_RUN_STATUS_TIMEOUT,
+                "case {case}: a run nobody read stands where the clock took it, got {:?}",
+                unread.status
+            );
+        }
+    }
+
+    /// The budget the transform's `Timeout` grants terminates a run WHEREVER the walk has
+    /// reached: a timeout shorter than the span a run is under way for ends it in `TIMEOUT`
+    /// rather than letting it walk on.
+    #[test]
+    fn the_transforms_timeout_terminates_a_run_the_walk_has_not_finished() {
+        let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // `Timeout`'s own `@range(min: 1)`: the shortest budget a transform can carry.
+        let budget = Duration::from_millis(1);
+        let mut run = task_run_started_at(started).ending(MlTaskRunEnd::Succeeded);
+        run.settle_if_due(started + ML_TASK_RUN_SETTLES_AFTER, budget);
+        assert_eq!(
+            run.status, ML_TASK_RUN_STATUS_TIMEOUT,
+            "a run whose budget ran out is terminated whatever end it was owed, got {:?}",
+            run.status
+        );
+        assert_eq!(
+            run.error_string.as_deref(),
+            Some(ML_TASK_RUN_TIMED_OUT_MESSAGE),
+            "a terminated run says what ran out, got {:?}",
+            run.error_string
+        );
+    }
+
+    /// A run of a transform, started at `started`, with no task kind of its own: what the walk
+    /// above is about is the status, which no property of the task decides.
+    fn task_run_started_at(started: SystemTime) -> MlTaskRunEntry {
+        MlTaskRunEntry::start(
+            "0123456789abcdef0123456789abcdef",
+            new_ml_task_run_id(),
+            TaskRunProperties {
+                task_type: Some(ML_TASK_TYPE_EVALUATION.to_string()),
+                import_labels_task_run_properties: None,
+                export_labels_task_run_properties: None,
+                labeling_set_generation_task_run_properties: None,
+                find_matches_task_run_properties: None,
+            },
+            started,
+        )
     }
 }
 

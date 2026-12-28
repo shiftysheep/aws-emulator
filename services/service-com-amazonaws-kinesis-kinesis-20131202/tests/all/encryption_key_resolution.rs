@@ -16,7 +16,12 @@
 //! resource can't be found", HTTP 400) at all — a key it resolves is stored and reported,
 //! and one it holds no key for is refused 400 `KMSNotFoundException` with the fixed sentence
 //! "Key '<KeyId>' does not exist", whose only variable part is the identifier echoed from
-//! the request, so a stream that was unencrypted stays `NONE`. For `StopStreamEncryption`,
+//! the request, so a stream that was unencrypted stays `NONE`. Ahead of that lookup sits the
+//! reading an endpoint makes of the identifier ALONE, since a key lives in ONE Region and an
+//! endpoint resolves its own Region's keys: a key or alias ARN of ANOTHER Region is refused
+//! 400 `KMSNotFoundException` with "Invalid arn <that ARN's Region>", and an identifier in no
+//! form `KeyId` catalogs with "Invalid keyId '<the identifier as sent>'". For
+//! `StopStreamEncryption`,
 //! whose only modelled refusal for a parameter that "can't be used" is
 //! `InvalidArgumentException` (HTTP 400), a key it resolves lets the disable through and one
 //! it holds no key for is refused 400 `InvalidArgumentException` with the fixed sentence
@@ -360,6 +365,113 @@ async fn a_key_kms_cannot_resolve_is_refused_and_the_stream_stays_unencrypted() 
              {reported:?}"
         );
     }
+}
+
+// 2a. A KeyId the serving Region can resolve nothing from is refused on the identifier itself
+#[tokio::test]
+async fn a_key_id_this_region_resolves_nothing_from_is_refused_on_the_identifier() {
+    let emulator = Emulator::new();
+
+    // (case, the identifier, the sentence the refusal states). The first rows carry a key or
+    // alias ARN of ANOTHER Region, whose clause names that ARN's own Region field — neither the
+    // endpoint's Region nor the ARN itself — and the rest carry an identifier in no form `KeyId`
+    // catalogs, whose clause states the identifier as it was sent.
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "a key ARN of another Region",
+            key_arn_in("us-west-2", ABSENT_KEY_UUID),
+            "Invalid arn us-west-2".to_string(),
+        ),
+        (
+            "a key ARN of a further Region",
+            key_arn_in("eu-west-1", ABSENT_KEY_UUID),
+            "Invalid arn eu-west-1".to_string(),
+        ),
+        (
+            // Another FORM of the same fault: an alias ARN carries the Region in the same
+            // field, so it is read the same way.
+            "an alias ARN of another Region",
+            format!(
+                "arn:aws:kms:ap-south-1:{}:alias/kinesis-elsewhere",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            "Invalid arn ap-south-1".to_string(),
+        ),
+        (
+            // Another PARTITION, whose Region field is read exactly as every other one is.
+            "a key ARN of another partition's Region",
+            format!(
+                "arn:aws-us-gov:kms:us-gov-west-1:{}:key/{ABSENT_KEY_UUID}",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            "Invalid arn us-gov-west-1".to_string(),
+        ),
+        (
+            // The recorded sibling: the service's own alias WITHOUT the `alias/` prefix the
+            // member requires, which is an alias name in no form an identifier takes.
+            "the service alias missing its prefix",
+            "aws/kinesis".to_string(),
+            "Invalid keyId 'aws/kinesis'".to_string(),
+        ),
+        (
+            "another alias name missing its prefix",
+            "kinesis-suite-key".to_string(),
+            "Invalid keyId 'kinesis-suite-key'".to_string(),
+        ),
+        (
+            "the alias prefix naming nothing",
+            "alias/".to_string(),
+            "Invalid keyId 'alias/'".to_string(),
+        ),
+        (
+            // An ARN of THIS Region whose resource is no key id and no alias: the Region is
+            // right, so what is at fault is the identifier's form.
+            "a key ARN of this Region naming no key id",
+            key_arn_in(REGION, "not-a-key-id"),
+            format!(
+                "Invalid keyId '{}'",
+                key_arn_in(REGION, "not-a-key-id")
+            ),
+        ),
+    ];
+
+    for (index, (label, identifier, expected)) in rows.iter().enumerate() {
+        let stream = format!("unresolvable-here-{index}");
+        emulator.active_stream(label, &stream).await;
+        let by_arn = index % 2 == 1;
+        let (status, response) = start_encryption(&emulator, &stream, identifier, by_arn).await;
+        assert_eq!(
+            status, 400,
+            "case {label:?}: a KeyId this Region resolves nothing from must be refused with \
+             400, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "KMSNotFoundException",
+            "case {label:?}: expected KMSNotFoundException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            *expected,
+            "case {label:?}: expected message {expected:?}, got {:?}",
+            error_message(&response)
+        );
+        let reported = emulator.reported_encryption(label, &stream).await;
+        assert_eq!(
+            reported,
+            (ENCRYPTION_TYPE_NONE.to_string(), None),
+            "case {label:?}: a refused request must leave the stream unencrypted, got \
+             {reported:?}"
+        );
+    }
+}
+
+/// A key ARN of `region` naming `resource` under this emulator's account.
+fn key_arn_in(region: &str, resource: &str) -> String {
+    format!(
+        "arn:aws:kms:{region}:{}:key/{resource}",
+        engine::EMULATOR_ACCOUNT_ID
+    )
 }
 
 // 3. A refusal leaves an already encrypted stream under the key it had

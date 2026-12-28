@@ -505,13 +505,28 @@ fn rows() -> Vec<Row> {
             refused_with: Some(EXPLICIT_DENY),
         },
         Row {
+            // The other principal is a role of ANOTHER account: KMS resolves every
+            // principal a key policy names against THIS account's IAM before it stores the
+            // document, and an identity of another account is not one it is the one to ask.
             case: "the key policy names another principal only",
             policy: |_role| {
-                key_policy(vec![statement_for(
-                    &format!("arn:aws:iam::{ACCOUNT}:role/another-reader"),
-                    "Allow",
-                    json!(["kms:Decrypt", "kms:DescribeKey"]),
-                )])
+                key_policy(vec![
+                    statement_for(
+                        "arn:aws:iam::210987654321:role/another-reader",
+                        "Allow",
+                        json!(["kms:Decrypt", "kms:DescribeKey"]),
+                    ),
+                    // And the account keeps the one permission the restoring write below
+                    // needs, which is no cryptographic grant: "Required permissions:
+                    // kms:PutKeyPolicy (key policy)".
+                    json!({
+                        "Sid": "AccountAdministersTheKeyPolicy",
+                        "Effect": "Allow",
+                        "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+                        "Action": "kms:PutKeyPolicy",
+                        "Resource": "*"
+                    }),
+                ])
             },
             caller_allows_decrypt: true,
             refused_with: Some(NO_RESOURCE_POLICY),

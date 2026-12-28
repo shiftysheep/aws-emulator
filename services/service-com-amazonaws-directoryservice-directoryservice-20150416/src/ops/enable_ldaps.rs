@@ -249,13 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request is accepted. The switch this toggle moves is the directory's own
         // setting — nothing is built for it, which is why the operation reports nothing
         // back — so the call applies it instead of leaving a transition for the clock: the
-        // next read reports `Enabled`. Nothing failed on the way, so there is no state
-        // change to describe in `LDAPSStatusReason`.
+        // next read reports `Enabled`. That activation IS the state change
+        // `LDAPSStatusReason` describes, so the setting carries the sentence Directory
+        // Service words a completed activation with
+        // (`crate::state::LDAPS_ENABLED_REASON`) beside the status it explains.
         directory.ldaps_settings.insert(
             input.r#type.clone(),
             crate::state::LdapsSetting {
                 status: crate::state::LDAPS_STATUS_ENABLED.to_string(),
-                status_reason: None,
+                status_reason: Some(crate::state::LDAPS_ENABLED_REASON.to_string()),
                 last_updated: now,
             },
         );

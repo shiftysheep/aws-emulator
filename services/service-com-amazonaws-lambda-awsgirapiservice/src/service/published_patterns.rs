@@ -22,16 +22,17 @@
 //! WHICH of the two an operation's own validator holds the member to is the operation's, and
 //! the recorded answers are what say so:
 //!
-//! * the READ of one layer version and the LISTING of a layer's versions answer the FIRST
-//!   reading: the grammar clause quotes the unbounded spelling, and a name past 140 characters
-//!   is refused for that bound rather than for the grammar — corpus `simparity-wire-aws-v1`,
-//!   fixture `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` (a
-//!   `GetLayerVersion` of a name carrying characters the grammar admits in no position,
-//!   answered with the grammar clause over the unbounded spelling) and `task#3` (the same read
-//!   of a name of more characters than the bound allows, answered with the bound clause);
-//! * every other operation answers the reading its input member TARGETS, so its clause quotes
-//!   the model's own text and a name past 140 characters breaks that text's bounded runs —
-//!   the grammar clause again, with no bound to restate.
+//! * the LISTING of a layer's versions answers the FIRST reading: the grammar clause quotes the
+//!   unbounded spelling, and a name past 140 characters is refused for that bound rather than
+//!   for the grammar — corpus `simparity-wire-aws-v1`, fixture
+//!   `lambda-lls-malformed-layer-name-vs-absent-name`, steps `task#1` (a name carrying
+//!   characters the grammar admits in no position, answered with the grammar clause over the
+//!   unbounded spelling) and `task#3` (a name of more characters than the bound allows,
+//!   answered with the bound clause);
+//! * every other operation — the READ of one layer version among them — answers the reading its
+//!   input member TARGETS, so its clause quotes the model's own text and a name past 140
+//!   characters breaks that text's bounded runs: the grammar clause again, with no bound to
+//!   restate.
 //!
 //! So [`quoted_pattern_for`] answers WHICH expression a layer-name clause quotes and
 //! [`as_published_constraint_for`] WHICH requirement the value broke, each from the reading the
@@ -95,33 +96,31 @@ enum LayerNameReading {
 ///
 /// The recordings behind each side, in the corpora this emulator is replayed against:
 ///
-/// * the two reads marked [`LayerNameReading::Bounded`] are recorded quoting the unbounded
+/// * the listing marked [`LayerNameReading::Bounded`] is recorded quoting the unbounded
 ///   expression for a name the grammar admits nowhere (wire fixture
-///   `lambda-lls-malformed-layer-name-vs-absent-name`, step `task#1`, a `GetLayerVersion`) and
-///   refusing a name past 140 characters for that BOUND (same fixture, step `task#3`, the same
-///   read);
+///   `lambda-lls-malformed-layer-name-vs-absent-name`, step `task#1`) and refusing a name past
+///   140 characters for that BOUND (same fixture, step `task#3`);
 /// * the operations marked [`LayerNameReading::Targeted`] are recorded quoting the model's own
 ///   text: a layer name carrying a dot refused by `AddLayerVersionPermission` (wire fixture
 ///   `lambda-layer-permission-layer-name-with-dot-refused-plain-name-granted`, step `task#2`)
 ///   and by `DeleteLayerVersion`, where a name PAST 140 characters is recorded earning that
 ///   same grammar clause rather than a bound clause, which is the bounded runs of that text
 ///   failing — and so is the read of one layer version's POLICY (wire fixture
-///   `lambda-get-layer-version-policy-name-length-edge`, step `task#5`), a different operation
-///   from the read above.
+///   `lambda-get-layer-version-policy-name-length-edge`, step `task#5`).
 ///
-/// One further recording of the READ is DECLINED here: `lambda-get-layer-version-name-length-edge`,
-/// step `task#3`, has that read answering a name past 140 characters with the grammar clause,
-/// where `lambda-lls-malformed-layer-name-vs-absent-name` has the same operation answering the
-/// same input class with the bound clause. One operation cannot answer one input class two ways,
-/// so one of the two readings is stale; the declined one stands alone, while the reading kept
-/// here is the one two steps of a single fixture agree on — the grammar clause over the
-/// unbounded spelling for a name the grammar admits nowhere, and the bound clause for a name
-/// past the bound, which is exactly the pair the 140-character shape publishes.
+/// The READ of one layer version is recorded answering the reading its member TARGETS: a bare
+/// name past 140 characters — inside the member's own 2048-character bound and outside the
+/// bounded runs of its pattern — is answered with the grammar clause over the model's own text
+/// (wire fixture `lambda-get-layer-version-name-length-edge`, steps `task#3` and `task#4`, two
+/// probes of that one input class). An earlier reading of that operation, taken from
+/// `lambda-lls-malformed-layer-name-vs-absent-name`, is DECLINED for it: one operation cannot
+/// answer one input class two ways, and the reading kept is the one the member's own shape
+/// states, which this table needs no entry of its own for.
 ///
 /// An operation this model adds later is not in this table and therefore takes the reading its
 /// member targets, which is the model's own and needs no recording to state.
 const LAYER_NAME_READINGS: [(&str, LayerNameReading); 7] = [
-    ("GetLayerVersion", LayerNameReading::Bounded),
+    ("GetLayerVersion", LayerNameReading::Targeted),
     ("ListLayerVersions", LayerNameReading::Bounded),
     ("PublishLayerVersion", LayerNameReading::Targeted),
     ("DeleteLayerVersion", LayerNameReading::Targeted),
@@ -279,8 +278,8 @@ mod tests {
     const BOUNDED: Option<&str> = Some("ListLayerVersions");
     const TARGETED: Option<&str> = Some("AddLayerVersionPermission");
 
-    /// The READ of one layer version, which the recordings show reading the member on the
-    /// 140-character shape as well.
+    /// The READ of one layer version, which the recordings show reading the member on the shape
+    /// it targets, like every operation but the listing.
     const TARGETED_READ: Option<&str> = Some("GetLayerVersion");
 
     /// RULE: the layer-name expression a clause quotes is the one the CALLED operation reads
@@ -301,7 +300,7 @@ mod tests {
                 "the same alternation, refused by the READ of one layer version",
                 TARGETED_READ,
                 DECLARED_LAYER_NAME_PATTERN,
-                PUBLISHED_LAYER_NAME_PATTERN,
+                &unanchored_declared(),
             ),
             (
                 "the same alternation, refused by an operation reading the shape it targets",
@@ -464,13 +463,19 @@ mod tests {
                 "a name the grammar admits nowhere, refused by the READ of one version",
                 TARGETED_READ,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some("bad layer!".to_string())),
-                grammar.clone(),
+                model_grammar.clone(),
             ),
             (
                 "a name past the bound, refused by the READ of one version",
                 TARGETED_READ,
                 pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some(long_name.clone())),
-                bound.clone(),
+                model_grammar.clone(),
+            ),
+            (
+                "a name far past the bound, refused by that same read",
+                TARGETED_READ,
+                pattern_violation(DECLARED_LAYER_NAME_PATTERN, Some("z".repeat(2_000))),
+                model_grammar.clone(),
             ),
             (
                 "a long name the grammar admits nowhere, which broke the grammar too",

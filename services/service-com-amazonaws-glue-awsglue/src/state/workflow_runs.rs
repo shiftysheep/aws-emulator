@@ -466,10 +466,12 @@ pub(super) fn named_components<'a>(
 /// node for as long as the node is in the graph, and is this workflow's own: the same
 /// component in another workflow is another node, with an id of its own.
 ///
-/// The form is the ONE spelling this service gives an opaque id it assigns a resource of its
-/// own — 32 lowercase hexadecimal characters, i.e. 128 bits, the width the catalog's own
-/// `DatabaseId` is answered in ([`super::new_graph_node_id`]) — well inside `NameString`'s
-/// "len 1..255" ([`MAX_NODE_ID_CHARS`]), which is what the member targets.
+/// The form is the ONE spelling this service gives the handle it hands out for a node of a
+/// graph or a run of its own — a kind tag and an underscore followed by a 64-character
+/// lowercase hexadecimal token ([`super::GRAPH_NODE_ID_PREFIX`],
+/// [`super::GRAPH_NODE_ID_TOKEN_CHARS`]), the way a job run reads `jr_…` and a workflow run
+/// `wr_…` — well inside `NameString`'s "len 1..255" ([`MAX_NODE_ID_CHARS`]), which is what the
+/// member targets. It is the RECORDED issued form: the member's own shape fixes no pattern.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
@@ -616,20 +618,37 @@ pub(super) static MINTED_DATA_QUALITY_RULE_RECOMMENDATION_RUN_IDS: AtomicU64 = A
 /// A fresh `RunId`: the id the service assigns a data quality rule recommendation run when
 /// it starts.
 ///
-/// [`DATA_QUALITY_RUN_ID_PREFIX`] followed by 32 lowercase hexadecimal characters, i.e. 128
-/// bits, which is inside `HashString`'s `length 1..255`. The bits come from [`mint_hex_id`],
-/// so two runs started in the same nanosecond cannot be given the same id. It is stored on
-/// the run, so every later read of that run reports the same id.
+/// [`DATA_QUALITY_RUN_ID_PREFIX`] followed by [`DATA_QUALITY_RUN_ID_TOKEN_CHARS`] lowercase
+/// hexadecimal characters ([`mint_data_quality_run_id`]), which is inside `HashString`'s
+/// `length 1..255`. The bits come from [`mint_hex_id`], so two runs started in the same
+/// nanosecond cannot be given the same id. It is stored on the run, so every later read of
+/// that run reports the same id.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
 pub fn new_data_quality_rule_recommendation_run_id() -> String {
+    mint_data_quality_run_id(&MINTED_DATA_QUALITY_RULE_RECOMMENDATION_RUN_IDS)
+}
+
+/// A fresh data quality RUN id drawn against `minted`: the kind tag every run of this
+/// surface is addressed under ([`DATA_QUALITY_RUN_ID_PREFIX`]) over a token of
+/// [`DATA_QUALITY_RUN_ID_TOKEN_CHARS`] lowercase hexadecimal characters.
+///
+/// ONE mint, shared by the two kinds of data quality run — a rule recommendation run's id
+/// ([`new_data_quality_rule_recommendation_run_id`]) and a ruleset evaluation run's
+/// ([`new_data_quality_ruleset_evaluation_run_id`]) — so the two cannot be issued in
+/// different forms, and written the way a data quality RESULT's id is
+/// ([`new_data_quality_result_id`]), because both are ids of this service's data quality
+/// records. Each caller passes its OWN counter, so one kind of run running ahead cannot skew
+/// the other's draws.
+///
+/// This mints a RESOURCE id, not a credential: a credential would come from the credential
+/// store, never from here.
+fn mint_data_quality_run_id(minted: &AtomicU64) -> String {
+    let drawn = mint_hex_id(minted, DATA_QUALITY_RUN_ID_WORDS);
     format!(
         "{DATA_QUALITY_RUN_ID_PREFIX}{}",
-        mint_hex_id(
-            &MINTED_DATA_QUALITY_RULE_RECOMMENDATION_RUN_IDS,
-            DATA_QUALITY_RUN_ID_WORDS,
-        )
+        &drawn[..DATA_QUALITY_RUN_ID_TOKEN_CHARS.min(drawn.len())]
     )
 }
 
@@ -657,9 +676,26 @@ pub fn is_data_quality_run_id(run_id: &str) -> bool {
     run_id.starts_with(DATA_QUALITY_RUN_ID_PREFIX)
 }
 
-/// How many 64-bit words a data quality run id carries: two, i.e. 128 bits rendered as 32
-/// lowercase hexadecimal characters.
-pub(super) const DATA_QUALITY_RUN_ID_WORDS: usize = 2;
+/// How many hexadecimal characters the TOKEN of a data quality RUN id carries — a rule
+/// recommendation run's and a ruleset evaluation run's alike.
+///
+/// RECORDED form: a data quality run is addressed by a token of this width, which is the
+/// width every surface that takes a run id back is handed one in, and the same width a data
+/// quality RESULT's token carries ([`DATA_QUALITY_RESULT_ID_TOKEN_CHARS`]) — the ids of this
+/// service's data quality records are written alike. The draws any ONE id is written from
+/// are that id's own and are not part of the form.
+pub const DATA_QUALITY_RUN_ID_TOKEN_CHARS: usize = 40;
+
+/// How many 64-bit words are DRAWN for one data quality run id: enough to write
+/// [`DATA_QUALITY_RUN_ID_TOKEN_CHARS`] of them, since a word renders as sixteen. The
+/// characters past that width are not written into the id, so the token carries 160 drawn
+/// bits.
+const DATA_QUALITY_RUN_ID_WORDS: usize = DATA_QUALITY_RUN_ID_TOKEN_CHARS.div_ceil(16);
+
+/// How many 64-bit words the token of a data quality id NO issued width is recorded for
+/// carries: two, i.e. 128 bits rendered as 32 lowercase hexadecimal characters — the width
+/// this store writes such a token in ([`crate::state::new_data_quality_profile_id`]).
+pub(super) const DATA_QUALITY_ID_TOKEN_WORDS: usize = 2;
 
 /// What the data source of a due recommendation run offers it: either the columns the
 /// covered table declares, which is what the run recommends rules over, or the reason the
@@ -1062,26 +1098,20 @@ pub(super) static MINTED_DATA_QUALITY_RULESET_EVALUATION_RUN_IDS: AtomicU64 = At
 /// A fresh `RunId`: the id the service assigns a data quality ruleset evaluation run when it
 /// starts.
 ///
-/// [`DATA_QUALITY_RUN_ID_PREFIX`] followed by 32 lowercase hexadecimal characters, i.e. 128
-/// bits, which is inside `HashString`'s `length 1..255`, drawn from the same [`mint_hex_id`]
-/// source a recommendation run's id is
+/// [`DATA_QUALITY_RUN_ID_PREFIX`] followed by [`DATA_QUALITY_RUN_ID_TOKEN_CHARS`] lowercase
+/// hexadecimal characters, which is inside `HashString`'s `length 1..255`, drawn from the
+/// same mint a recommendation run's id is
 /// ([`new_data_quality_rule_recommendation_run_id`]). An evaluation run is one of this
 /// service's DATA QUALITY RUNS, so it is minted in that one spelling
-/// ([`DATA_QUALITY_RUN_ID_PREFIX`]) — one prefix, read by both mints, so the two kinds of run
-/// are addressed alike.
+/// ([`mint_data_quality_run_id`]) — one prefix and one token width, read by both mints, so
+/// the two kinds of run are addressed alike.
 ///
 /// It is stored on the run, so every later read of that run reports the same id.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
 pub fn new_data_quality_ruleset_evaluation_run_id() -> String {
-    format!(
-        "{DATA_QUALITY_RUN_ID_PREFIX}{}",
-        mint_hex_id(
-            &MINTED_DATA_QUALITY_RULESET_EVALUATION_RUN_IDS,
-            DATA_QUALITY_RUN_ID_WORDS,
-        )
-    )
+    mint_data_quality_run_id(&MINTED_DATA_QUALITY_RULESET_EVALUATION_RUN_IDS)
 }
 
 /// One catalog table a data quality ruleset evaluation run evaluates: the run reads every
@@ -1819,8 +1849,9 @@ pub(super) fn is_dqdl_word_char(ch: char) -> bool {
 pub const DATA_QUALITY_RULESET_ID_PREFIX: &str = "dqruleset-";
 
 /// How many 64-bit words a data quality ruleset identifier's token carries: two, i.e. 128
-/// bits rendered as 32 lowercase hexadecimal characters — the width the tokens of this
-/// service's data quality ids are written in ([`DATA_QUALITY_RUN_ID_WORDS`]).
+/// bits rendered as 32 lowercase hexadecimal characters — the width this store writes the
+/// token of a data quality id no issued width is recorded for
+/// ([`DATA_QUALITY_ID_TOKEN_WORDS`]).
 pub(super) const DATA_QUALITY_RULESET_IDENTIFIER_WORDS: usize = 2;
 
 /// How many data quality ruleset identifiers this process has minted. A nonce source for
@@ -2070,5 +2101,114 @@ pub(super) fn same_data_quality_target_table(
                 && stored.catalog_id == requested.catalog_id
         }
         _ => false,
+    }
+}
+
+/// The grammar of every HANDLE this store issues for a record of its own.
+///
+/// RULE — a handle the caller never sends is the KIND of record it names, spelled as this
+/// service tags that kind, followed by that record's own token of a fixed width in lowercase
+/// hexadecimal. The table below is one row per kind of handle this crate mints, so the width
+/// and the tag of each are pinned in one place and a new mint cannot quietly pick a form of its
+/// own. The characters of any ONE draw are that record's own and are no part of the form, which
+/// is why what is asserted is the grammar and the uniqueness rather than any digits.
+#[cfg(test)]
+mod issued_handle_grammar {
+    use super::*;
+
+    /// Whether `token` is exactly `width` lowercase hexadecimal characters.
+    fn is_token(token: &str, width: usize) -> bool {
+        token.len() == width
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }
+
+    /// One row: a kind of handle, the fixed text it begins with, the width of its token, and
+    /// the mint that issues it.
+    struct Handle {
+        /// What this row is about, named in every assertion it drives.
+        case: &'static str,
+        /// The fixed text the handle begins with, written out here so the row pins it.
+        prefix: &'static str,
+        /// How many hexadecimal characters its token carries.
+        width: usize,
+        /// The mint under test.
+        mint: fn() -> String,
+    }
+
+    /// The rows: every handle this store mints, with the form each is RECORDED as being issued
+    /// in — the run handles over a 64-character token, the data quality records over a
+    /// 40-character one.
+    fn handles() -> Vec<Handle> {
+        vec![
+            Handle {
+                case: "a job run",
+                prefix: "jr_",
+                width: 64,
+                mint: super::super::new_job_run_id,
+            },
+            Handle {
+                case: "a workflow run",
+                prefix: "wr_",
+                width: 64,
+                mint: new_workflow_run_id,
+            },
+            Handle {
+                case: "a workflow graph node",
+                prefix: "wnode_",
+                width: 64,
+                mint: workflow_graph_node_id,
+            },
+            Handle {
+                case: "a data quality ruleset evaluation run",
+                prefix: "dqrun-",
+                width: 40,
+                mint: new_data_quality_ruleset_evaluation_run_id,
+            },
+            Handle {
+                case: "a data quality rule recommendation run",
+                prefix: "dqrun-",
+                width: 40,
+                mint: new_data_quality_rule_recommendation_run_id,
+            },
+            Handle {
+                case: "a data quality result",
+                prefix: "dqresult-",
+                width: 40,
+                mint: new_data_quality_result_id,
+            },
+        ]
+    }
+
+    /// Every handle is its kind's tag followed by a token of that kind's own width, and no two
+    /// mints of one kind agree.
+    #[test]
+    fn every_issued_handle_is_its_kind_tag_over_a_token_of_the_recorded_width() {
+        for Handle {
+            case,
+            prefix,
+            width,
+            mint,
+        } in handles()
+        {
+            let issued = mint();
+            let token = issued.strip_prefix(prefix);
+            assert!(
+                token.is_some_and(|token| is_token(token, width)),
+                "case {case}: expected {prefix:?} and {width} lowercase hexadecimal \
+                 characters, got {issued:?}"
+            );
+            assert!(
+                issued.len() <= MAX_NODE_ID_CHARS,
+                "case {case}: a handle stays inside the published length ceiling of the \
+                 members that carry it, got {issued:?}"
+            );
+            let again = mint();
+            assert_ne!(
+                again, issued,
+                "case {case}: two records must not be given one handle"
+            );
+        }
     }
 }

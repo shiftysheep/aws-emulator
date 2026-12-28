@@ -120,9 +120,31 @@ pub fn mint_load_balancer<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
     arn
 }
 
-/// The instant a load balancer minted at `now` is owed its move to `active`
-/// ([`super::SETTLE_AFTER`]) — the one reading of that span, so a load balancer the caller
-/// created and one a service created reach `active` alike.
+/// The instant a load balancer minted at `now` is owed its move to `active` — the one
+/// reading of that span, so a load balancer the caller created and one a service created
+/// reach `active` alike.
+///
+/// The span is the CREATE'S OWN WORK, so the move is owed from the instant that work began.
+/// `LoadBalancerState$Code` documents the lifecycle: "The initial state of the load balancer
+/// is `provisioning`. After the load balancer is fully set up and ready to route traffic, its
+/// state is `active`" — and everything that sets a load balancer of this emulator up happens
+/// inside the call that creates it: the node interfaces are placed in the account's EC2
+/// inventory ([`super::place_load_balancer_interfaces`]), the socket it is served at is opened
+/// and bound to it ([`super::open_load_balancer_endpoint`]), and its record is complete when
+/// that call answers. There is nothing left for the clock to wait for, so holding the move
+/// back past that instant would report a load balancer as not yet set up that this emulator
+/// has already set up, and a client that waits for readiness the documented way — the
+/// load-balancer-available waiter, or any poll of `State.Code` — would wait out a span this
+/// emulator never spends.
+///
+/// The INITIAL state is still what the create reports: the record is stored `provisioning`
+/// and the create answers out of the same locked section that stored it, so the transient
+/// state the model documents is exactly what the creating caller is handed, and the first
+/// read after it materialises the move the clock already owes
+/// ([`super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State::settle`]).
+/// Everything keyed on a load balancer that is not up yet keeps its meaning: the due instant
+/// is stored on the record, and a load balancer whose move is still owed serves no traffic
+/// ([`crate::service::data_plane`]).
 pub fn load_balancer_active_at(now: SystemTime) -> SystemTime {
-    now + super::SETTLE_AFTER
+    now
 }

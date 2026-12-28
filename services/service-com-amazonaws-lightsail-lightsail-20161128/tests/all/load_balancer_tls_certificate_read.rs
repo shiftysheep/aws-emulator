@@ -454,8 +454,9 @@ fn assert_identity(
     );
     assert_eq!(
         reported["supportCode"].as_str(),
-        Some(state::support_code(expected.name).as_str()),
-        "case {case}: expected the support code to name this certificate, got {:?}",
+        Some(state::support_code(&state::backing_certificate_arn(row.region, id)).as_str()),
+        "case {case}: expected the support code to name the certificate the certificate \
+         manager issued, got {:?}",
         reported["supportCode"]
     );
     assert_eq!(

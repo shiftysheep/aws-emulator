@@ -12,14 +12,14 @@
 //! for it, `state::TRAIL_NOT_FOUND_STATUS`), with the subject that operation states for a
 //! trail it cannot find.
 //!
-//! A WRITE is the other half of the rule: every operation that changes a trail "must be
-//! called from the Region in which the trail was created", so it resolves the trail across
-//! the ACCOUNT and answers `InvalidHomeRegionException` — the Region the caller has to call
-//! again in (`tests/all/home_region_refusal_wording.rs` pins that wording) — whether or
-//! not the trail applies to more than its own Region. A MULTI-Region trail is also READ
-//! from elsewhere, through the shadow copy it has in every other Region. The two refusals
-//! are asserted side by side here so a client branching on `TrailNotFoundException` can
-//! rely on the difference.
+//! A WRITE adds the home-Region rule on top: every operation that changes a trail "must be
+//! called from the Region in which the trail was created", so where the called Region DOES
+//! hold the trail without owning it — the shadow copy a MULTI-Region trail has in every
+//! other Region, which the reads answer from too — a write is refused with the Region the
+//! caller has to call again in (`tests/all/home_region_refusal_wording.rs` pins that
+//! wording). A single-Region trail reaches no other Region at all, so from there a write is
+//! refused as the unknown trail the reads report. The two refusals are asserted side by
+//! side here so a client branching on `TrailNotFoundException` can rely on the difference.
 //!
 //! The rows span what the rule generalises over: the OPERATION (every one that takes a
 //! trail identifier, reads and writes alike), the FORM the identifier is written in (a
@@ -54,75 +54,93 @@ enum Subject {
     Arn,
 }
 
-/// What an operation called from ANOTHER Region for a single-Region trail is refused
-/// with: a read finds no trail there at all, where a write is resolved across the account
-/// and told the Region to call again in.
+/// Whether an operation only REPORTS the trail or CHANGES it, which is what decides
+/// whether the shadow copy of a multi-Region trail answers it from another Region or is
+/// refused with the trail's home Region. A trail the called Region does not hold at all is
+/// `TrailNotFoundException` either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Away {
-    /// `TrailNotFoundException`, naming the trail by this subject.
-    NotFound(Subject),
-    /// `InvalidHomeRegionException`, naming the Region pair and nothing else.
-    HomeRegion,
+enum Kind {
+    Read,
+    Write,
 }
 
-/// One row of [`TRAIL_OPERATIONS`]: the operation, the refusal a call from another Region
-/// answers, and an otherwise well-formed body addressing the trail `identifier` names.
-type TrailOperation = (&'static str, Away, fn(&str) -> Value);
+/// One row of [`TRAIL_OPERATIONS`]: the operation, the subject its not-found refusal
+/// states, whether it reports or changes the trail, and an otherwise well-formed body
+/// addressing the trail `identifier` names.
+type TrailOperation = (&'static str, Subject, Kind, fn(&str) -> Value);
 
 /// Every operation that addresses ONE trail by an identifier — the reads and the writes
 /// alike — with a body that is otherwise well formed, so the Region rule is what decides
 /// it. `DeleteTrail` is driven on its own below, since a served call removes the trail the
 /// other rows address.
 const TRAIL_OPERATIONS: &[TrailOperation] = &[
-    ("GetTrail", Away::NotFound(Subject::Name), |identifier| {
+    ("GetTrail", Subject::Name, Kind::Read, |identifier| {
         json!({ "Name": identifier })
     }),
     (
         "GetInsightSelectors",
-        Away::NotFound(Subject::Name),
+        Subject::Name,
+        Kind::Read,
         |identifier| json!({ "TrailName": identifier }),
     ),
     (
         "GetEventConfiguration",
-        Away::NotFound(Subject::Name),
+        Subject::Name,
+        Kind::Read,
         |identifier| json!({ "TrailName": identifier }),
     ),
-    ("PutEventConfiguration", Away::HomeRegion, |identifier| {
-        json!({
-            "TrailName": identifier,
-            "AggregationConfigurations": [{
-                "Templates": [TEMPLATE_VALUES[0]],
-                "EventCategory": EVENT_CATEGORY_AGGREGATION_VALUES[0],
-            }],
-        })
-    }),
-    ("PutInsightSelectors", Away::HomeRegion, |identifier| {
-        json!({
-            "TrailName": identifier,
-            "InsightSelectors": [{ "InsightType": INSIGHT_TYPE_VALUES[0] }],
-        })
-    }),
-    ("GetTrailStatus", Away::NotFound(Subject::Arn), |identifier| {
+    (
+        "PutEventConfiguration",
+        Subject::Name,
+        Kind::Write,
+        |identifier| {
+            json!({
+                "TrailName": identifier,
+                "AggregationConfigurations": [{
+                    "Templates": [TEMPLATE_VALUES[0]],
+                    "EventCategory": EVENT_CATEGORY_AGGREGATION_VALUES[0],
+                }],
+            })
+        },
+    ),
+    (
+        "PutInsightSelectors",
+        Subject::Name,
+        Kind::Write,
+        |identifier| {
+            json!({
+                "TrailName": identifier,
+                "InsightSelectors": [{ "InsightType": INSIGHT_TYPE_VALUES[0] }],
+            })
+        },
+    ),
+    ("GetTrailStatus", Subject::Arn, Kind::Read, |identifier| {
         json!({ "Name": identifier })
     }),
     (
         "GetEventSelectors",
-        Away::NotFound(Subject::Arn),
+        Subject::Arn,
+        Kind::Read,
         |identifier| json!({ "TrailName": identifier }),
     ),
-    ("PutEventSelectors", Away::HomeRegion, |identifier| {
-        json!({
-            "TrailName": identifier,
-            "EventSelectors": [{ "ReadWriteType": READ_WRITE_TYPE_VALUES[0] }],
-        })
-    }),
-    ("UpdateTrail", Away::HomeRegion, |identifier| {
+    (
+        "PutEventSelectors",
+        Subject::Arn,
+        Kind::Write,
+        |identifier| {
+            json!({
+                "TrailName": identifier,
+                "EventSelectors": [{ "ReadWriteType": READ_WRITE_TYPE_VALUES[0] }],
+            })
+        },
+    ),
+    ("UpdateTrail", Subject::Arn, Kind::Write, |identifier| {
         json!({ "Name": identifier, "S3BucketName": BUCKET })
     }),
-    ("StartLogging", Away::HomeRegion, |identifier| {
+    ("StartLogging", Subject::Arn, Kind::Write, |identifier| {
         json!({ "Name": identifier })
     }),
-    ("StopLogging", Away::HomeRegion, |identifier| {
+    ("StopLogging", Subject::Arn, Kind::Write, |identifier| {
         json!({ "Name": identifier })
     }),
 ];
@@ -171,9 +189,9 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
     )
 }
 
-/// A single-Region trail answers every trail READ called from another Region as a trail
-/// that does not exist — by bare name and by its own ARN — refuses every WRITE with the
-/// Region it is homed in, and still answers both in its home Region.
+/// A single-Region trail answers every trail call made from another Region — the reads and
+/// the writes alike — as a trail that does not exist, by bare name and by its own ARN, and
+/// still answers both in its home Region.
 #[tokio::test]
 async fn a_single_region_trail_is_unknown_outside_its_home_region() {
     // (the Region the trail is homed in, the Region the calls are made from)
@@ -200,24 +218,16 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
         ];
 
         for (form, identifier, addressed_arn) in forms {
-            for (operation, away, body) in TRAIL_OPERATIONS {
+            for (operation, subject, _kind, body) in TRAIL_OPERATIONS {
                 let case =
                     format!("{operation} by {form} from {away_region}, trail homed in {home_region}");
                 let reply = emulator
                     .call_in(operation, away_region, &body(&identifier))
                     .await;
-                let expected = match away {
-                    Away::NotFound(subject) => {
-                        reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
-                        match subject {
-                            Subject::Name => unknown_trail(&name),
-                            Subject::Arn => unknown_trail(&addressed_arn),
-                        }
-                    }
-                    Away::HomeRegion => {
-                        reply.expect_error(&case, 400, "InvalidHomeRegionException");
-                        home_region_message(away_region, home_region)
-                    }
+                reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+                let expected = match subject {
+                    Subject::Name => unknown_trail(&name),
+                    Subject::Arn => unknown_trail(&addressed_arn),
                 };
                 assert_eq!(
                     reply.message(),
@@ -259,17 +269,22 @@ async fn a_single_region_trail_is_unknown_outside_its_home_region() {
             .await
             .expect_ok(&format!("StartLogging in {home_region}"));
 
-        // `DeleteTrail` is a write like the others: refused from away with the Region
-        // the trail is homed in, served at home — and the trail is gone for the home
-        // Region too afterwards.
-        for (form, identifier) in [("a bare name", name.clone()), ("the home-Region ARN", arn.clone())]
-        {
+        // `DeleteTrail` is a call like the others: the away Region knows no such trail,
+        // and the home Region serves it — after which the trail is gone there too.
+        for (form, identifier, addressed_arn) in [
+            (
+                "a bare name",
+                name.clone(),
+                trail_arn(away_region, &name),
+            ),
+            ("the home-Region ARN", arn.clone(), arn.clone()),
+        ] {
             let case = format!("DeleteTrail by {form} from {away_region}");
             let reply = emulator
                 .call_in("DeleteTrail", away_region, &json!({ "Name": identifier }))
                 .await;
-            reply.expect_error(&case, 400, "InvalidHomeRegionException");
-            let expected = home_region_message(away_region, home_region);
+            reply.expect_error(&case, NOT_FOUND_STATUS, "TrailNotFoundException");
+            let expected = unknown_trail(&addressed_arn);
             assert_eq!(
                 reply.message(),
                 expected,
@@ -327,10 +342,11 @@ async fn a_multi_region_trail_is_addressable_by_arn_from_every_region() {
         reply.expect_ok(&case);
     }
 
-    // The writes: driven from the trail's home Region only, as for a single-Region trail.
-    for (operation, _away, body) in TRAIL_OPERATIONS
+    // The writes: driven from the trail's home Region only, where the shadow copy the
+    // away Region holds is refused with the Region to call again in.
+    for (operation, _subject, _kind, body) in TRAIL_OPERATIONS
         .iter()
-        .filter(|(_, away, _)| *away == Away::HomeRegion)
+        .filter(|(_, _, kind, _)| *kind == Kind::Write)
     {
         let case = format!("{operation} by ARN from {away_region}");
         let reply = emulator.call_in(operation, away_region, &body(&arn)).await;

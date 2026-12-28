@@ -130,6 +130,13 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Amazon Translate, which OWNS the `AWS::Translate::ParallelData` and
+# `AWS::Translate::Terminology` a stack really creates there
+# (`state::provisioner::translate_resources`). It is mounted by ONE suite's own router
+# (`translate_resource_provisioning`), which reads the parallel data resource and the custom
+# terminology back through that service's own wire — deliberately NOT by the shared harness,
+# which no other suite needs it in.
+service-com-amazonaws-translate-awsshinefrontendservice-20170701 = { workspace = true }
 # AWS CodeDeploy, which OWNS the `AWS::CodeDeploy::Application` and
 # `AWS::CodeDeploy::DeploymentGroup` a stack really creates there
 # (`state::provisioner::network_and_delivery::certificates_and_dns`). It is mounted by ONE
@@ -174,6 +181,12 @@ service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # type publishes back through that service's own wire — deliberately NOT by the shared harness,
 # which no other suite needs it in.
 service-com-amazonaws-mq-mq = { workspace = true }
+# Amazon CloudWatch Internet Monitor, which OWNS the `AWS::InternetMonitor::Monitor` a stack
+# really creates there (`state::provisioner::internetmonitor_monitors`). It is mounted by ONE
+# suite's own router (`internetmonitor_monitor_provisioning`), which reads the monitor and its
+# tags back through that service's own wire — deliberately NOT by the shared harness, which no
+# other suite needs it in.
+service-com-amazonaws-internetmonitor-internetmonitor20210603 = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }

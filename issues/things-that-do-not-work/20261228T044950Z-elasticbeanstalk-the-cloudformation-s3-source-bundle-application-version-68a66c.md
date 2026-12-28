@@ -1,0 +1,54 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active elasticbeanstalk.deploy-environment-via-cloudformation-serves-traffic elasticbeanstalk.describe-instances-health-malformed-request-rejected elasticbeanstalk.describe-instances-health-unknown-environment-must-fail
+Issue-Shape-Id: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Finder-Service: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Trace-Services: com.amazonaws.elasticbeanstalk#AWSElasticBeanstalkService
+Issue-Commit: bc2f5ece18cd9f9f571ef58fc5ba2cbed8a88e13
+
+# elasticbeanstalk: the CloudFormation S3-source-bundle application-version deploy still reaches no terminal reading — neither the stack status nor DescribeEnvironmentHealth ever settles, so the check is killed with no assertion reached
+
+> _Note: this issue was identified against the code base at commit `bc2f5ece18cd9f9f571ef58fc5ba2cbed8a88e13`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeEnvironmentHealth
+
+## Description
+ONE net-new root cause, grounded in the only failing behavioral check of this replay that the report marked neither ALREADY FILED nor OWNED. (A check killed on the harness budget never emits a replay key, so it can never be marked OWNED and resurfaces on every sweep — which is why this cause keeps coming back.)
+
+Cause 1 of 1: a CloudFormation stack that builds an Elastic Beanstalk application version from a real S3 source bundle and launches an environment pinned to that VersionLabel never reaches a terminal reading — neither the stack status nor the environment's health settles. Failing check id: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active
+
+AWS: Smithy (services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice) — DescribeEnvironmentHealth takes EnvironmentName (@length 4..40) or EnvironmentId plus AttributeNames and answers 200 with Status from the EnvironmentHealth enum and HealthStatus from the enhanced-health vocabulary (NoData, Unknown, Pending, Ok, Info, Warning, Degraded, Severe, Suspended); its only modelled errors — ElasticBeanstalkServiceException (400) and InvalidRequestException (400, awsQueryError InvalidRequestException) — do not apply to a well-formed read of an existing environment. DescribeEnvironments (ApplicationName @length 1..100, IncludeDeleted, MaxRecords 1..1000) and DescribeApplicationVersions declare NO errors at all, so a well-formed read must answer 200. Recorded behavior: a stack carrying Application + ApplicationVersion{SourceBundle from the CreateStorageLocation bucket} + an elasticbeanstalk.amazonaws.com service role + an ec2.amazonaws.com instance role and instance profile + a SingleInstance enhanced-health Environment pinned to that VersionLabel reaches the TERMINAL stack status CREATE_COMPLETE; DescribeApplicationVersions then lists exactly one version whose VersionLabel is the label built from that bundle and never the literal 'Sample Application'; DescribeEnvironments reports that same VersionLabel on the environment; and DescribeEnvironmentHealth(AttributeNames=['All']) settles on Status='Ready' with HealthStatus in ('Ok','Info'). How long each step takes, and the generated application/stack/environment/bucket names, are per-run values and are not requirements; that every one of those reads reaches a TERMINAL value is.
+
+Emulator: no assertion in the check body is reached at all — the replay reports 'the check timed out: its process outlived its 60s budget and was killed'. The body can only block in its 2 s cfn.describe_stacks poll waiting for a terminal StackStatus (CREATE_COMPLETE / CREATE_FAILED / ROLLBACK_COMPLETE / ROLLBACK_FAILED) or in its 20 s eb.describe_environment_health poll waiting for Status='Ready' with HealthStatus in ('Ok','Info'). Nothing is refused: no HTTP status, no error code and no error message are emitted, so there is no diverging status/code/message to quote — the statable requirement here is terminality, not a refusal's wording.
+
+Why: this is Elastic Beanstalk's primary end-to-end use (put a bundle in the storage-location bucket, create the version from it, launch an environment on that VersionLabel, wait for it to be healthy), and it yields neither success nor failure. A client's waiter never returns, and because nothing is refused there is no error code to branch on, so an orchestrator cannot distinguish 'still launching' from 'stuck forever' and can neither fail fast nor roll back; CI pipelines driven by CloudFormation hang until an external timeout kills them.
+
+Fix: the application-version state machine that must drive an S3 source bundle to the terminal PROCESSED status, the environment launch that consumes a VersionLabel and must carry the environment to Ready, the DescribeEnvironmentHealth state that derives Status/HealthStatus for an enhanced-health environment, and the CloudFormation resource handlers for AWS::ElasticBeanstalk::ApplicationVersion and AWS::ElasticBeanstalk::Environment, which must drive their resources to a terminal state so the stack settles. Several OPEN issues describe this same stall and none of them carries this check's replay key (it has none): 20261225T072747Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version.md, 20261225T175513Z-elasticbeanstalk-2-causes-listplatformversions-serves-aws-owned-summaries.md, 20261226T003941Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version-c911ab.md, 20261226T020629Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version-bf823c.md, 20261226T113111Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version-70ea93.md, 20261226T164900Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version-f2d849.md, 20261226T183500Z-elasticbeanstalk-the-cloudformation-s3-source-bundle-application-version-5e2067.md and Cause 1 of 20261227T013603Z-elasticbeanstalk-3-causes-no-environment-lifecycle-reaches-a.md. If any of those is still open, close this cause ONCE there rather than fixing it repeatedly.
+
+Traces: elasticbeanstalk.deploy-application-with-source-bundle-version-is-active
+
+## Evidence
+Suite report (Total: 215/245 passed, 87.8%; Mismatched: 29 | Errored: 1 | Skipped: 0; '### elasticbeanstalk 179/191 (94%) 12 failed'). Of the 27 failing checks listed, 26 are marked 'OWNED by <issue>'; this is the only one marked neither OWNED nor ALREADY FILED:
+
+#### [mismatch] elasticbeanstalk.deploy-application-with-source-bundle-version-is-active
+  Error: the check timed out: its process outlived its 60s budget and was killed
+
+Expected (AWS): cfn.create_stack(Capabilities=['CAPABILITY_IAM']) with Application + ApplicationVersion{SourceBundle: s3://<CreateStorageLocation bucket>/<app>/bundle.zip} + a role trusting elasticbeanstalk.amazonaws.com + a role trusting ec2.amazonaws.com + an InstanceProfile + a SingleInstance Environment{VersionLabel: Ref AppVersion, SystemType=enhanced} reaches the terminal status CREATE_COMPLETE; eb.describe_application_versions(ApplicationName=<app>) returns 200 with exactly one version whose VersionLabel is not 'Sample Application'; eb.describe_environments(ApplicationName=<app>, IncludeDeleted=False) returns 200 with exactly one environment reporting that VersionLabel; eb.describe_environment_health(EnvironmentName=<env>, AttributeNames=['All']) returns 200 and settles on Status='Ready' with HealthStatus in ('Ok','Info'); a final describe_environments still reports that VersionLabel.
+
+Actual (emulator): the check process is killed at its 60 s budget with NO assertion reached, blocked in the 2 s describe_stacks terminal-status poll and/or the 20 s describe_environment_health Status='Ready' poll. No HTTP status, error code or message is produced — nothing is refused; the sequence simply never terminates, so there is no diverging code or wording to quote and the requirement that diverges is terminality of the stack status and of Status/HealthStatus.
+
+Same-run context: every other environment-lifecycle check in this family in the same run either times out or is OWNED by an open 'environment never reaches Ready' / 'no data plane' issue, which places this stall in the application-version and environment state machines and the CloudFormation EB resource handlers rather than in one operation's serializer. Generated application/stack/environment/bucket names, the region, the account, the chosen solution stack and per-run timings are per-run values and are not part of the requirement.
+
+## Steps to Reproduce
+Boot the emulator and point botocore clients (elasticbeanstalk, s3, cloudformation, iam) at it.
+
+1. bucket = eb.create_storage_location()['S3Bucket']; s3.put_object(Bucket=bucket, Key='<app>/bundle.zip', Body=<zip containing package.json + app.js>).
+2. Pick a non-Docker Node.js stack from eb.list_available_solution_stacks()['SolutionStacks'].
+3. cfn.create_stack(StackName=<stack>, Capabilities=['CAPABILITY_IAM'], TemplateBody=<Application{ApplicationName:<app>} + ApplicationVersion{ApplicationName: Ref App, SourceBundle:{S3Bucket:bucket, S3Key:'<app>/bundle.zip'}} + AWS::IAM::Role trusting elasticbeanstalk.amazonaws.com + AWS::IAM::Role trusting ec2.amazonaws.com + AWS::IAM::InstanceProfile + AWS::ElasticBeanstalk::Environment{ApplicationName: Ref App, VersionLabel: Ref AppVersion, SolutionStackName:<picked stack>, OptionSettings: EnvironmentType=SingleInstance, ServiceRole, IamInstanceProfile, aws:elasticbeanstalk:healthreporting:system/SystemType=enhanced}>).
+4. Poll cfn.describe_stacks(StackName=<stack>) every 2 s — observe StackStatus never becomes terminal (CREATE_COMPLETE / CREATE_FAILED / ROLLBACK_COMPLETE / ROLLBACK_FAILED).
+5. Poll eb.describe_environment_health(EnvironmentName=<the stack's environment>, AttributeNames=['All']) every 20 s — observe Status never settles on 'Ready' with HealthStatus in ('Ok','Info'), and nothing is refused.
+6. Also check eb.describe_application_versions(ApplicationName=<app>) lists exactly one version whose VersionLabel is not 'Sample Application', and that eb.describe_environments(ApplicationName=<app>, IncludeDeleted=False) reports that VersionLabel on the single environment.
+
+Then re-replay the check id in trace_ids.

@@ -15,6 +15,10 @@ use crate::ops::types::{Control, ControlGroup, Environment, Framework, ProjectSu
 /// this store is asked anything. See that module's own docs.
 pub mod environment_lookup;
 
+/// The not-applicable decisions a project declares on a control or one of its requirements, and
+/// the effective status they combine into. See that module's own docs.
+pub mod control_decisions;
+
 /// The evidence a project holds — the document, its versions, and how each refusal about one
 /// is worded. See that module's own docs.
 pub mod evidence;
@@ -103,6 +107,45 @@ pub const SYSTEM_MANAGED_PROJECT_NAME: &str = "DEFAULT";
 /// is ORGANIZATION."
 pub const ORGANIZATION_ENVIRONMENT_SCOPE: &str = "ORGANIZATION";
 
+/// The service principal this service assumes roles under, which is the directory its
+/// service-linked role is written beneath.
+///
+/// Every service-linked role lives at `role/aws-service-role/<service principal>/<role name>`,
+/// and this service's principal is its own namespace under `amazonaws.com`.
+pub const SERVICE_PRINCIPAL: &str = "assurance.amazonaws.com";
+
+/// The name of the service-linked role this service assumes in an account it evaluates.
+///
+/// `Environment$serviceRole` names it: "The IAM role AWS Assurance assumes to discover and
+/// evaluate the account's resources. Not set for ORGANIZATION environments, which always use
+/// the AWS Assurance service-linked role (AWSServiceRoleForAssurance) in each member account"
+/// (`smithy_query(query="doc",shape="Environment",member="serviceRole")`).
+pub const SERVICE_LINKED_ROLE_NAME: &str = "AWSServiceRoleForAssurance";
+
+/// The ARN of this service's service-linked role in this account.
+///
+/// IAM is a global service, so the ARN carries no Region; the account is this emulator's own
+/// (`::emulator_server::emulator_arn`), which is the account every environment is created in.
+pub fn service_linked_role_arn() -> String {
+    ::emulator_server::emulator_arn(
+        "iam",
+        "",
+        &format!("role/aws-service-role/{SERVICE_PRINCIPAL}/{SERVICE_LINKED_ROLE_NAME}"),
+    )
+}
+
+/// The role an environment evaluating `scope` assumes to discover and evaluate resources —
+/// `None` for the one scope the member is documented as not set for.
+///
+/// An environment that evaluates its own account assumes this account's service-linked role,
+/// so that is the role the environment reports; an environment whose evaluation covers an
+/// organization assumes the service-linked role of each MEMBER account instead, which is no
+/// role of the environment's own, so it reports none. No create or update names a service
+/// role, so this is what every environment's `serviceRole` is derived from.
+pub fn service_role_for_scope(scope: &str) -> Option<String> {
+    (scope != ORGANIZATION_ENVIRONMENT_SCOPE).then(service_linked_role_arn)
+}
+
 /// How many projects one `ListProjects` page may carry at most: the modelled maximum of
 /// both `maxResults` (range 1..1000) and `ProjectSummaryList` (length ..1000), which is
 /// therefore the page size a caller that set no bound is served.
@@ -181,6 +224,15 @@ pub struct Project {
     /// framework version independently, and a deleted project takes its own enablements with
     /// it.
     pub enabled_frameworks: BTreeMap<(String, String), FrameworkEnablement>,
+    /// The not-applicable decisions declared for this project, keyed by the framework version
+    /// and the control they are about.
+    ///
+    /// A decision "applies only to the specified project and framework version"
+    /// (`smithy_query(query="doc",shape="PutControlStatusOverride")`), so it is held under the
+    /// project it was declared for: two projects of one environment decide the same control
+    /// independently, and a deleted project takes its decisions with it.
+    pub control_decisions:
+        BTreeMap<control_decisions::ControlKey, control_decisions::ControlDecisions>,
     /// The evidence added to this project, keyed by `evidenceId`.
     ///
     /// Evidence is addressed by an environment, a project and an id
@@ -188,6 +240,19 @@ pub struct Project {
     /// project it was added to: two projects of one environment hold their own documents, and
     /// a deleted project takes its evidence with it.
     pub evidence: BTreeMap<String, evidence::StoredEvidence>,
+}
+
+impl Project {
+    /// Whether this project currently enables the framework `name` at `version`.
+    ///
+    /// The pair is what one enablement is held under, and a decision on a control — like the
+    /// status that reports one — applies only to a framework version "which must be enabled in
+    /// the project" (`smithy_query(query="doc",shape="PutControlStatusOverride")`), so both the
+    /// declaration and the read ask this one question rather than each composing the key.
+    pub fn enables(&self, name: &str, version: &str) -> bool {
+        self.enabled_frameworks
+            .contains_key(&(name.to_string(), version.to_string()))
+    }
 }
 
 /// What one project's enablement of one framework version records.
@@ -1114,6 +1179,35 @@ pub fn organizational_unit_scope_message() -> String {
         "organizationalUnitIds is valid only when environmentScope is \
          {ORGANIZATION_ENVIRONMENT_SCOPE}."
     )
+}
+
+/// The first Region `regions` names more than once — `None` when the list names each Region
+/// it carries exactly once.
+///
+/// `RegionList` is "The AWS Regions in scope for evaluation", and AWS refuses a scope that
+/// names one of them twice: naming a Region a second time adds nothing to the set of accounts
+/// and Regions evaluated, so the service treats the repeat as invalid input rather than
+/// collapsing it, and answers the refusal below. The model constrains only how LONG the list
+/// may be (`smithy_query(query="shape",shape="RegionList")`: `length ..50`), so this is the
+/// service rule that holds beyond the boundary walk — the same kind of rule as the scope
+/// combination `organizational_unit_scope_message` words. A Region code has one canonical
+/// spelling (`smithy_query(query="shape",shape="AwsRegion")`: "An AWS Region code, such as
+/// aa-example-3"), so two entries name the same Region when they are the same string.
+pub fn duplicate_region(regions: &[String]) -> Option<&str> {
+    let mut seen: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
+    regions
+        .iter()
+        .find(|region| !seen.insert(region.as_str()))
+        .map(String::as_str)
+}
+
+/// How this service states that a Region is named twice in an environment's evaluation scope.
+///
+/// The sentence follows this service's refusal template — the fixed text naming what is wrong,
+/// then the value the request carried: the Region it repeated, which is the part of the list
+/// the caller has to rewrite.
+pub fn duplicate_region_message(region: &str) -> String {
+    format!("Duplicate region in scope: {region}")
 }
 
 /// The confirmation a `DeleteProject` answers with.

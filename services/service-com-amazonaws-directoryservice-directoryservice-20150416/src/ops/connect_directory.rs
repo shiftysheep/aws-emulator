@@ -305,34 +305,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The connector's servers sit behind a security group Directory Service provisions for
         // them — `DirectoryConnectSettingsDescription$SecurityGroupId`, "the security group
-        // identifier for the AD Connector directory". A security group is Amazon EC2's
-        // resource, so it is CREATED THERE, in the VPC the subnets resolved above belong to,
-        // and the id EC2 minted is what this directory reports: the group a client authorizes
-        // traffic to the connector's servers against is one the owner of security groups
-        // really holds. `None` where there was no resolved placement to put a group in, so
-        // nothing is reported that names no group anywhere.
-        let security_group_id = crate::state::provision_controllers_group(
-            ctx,
-            &region,
-            &directory_id,
-            placement_vpc.as_deref(),
-        )
-        .await;
-
-        // The connector's servers are placed ON that network: a server on a VPC subnet
-        // answers on an elastic network interface there, which is Amazon EC2's resource, so
-        // each one is CREATED THERE — one per resolved subnet, in that subnet, carrying the
-        // group provisioned above and the address that subnet's connector server holds — and
-        // the identifiers EC2 minted are recorded on the directory, which is what the
-        // teardown releases again.
-        let provisioned_network_interfaces = crate::state::provision_server_interfaces(
-            ctx,
-            &region,
-            &directory_id,
-            &subnet_networks,
-            security_group_id.as_deref(),
-        )
-        .await;
+        // identifier for the AD Connector directory" — and each of those servers answers on a
+        // network interface of the subnet it was placed in. Both are Amazon EC2's resources and
+        // both exist because the SERVERS do, so they are created there in the window this
+        // create's build owes rather than inside the call that starts it, and the ids EC2
+        // minted land on the record while the connector is still being built
+        // ([`crate::state::start_directory_network_build`]). Nothing is asked for where there
+        // was no resolved placement to put them in, so nothing is reported that names no
+        // resource anywhere.
+        let security_group_id = None;
+        let provisioned_network_interfaces = ::std::collections::BTreeMap::new();
+        // The same placement, for the build this create hands off once the record is stored.
+        let build_subnets = subnet_networks.clone();
 
         let mut store = state.lock();
         let seq = store.next_seq();
@@ -486,9 +470,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             inventory.record_in_service_at(&directory_id, crate::state::directory_active_at(now));
         }
 
-        Ok(ConnectDirectoryOutput {
+        let answered = ConnectDirectoryOutput {
             directory_id: Some(stored.directory_id.clone()),
-        })
+        };
+        // The record is persisted, so the build it owes can now be started: the group the
+        // connector's servers sit behind and the interface each of them answers on are made in
+        // the services that OWN them, and what those owners minted lands on this record while
+        // the connector is still walking the stage chain above. Started with the store
+        // RELEASED, so no guard is held across the hops.
+        drop(store);
+        crate::state::start_directory_network_build(
+            &self.engine,
+            ctx.callback(),
+            crate::state::DirectoryNetworkBuild {
+                directory_id,
+                region,
+                vpc_id: placement_vpc,
+                subnet_networks: build_subnets,
+            },
+        );
+
+        Ok(answered)
     }
 }
 

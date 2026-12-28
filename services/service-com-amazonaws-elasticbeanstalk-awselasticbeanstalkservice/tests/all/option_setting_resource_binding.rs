@@ -203,6 +203,17 @@ impl SetKind {
             Self::Environment => row.3,
         }
     }
+
+    /// Which stack this kind of set's options are set on the resources OF, as the
+    /// service names it — `pub(crate)` for the same reason the rest of this enum
+    /// is, so a suite that asks what a reported setting is bound to reads the
+    /// answer from the service rather than restating it.
+    pub(crate) fn stack(self) -> eb::state::ConfigurationSetStack {
+        match self {
+            Self::Template => eb::state::ConfigurationSetStack::SavedConfiguration,
+            Self::Environment => eb::state::ConfigurationSetStack::Environment,
+        }
+    }
 }
 
 /// Create the configuration set `name` of kind `kind` with the settings

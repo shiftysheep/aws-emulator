@@ -786,16 +786,16 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
     // a principal that runs queries, notebooks and Spark sessions carries, and the policy a
     // client attaches to the role it provisions for them before it calls Athena at all.
     //
-    // As the rule above has it: the path and the friendly name are AWS's, taken from the
-    // reference, and so is the membership they carry; this project has not read this policy's
-    // published id, version number or instants, so those fields stand for the FORM AWS
-    // publishes them in, and it has not read its document either, so the entry carries none.
+    // Its id, the version it is published at and the instant it was published are AWS's own,
+    // read from a read of this policy; the instant that version was published at has not been
+    // read, so `revised` alone still stands for the FORM AWS publishes it in, as the rule
+    // above has it. Its document is a grant this project has not read, so it carries none.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonAthenaFullAccess",
-        policy_id: "ANPAJZ4KQWVM7TPLHR8N2",
-        default_version_id: "v11",
-        published: "2016-11-30T19:11:03Z",
+        policy_id: "ANPAIPJMLMD4C7RYZ6XCK",
+        default_version_id: "v16",
+        published: "2016-11-30T16:46:01Z",
         revised: "2024-09-16T22:50:18Z",
         is_attachable: true,
         document: None,

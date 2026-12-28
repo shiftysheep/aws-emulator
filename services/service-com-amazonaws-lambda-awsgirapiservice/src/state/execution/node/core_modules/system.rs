@@ -28,6 +28,10 @@ function memoryBytes() {
 exports.EOL = '\n';
 exports.platform = function () { return globalThis.process.platform; };
 exports.arch = function () { return globalThis.process.arch; };
+// "Returns the machine type as a string, such as arm, arm64, aarch64 … x86_64": the name a
+// KERNEL gives the instruction set, which is not always the name `process.arch` gives it —
+// the runtime holds the one reading every program of this sandbox answers `uname -m` from.
+exports.machine = function () { return globalThis.__lambdaRuntime.machine(); };
 exports.type = function () { return 'Linux'; };
 exports.release = function () { return globalThis.process.release.name; };
 exports.endianness = function () { return 'LE'; };

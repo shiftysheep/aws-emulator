@@ -19,7 +19,8 @@
 //! Which resource holds a NAMED address is the other half of the rule, and the rows differ
 //! along it: an address Amazon assigned an instance in a VPC that hands out public hostnames,
 //! the same address in a VPC that hands out none, that VPC once the caller turns the attribute
-//! on, an Elastic IP of the account's own (named whatever that attribute says), the SECOND
+//! on, an Elastic IP of the account's own (named by that attribute exactly as any other public
+//! address it holds is), the SECOND
 //! Elastic IP a caller swaps in, and an instance holding no public address. Every row is read
 //! back through `DescribeInstances`, which is where a client that did not make the write looks.
 //!
@@ -225,7 +226,8 @@ fn expected_name(named: bool) -> String {
 /// `amazon_assigned` says the address is one AWS assigned the interface rather than an Elastic
 /// IP of the account's own: "a public hostname" (`NetworkInterface$PublicDnsName`) and the
 /// options naming it are the name of THAT address, so an interface holding only an Elastic IP
-/// reports the empty name there and the Elastic IP is named on the association reporting it.
+/// reports the empty name there, and the Elastic IP is reported on the association carrying it —
+/// named, like every public address, by the VPC the interface is in.
 fn assert_announced(case: &str, reported: &Hostnames, named: bool, amazon_assigned: bool) {
     let expected = expected_name(named);
     assert_eq!(
@@ -390,11 +392,12 @@ async fn every_public_hostname_an_instance_reports_names_the_host_this_emulator_
          got {reported:?}"
     );
 
-    // An Elastic IP the ACCOUNT allocated — while this VPC still hands out no public hostnames,
-    // which such an address is named in spite of, the name belonging to the address — and then
-    // a SECOND one swapped in for it: the address reported follows the association both times,
-    // and the hostname announced is the host this emulator is reached at whichever address the
-    // instance holds.
+    // An Elastic IP the ACCOUNT allocated, while this VPC still hands out no public hostnames —
+    // "this name is only available if you've enabled DNS hostnames for your VPC"
+    // (`Instance$PublicDnsName`) puts the same one condition on every public address a resource
+    // holds — and then a SECOND one swapped in for it: the address reported follows the
+    // association both times, and the hostname is the EMPTY one until the attribute is turned on
+    // below.
     let mut swapped_in: Vec<String> = Vec::new();
     for (case, previous) in [
         (elastic_case, None),
@@ -428,8 +431,10 @@ async fn every_public_hostname_an_instance_reports_names_the_host_this_emulator_
             );
         }
         // An interface holding only an Elastic IP reports no Amazon-assigned hostname of its
-        // own, that member being the name of the address AWS assigned the interface.
-        assert_announced(case, &reported, true, false);
+        // own, that member being the name of the address AWS assigned the interface; and the
+        // VPC hands out no public hostname for the Elastic IP either, so the association
+        // reporting it carries the EMPTY name.
+        assert_announced(case, &reported, false, false);
         swapped_in.push(public_ip);
     }
 
@@ -449,6 +454,12 @@ async fn every_public_hostname_an_instance_reports_names_the_host_this_emulator_
     .await;
     let reported = described(enabled_case, &router, &mapped).await;
     assert_announced(enabled_case, &reported, true, true);
+    // And the instance holding an Elastic IP in that same VPC: the attribute hands out the name
+    // of every public address in the VPC, so the association reporting that address and the
+    // instance's own `dnsName` now announce the host this emulator is reached at too.
+    let elastic_enabled_case = "the Elastic IP once that same VPC hands out public hostnames";
+    let reported = described(elastic_enabled_case, &router, &elastic).await;
+    assert_announced(elastic_enabled_case, &reported, true, false);
 }
 
 /// RULE, on the ADDRESS the call arrived at: the hostname announced is the host THIS EMULATOR

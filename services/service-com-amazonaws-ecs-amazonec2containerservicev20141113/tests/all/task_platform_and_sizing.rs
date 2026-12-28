@@ -847,7 +847,8 @@ async fn a_task_that_never_launched_keeps_its_platform_record_and_loses_its_inte
             "repositoryName": "platform",
             "imageManifest": concat!(
                 r#"{"schemaVersion":2,"#,
-                r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+                r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+                r#""layers":[{"size":1}]}"#
             ),
             "imageTag": "1",
         }),

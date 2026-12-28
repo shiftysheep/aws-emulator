@@ -2044,14 +2044,24 @@ pub(crate) const SPARK_BUCKET: &str = "emr-serverless-spark-data";
 /// finely, and no state is skipped because one reading landed late.
 const IN_FLIGHT_POLL: Duration = Duration::from_millis(50);
 
-/// The span this service may hold a job run non-terminal for on the CLOCK's own account,
-/// whatever the submitted work turns out to be — both ends of it.
+/// The interval a client that watches a job run on its OWN schedule looks at it on.
 ///
-/// A span an emulator CHOOSES stands for work whose duration nothing documents, and is a span
-/// of a few seconds: long enough that a caller acting straight after the submit still observes
-/// the run in flight and the state errors of an unfinished run, and short enough that a client
-/// waiting for the run's outcome is waiting on the run's own WORK rather than on this
-/// emulator. A run stays non-terminal past it only while its work is still in flight.
+/// Such a client looks far more coarsely than this suite does — an SDK waiter and a
+/// hand-written `GetJobRun` or `ListJobRuns` loop both look every few seconds — and what it is
+/// told must not depend on how finely it asks: a run in flight is reported in flight to a
+/// client looking this coarsely, not only to one looking every few milliseconds.
+const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The span this service may hold a job run in ONE of the states its admission passes through
+/// for, on the CLOCK's own account and whatever the submitted work turns out to be — both ends
+/// of it.
+///
+/// A span an emulator CHOOSES stands for work whose duration nothing documents, and it is a
+/// span of a few seconds: long enough that a client watching the run on an interval of its own
+/// ([`CLIENT_POLL_INTERVAL`]) is told the run is in that state rather than finding it already
+/// past it, and short enough that a client waiting for the run's outcome is waiting on the
+/// run's own WORK rather than on this emulator. A run stays non-terminal past its whole
+/// admission only while its work is still in flight.
 const SHORTEST_CHOSEN_SPAN: Duration = Duration::from_secs(2);
 /// See [`SHORTEST_CHOSEN_SPAN`].
 const LONGEST_CHOSEN_SPAN: Duration = Duration::from_secs(5);
@@ -3012,17 +3022,20 @@ async fn a_submitted_spark_program_matches_two_datasets_on_the_column_they_share
 #[tokio::test]
 async fn a_submitted_job_run_is_observable_in_flight_past_a_client_poll_interval() {
     assert!(
-        non_terminal_job_run_window() > IN_FLIGHT_POLL
-            && (SHORTEST_CHOSEN_SPAN..=LONGEST_CHOSEN_SPAN)
-                .contains(&non_terminal_job_run_window()),
-        "a run whose work answers at once must be non-terminal for a span this emulator \
-         chooses, between {SHORTEST_CHOSEN_SPAN:?} and {LONGEST_CHOSEN_SPAN:?}, got {:?}",
-        non_terminal_job_run_window()
+        (SHORTEST_CHOSEN_SPAN..=LONGEST_CHOSEN_SPAN).contains(&JOB_RUN_STAGE_TRANSITION)
+            && JOB_RUN_STAGE_TRANSITION > IN_FLIGHT_POLL,
+        "a run must spend a span this emulator chooses in each state it passes through, \
+         between {SHORTEST_CHOSEN_SPAN:?} and {LONGEST_CHOSEN_SPAN:?} and longer than the \
+         {IN_FLIGHT_POLL:?} this suite looks at, got {JOB_RUN_STAGE_TRANSITION:?}"
     );
     assert!(
-        JOB_RUN_STAGE_TRANSITION > IN_FLIGHT_POLL,
-        "a run must spend longer in each state than the {IN_FLIGHT_POLL:?} this suite looks \
-         at, got {JOB_RUN_STAGE_TRANSITION:?}"
+        non_terminal_job_run_window()
+            >= JOB_RUN_STAGE_TRANSITION
+                .saturating_mul(u32::try_from(JOB_RUN_STAGES.len()).unwrap_or(1))
+            && non_terminal_job_run_window() > CLIENT_POLL_INTERVAL.saturating_mul(2),
+        "the whole admission is one such span per state the run passes through, which must \
+         outlast two looks a client takes every {CLIENT_POLL_INTERVAL:?}, got {:?}",
+        non_terminal_job_run_window()
     );
     assert!(
         JOB_RUN_STAGES

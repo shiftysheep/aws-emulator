@@ -17,20 +17,22 @@
 //!    builds of different types, over policies stating different rules and under different
 //!    identifiers it is the same bytes, and it names neither the policy nor the workflow the
 //!    request addressed.
-//! 2. **The set is the policy definition's rules**: over definitions stating one, two and three
-//!    rules, a rule carrying an `alternateExpression` and one carrying none, and two rules
-//!    stating one expression, each scenario states one rule's condition — its `expression`, the
-//!    rule's human-readable form as its `alternateExpression`, the rule ids that condition is
-//!    read from, and `VALID` as the outcome of checking the policy's own constraint against
-//!    that policy — and the definition the build runs on is the one its `sourceContent` carried
-//!    where it carried one, the policy's draft otherwise.
+//! 2. **The set is the worlds the policy's rules admit**: over definitions stating one, two and
+//!    three rules, a rule over an enum concept and two rules admitting one world, each scenario
+//!    states ONE assignment of the concepts its rule names under which that rule holds — its
+//!    `expression` that assignment as formal logic, its `alternateExpression` the same
+//!    assignment in words (so the two members are two renderings rather than one value twice),
+//!    the rule ids it was enumerated from, and `SATISFIABLE` as the outcome of checking one
+//!    admitted world against the policy — and the definition the build runs on is the one its
+//!    `sourceContent` carried where it carried one, the policy's draft otherwise.
 //! 3. **The loop is walked by FEEDBACK, not by asking**: two reads taken with one annotation
 //!    set report ONE scenario, writing scenario feedback for the scenario in hand reports the
 //!    next one, and a set every scenario of which has been answered is reported as the 200
 //!    carrying no `scenario` rather than as a refusal.
 //! 4. **A build that has not generated them has none**: a scenario build the clock has not yet
-//!    carried to its completion, one a cancel stopped, and one whose policy states no rule are
-//!    each refused with the same wording as a build of another kind.
+//!    carried to its completion, one a cancel stopped, one whose policy states no rule and one
+//!    whose every rule is logic this service does not decide are each refused with the same
+//!    wording as a build of another kind.
 //! 5. **A scenario is addressed by the policy AND the workflow**: an ARN naming no policy of
 //!    this account, an id nothing started, and one policy's workflow id under another policy
 //!    are each refused `ResourceNotFoundException` with this service's wording for the half
@@ -81,7 +83,7 @@ const POLICY_NOT_FOUND_MESSAGE: &str = "Policy does not exist";
 
 /// The `ResourceNotFoundException` message a request addressed BY a `buildWorkflowId` this
 /// policy holds no workflow under is answered with.
-const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build WorkflowExecution not found";
+const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build workflow not found";
 
 /// A `buildWorkflowId` nothing has minted that is still one the member's pattern admits
 /// (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`), so a request
@@ -94,8 +96,11 @@ const WHOLE_BUILD: Duration = Duration::from_secs(60);
 
 /// The `expectedResult` a scenario generated out of the policy's own rules carries, named as
 /// `AutomatedReasoningCheckResult` spells it
-/// (`smithy_query(query="shape",shape="AutomatedReasoningCheckResult")`).
-const EXPECTED_RESULT: &str = "VALID";
+/// (`smithy_query(query="shape",shape="AutomatedReasoningCheckResult")`): a scenario states one
+/// world the policy's rules ADMIT rather than one they entail, which is the result the model
+/// defines for claims that "could be either true or false depending on additional assumptions"
+/// (`smithy_query(query="doc",shape="AutomatedReasoningCheckSatisfiableFinding")`).
+const EXPECTED_RESULT: &str = "SATISFIABLE";
 
 /// A source document's bytes on the wire: `AutomatedReasoningPolicyBuildDocumentBlob` is a
 /// `blob` (`@length(1, 5000000)`), which this protocol carries base64-encoded — this is
@@ -104,18 +109,46 @@ const DOCUMENT_BLOB: &str = "cG9saWN5IHJ1bGVz";
 
 /// The variables every definition in this suite declares, so each rule expression below is
 /// formal logic over concepts the definition itself states — which is what this service admits
-/// a policy definition as (`AutomatedReasoningPolicyDefinition`).
+/// a policy definition as (`AutomatedReasoningPolicyDefinition`). A variable's `type` is one of
+/// the built-in names or a custom type the definition declares ([`types`]), the custom ones
+/// being enum-based (`AutomatedReasoningPolicyDefinitionType`).
 fn variables() -> Value {
     json!([
         {
-            "name": "days_since_receipt",
+            "name": "isOverdue",
+            "type": "bool",
+            "description": "whether the invoice is past its due date",
+        },
+        {
+            "name": "lateFeeCharged",
+            "type": "bool",
+            "description": "whether a late fee has been charged",
+        },
+        {
+            "name": "shipping",
+            "type": "ShippingSpeed",
+            "description": "how fast the order was shipped",
+        },
+        {
+            "name": "daysSinceReceipt",
             "type": "int",
             "description": "how long ago the customer got the order",
         },
+    ])
+}
+
+/// The custom variable type every definition in this suite declares: an enum-based type, which
+/// is what a custom type of a policy definition is
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionType")`).
+fn types() -> Value {
+    json!([
         {
-            "name": "refund_allowed",
-            "type": "bool",
-            "description": "whether a refund may be issued",
+            "name": "ShippingSpeed",
+            "description": "the shipping speeds this policy knows",
+            "values": [
+                { "value": "standard", "description": "the default speed" },
+                { "value": "express", "description": "the faster speed" },
+            ],
         },
     ])
 }
@@ -124,7 +157,7 @@ fn variables() -> Value {
 fn definition(rules: Value) -> Value {
     json!({
         "version": "1",
-        "types": [],
+        "types": types(),
         "variables": variables(),
         "rules": rules,
     })
@@ -353,12 +386,17 @@ fn two_rules() -> Value {
     json!([
         rule(
             "R00000000001",
-            "days_since_receipt <= 30",
-            Some("returns close thirty days after receipt"),
+            "(=> isOverdue lateFeeCharged)",
+            Some("an overdue invoice carries a late fee"),
         ),
-        rule("R00000000002", "refund_allowed is true", None),
+        rule("R00000000002", "(= shipping express)", None),
     ])
 }
+
+/// The first world the first rule of [`two_rules`] admits: an implication holds wherever its
+/// premise does not, so the first world tried — the premise false and the consequent true — is
+/// one of them.
+const FIRST_WORLD_OF_TWO_RULES: &str = "(and (= isOverdue false) (= lateFeeCharged true))";
 
 #[tokio::test]
 async fn only_a_scenario_generating_build_holds_a_scenario_set() {
@@ -374,9 +412,9 @@ async fn only_a_scenario_generating_build_holds_a_scenario_set() {
             let scenario = scenario_of(workflow_type, &read);
             assert_eq!(
                 scenario.get("expression").and_then(Value::as_str),
-                Some("days_since_receipt <= 30"),
-                "case {workflow_type:?}: the scenario must state the policy's first rule, got \
-                 {scenario:?}"
+                Some(FIRST_WORLD_OF_TWO_RULES),
+                "case {workflow_type:?}: the scenario must state a world the policy's first rule \
+                 admits, got {scenario:?}"
             );
             continue;
         }
@@ -417,7 +455,7 @@ async fn the_no_scenario_assets_refusal_interpolates_nothing() {
         (
             "an ingest build of a one-rule policy",
             "INGEST_CONTENT",
-            json!([rule("R00000000002", "refund_allowed is true", None)]),
+            json!([rule("R00000000002", "(not lateFeeCharged)", None)]),
         ),
         (
             "a refine build of a policy stating no rule",
@@ -458,8 +496,8 @@ async fn the_no_scenario_assets_refusal_interpolates_nothing() {
     }
 }
 
-/// One row of the rule that a scenario set IS the policy definition's rules: the definition
-/// under test, where it travels, and the scenario a read must report for the first of its rules.
+/// One row of the rule that a scenario set is the WORLDS a policy definition's rules admit: the
+/// definition under test, where it travels, and the scenario a read must report first.
 struct DerivedRow {
     case: &'static str,
     /// The `rules` the definition states.
@@ -473,71 +511,86 @@ struct DerivedRow {
 }
 
 #[tokio::test]
-async fn the_scenario_set_is_the_policy_definitions_rules() {
+async fn the_scenario_set_is_the_worlds_the_policy_definitions_rules_admit() {
     let emu = emulator();
     // Each row: a case name, the rules the definition states, whether the definition travels in
     // the build's own `sourceContent` rather than as the policy's draft, and the scenario the
-    // read must report for the FIRST of those rules (expression, alternate expression, rule
-    // ids).
+    // read must report FIRST (expression, alternate expression, rule ids). The rows differ in
+    // how many rules the definition states, in the connective each rule is written with, in
+    // whether the concepts it names are truth values or the values of a custom enum type, and
+    // in how many concepts one rule names.
     let rows: Vec<DerivedRow> = vec![
         DerivedRow {
-            case: "one rule carrying its human-readable form",
+            case: "an implication over two truth values",
             rules: json!([rule(
                 "R00000000001",
-                "days_since_receipt <= 30",
-                Some("returns close thirty days after receipt"),
+                "(=> isOverdue lateFeeCharged)",
+                Some("an overdue invoice carries a late fee"),
             )]),
             from_source: false,
-            expression: "days_since_receipt <= 30",
-            alternate: "returns close thirty days after receipt",
+            // An implication holds wherever its premise does not, so the first world tried —
+            // its premise false and its consequent true — is one it admits. The rule's own
+            // human-readable form is prose about the RULE rather than about one world, so a
+            // scenario renders its own assignment instead.
+            expression: "(and (= isOverdue false) (= lateFeeCharged true))",
+            alternate: "isOverdue is false and lateFeeCharged is true",
             rule_ids: vec!["R00000000001"],
         },
         DerivedRow {
-            case: "one rule carrying none",
-            rules: json!([rule("R00000000001", "refund_allowed is true", None)]),
+            case: "a conjunction over two truth values",
+            rules: json!([rule("R00000000001", "(and isOverdue lateFeeCharged)", None)]),
             from_source: false,
-            expression: "refund_allowed is true",
-            // `alternateExpression` is REQUIRED on a scenario and optional on a rule, so a rule
-            // carrying none states its condition the one way it has.
-            alternate: "refund_allowed is true",
+            // A conjunction admits the one world: both of its concepts hold.
+            expression: "(and (= isOverdue true) (= lateFeeCharged true))",
+            alternate: "isOverdue is true and lateFeeCharged is true",
             rule_ids: vec!["R00000000001"],
         },
         DerivedRow {
-            case: "two rules stating one expression",
+            case: "a rule over one concept of a custom enum type",
+            rules: json!([rule("R00000000001", "(= shipping express)", None)]),
+            from_source: false,
+            // One concept fixed is one equality rather than a conjunction of one.
+            expression: "(= shipping express)",
+            alternate: "shipping is express",
+            rule_ids: vec!["R00000000001"],
+        },
+        DerivedRow {
+            case: "two rules admitting one world",
             rules: json!([
-                rule("R00000000001", "days_since_receipt <= 30", None),
-                rule("R00000000002", "days_since_receipt <= 30", None),
+                rule("R00000000001", "(and isOverdue lateFeeCharged)", None),
+                rule("R00000000002", "(= isOverdue lateFeeCharged)", None),
             ]),
             from_source: false,
-            expression: "days_since_receipt <= 30",
-            alternate: "days_since_receipt <= 30",
-            // One condition is one scenario of the set, naming every rule it is read from.
+            // One world is one scenario of the set, naming every rule it was enumerated from.
+            expression: "(and (= isOverdue true) (= lateFeeCharged true))",
+            alternate: "isOverdue is true and lateFeeCharged is true",
             rule_ids: vec!["R00000000001", "R00000000002"],
         },
         DerivedRow {
             case: "three rules",
             rules: json!([
-                rule("R00000000003", "days_since_receipt <= 45", Some("a longer window")),
-                rule("R00000000001", "days_since_receipt <= 30", None),
-                rule("R00000000002", "refund_allowed is true", None),
+                rule("R00000000003", "(not lateFeeCharged)", Some("no late fee")),
+                rule("R00000000001", "(= shipping standard)", None),
+                rule("R00000000002", "(and isOverdue lateFeeCharged)", None),
             ]),
             from_source: false,
-            // The set is walked in the order the definition states its rules, so the first
-            // scenario is the first rule's condition whatever the ids sort to.
-            expression: "days_since_receipt <= 45",
-            alternate: "a longer window",
+            // The set is walked rule by rule in the order the definition states them, so the
+            // first scenario is a world of the first rule whatever the ids sort to; a negation
+            // is satisfied by the concept it negates being false.
+            expression: "(= lateFeeCharged false)",
+            alternate: "lateFeeCharged is false",
             rule_ids: vec!["R00000000003"],
         },
         DerivedRow {
             case: "a definition the build's own source content carried",
             rules: json!([rule(
                 "R00000000009",
-                "refund_allowed is false",
-                Some("no refund is due"),
+                "(or isOverdue lateFeeCharged)",
+                Some("either the invoice is overdue or a fee was charged"),
             )]),
             from_source: true,
-            expression: "refund_allowed is false",
-            alternate: "no refund is due",
+            expression: "(and (= isOverdue true) (= lateFeeCharged true))",
+            alternate: "isOverdue is true and lateFeeCharged is true",
             rule_ids: vec!["R00000000009"],
         },
     ];
@@ -584,18 +637,23 @@ async fn the_scenario_set_is_the_policy_definitions_rules() {
         assert_eq!(
             scenario.get("expression").and_then(Value::as_str),
             Some(expression),
-            "case {case:?}: the scenario must state the rule's condition, got {scenario:?}"
+            "case {case:?}: the scenario must state one world the rule admits, got {scenario:?}"
         );
         assert_eq!(
             scenario.get("alternateExpression").and_then(Value::as_str),
             Some(alternate),
-            "case {case:?}: the scenario must carry the rule's other form, got {scenario:?}"
+            "case {case:?}: the scenario must render that same world in words, got {scenario:?}"
+        );
+        assert_ne!(
+            scenario.get("alternateExpression"),
+            scenario.get("expression"),
+            "case {case:?}: the two renderings of a scenario must differ, got {scenario:?}"
         );
         assert_eq!(
             scenario.get("expectedResult").and_then(Value::as_str),
             Some(EXPECTED_RESULT),
-            "case {case:?}: checking the policy's own constraint against that policy is \
-             expected to hold, got {scenario:?}"
+            "case {case:?}: checking one world the policy admits against that policy is \
+             expected to be possible rather than entailed, got {scenario:?}"
         );
         assert_eq!(
             scenario.get("ruleIds").and_then(Value::as_array),
@@ -605,7 +663,7 @@ async fn the_scenario_set_is_the_policy_definitions_rules() {
                     .map(|id| Value::String((*id).to_string()))
                     .collect::<Vec<Value>>()
             ),
-            "case {case:?}: the scenario must name the rules its condition is read from, got \
+            "case {case:?}: the scenario must name the rules its world was enumerated from, got \
              {scenario:?}"
         );
         let expression = scenario
@@ -624,10 +682,15 @@ async fn the_scenario_set_is_the_policy_definitions_rules() {
 #[tokio::test]
 async fn the_loop_is_walked_by_feedback_rather_than_by_asking() {
     let emu = emulator();
-    let rules = json!([
-        rule("R00000000001", "days_since_receipt <= 30", None),
-        rule("R00000000002", "refund_allowed is true", None),
-    ]);
+    // One rule over two truth values, so the set the loop walks is every world that rule admits:
+    // an implication rules out only the world where its premise holds and its consequent does
+    // not, and the worlds are tried with each concept's satisfying value first.
+    let rules = json!([rule("R00000000001", "(=> isOverdue lateFeeCharged)", None)]);
+    let worlds = [
+        "(and (= isOverdue false) (= lateFeeCharged true))",
+        "(and (= isOverdue true) (= lateFeeCharged true))",
+        "(and (= isOverdue false) (= lateFeeCharged false))",
+    ];
     let (policy_arn, id) = built(&emu, "walked scenario policy", SCENARIO_WORKFLOW_TYPE, rules).await;
 
     // Asking twice over does not move the loop on: the read is `@readonly`, so what a second
@@ -639,43 +702,24 @@ async fn the_loop_is_walked_by_feedback_rather_than_by_asking() {
         "two reads taken with one annotation set must report ONE scenario, got {first:?} then \
          {again:?}"
     );
-    assert_eq!(
-        first.get("expression").and_then(Value::as_str),
-        Some("days_since_receipt <= 30"),
-        "the first scenario must be the first rule's condition, got {first:?}"
-    );
 
-    // The caller's own feedback is what moves it on, scenario by scenario, in the order the
-    // definition states the rules.
-    write_annotations(
-        &emu,
-        &policy_arn,
-        &id,
-        &[scenario_feedback("days_since_receipt <= 30")],
-    )
-    .await;
-    let second = scenario_of(
-        "after feedback on the first",
-        &next_scenario(&emu, &policy_arn, &id).await,
-    );
-    assert_eq!(
-        second.get("expression").and_then(Value::as_str),
-        Some("refund_allowed is true"),
-        "feedback on the first scenario must bring the next one, got {second:?}"
-    );
+    // The caller's own feedback is what moves it on, world by world, in the order the set is
+    // enumerated — and the set is every world the rule admits and no other.
+    let mut answered: Vec<Value> = Vec::new();
+    for (index, world) in worlds.iter().enumerate() {
+        let read = next_scenario(&emu, &policy_arn, &id).await;
+        let scenario = scenario_of(world, &read);
+        assert_eq!(
+            scenario.get("expression").and_then(Value::as_str),
+            Some(*world),
+            "case {index}: the read must report the next world the rule admits, got {scenario:?}"
+        );
+        answered.push(scenario_feedback(world));
+        write_annotations(&emu, &policy_arn, &id, &answered).await;
+    }
 
     // A set every scenario of which has been answered is reported rather than refused:
     // `scenario` is an optional output member, so the 200 simply carries none.
-    write_annotations(
-        &emu,
-        &policy_arn,
-        &id,
-        &[
-            scenario_feedback("days_since_receipt <= 30"),
-            scenario_feedback("refund_allowed is true"),
-        ],
-    )
-    .await;
     let exhausted = next_scenario(&emu, &policy_arn, &id).await;
     assert_eq!(
         exhausted.status, 200,
@@ -699,7 +743,7 @@ async fn the_loop_is_walked_by_feedback_rather_than_by_asking() {
 #[tokio::test]
 async fn a_build_that_has_not_generated_scenarios_has_none() {
     let emu = emulator();
-    let rules = json!([rule("R00000000001", "days_since_receipt <= 30", None)]);
+    let rules = json!([rule("R00000000001", "(=> isOverdue lateFeeCharged)", None)]);
 
     // A scenario build the clock has not carried to its completion yet has generated nothing,
     // whatever its policy states.
@@ -765,11 +809,27 @@ async fn a_build_that_has_not_generated_scenarios_has_none() {
     .await;
     age_build_workflow(&emu, &bare_arn, &bare, WHOLE_BUILD);
 
+    // And one whose every rule is logic this service does not decide: a comparison over a
+    // concept that ranges over the numbers states a condition over worlds no enumeration walks,
+    // so no world of it is put to the policy as a scenario.
+    let (undecided_arn, undecided) = built(
+        &emu,
+        "undecided scenario policy",
+        SCENARIO_WORKFLOW_TYPE,
+        json!([rule("R00000000001", "(< daysSinceReceipt 30)", None)]),
+    )
+    .await;
+
     let rows: Vec<(&str, &str, &str)> = vec![
         ("a build that is still running", &running_arn, &running),
         ("a build a cancel stopped", &cancelled_arn, &cancelled),
         ("a policy stating no rule", &ruleless_arn, &ruleless),
         ("a policy carrying no definition", &bare_arn, &bare),
+        (
+            "a policy whose rule is not decided here",
+            &undecided_arn,
+            &undecided,
+        ),
     ];
     for (case, policy_arn, build_workflow_id) in rows {
         let read = next_scenario(&emu, policy_arn, build_workflow_id).await;
@@ -811,7 +871,7 @@ async fn a_build_that_has_not_generated_scenarios_has_none() {
 #[tokio::test]
 async fn the_next_scenario_is_addressed_by_the_policy_and_the_workflow() {
     let emu = emulator();
-    let rules = json!([rule("R00000000001", "days_since_receipt <= 30", None)]);
+    let rules = json!([rule("R00000000001", "(=> isOverdue lateFeeCharged)", None)]);
     let (policy_arn, id) = built(
         &emu,
         "addressed scenario policy",

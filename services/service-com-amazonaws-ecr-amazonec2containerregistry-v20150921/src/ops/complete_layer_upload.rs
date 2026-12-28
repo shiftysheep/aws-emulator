@@ -8,7 +8,10 @@
 //! and `GetDownloadUrlForLayer` serves its bytes. The request asserts ONE layer digest,
 //! however many times it writes it: a list naming two or more different digests is refused
 //! as the invalid parameter it is, ahead of the upload being resolved
-//! (`crate::state::check_asserted_layer_digests`).
+//! (`crate::state::check_asserted_layer_digests`). An upload whose non-final parts are
+//! smaller than the floor ECR holds them to closes nothing either — "Layer parts must be at
+//! least 5 MiB in size" (`LayerPartTooSmallException`) —, and neither refusal commits a byte
+//! or closes the upload, so a client can send the corrected request against the same id.
 //!
 //! ## Shape of an operation
 //!
@@ -299,6 +302,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Only the LAST part of an upload may be short: a client that cut the layer into
+        // parts smaller than the floor ECR holds them to closes nothing, and the parts stay
+        // exactly where they are (`crate::state::MIN_NON_FINAL_LAYER_PART_BYTES`).
+        if upload.has_undersized_non_final_part() {
+            return Err(refusal(
+                "a non-final layer part is below the part-size floor",
+                &caller_akid,
+                CompleteLayerUploadErrorModeled::LayerPartTooSmallException(
+                    LayerPartTooSmallException {
+                        message: Some(crate::state::LAYER_PART_TOO_SMALL_MESSAGE.to_string()),
+                    },
+                ),
+            )
+            .into());
+        }
 
         // The layer is the concatenation of the parts the upload accepted, so the digest
         // is computed over those bytes — "the layer digest calculation performed by

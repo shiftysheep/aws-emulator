@@ -3,18 +3,16 @@
 //! The OIDC issuer URL a CloudFormation stack's `AWS::EKS::Cluster` publishes, and what
 //! happens to it when the stack CHANGES that cluster in place.
 //!
-//! RULE under test: **a URL this emulator publishes for a caller to FETCH leads back to this
-//! emulator** — so a cluster's `Cluster$identity.oidc.issuer`, which a relying party RESOLVES
-//! and then dials for `<issuer>/.well-known/openid-configuration` and the key set that
-//! document points at, carries the ADDRESS this process answers on AS REACHED: the host with
-//! no label composed in front of it (a resolver answers the names a zone reserves and an
-//! address literal, never a label prepended to one) and the port that address answers on
-//! beside it (the listener answers only there), and never a host only AWS answers on — **and
-//! it keeps that value for the resource's whole
+//! RULE under test: **the issuer a cluster publishes is consumed VERBATIM by whoever reads
+//! it** — IAM keys an OpenID Connect provider on its `<host><path>` and an IRSA trust policy
+//! embeds the same — so `Cluster$identity.oidc.issuer` carries an authority that is exactly
+//! the `oidc.` label and the host of the address this process is served at, and NOTHING
+//! else: no port, no userinfo, no query, no fragment, and never a host only AWS answers on —
+//! **and it keeps that value for the resource's whole
 //! life**,
 //! because the issuer is minted once, when the cluster is created, and a change applied to the
 //! cluster IN PLACE neither re-mints nor invalidates it. The documents under it are served by
-//! PATH, so each resolves wherever the issuer's host points.
+//! PATH, so a fetch of the published URL reaches them whichever authority it names.
 //!
 //! Two crates have to agree for that to hold, which is why the suite lives here: the cluster
 //! is created and changed by CloudFormation's own in-process calls — whose requests address
@@ -27,10 +25,13 @@
 //! * the address this emulator is served at (a loopback literal with a port, a loopback NAME
 //!   on another port, a bracketed IPv6 literal), which is what the published issuer has to
 //!   name;
-//! * the KIND of in-place change the second revision of the template declares — a tag value,
-//!   the endpoint access of the VPC configuration, the access configuration's authentication
-//!   mode, and the upgrade policy beside the zonal shift switch — each of which the stack has
-//!   to carry to Amazon EKS while the cluster keeps its identity.
+//! * the KIND of in-place change each successive revision of the template declares — a tag
+//!   value, the endpoint access of the VPC configuration, the access configuration's
+//!   authentication mode, the upgrade policy beside the zonal shift switch, and the control
+//!   plane log types both enabled and taken away again — each of which the stack has to carry
+//!   to Amazon EKS while the cluster keeps its identity. Both halves are ONE test over one
+//!   stack: they share every deployment helper and every assertion, so driving the revisions
+//!   as the next phase of the created stack is one fixture rather than two.
 //!
 //! The documents are fetched with NO `Authorization` header at all, by the whole issuer URL
 //! the stack published, because that is how a relying party following an issuer fetches them.
@@ -364,33 +365,29 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
     (issuer, cluster)
 }
 
-/// Hold the published issuer to the rule: its AUTHORITY is the address this emulator is
-/// SERVED at, as reached — the host with no label composed in front of it, since a relying
-/// party RESOLVES that host before it dials it, and the PORT it answers on beside it, since
-/// the listener answers only there — followed by the `/id/<32 hex characters>` path, and it
-/// is not a host only AWS answers on.
+/// Hold the published issuer to the rule: its AUTHORITY is exactly the `oidc.` label and
+/// the host of the address this emulator is SERVED at, and NOTHING else — no port, no
+/// userinfo, no query, no fragment, since every reader of the member keys an OpenID Connect
+/// provider on `<host><path>` verbatim — followed by the `/id/<32 hex characters>` path,
+/// and it is not a host only AWS answers on.
 ///
-/// A bracketed IPv6 literal is no name a client can dial a NAME at, so such an address is
-/// published as the zone RFC 6761 reserves for the loopback interface, which every
+/// A bracketed IPv6 literal is no name a client can dial a NAME at, so the label sits on the
+/// zone RFC 6761 reserves for the loopback interface for such an address, which every
 /// resolver answers with the interface this process is reached on.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
     let authority = served_base.trim_start_matches("https://").trim_end_matches('/');
-    let (host, port) = match authority.rsplit_once(':') {
+    let host = match authority.rsplit_once(':') {
         Some((head, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
-            (head, Some(port))
+            head
         }
-        _ => (authority, None),
+        _ => authority,
     };
     let published_host = if host.starts_with('[') {
         "localhost"
     } else {
         host
     };
-    let published = match port {
-        Some(port) => format!("{published_host}:{port}"),
-        None => published_host.to_string(),
-    };
-    let prefix = format!("https://{published}/id/");
+    let prefix = format!("https://oidc.{published_host}/id/");
     assert!(
         issuer.starts_with(&prefix),
         "case {case:?}: expected the issuer published under {prefix}…, got {issuer:?}"
@@ -456,12 +453,23 @@ async fn assert_the_issuer_serves_its_provider(
     );
 }
 
-/// RULE: the issuer a stack's cluster publishes names the address this emulator is served
-/// at, and that address really serves the provider's two documents.
+/// RULE: the issuer a stack's cluster publishes carries the labelled host of the address this
+/// emulator is served at, that address really serves the provider's two documents, and a
+/// changed declaration of a cluster the stack already has is applied to that cluster IN PLACE
+/// — so the stack completes, the cluster keeps its identity, and the issuer it published goes
+/// on naming this emulator and serving those documents.
 ///
-/// The rows are the addresses this emulator can be served at; the cluster is created by the
-/// stack's own in-process call, which addresses Amazon EKS's regional host, so what the
-/// cluster publishes can only come from the address this PROCESS answers on.
+/// ONE test rather than two beside each other: both halves need the same stack, the same
+/// deployment helpers and the same assertions, so the in-place revisions are driven as the
+/// next phase of the first row's stack rather than from a second body that stands the same
+/// fixture up again.
+///
+/// The address rows are the addresses this emulator can be served at; the cluster is created
+/// by the stack's own in-process call, which addresses Amazon EKS's regional host, so what
+/// the cluster publishes can only come from the address this PROCESS answers on. The
+/// [`CHANGES`] rows are then deployed as successive revisions of ONE stack, cumulatively, so
+/// every row runs against a cluster that has already taken the changes before it — which is
+/// what a client redeploying a template does.
 #[tokio::test]
 async fn a_stack_declared_cluster_publishes_an_issuer_this_emulator_serves() {
     for (index, served_base) in [
@@ -476,14 +484,8 @@ async fn a_stack_declared_cluster_publishes_an_issuer_this_emulator_serves() {
         let router = build_router(served_base);
         let stack = format!("eks-issuer-{index}");
         let cluster_name = format!("stack-issuer-cluster-{index}");
-        deploy(
-            &router,
-            case,
-            "CreateStack",
-            &stack,
-            &template(&first_revision_properties(&cluster_name)),
-        )
-        .await;
+        let mut properties = first_revision_properties(&cluster_name);
+        deploy(&router, case, "CreateStack", &stack, &template(&properties)).await;
         let (status, body) = wait_for_stack(&router, case, &stack, CREATE_COMPLETE).await;
         assert_eq!(
             status, CREATE_COMPLETE,
@@ -500,6 +502,85 @@ async fn a_stack_declared_cluster_publishes_an_issuer_this_emulator_serves() {
         );
         assert_issuer_is_served_here(case, &issuer, served_base);
         assert_the_issuer_serves_its_provider(&router, case, &issuer).await;
+
+        // The IN-PLACE half, on the first row's stack alone: the identity a revision must
+        // keep is the one the create above published, and the deployment machinery the rows
+        // below drive is the same for every served address.
+        if index > 0 {
+            continue;
+        }
+        let arn = cluster["arn"].clone();
+        let created_at = cluster["createdAt"].clone();
+        let endpoint = cluster["endpoint"].clone();
+
+        for change in CHANGES {
+            let case = change.case;
+            (change.patch)(&mut properties);
+            deploy(&router, case, "UpdateStack", &stack, &template(&properties)).await;
+            let (status, body) = wait_for_stack(&router, case, &stack, UPDATE_COMPLETE).await;
+            assert_eq!(
+                status, UPDATE_COMPLETE,
+                "case {case:?}: expected the stack update to complete, got {body} with events \
+                 {}",
+                stack_events(&router, &stack).await
+            );
+
+            // The change reached Amazon EKS: the cluster reports what the revision declared.
+            let (updated_issuer, cluster) = published_issuer(&router, case, &body).await;
+            for (pointer, expected) in change.reported {
+                let actual = cluster.pointer(pointer).cloned().unwrap_or(Value::Null);
+                let expected: Value = serde_json::from_str(expected)
+                    .unwrap_or_else(|_| Value::String((*expected).to_string()));
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {pointer} to report {expected}, got {actual} in \
+                     {cluster}"
+                );
+            }
+
+            // ...and the cluster is the SAME cluster: the change was applied in place, so
+            // nothing a client read out of the stack before it has been invalidated.
+            assert_eq!(
+                cluster["arn"], arn,
+                "case {case:?}: expected the cluster to keep its ARN, got {cluster}"
+            );
+            assert_eq!(
+                cluster["createdAt"], created_at,
+                "case {case:?}: expected the cluster to keep its creation instant, got {cluster}"
+            );
+            assert_eq!(
+                cluster["endpoint"], endpoint,
+                "case {case:?}: expected the cluster to keep its API server endpoint, got \
+                 {cluster}"
+            );
+            assert_eq!(
+                updated_issuer, issuer,
+                "case {case:?}: expected the cluster to keep the issuer it published, got \
+                 {updated_issuer:?}"
+            );
+            assert_eq!(
+                cluster["status"],
+                json!(CLUSTER_ACTIVE),
+                "case {case:?}: expected the cluster {CLUSTER_ACTIVE} once the update \
+                 completed, got {cluster}"
+            );
+
+            // ...and the published issuer is still an address this emulator serves the
+            // provider's documents at, which is what a relying party set up before the change
+            // follows.
+            assert_issuer_is_served_here(case, &issuer, served_base);
+            assert_the_issuer_serves_its_provider(&router, case, &issuer).await;
+
+            // The tags CloudFormation gives the resource survive every row: a reconciliation
+            // that only ADDED what the revision declared would leave the stack's own
+            // provenance tags behind, and one that replaced the whole set would drop them.
+            assert_eq!(
+                cluster.pointer("/tags/aws:cloudformation:stack-name"),
+                Some(&json!(stack)),
+                "case {case:?}: expected the propagated stack-name tag to survive, got \
+                 {cluster}"
+            );
+        }
     }
 }
 
@@ -610,103 +691,4 @@ const CHANGES: &[Change] = &[
     },
 ];
 
-/// RULE: a changed declaration of a cluster the stack already has is applied to that cluster
-/// IN PLACE — so the stack completes, the cluster keeps its identity, and the issuer it
-/// published goes on naming this emulator and serving the provider's documents.
-///
-/// Each row is deployed as the next revision of ONE stack, cumulatively, so every row runs
-/// against a cluster that has already taken the changes before it — which is what a client
-/// redeploying a template does.
-#[tokio::test]
-async fn an_in_place_cluster_change_keeps_the_published_issuer_serving() {
-    let served_base = "https://127.0.0.1:9297";
-    let router = build_router(served_base);
-    let stack = "eks-issuer-in-place";
-    let cluster_name = "stack-issuer-cluster-in-place";
-    let mut properties = first_revision_properties(cluster_name);
 
-    deploy(
-        &router,
-        "the first revision",
-        "CreateStack",
-        stack,
-        &template(&properties),
-    )
-    .await;
-    let (status, body) = wait_for_stack(&router, "the first revision", stack, CREATE_COMPLETE).await;
-    assert_eq!(
-        status, CREATE_COMPLETE,
-        "case \"the first revision\": expected the stack to complete, got {body} with events {}",
-        stack_events(&router, stack).await
-    );
-    let (issuer, created) = published_issuer(&router, "the first revision", &body).await;
-    assert_issuer_is_served_here("the first revision", &issuer, served_base);
-    let arn = created["arn"].clone();
-    let created_at = created["createdAt"].clone();
-    let endpoint = created["endpoint"].clone();
-
-    for change in CHANGES {
-        let case = change.case;
-        (change.patch)(&mut properties);
-        deploy(&router, case, "UpdateStack", stack, &template(&properties)).await;
-        let (status, body) = wait_for_stack(&router, case, stack, UPDATE_COMPLETE).await;
-        assert_eq!(
-            status, UPDATE_COMPLETE,
-            "case {case:?}: expected the stack update to complete, got {body} with events {}",
-            stack_events(&router, stack).await
-        );
-
-        // The change reached Amazon EKS: the cluster reports what the revision declared.
-        let (updated_issuer, cluster) = published_issuer(&router, case, &body).await;
-        for (pointer, expected) in change.reported {
-            let actual = cluster.pointer(pointer).cloned().unwrap_or(Value::Null);
-            let expected: Value = serde_json::from_str(expected)
-                .unwrap_or_else(|_| Value::String((*expected).to_string()));
-            assert_eq!(
-                actual, expected,
-                "case {case:?}: expected {pointer} to report {expected}, got {actual} in \
-                 {cluster}"
-            );
-        }
-
-        // ...and the cluster is the SAME cluster: the change was applied in place, so
-        // nothing a client read out of the stack before it has been invalidated.
-        assert_eq!(
-            cluster["arn"], arn,
-            "case {case:?}: expected the cluster to keep its ARN, got {cluster}"
-        );
-        assert_eq!(
-            cluster["createdAt"], created_at,
-            "case {case:?}: expected the cluster to keep its creation instant, got {cluster}"
-        );
-        assert_eq!(
-            cluster["endpoint"], endpoint,
-            "case {case:?}: expected the cluster to keep its API server endpoint, got {cluster}"
-        );
-        assert_eq!(
-            updated_issuer, issuer,
-            "case {case:?}: expected the cluster to keep the issuer it published, got \
-             {updated_issuer:?}"
-        );
-        assert_eq!(
-            cluster["status"],
-            json!(CLUSTER_ACTIVE),
-            "case {case:?}: expected the cluster {CLUSTER_ACTIVE} once the update completed, \
-             got {cluster}"
-        );
-
-        // ...and the published issuer is still an address this emulator serves the provider's
-        // documents at, which is what a relying party set up before the change follows.
-        assert_issuer_is_served_here(case, &issuer, served_base);
-        assert_the_issuer_serves_its_provider(&router, case, &issuer).await;
-
-        // The tags CloudFormation gives the resource survive every row: a reconciliation that
-        // only ADDED what the revision declared would leave the stack's own provenance tags
-        // behind, and one that replaced the whole set would drop them.
-        assert_eq!(
-            cluster.pointer("/tags/aws:cloudformation:stack-name"),
-            Some(&json!(stack)),
-            "case {case:?}: expected the propagated stack-name tag to survive, got {cluster}"
-        );
-    }
-}

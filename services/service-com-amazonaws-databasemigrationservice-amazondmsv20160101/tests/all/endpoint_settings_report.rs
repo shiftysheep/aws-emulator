@@ -20,9 +20,13 @@
 //! 5. `Sensitive` is reported for every setting, true for the ones whose value is a secret or
 //!    the customer's own connection identity and false for the rest; `ServerlessObject` is
 //!    reported for every setting, as the serverless object the setting is configured on.
-//! 6. An engine the service runs no endpoint for publishes nothing, and the report refuses
+//! 6. `ServerlessObject`, `Applicability`, `IntValueMin`, `IntValueMax` and `DefaultValue` are
+//!    facts about ONE setting of ONE engine: two settings of one engine carry different ones,
+//!    one setting name carries different ones on two engines, and a member the engine's catalog
+//!    states nothing for is not serialized at all.
+//! 7. An engine the service runs no endpoint for publishes nothing, and the report refuses
 //!    only a `MaxRecords` that could not page at all; a `Marker` walks the catalog once.
-//! 7. The report is a read: two calls in a row answer the same thing.
+//! 8. The report is a read: two calls in a row answer the same thing.
 //!
 //! The rows span what the rules generalise over: which engine the question is about (one per
 //! settings family, engines DMS runs in both directions and in one, and a second spelling of
@@ -37,7 +41,7 @@ use serde_json::{json, Value};
 use crate::migration_task_slice::{error_code, text, Emulator};
 
 /// The error code a value this service will not accept is refused with.
-const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+pub(crate) const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
 /// The value set of `EndpointSettingTypeValue`, as
 /// `smithy_query(query="shape",shape="EndpointSettingTypeValue")` publishes it.
@@ -59,7 +63,7 @@ const SERVERLESS_OBJECTS: &[&str] = &[
 ];
 
 /// The settings `DescribeEndpointSettings` publishes for `engine_name`, asserting a 200.
-async fn settings_of(emulator: &Emulator, case: &str, engine_name: &str) -> Vec<Value> {
+pub(crate) async fn settings_of(emulator: &Emulator, case: &str, engine_name: &str) -> Vec<Value> {
     emulator
         .ok(
             case,
@@ -75,7 +79,7 @@ async fn settings_of(emulator: &Emulator, case: &str, engine_name: &str) -> Vec<
 
 /// The entry named `name` among `settings`, or `None` where the report carries no such
 /// setting.
-fn setting_named(settings: &[Value], name: &str) -> Option<Value> {
+pub(crate) fn setting_named(settings: &[Value], name: &str) -> Option<Value> {
     settings
         .iter()
         .find(|entry| text(entry, "/Name") == name)
@@ -83,7 +87,7 @@ fn setting_named(settings: &[Value], name: &str) -> Option<Value> {
 }
 
 /// The `Name` of every entry, in report order.
-fn names(settings: &[Value]) -> Vec<String> {
+pub(crate) fn names(settings: &[Value]) -> Vec<String> {
     settings
         .iter()
         .map(|entry| text(entry, "/Name"))
@@ -409,9 +413,9 @@ async fn applicability_is_carried_only_where_the_setting_is_restricted_to_one_di
         ("postgres", "SlotName", Some("SOURCE_ONLY")),
         // "used to transfer data to PostgreSQL" — the data goes to the target.
         ("postgres", "MaxFileSize", Some("TARGET_ONLY")),
-        // "on both the source and target endpoints for it to take effect": a setting placed on
-        // both directions is restricted to neither.
-        ("postgres", "MapBooleanAsBoolean", None),
+        // "When true, lets PostgreSQL migrate the boolean type as boolean" — how DMS reads a
+        // column of the SOURCE.
+        ("postgres", "MapBooleanAsBoolean", Some("SOURCE_ONLY")),
         // A connection parameter, which an endpoint of either direction carries.
         ("postgres", "ServerName", None),
         // "the time zone for the source MySQL database" (`MySQLSettings$ServerTimezone`).
@@ -433,8 +437,13 @@ async fn applicability_is_carried_only_where_the_setting_is_restricted_to_one_di
         ("s3", "CsvDelimiter", None),
         // "Use the TrimSpaceInChar source endpoint setting" (SQL Server's own wording).
         ("sqlserver", "TrimSpaceInChar", Some("SOURCE_ONLY")),
-        // "operations performed by DMS on the Db2 target".
-        ("db2", "LoadTimeout", Some("TARGET_ONLY")),
+        // "DMS retrieves the entire document from the MongoDB source during migration", and
+        // "DMS only uses this setting if the target endpoint is a DocumentDB elastic cluster":
+        // two settings of ONE engine restricted to opposite directions.
+        ("mongodb", "UseUpdateLookUp", Some("SOURCE_ONLY")),
+        ("mongodb", "ReplicateShardCollections", Some("TARGET_ONLY")),
+        // A connection parameter of that same engine, restricted to neither.
+        ("mongodb", "ServerName", None),
     ];
 
     for (engine_name, setting, expected) in rows {
@@ -452,7 +461,7 @@ async fn applicability_is_carried_only_where_the_setting_is_restricted_to_one_di
     // An engine whose published settings their own documentation restricts nowhere carries no
     // `Applicability` on any entry, whichever directions DMS runs it in: one row per
     // direction.
-    for engine_name in ["dynamodb", "kinesis", "redis", "mongodb", "sybase"] {
+    for engine_name in ["dynamodb", "kinesis", "redis", "timestream", "sybase"] {
         for entry in settings_of(&emulator, engine_name, engine_name).await {
             assert_eq!(
                 entry.get("Applicability"),
@@ -478,6 +487,12 @@ async fn every_setting_reports_its_sensitivity() {
         ("postgres", "DatabaseName", true),
         ("postgres", "Username", true),
         ("postgres", "Port", false),
+        // "The MongoDB database name" (`MongoDbSettings$AuthSource`) and "The Babelfish for
+        // Aurora PostgreSQL database name for the endpoint": a database of the customer's own
+        // store, under whichever name the engine publishes it.
+        ("mongodb", "AuthSource", true),
+        ("postgres", "BabelfishDatabaseName", true),
+        ("mongodb", "AuthMechanism", false),
         ("oracle", "AsmPassword", true),
         ("oracle", "SecurityDbEncryption", true),
         ("oracle", "SecretsManagerSecretId", false),
@@ -542,7 +557,11 @@ async fn every_setting_reports_the_serverless_object_it_is_configured_on() {
         ("mysql", "DatabaseName", "DataProvider"),
         ("mysql", "AfterConnectScript", "ReplicationConfig"),
         ("mysql", "AuthenticationMethod", "NotSupported"),
-        ("mysql", "CleanSourceMetadataOnMismatch", "NotSupported"),
+        // DMS publishes the catalog per engine name, so two engines reading ONE settings
+        // structure still place a shared setting as their own catalogs state it.
+        ("mysql", "CleanSourceMetadataOnMismatch", "ReplicationConfig"),
+        ("mariadb", "CleanSourceMetadataOnMismatch", "NotSupported"),
+        ("aurora", "CleanSourceMetadataOnMismatch", "NotSupported"),
         // `DataProviderSettings` names no data provider for these stores, so the connection to
         // each is read off what the setting configures.
         ("elasticsearch", "EndpointUri", "DataProvider"),
@@ -563,10 +582,32 @@ async fn every_setting_reports_the_serverless_object_it_is_configured_on() {
         ("s3", "BucketName", "DataProvider"),
         ("s3", "CompressionType", "ReplicationConfig"),
         // MongoDB publishes the Secrets Manager pair, so its clear-text login is configured
-        // nowhere, and its document-reading settings are its own family's placement.
+        // nowhere, and neither is how it authenticates — even though a MongoDB data provider
+        // declares members of those names.
         ("mongodb", "Username", "NotSupported"),
         ("mongodb", "NestingLevel", "NotSupported"),
-        ("mongodb", "AuthSource", "DataProvider"),
+        ("mongodb", "AuthSource", "NotSupported"),
+        ("mongodb", "AuthMechanism", "NotSupported"),
+        ("mongodb", "AuthType", "NotSupported"),
+        // The connection coordinates of that same engine are still the data provider's: the
+        // placement is per SETTING, not per engine.
+        ("mongodb", "ServerName", "DataProvider"),
+        ("mongodb", "Port", "DataProvider"),
+        // One setting of one name is placed differently by the catalogs of two engines.
+        ("kafka", "UseLargeIntegerValue", "DataProvider"),
+        ("kinesis", "UseLargeIntegerValue", "ReplicationConfig"),
+        ("mysql", "MaxFileSize", "ReplicationConfig"),
+        ("db2", "MaxFileSize", "NotSupported"),
+        ("postgres", "ExecuteTimeout", "ReplicationConfig"),
+        ("mysql", "ExecuteTimeout", "NotSupported"),
+        // The service access role is placed by what it IS for the engine: the endpoint's own
+        // way of authenticating to a database ("The IAM role you can use to authenticate when
+        // connecting to your endpoint") is configured on no serverless object, while the role
+        // DMS reaches a service through is the connection itself.
+        ("mysql", "ServiceAccessRoleArn", "NotSupported"),
+        ("postgres", "ServiceAccessRoleArn", "NotSupported"),
+        ("redshift", "ServiceAccessRoleArn", "DataProvider"),
+        ("s3", "ServiceAccessRoleArn", "DataProvider"),
         ("neptune", "IamAuthEnabled", "DataProvider"),
         ("neptune", "S3BucketFolder", "DataProvider"),
         ("neptune", "MaxRetryCount", "ReplicationConfig"),
@@ -599,6 +640,63 @@ async fn every_setting_reports_the_serverless_object_it_is_configured_on() {
             "NotSupported",
             "case \"redis\": expected every setting of a store serverless runs no replication \
              for to be placed on no object, got {entry}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_setting_reports_the_bounds_and_the_default_its_engines_catalog_publishes() {
+    let emulator = Emulator::new();
+
+    // Each row is a setting of one engine with the least and the greatest value that engine's
+    // catalog admits for it and the value DMS applies when a request names none. The rows span
+    // a setting bounded at both ends, one bounded from below only, one carrying a default
+    // beside its bounds, ones carrying a default and no bound, settings the catalog bounds and
+    // defaults nowhere, and one setting name bounded by one engine's catalog and not by
+    // another's — so none of the three members can be answered from the engine alone.
+    #[allow(clippy::type_complexity)]
+    let rows: &[(&str, &str, Option<i64>, Option<i64>, Option<&str>)] = &[
+        ("mysql", "EventsPollInterval", Some(1), Some(60), None),
+        ("mysql", "MaxFileSize", Some(1), Some(100_000_000), None),
+        ("mysql", "ParallelLoadThreads", Some(1), Some(5), Some("1")),
+        ("mariadb", "ParallelLoadThreads", Some(1), Some(5), Some("1")),
+        ("gcp-mysql", "EventsPollInterval", Some(1), Some(60), None),
+        ("postgres", "HeartbeatFrequency", Some(1), None, None),
+        ("postgres", "MaxFileSize", None, None, None),
+        ("db2", "MaxKBytesPerRead", Some(8), None, None),
+        ("mongodb", "AuthType", None, None, Some("password")),
+        ("mongodb", "AuthMechanism", None, None, Some("default")),
+        (
+            "redis",
+            "SslSecurityProtocol",
+            None,
+            None,
+            Some("ssl-encryption"),
+        ),
+        ("mysql", "AfterConnectScript", None, None, None),
+        ("db2", "WriteBufferSize", None, None, None),
+    ];
+
+    for (engine_name, setting, min, max, default_value) in rows {
+        let settings = settings_of(&emulator, engine_name, engine_name).await;
+        let entry = setting_named(&settings, setting).unwrap_or_else(|| {
+            panic!("case {engine_name:?}/{setting:?}: expected the setting to be published")
+        });
+        assert_eq!(
+            entry.get("IntValueMin").and_then(Value::as_i64),
+            *min,
+            "case {engine_name:?}/{setting:?}: expected the least value {min:?}, got {entry}"
+        );
+        assert_eq!(
+            entry.get("IntValueMax").and_then(Value::as_i64),
+            *max,
+            "case {engine_name:?}/{setting:?}: expected the greatest value {max:?}, got {entry}"
+        );
+        assert_eq!(
+            entry.get("DefaultValue").and_then(Value::as_str),
+            *default_value,
+            "case {engine_name:?}/{setting:?}: expected the default {default_value:?}, got \
+             {entry}"
         );
     }
 }

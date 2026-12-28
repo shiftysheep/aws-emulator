@@ -193,6 +193,89 @@ fn names_a_comparison(clause: &str) -> bool {
 pub const POLICY_LOCKOUT_MESSAGE: &str =
     "The new key policy will not allow you to update the key policy in the future.";
 
+/// How KMS words the refusal of a key policy that names an identity this account does not
+/// hold: the criterion's own sentence, entirely FIXED text — the offending value is NOT
+/// echoed, so nothing of the submitted document appears in it.
+pub const INVALID_PRINCIPALS_MESSAGE: &str =
+    "Policy contains a statement with one or more invalid principals.";
+
+/// What IAM ANSWERED about the principals a submitted key policy names.
+///
+/// "The principals in the key policy must exist and be visible to KMS"
+/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`), so a document
+/// is resolved against this account's IAM before it is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PolicyPrincipals {
+    /// Nothing IAM answered refuses a principal the document names.
+    AllResolve,
+    /// IAM answered that this account holds no identity one of them names.
+    OneIsAbsent,
+}
+
+/// What IAM answers about every principal the key policy document `policy` names, asked
+/// before the document is judged ([`judge_key_policy`]).
+///
+/// WHICH values a document names is the shared reading of a policy's principal elements
+/// (`::service_common::iam_policy_principals::policy_principals`), and what IAM says about
+/// one is the tree's ONE resolution of a policy principal
+/// (`::service_common::iam_principal::resolve_identity`), which every other emulated service
+/// that writes a resource-based policy asks — so two services handed the same principal
+/// cannot answer differently. IAM holds an entity under a name AND a path and reports both,
+/// so an ARN naming the right name under a path IAM holds nothing under names no identity of
+/// this account either.
+///
+/// A refusal rests on what IAM SAID, so only a value IAM answered about can be one.
+/// Everything else resolves to nothing to refuse:
+///
+/// * the wildcard, an account by its id or its root, a service, federated or canonical-user
+///   principal, and any value that is no identity ARN at all;
+/// * an identity of ANOTHER account, whose IAM this emulator is not the one to ask;
+/// * a role under the path AWS reserves for SERVICE-LINKED roles, which the service it
+///   belongs to creates and holds rather than the account;
+/// * the CALLING principal, visible to KMS by construction — it just made this call —
+///   whether or not an IAM record of this account backs it;
+/// * everything, when the ask does not reach IAM at all: a refusal this emulator cannot
+///   ground in an answer would withhold a grant AWS permits.
+///
+/// The ask travels to IAM, so call it BEFORE this service's store is locked.
+pub async fn resolve_key_policy_principals(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    caller: &authorization::Caller,
+    policy: &str,
+) -> PolicyPrincipals {
+    for principal in ::service_common::iam_policy_principals::policy_principals(policy) {
+        if answers_for_itself(caller, &principal) {
+            continue;
+        }
+        // IAM holds an entity under a name and a path, so the right name under another path
+        // names no identity this account holds either: both answers that are not `Resolved`
+        // are the one refusal.
+        if ::service_common::iam_principal::resolve_identity(ctx, region, &principal).await
+            != ::service_common::iam_principal::IdentityAnswer::Resolved
+        {
+            return PolicyPrincipals::OneIsAbsent;
+        }
+    }
+    PolicyPrincipals::AllResolve
+}
+
+/// Whether `principal` is a value no ask of IAM decides: the CALLING principal, or a role
+/// under the path AWS reserves for service-linked roles.
+fn answers_for_itself(caller: &authorization::Caller, principal: &str) -> bool {
+    if caller.arn == principal || caller.principals.iter().any(|named| named == principal) {
+        return true;
+    }
+    // A role under the path AWS reserves for SERVICE-LINKED roles is created and held by the
+    // service it belongs to rather than by the account — an Auto Scaling group's own role is
+    // there because the group is — so the account's own records are not what answers for it
+    // and a key policy naming one is a document KMS resolves. The reserved path is IAM's own
+    // (`is_service_linked_role_path`).
+    ::service_common::iam_role::role_path(principal).is_some_and(
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::is_service_linked_role_path,
+    )
+}
+
 /// Why KMS will not attach a key policy document a request carried. Both classes are
 /// the modelled `MalformedPolicyDocumentException` ("the specified policy is not
 /// syntactically or semantically correct") and differ only in the message they carry.
@@ -209,6 +292,9 @@ pub enum KeyPolicyRefusal {
     /// `PutKeyPolicy` on the key, and the request did not ask for the safety check to be
     /// bypassed: [`POLICY_LOCKOUT_MESSAGE`].
     Lockout,
+    /// The document names an identity this account does not hold
+    /// ([`resolve_key_policy_principals`]): [`INVALID_PRINCIPALS_MESSAGE`].
+    AbsentPrincipal,
 }
 
 impl KeyPolicyRefusal {
@@ -218,6 +304,7 @@ impl KeyPolicyRefusal {
         match self {
             Self::Malformed => None,
             Self::Lockout => Some(POLICY_LOCKOUT_MESSAGE.to_string()),
+            Self::AbsentPrincipal => Some(INVALID_PRINCIPALS_MESSAGE.to_string()),
         }
     }
 }
@@ -244,11 +331,18 @@ impl KeyPolicyRefusal {
 /// document it is, and never reported as a lockout — [`POLICY_LOCKOUT_MESSAGE`] states a
 /// verdict about a document's effect, and the remedy it implies
 /// (`BypassPolicyLockoutSafetyCheck`) does not make an unreadable document readable.
+///
+/// The THIRD criterion, that "the principals in the key policy must exist and be visible to
+/// KMS", is asked last because the member states it last, after the two above: `principals`
+/// is what IAM answered about them ([`resolve_key_policy_principals`], resolved before this
+/// service's store was locked), so one document failing several criteria is refused by the
+/// first of them the member names.
 pub fn judge_key_policy(
     policy: &str,
     caller: &authorization::Caller,
     key_arn: &str,
     bypass_policy_lockout_safety_check: bool,
+    principals: PolicyPrincipals,
 ) -> Result<(), KeyPolicyRefusal> {
     if !is_well_formed_key_policy(policy) {
         return Err(KeyPolicyRefusal::Malformed);
@@ -263,6 +357,9 @@ pub fn judge_key_policy(
         && !authorization::permits_policy_management(caller, &attached, key_arn)
     {
         return Err(KeyPolicyRefusal::Lockout);
+    }
+    if principals == PolicyPrincipals::OneIsAbsent {
+        return Err(KeyPolicyRefusal::AbsentPrincipal);
     }
     Ok(())
 }

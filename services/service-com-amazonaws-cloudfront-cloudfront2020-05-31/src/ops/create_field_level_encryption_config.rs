@@ -16,6 +16,14 @@
 //! one either — is refused with `QueryArgProfileEmpty` before anything is minted
 //! ([`crate::state::query_arg_profile_missing`] states the rule).
 //!
+//! `CallerReference` is "a unique number that ensures the request can't be replayed" and
+//! nothing more, so a create under a reference this account already holds a configuration
+//! under is refused with `FieldLevelEncryptionConfigAlreadyExists` whatever it carries — the
+//! rule the neighbouring field-level encryption PROFILE, whose reference the model documents
+//! in the same words, is created under too. Only where the model documents that a repeat is
+//! answered from the stored record (`InvalidationBatch$CallerReference`) does a repeat report
+//! the resource the first call created.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -262,35 +270,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A caller reference identifies ONE configuration for its whole life: it is "a unique
-        // number that ensures the request can't be replayed", so a repeat under a reference
-        // the store already holds is either the SAME request again or a second configuration
-        // under a taken reference. What separates the two is the content of the configuration
-        // — the rule this service's distribution, origin access identity, public key and
-        // field-level encryption profile creates follow for their own references: a repeat
-        // whose configuration is the one that reference already names is answered with that
-        // configuration, its version and its location (creating nothing), and a repeat that
-        // changes the configuration is refused. The comparison is record against record, and
-        // the record is the resolved document itself, so two requests that would leave behind
-        // the same stored configuration are the same request again — and one that would leave
-        // behind a different one is refused.
-        if let Some(existing) =
-            store.field_level_encryption_config_by_caller_reference(&config.caller_reference)
+        // A caller reference identifies ONE configuration for its whole life. What the model
+        // says the member is FOR decides what a repeat under it is answered with: "a unique
+        // number that ensures the request can't be replayed"
+        // (`FieldLevelEncryptionConfig$CallerReference`) and nothing more, so a create under a
+        // reference the store already holds is refused whatever it carries — there is no
+        // repeat of it the service answers from the stored record, as there is where the model
+        // documents one ("CloudFront returns information about the invalidation request that
+        // you previously created with the same `CallerReference`",
+        // `InvalidationBatch$CallerReference`). The neighbouring resource whose reference the
+        // model documents in the SAME words, the field-level encryption PROFILE, is refused
+        // the same way (`crate::ops::create_field_level_encryption_profile`).
+        //
+        // The conflict is over the reference the REQUEST carried, so the sentence is fixed
+        // service text and names no stored identifier, and the configuration that holds the
+        // reference is left exactly as it was.
+        if store
+            .field_level_encryption_config_by_caller_reference(&config.caller_reference)
+            .is_some()
         {
-            if crate::state::same_field_level_encryption_config(&existing.config, &config) {
-                // The same request again: the record the first create left behind, at its
-                // current version and its location. Nothing is minted and nothing is stored.
-                return Ok(CreateFieldLevelEncryptionConfigOutput {
-                    field_level_encryption: Some(existing.to_field_level_encryption()),
-                    location: Some(crate::state::location_uri(
-                        ctx,
-                        &crate::state::field_level_encryption_config_path(&existing.id),
-                    )),
-                    e_tag: Some(existing.etag.clone()),
-                });
-            }
-            // The conflict is over the reference the REQUEST carried, so the sentence is
-            // fixed service text and names no stored identifier.
             return Err(
                 CreateFieldLevelEncryptionConfigErrorModeled::FieldLevelEncryptionConfigAlreadyExists(
                     FieldLevelEncryptionConfigAlreadyExists {
@@ -313,10 +311,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // CloudFront supplies for a configuration stating no content type section carries it —
         // selects no profile at all rather than an unknown one.
         //
-        // Checked AFTER the caller reference above, because the replay that reference answers
-        // creates nothing: it reports the configuration the first create already stored, whose
-        // profiles were resolved then, so a repeat of that request stays idempotent even if
-        // one of the profiles it named has since been deleted.
+        // Checked AFTER the caller reference above, as the field-level encryption profile's
+        // create checks the references it resolves after its own uniqueness values: a create
+        // refused on a reference already taken stores nothing, so the profiles a stored record
+        // names stay the ones that were resolved when it was stored.
         let names_unknown_profile = query_arg_profiles
             .iter()
             .map(|profile| profile.profile_id.as_str())

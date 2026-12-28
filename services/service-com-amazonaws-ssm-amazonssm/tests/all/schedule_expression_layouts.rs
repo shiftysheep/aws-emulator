@@ -60,8 +60,10 @@ struct Layout {
     served: bool,
     /// Whether an ASSOCIATION may be applied on it: a schedule the service reads whose
     /// interval also reaches the minimum State Manager applies an association on
-    /// (`state::associations::MIN_ASSOCIATION_RATE_MINUTES`), which is the one rule the two
-    /// writes do not share.
+    /// (`state::associations::MIN_ASSOCIATION_RATE_MINUTES`) and whose cron body states an
+    /// occurrence pattern State Manager schedules an association on
+    /// (`state::associations::cron_not_accepted_message`) — the rules the two writes do not
+    /// share.
     applies_an_association: bool,
 }
 
@@ -75,8 +77,9 @@ fn layouts() -> Vec<Layout> {
         served,
         applies_an_association: served,
     };
-    // A schedule this service READS whose rate interval is shorter than the half hour an
-    // association is applied on: the window takes it, the association does not.
+    // A schedule this service READS that an association is nevertheless not applied on: a rate
+    // interval shorter than the half hour, or a cron body stating an occurrence pattern State
+    // Manager does not schedule an association on. The window takes it, the association does not.
     let window_only = |case, expression| Layout {
         case,
         expression,
@@ -88,7 +91,7 @@ fn layouts() -> Vec<Layout> {
         // [Year].
         row("the six documented fields", "cron(0 8 ? * MON *)", true),
         row("a step among those six", "cron(0/15 * ? * * *)", true),
-        row("a day-of-week range", "cron(30 9 ? * MON-FRI *)", true),
+        window_only("a day-of-week range", "cron(30 9 ? * MON-FRI *)"),
         row("a named month and a year", "cron(15 2 1 JAN ? 2035)", true),
         // The service's own cron dialect: the last day, the nearest weekday and the nth
         // weekday of the month.

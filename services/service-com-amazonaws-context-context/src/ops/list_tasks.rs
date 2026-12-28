@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTasks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTasks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTasks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -93,10 +84,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `ListTasksError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#ListTasks")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#ListTasks",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListTasksErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -150,18 +145,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTasks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTasksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTasks"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        // "Defaults to 20" is this member's own documented default, not the one the
+        // service's other listings carry.
+        let page_size = crate::state::page_size_with_default(
+            input.max_results,
+            crate::state::DEFAULT_TASKS_MAX_RESULTS,
+        );
+        let mut store = state.lock();
+
+        // A task is held under the agent context it imports into, which
+        // `agentContextId` addresses as a bare id or as the full ARN form the member
+        // also accepts: a request naming an agent context this account does not hold
+        // addresses no collection of tasks to list.
+        let Some(agent_context) = store.settled_agent_context(&input.agent_context_id, now) else {
+            return Err(ListTasksErrorModeled::ResourceNotFoundException(
+                crate::state::agent_context_not_found(&region, &input.agent_context_id),
+            )
+            .into());
+        };
+        let agent_context_id = agent_context.id.clone();
+
+        // `nextToken` is "The pagination token from a previous ListTasks response":
+        // the store authenticates the cursor it issued, so a value it did not mint
+        // names no position to resume from and is refused rather than silently served
+        // as a first page.
+        let page = store.task_page(
+            &agent_context_id,
+            input.status.as_deref(),
+            input.r#type.as_deref(),
+            now,
+            input.next_token.as_deref(),
+            page_size,
+        );
+        let Some((items, next_token)) = page else {
+            return Err(ListTasksErrorModeled::ValidationException(
+                crate::state::field_validation(
+                    "nextToken",
+                    "The nextToken value is not a pagination cursor this operation issued.",
+                ),
+            )
+            .into());
+        };
+
+        Ok(ListTasksOutput { items, next_token })
     }
 }
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The task store is unavailable.";

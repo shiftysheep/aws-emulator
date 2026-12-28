@@ -447,6 +447,16 @@ pub fn at(value: &Value, pointer: &str) -> Value {
     value.pointer(pointer).cloned().unwrap_or(Value::Null)
 }
 
+/// Whether `answer` carries `member` AS A KEY — what a client branching on an optional
+/// member's presence sees, which it does not see for a member the answer leaves out. An
+/// absent member and one serialized as `null` are different answers, and [`at`] cannot tell
+/// them apart, so an assertion about a member AWS omits asks this instead.
+pub fn carries(answer: &Value, member: &str) -> bool {
+    answer
+        .as_object()
+        .is_some_and(|members| members.contains_key(member))
+}
+
 /// `GET <path>` at the registry address `authority`, presenting `token` the way a container
 /// client presents a `docker login` credential (HTTP Basic, which is what an authorization
 /// token decodes to) — the ONE dialling convention this crate's suites use for the Docker

@@ -7489,6 +7489,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexpr"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a84de6a9df442363b08f5dbf0cd5b92edc70097b89c4ce4bfea4679fe48bc67"
+dependencies = [
+ "itoa",
+ "lexpr-macros",
+ "ryu",
+]
+
+[[package]]
+name = "lexpr-macros"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36b5cb8bb985c81a8ac1a0f8b5c4865214f574ddd64397ef7a99c236e21f35bb"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "libbz2-rs-sys"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12230,6 +12251,10 @@ dependencies = [
  "hex",
  "http",
  "serde_json",
+ "service-com-amazonaws-apigateway-backplanecontrolservice",
+ "service-com-amazonaws-cloudfront-cloudfront2020-05-31",
+ "service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10",
+ "service-com-amazonaws-wafv2-awswaf-20190729",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -12383,6 +12408,7 @@ dependencies = [
  "parquet",
  "serde",
  "serde_json",
+ "service-com-amazonaws-glue-awsglue",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
@@ -13377,7 +13403,9 @@ dependencies = [
  "flate2",
  "hex",
  "http",
+ "lexpr",
  "regex",
+ "rust-stemmers",
  "serde_json",
  "service-com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice",
  "service-com-amazonaws-bedrockruntime-amazonbedrockfrontendservice",
@@ -13390,6 +13418,7 @@ dependencies = [
  "service-common",
  "sha2 0.10.9",
  "smithy-model-embed",
+ "stop-words 0.8.1",
  "tokio",
  "tracing",
 ]
@@ -13530,6 +13559,7 @@ dependencies = [
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-s3files-s3files",
  "service-com-amazonaws-s3vectors-s3vectors",
  "service-com-amazonaws-secretsmanager-secretsmanager",
  "service-com-amazonaws-sfn-awsstepfunctions",
@@ -13890,6 +13920,10 @@ dependencies = [
  "percent-encoding",
  "regex",
  "serde_json",
+ "service-com-amazonaws-chimesdkmediapipelines-chimesdkmediapipelinesservice",
+ "service-com-amazonaws-chimesdkmeetings-chimemeetingssdkservice",
+ "service-com-amazonaws-chimesdkmessaging-chimemessagingservice",
+ "service-com-amazonaws-chimesdkvoice-chimesdktelephonyservice",
  "service-com-amazonaws-pinpoint-pinpoint",
  "service-common",
  "sha2 0.10.9",
@@ -14275,6 +14309,7 @@ dependencies = [
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-inspector2-inspector2",
+ "service-com-amazonaws-internetmonitor-internetmonitor20210603",
  "service-com-amazonaws-iot-awsiotservice",
  "service-com-amazonaws-iotdeviceadvisor-iotsenateservice",
  "service-com-amazonaws-iotsitewise-awsiotsitewise",
@@ -14308,6 +14343,7 @@ dependencies = [
  "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-ssm-amazonssm",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
+ "service-com-amazonaws-translate-awsshinefrontendservice-20170701",
  "service-com-amazonaws-vpclattice-mercurycontrolplane",
  "service-common",
  "sha2 0.10.9",
@@ -16475,6 +16511,7 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "ciborium",
  "fancy-regex 0.16.2",
  "hex",
  "http",
@@ -16805,6 +16842,7 @@ dependencies = [
  "aws-sdk-acm",
  "aws-sdk-eventbridge",
  "aws-sdk-kms",
+ "aws-sdk-lambda",
  "aws-sdk-resourcegroups",
  "aws-sdk-s3",
  "aws-sdk-ssm",
@@ -18492,6 +18530,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-com-amazonaws-iamtoolbox-authrequestservice",
+ "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -18791,6 +18830,7 @@ dependencies = [
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-iotdataplane-iotmoonrakerservice",
+ "service-com-amazonaws-iotsitewise-awsiotsitewise",
  "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
@@ -19403,6 +19443,7 @@ dependencies = [
  "hex",
  "http",
  "md-5 0.10.6",
+ "proptest",
  "ruzstd",
  "serde_json",
  "service-com-amazonaws-account-account",
@@ -20580,6 +20621,7 @@ dependencies = [
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -20990,6 +21032,7 @@ dependencies = [
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-cloudformation",
+ "aws-sdk-ec2",
  "aws-sdk-iam",
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
@@ -20999,6 +21042,7 @@ dependencies = [
  "csv",
  "hex",
  "http",
+ "ipnet",
  "proptest",
  "serde_json",
  "service-com-amazonaws-cloudformation-cloudformation",
@@ -22573,6 +22617,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "unicode-properties",
  "uuid",
  "vorbis_rs",
 ]
@@ -22724,6 +22769,7 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",
+ "service-com-amazonaws-wisdom-wisdomservice",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -23469,6 +23515,7 @@ dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
+ "base64 0.22.1",
  "bytes",
  "hex",
  "http",
@@ -24470,6 +24517,7 @@ dependencies = [
  "service-com-amazonaws-cloudformation-cloudformation",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-servicecatalogappregistry-aws242appregistry",
  "service-com-amazonaws-ssm-amazonssm",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
@@ -24790,10 +24838,12 @@ dependencies = [
  "chrono",
  "hex",
  "http",
+ "percent-encoding",
  "rcgen",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-signerdata-signerdataplane",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
@@ -25924,6 +25974,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "unicode-properties",
  "whatlang",
  "zip",
 ]
@@ -26161,6 +26212,7 @@ dependencies = [
  "service-com-amazonaws-firehose-firehose-20150804",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",
  "tokio",
@@ -26524,6 +26576,7 @@ dependencies = [
  "mime_guess",
  "mp4",
  "mqttbytes",
+ "murmur3",
  "num2words",
  "oxrdf",
  "oxttl",

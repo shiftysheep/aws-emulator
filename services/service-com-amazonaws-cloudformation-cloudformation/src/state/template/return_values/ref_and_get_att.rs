@@ -43,6 +43,13 @@ mod ivs_realtime;
 /// The three NAMED AWS Elemental MediaPackage v2 rows, carried in a file of their own for the
 /// same reason.
 mod mediapackagev2_rows;
+/// The three Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate rows that publish a
+/// read-only value — the app block, the application and the entitlement — carried in a file of
+/// their own for the same reason.
+mod appstream_estate;
+/// The three Amazon CloudFront EDGE-ENTITY rows — the connection function, the connection
+/// group and the VPC origin — carried in a file of their own for the same reason.
+mod cloudfront_edge_rows;
 /// The six Amazon GameLift Servers game-hosting ESTATE rows, carried in a file of their own
 /// for the same reason.
 mod gamelift_estate;
@@ -108,6 +115,9 @@ mod securityhub_v2_rows;
 /// vocabulary, the vocabulary filter and the Call Analytics category — carried in a file of
 /// their own for the same reason.
 mod transcribe;
+/// Amazon Translate's two rows — the parallel data resource and the custom terminology —
+/// carried in a file of their own for the same reason.
+mod translate;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.
@@ -160,3 +170,7 @@ use crate::state::provisioner::network_manager as networkmanager;
 // The four AWS Transfer Family types' own names, identifier forms, ARN paths and published
 // attributes, which live beside the arms that provision them.
 use crate::state::provisioner::transfer_resources as transfer;
+// The other Amazon S3 Control types' own names and the identity a POLICY on a Multi-Region
+// Access Point publishes, which live beside the arms that provision them, so this catalogue and
+// those arms cannot name the same thing differently.
+use crate::state::provisioning::s3control_resources as s3control;

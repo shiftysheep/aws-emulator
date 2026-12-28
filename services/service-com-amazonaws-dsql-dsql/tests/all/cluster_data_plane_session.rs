@@ -575,11 +575,11 @@ pub(crate) enum Transport {
 }
 
 /// A connection to the cluster endpoint, in the clear or upgraded to TLS.
-trait Connection: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+pub(crate) trait Connection: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Connection for T {}
 
 /// What a client holds: the stream, whatever it is now.
-type Client = Box<dyn Connection>;
+pub(crate) type Client = Box<dyn Connection>;
 
 /// A refusal the server sent: the severity, the SQLSTATE a client branches on,
 /// the sentence it reports and the hint beside it.
@@ -754,7 +754,22 @@ pub(crate) async fn login_at(
         .unwrap_or_else(|error| {
             panic!("case {case}: the published endpoint {host}:{port} must accept a connection, got {error}")
         });
-    let mut conn: Client = Box::new(stream);
+    login_over(case, Box::new(stream), transport, user, password, database).await
+}
+
+/// [`login_at`] over a connection a client has ALREADY opened to the cluster's plane — the
+/// one an in-process client of this emulator opens to the address the control plane published
+/// (`service_common::dialable_data_planes`), which the plane's own handler serves exactly as
+/// it serves one accepted on the listener.
+pub(crate) async fn login_over(
+    case: &str,
+    conn: Client,
+    transport: Transport,
+    user: &str,
+    password: &str,
+    database: Option<&str>,
+) -> Result<PostgresSession, Refusal> {
+    let mut conn: Client = conn;
     if transport == Transport::Tls {
         let mut request = Vec::new();
         request.extend_from_slice(&8i32.to_be_bytes());

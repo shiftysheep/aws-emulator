@@ -58,8 +58,9 @@
 //! operation's output prefix and reads the manifest it holds reads what this task wrote
 //! ([`crate::state::write_bulk_operation_output`]): the manifest naming the input objects it
 //! read and how far it got through each, and one data file per kind of output the request
-//! asked for that the task has records of — the
-//! input records it could not apply. A destination the task cannot report into fails it, the
+//! asked for that the task has records of, each under the segment of its own class — the
+//! input records it could not process, and the writes a record's own condition turned down.
+//! A destination the task cannot report into fails it, the
 //! way an unreadable source does. `MaxWriteRequestUnits` is the throughput the operation may
 //! consume while it runs and `PerformanceTier` the tier it runs in: both are read and held to
 //! their own shape, and neither changes what the call answers or what it writes — this

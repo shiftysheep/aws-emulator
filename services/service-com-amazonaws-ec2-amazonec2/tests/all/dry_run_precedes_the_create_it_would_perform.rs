@@ -11,16 +11,19 @@
 //! CALLER, and the request it is set on is not performed at all: the verdict — HTTP 412
 //! `DryRunOperation`, with EC2's own sentence — is answered BEFORE the operation validates
 //! the parameters of the resource it would create, and nothing is stored. What still comes
-//! first is the request's MODELLED shape, which the protocol boundary enforces ahead of any
-//! handler: a request missing a member the model marks `required` is not a request the
-//! action could have been performed for, so it is answered as the malformed request it is.
+//! first is a member the model marks `required` that the request states NO value for, which
+//! the protocol boundary answers ahead of any handler: that is not a request the action could
+//! have been performed for, so it is answered as the malformed request it is.
 //!
 //! The rows differ along what the rule generalises over: WHICH fault the create would
 //! otherwise have refused — a parameter the request left out (at the top level and inside a
 //! list entry), a value outside a published catalog, a value outside a published range, and a
 //! time already past — crossed with a request that is wholly valid (whose dry run says the
-//! same thing). The second test is the boundary the rule stops at: a request outside the
-//! MODELLED shape, in each of the two ways it can be, answered ahead of the flag. Every row
+//! same thing). The second test is the boundary the rule stops at, in each of the two ways a
+//! request can be outside the MODELLED shape: the absent member, answered ahead of the flag,
+//! beside a value outside a modelled catalog — which the request not being made means nothing
+//! ever reads, so the probe is answered first there
+//! (`dry_run_precedes_modelled_value_rules.rs` owns that rule). Every row
 //! of the first table is asked TWICE: once under `DryRun`, where the answer is the verdict,
 //! and once without it, where the create's own refusal — or its success — is what the row
 //! would have earned.
@@ -236,23 +239,31 @@ async fn a_dry_run_is_answered_before_the_create_validates_what_it_would_create(
     }
 }
 
+/// One row of the table below: the case, the request, the answer it earns with no flag, and
+/// the answer a probe of it earns — each answer an HTTP status beside the EC2 error code.
+type OutsideTheModel = (&'static str, Params, (u16, &'static str), (u16, &'static str));
+
 #[tokio::test]
 async fn a_request_the_model_itself_refuses_is_answered_ahead_of_the_flag() {
-    // The boundary the rule stops at: a request the MODEL refuses is not one the action
-    // could have been performed for at all, so the protocol boundary answers it ahead of the
-    // handler — with the flag set or not. The two rows are the two ways a request can be
-    // outside the modelled shape: a member marked `required` that it leaves out
-    // (`TotalTargetCapacity`), and a value outside a modelled enum (`InstanceType`).
+    // The boundary the rule stops at: a request that states NO value for a member the model
+    // marks `required` is not a request the action could have been performed for at all, so the
+    // protocol boundary answers it ahead of the handler — with the flag set or not. A value the
+    // request DOES state is the other way round: the request is not made, so a value outside a
+    // modelled catalog is never read and the probe is answered first
+    // (`dry_run_precedes_modelled_value_rules.rs` owns that rule). The two rows are the two
+    // ways a request can be outside the modelled shape: a member marked `required` that it
+    // leaves out (`TotalTargetCapacity`), and a value outside a modelled enum (`InstanceType`).
     let router = super::ec2_query::emulator().0;
     let (_, zones) = call(&router, REGION, "DescribeAvailabilityZones", &[]).await;
     let zone = element(&zones, "zoneName")
         .unwrap_or_else(|| panic!("the Region must report a zone, got {zones}"));
     let valid = complete(&zone);
-    let outside_the_model: [(&str, Params, &str); 2] = [
+    let outside_the_model: [OutsideTheModel; 2] = [
         (
             "a required member left out",
             without(&valid, "TotalTargetCapacity"),
-            MISSING_PARAMETER,
+            (400, MISSING_PARAMETER),
+            (400, MISSING_PARAMETER),
         ),
         (
             "a value outside a modelled enum",
@@ -261,24 +272,25 @@ async fn a_request_the_model_itself_refuses_is_answered_ahead_of_the_flag() {
                 "InstanceTypeSpecification.1.InstanceType",
                 "not-an-instance-type",
             ),
-            "InvalidParameterValue",
+            (400, "InvalidParameterValue"),
+            (DRY_RUN_OPERATION_STATUS, DRY_RUN_OPERATION),
         ),
     ];
 
-    for (case, params, code) in outside_the_model {
+    for (case, params, answered, probed) in outside_the_model {
         for (flagged, flag) in [("with no flag", false), ("under DryRun", true)] {
             let case = format!("{case}, {flagged}");
             let mut params = params.clone();
             if flag {
                 params.push(p("DryRun", "true"));
             }
-            let (status, body) =
+            let (status, code) = if flag { probed } else { answered };
+            let (answered_status, body) =
                 call(&router, REGION, "CreateCapacityReservationFleet", &params).await;
             assert_eq!(
-                (status, error_code(&body).as_str()),
-                (400, code),
-                "case {case:?}: expected the modelled shape to be refused, got {status} with \
-                 {body}"
+                (answered_status, error_code(&body).as_str()),
+                (status, code),
+                "case {case:?}: expected HTTP {status} {code}, got {answered_status} with {body}"
             );
         }
     }

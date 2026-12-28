@@ -333,6 +333,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the NETWORK the provider was handed has to be one that EXISTS: `VpcConfig` names
+        // the subnets "where the capacity provider launches compute instances" and the groups
+        // that "control network access" for them, and Lambda stands that compute up there — so
+        // every id is resolved by ASKING Amazon EC2, the service that owns subnets and security
+        // groups, before anything is persisted, and a reference that service holds nothing for is
+        // the modelled 400 naming the member and the offending ids
+        // (`crate::state::capacity_provider::subnets`, which states that a read that could not be
+        // made refuses nothing and confirms nothing). It is awaited with no store guard held.
+        let placement = crate::state::capacity_provider::subnets::resolve_capacity_provider_vpc_config(
+            ctx,
+            &region,
+            &input.vpc_config,
+        )
+        .await;
+        if let crate::state::capacity_provider::subnets::PlacementResolution::Refused(message) =
+            placement
+        {
+            return Err(invalid_parameter(message));
+        }
+
         let mut store = state.lock();
         // The store is first brought up to whatever the clock already made due, so a
         // provider whose own removal was already owed is gone before this call looks for
@@ -376,8 +396,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A capacity provider "manages compute resources for Lambda Event Functions", so the
+        // provider this call creates HOLDS compute: Amazon EC2 instances of the account, in the
+        // subnets its `VpcConfig` names, of a type its `InstanceRequirements` admit, carrying the
+        // tags its `PropagateTags` propagates — on the instance, on the volumes the launch
+        // creates and on its network interfaces. They are launched into the inventory that OWNS
+        // instances ([`crate::state::capacity_provider::instances`]), and only the ids that
+        // service minted are kept, so the provider claims no machine a describe of the account
+        // cannot report.
+        let managed_instance_ids = crate::state::capacity_provider::instances::launch_managed_instances(
+            &*self.engine,
+            &crate::state::capacity_provider::instances::ManagedCapacity {
+                region: &region,
+                vpc_config: &input.vpc_config,
+                instance_requirements: &crate::state::capacity_provider_configuration::reported_instance_requirements(
+                    input.instance_requirements.as_ref(),
+                ),
+                propagate_tags: input.propagate_tags.as_ref(),
+            },
+        );
+
+        // A provider whose placement Amazon EC2 CONFIRMED and whose launch still produced no
+        // machine holds no compute, and nothing will retry the launch — so it reports the state
+        // the model gives such a provider rather than advancing to `Active` and leaving a client
+        // waiting for capacity that is not there. A placement EC2 could not be asked about
+        // confirms nothing either way, so such a provider is left on the clock-owed path: a
+        // refusal and a failure are both grounded in what that service answered.
+        let launch_failed = managed_instance_ids.is_empty()
+            && placement
+                == crate::state::capacity_provider::subnets::PlacementResolution::Resolved;
+        let state = if launch_failed {
+            crate::state::capacity_provider::CAPACITY_PROVIDER_STATE_FAILED
+        } else {
+            crate::state::CAPACITY_PROVIDER_STATE_PENDING
+        };
+
         let record = crate::state::CapacityProviderRecord {
             name: name.clone(),
+            managed_instance_ids,
             arn: crate::state::capacity_provider_arn(&region, &name),
             region,
             // Every configuration member is stored exactly as supplied: one the caller
@@ -398,8 +454,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A capacity provider "manages compute resources", and this call only starts
             // standing them up — the operation answers 202 Accepted. The move to
             // `Active` is owed by the clock at `active_due`, and nothing waits for it
-            // here.
-            state: crate::state::CAPACITY_PROVIDER_STATE_PENDING.to_string(),
+            // here; a provider whose compute could not be launched owes it nothing, and
+            // `materialize` leaves every state but `Pending` where it is.
+            state: state.to_string(),
             active_due: now + crate::state::CAPACITY_PROVIDER_ACTIVATION_DELAY,
             last_modified: crate::state::iso8601(now),
         };

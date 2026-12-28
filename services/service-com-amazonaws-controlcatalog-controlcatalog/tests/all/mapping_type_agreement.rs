@@ -17,7 +17,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
-use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::{
+    mapping_only_common_control_arns,
+    ComAmazonawsControlcatalogControlcatalogState as Catalog,
+};
 
 use crate::control_catalog::{drain, error_code, Emulator};
 use crate::control_mappings::{MAPPINGS_KEY, MAPPINGS_PATH, MAPPING_TYPES, RELATION_TYPES};
@@ -202,6 +205,12 @@ async fn a_mapping_target_resolves_through_the_operation_that_owns_it() {
         !common_controls.is_empty(),
         "case catalog: ListCommonControls must serve the common controls mappings point at"
     );
+    // The common controls a mapping row names by the identifier the catalog publishes them
+    // under without this emulator holding their own entry: `ListCommonControls` reports a
+    // record, so it does not reach these, exactly as `GetControl` does not reach a related
+    // control whose record the emulator does not hold (below).
+    let published_elsewhere: BTreeSet<String> =
+        mapping_only_common_control_arns().into_iter().collect();
 
     // One row per published control: every target it reports is checked against the
     // operation that owns that kind of resource, so a mapping cannot name a resource
@@ -217,9 +226,10 @@ async fn a_mapping_target_resolves_through_the_operation_that_owns_it() {
                 "CommonControl" => {
                     let arn = details["CommonControlArn"].as_str().unwrap_or_default();
                     assert!(
-                        common_controls.contains(arn),
-                        "case {case}: the COMMON_CONTROL target {arn} is not served by \
-                         ListCommonControls"
+                        common_controls.contains(arn) || published_elsewhere.contains(arn),
+                        "case {case}: the COMMON_CONTROL target {arn} is neither served by \
+                         ListCommonControls nor an identifier the catalog publishes the \
+                         common control under"
                     );
                 }
                 "RelatedControl" => {

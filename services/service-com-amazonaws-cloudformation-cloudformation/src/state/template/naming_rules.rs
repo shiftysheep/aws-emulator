@@ -20,6 +20,31 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // "Bucket names must be between 3 (min) and 63 (max) characters long", lowercase
         // (Amazon S3 bucket naming rules).
         S3_BUCKET => rules(63, Characters::LowercaseAlphanumeric),
+        // An Amazon S3 ACCESS POINT's name is a DNS-compatible label of its own: "access point
+        // names must be between 3 and 50 characters long", "can consist only of lowercase
+        // letters, numbers, and hyphens" and "must begin and end with a letter or number"
+        // (Amazon S3's access point naming rules) — and a name outside them is not one S3
+        // Control can address at all, which it answers at URI-parse time rather than as a
+        // refusal of the create. So a generated name is reduced to that set as well as fitted
+        // to its length, exactly as a generated bucket name is.
+        crate::state::provisioning::s3_access_point::S3_ACCESS_POINT => {
+            rules(50, Characters::LowercaseAlphanumeric)
+        }
+        // A MULTI-REGION ACCESS POINT's name is the same kind of label, and that one its own
+        // model fixes: `MultiRegionAccessPointName`, `@length(min: 0, max: 50)` with the
+        // pattern `^[a-z0-9][-a-z0-9]{1,48}[a-z0-9]$` (Amazon S3 Control's own Smithy model,
+        // `smithy_query(query="shape", shape="CreateMultiRegionAccessPointInput")`).
+        crate::state::provisioning::s3control_resources::S3_MULTI_REGION_ACCESS_POINT => {
+            rules(50, Characters::LowercaseAlphanumeric)
+        }
+        // A STORAGE LENS GROUP's name is `StorageLensGroupName`, `@length(min: 1, max: 64)`
+        // with the pattern `^[a-zA-Z0-9\-\_]+$` (that same model,
+        // `smithy_query(query="shape", shape="StorageLensGroup")`), which admits every
+        // character a generated name is built from — letters, digits and the hyphen — so only
+        // the LENGTH has to be fitted.
+        crate::state::provisioning::s3control_resources::S3_STORAGE_LENS_GROUP => {
+            rules(64, Characters::AsGenerated)
+        }
         // IAM `CreateRole.RoleName`: `@length(min: 1, max: 64)` (`roleNameType`, IAM's own
         // Smithy model). A longer name is the 400 `ValidationError` IAM answers, which the
         // stack that declared the role then rolls back on.
@@ -45,7 +70,14 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // stack name does.
         crate::state::provisioner::appstream_resources::APPSTREAM_FLEET
         | crate::state::provisioner::appstream_resources::APPSTREAM_STACK
-        | crate::state::provisioner::appstream_resources::APPSTREAM_IMAGE_BUILDER => {
+        | crate::state::provisioner::appstream_resources::APPSTREAM_IMAGE_BUILDER
+        // An APP BLOCK's and an APPLICATION's `Name` is that same `Name` shape, which
+        // `CreateAppBlock` and `CreateApplication` each take.
+        | crate::state::provisioner::appstream_estate::APPSTREAM_APP_BLOCK
+        | crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION
+        // An ENTITLEMENT's is too, `CreateEntitlement` taking the entitlement's own `Name`
+        // beside the stack it belongs to.
+        | crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT => {
             rules(101, Characters::AsGenerated)
         }
         // Amazon Personalize's `name` member, which every one of its creates takes and all
@@ -534,9 +566,10 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         REDSHIFT_CLUSTER => rules(63, Characters::LowercaseAlphanumeric),
         // Amazon Redshift `CreateClusterSubnetGroup.ClusterSubnetGroupName`: "Must contain
         // no more than 255 alphanumeric characters or hyphens" (that member's own doc) —
-        // Redshift's model carries no `@length` for it. Mixed case is accepted and folded
-        // ("Amazon Redshift stores the value as a lowercase string"), so only the LENGTH is
-        // a bound a generated name could break.
+        // Redshift's model carries no `@length` for it. Mixed case is accepted and the group
+        // keeps the spelling it was created with — only the RESOLUTION of one is case-blind —
+        // so a generated name is held as generated and only the LENGTH is a bound one could
+        // break.
         REDSHIFT_CLUSTER_SUBNET_GROUP => rules(255, Characters::AsGenerated),
         // Amazon Redshift `CreateClusterParameterGroup.ParameterGroupName`: "Must be 1 to 255
         // alphanumeric characters or hyphens", "First character must be a letter", "Cannot end
@@ -569,6 +602,25 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // member states no case folding, so a generated name is held as generated and only the
         // LENGTH is a bound one could break, for the reason the grant's entry above records.
         crate::state::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION => {
+            rules(255, Characters::AsGenerated)
+        }
+        // Amazon Redshift `CreateSnapshotSchedule.ScheduleIdentifier`: "A unique identifier for a
+        // snapshot schedule. Only alphanumeric characters are allowed for the identifier" (that
+        // member's own doc) — Redshift's model carries no `@length` for it, and that service's
+        // own schedule identifiers carry hyphens, which a generated name is otherwise built from.
+        // No case folding is documented, so a generated name is held as generated and only the
+        // LENGTH is a bound one could break, at the length every named resource of this service
+        // is bounded at.
+        crate::state::provisioner::redshift_snapshot_schedules::REDSHIFT_SNAPSHOT_SCHEDULE => {
+            rules(255, Characters::AsGenerated)
+        }
+        // Amazon Redshift `CreateClusterSnapshot.SnapshotIdentifier`: "Must contain from 1 to 255
+        // alphanumeric characters or hyphens", "First character must be a letter", "Cannot end
+        // with a hyphen or contain two consecutive hyphens" (that member's own doc) — Redshift's
+        // model carries no `@length` for it. That member states no case folding, so a generated
+        // name is held as generated and only the LENGTH is a bound one could break, for the
+        // reason the snapshot copy grant's entry above records.
+        crate::state::provisioner::redshift_cluster_snapshots::REDSHIFT_SNAPSHOT => {
             rules(255, Characters::AsGenerated)
         }
         // Amazon EC2 `CreateSecurityGroup.GroupName`: "Up to 255 characters in length"
@@ -1612,6 +1664,15 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon AppStream 2.0's `CreateDirectoryConfig` takes the directory's own fully
+        // qualified name as its `DirectoryName` member — the name every call of that service on
+        // a Directory Config object addresses it by — so
+        // `AWS::AppStream::DirectoryConfig` publishes `DirectoryName`, where the type's last
+        // segment is `DirectoryConfig`: neither `DirectoryConfigName` nor `Name` finds it, and
+        // a generated `<stack>-<logical id>-<unique id>` would name no directory at all.
+        crate::state::provisioner::appstream_estate::APPSTREAM_DIRECTORY_CONFIG => {
+            Some(crate::state::provisioner::appstream_estate::DIRECTORY_NAME_PROPERTY)
+        }
         // Amazon AppFlow's `RegisterConnector` takes the connector's own label as its
         // `connectorLabel` member — "the name of the connector[, which] is unique for each
         // ConnectorRegistration in your Amazon Web Services account", the handle
@@ -1974,6 +2035,20 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // so neither `EventSubscriptionName` nor `Name` finds it.
         crate::state::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION => {
             Some("SubscriptionName")
+        }
+        // The same service's `CreateSnapshotSchedule` takes a `ScheduleIdentifier` — "a unique
+        // identifier for a snapshot schedule" — and the type publishes it, so the identifier the
+        // template states is the schedule's. The type's last segment is `SnapshotSchedule`, so
+        // neither `SnapshotScheduleName` nor `Name` finds it.
+        crate::state::provisioner::redshift_snapshot_schedules::REDSHIFT_SNAPSHOT_SCHEDULE => {
+            Some(crate::state::provisioner::redshift_snapshot_schedules::SCHEDULE_IDENTIFIER_PROPERTY)
+        }
+        // The same service's `CreateClusterSnapshot` takes a `SnapshotIdentifier` — "the snapshot
+        // identifier that is provided in the request", which every call on a manual snapshot
+        // addresses it by — and the type publishes it. The type's last segment is `Snapshot`, so
+        // neither `SnapshotName` nor `Name` finds it.
+        crate::state::provisioner::redshift_cluster_snapshots::REDSHIFT_SNAPSHOT => {
+            Some(crate::state::provisioner::redshift_cluster_snapshots::SNAPSHOT_IDENTIFIER_PROPERTY)
         }
         // Amazon ElastiCache's `CreateCacheCluster` takes a `CacheClusterId`, and the type
         // publishes it as `ClusterName` — "Ref returns the name of the cache cluster" — so

@@ -11,8 +11,10 @@
 //! properties, and answers that id — which is then one of the historic runs the transform's
 //! task run listing reports. A transform holding NO label, whether it never held one or no
 //! longer holds one, has neither half of what the task needs and is refused with the
-//! operation's modelled `MLTransformNotReadyException`; a `TransformId` this account holds no
-//! transform under is refused with its modelled `EntityNotFoundException`. Neither refusal
+//! operation's modelled `MLTransformNotReadyException`, worded in the fixed sentence that
+//! states the state such a call needs and carries no part of the request at all; a
+//! `TransformId` this account holds no transform under is refused with its modelled
+//! `EntityNotFoundException`, which does name the handle it could not resolve. Neither refusal
 //! records a run, and no start moves the transform's own definition — a start runs a task
 //! over the transform rather than modifying it.
 //!
@@ -35,14 +37,13 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    ML_TASK_RUN_STATUS_STARTING, ML_TASK_RUN_STATUS_TIMEOUT, ML_TASK_RUN_TIMED_OUT_MESSAGE,
-    ML_TASK_TYPE_EVALUATION, TRANSFORM_STATUS_NOT_READY,
+    messages, ML_TASK_RUN_STATUS_STARTING, ML_TASK_RUN_STATUS_TIMEOUT,
+    ML_TASK_RUN_TIMED_OUT_MESSAGE, ML_TASK_TYPE_EVALUATION, TRANSFORM_STATUS_NOT_READY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::column_statistics_computation::emulator_with_s3;
-use crate::job_runs::already_past;
-use crate::ml_task_runs::set_due_instant;
+use crate::ml_task_runs::{set_due_instant, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, error_code, error_message, ok, s3_client, ACCOUNT_ID};
 
@@ -278,7 +279,7 @@ async fn a_transform_holding_labels_starts_an_evaluation_task_run() {
         // Nothing here runs a machine learning task, so the run consumes its transform's
         // budget and is terminated there, saying why, rather than reporting a quality
         // estimate nothing computed.
-        set_due_instant(&engine, already_past());
+        set_due_instant(&engine, walk_already_past());
         let settled = get_run(&router, &transform, &run_id).await;
         assert_eq!(
             settled.get("Status").and_then(Value::as_str),
@@ -396,15 +397,23 @@ async fn an_evaluation_of_an_unlabelled_transform_is_refused_and_starts_no_run()
             "case {case:?}: expected MLTransformNotReadyException, got {}",
             error_code(&answered)
         );
+        let refusal = error_message(&answered);
         assert_eq!(
-            error_message(&answered),
-            format!(
-                "MLTransform in account {ACCOUNT_ID} with handle {transform} has no labels and \
-                 is not ready to be evaluated"
-            ),
-            "case {case:?}: expected the refusal to state the transform and the condition, got \
-             {answered}"
+            refusal, messages::ML_TRANSFORM_NOT_IN_READY_STATE,
+            "case {case:?}: expected the fixed state sentence, got {answered}"
         );
+        // The sentence has NO variable part, so a transform of any id is refused in exactly
+        // these words: neither the handle the request addressed nor the ambient account is in
+        // it.
+        for (part, value) in [
+            ("the transform handle", transform.as_str()),
+            ("the account", ACCOUNT_ID),
+        ] {
+            assert!(
+                !refusal.contains(value),
+                "case {case:?}: the refusal must not carry {part} {value:?}, got {refusal:?}"
+            );
+        }
 
         // A refusal starts nothing.
         let evaluations = evaluation_runs_recorded(&router, &transform).await;

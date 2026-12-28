@@ -17,10 +17,10 @@ use regex::Regex;
 
 use crate::ops::types::{
     AuthenticationDescription, AuthenticationSummary, AwsSsoAuthentication, ConflictException,
-    NetworkAccessConfiguration, ResourceNotFoundException, SamlAuthentication, SamlConfiguration,
-    ServiceAccountSummary, ServiceAccountTokenSummary, ServiceQuotaExceededException,
-    ValidationException, ValidationExceptionField, VpcConfiguration, WorkspaceDescription,
-    WorkspaceSummary,
+    InternalServerException, NetworkAccessConfiguration, ResourceNotFoundException,
+    SamlAuthentication, SamlConfiguration, ServiceAccountSummary, ServiceAccountTokenSummary,
+    ServiceQuotaExceededException, ValidationException, ValidationExceptionField, VpcConfiguration,
+    WorkspaceDescription, WorkspaceSummary,
 };
 
 /// WHERE a workspace's Grafana console and HTTP API are announced — the address every
@@ -51,6 +51,11 @@ pub use pagination::cut_page;
 /// sentence this service states for such a value, wherever it is decided.
 pub mod pattern_refusal;
 pub use pattern_refusal::{pattern_sentence, value_outside_pattern};
+
+/// WHY a request this service could not serve from its own state failed — one sentence per
+/// cause, so the fault an answer describes is the fault that occurred.
+pub mod server_fault;
+pub use server_fault::ServerFault;
 
 /// The Grafana versions this emulator supports, OLDEST FIRST.
 ///
@@ -109,9 +114,10 @@ pub const AWS_ENDPOINT_SUFFIX: &str = "amazonaws.com";
 pub const DEFAULT_IP_ADDRESS_TYPE: &str = "IPv4";
 
 /// `LicenseType$ENTERPRISE_FREE_TRIAL` ("Grafana Enterprise Free Trial License"):
-/// the one of the two values that enum admits whose licence is a FREE TRIAL, so a
-/// workspace holding it is the workspace currently IN the one trial it gets
-/// ([`Workspace::holds_free_trial`]).
+/// the one of the two values that enum admits whose licence is a FREE TRIAL. Amazon
+/// Managed Grafana workspaces no longer support Grafana Enterprise free trials, so it
+/// is the value `AssociateLicense` refuses rather than a licence any workspace holds
+/// ([`FREE_TRIAL_UNSUPPORTED`]).
 pub const LICENSE_ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
 
 /// `LicenseType$ENTERPRISE` ("Grafana Enterprise License"): the FULL Grafana
@@ -121,17 +127,13 @@ pub const LICENSE_ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
 /// association requires a Grafana Labs token.
 pub const LICENSE_ENTERPRISE: &str = "ENTERPRISE";
 
-/// How long a workspace that has just been given a free-trial licence stays in
-/// that trial.
-///
-/// Neither the model nor any request member carries a trial length, so the span is
-/// this emulator's OWN choice — 30 days — and it is what makes
-/// `WorkspaceDescription$freeTrialExpiration` ("when that free trial ends") an
-/// instant a caller can read rather than a member nothing ever fills. The instant
-/// is stored on the record and materialised by whichever later call reads it
-/// ([`Workspace::settle`]) — nothing sleeps — and a trial that has run out stays
-/// consumed.
-pub const FREE_TRIAL_PERIOD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Why a request naming [`LICENSE_ENTERPRISE_FREE_TRIAL`] is refused, in the words the
+/// model states the fact in: the note `AssociateLicenseRequest$licenseType` carries, which
+/// every member a workspace would report such a licence through
+/// (`WorkspaceDescription$licenseType`, `$freeTrialConsumed`, `$freeTrialExpiration` and
+/// `WorkspaceSummary$licenseType`) repeats.
+pub const FREE_TRIAL_UNSUPPORTED: &str =
+    "Amazon Managed Grafana workspaces no longer support Grafana Enterprise free trials.";
 
 /// The `AuthenticationProviderTypes` value naming SAML 2.0 authentication, one
 /// of the two that enum admits (`AWS_SSO`, `SAML`).
@@ -485,14 +487,13 @@ pub struct Workspace {
     /// it holds one: set by `AssociateLicense` and removed by
     /// `DisassociateLicense` ([`Workspace::remove_license`]).
     pub license_type: Option<String>,
-    /// Whether the one Grafana Enterprise free trial this workspace gets has been
-    /// used up: it is spent once the trial can no longer run — the clock reached the
-    /// instant it ended ([`Workspace::settle`]), or the workspace gave it up by
-    /// having it removed or replaced — and it is never handed back after that.
+    /// Whether this workspace has already fully used a Grafana Enterprise free
+    /// trial: the persisted fact `WorkspaceDescription$freeTrialConsumed` reports.
     ///
-    /// This is the persisted fact `WorkspaceDescription$freeTrialConsumed` reports
-    /// and the one `AssociateLicense` gates a further trial on, so a workspace that
-    /// is still IN its trial answers both of them `false`.
+    /// Workspaces no longer support Grafana Enterprise free trials
+    /// ([`FREE_TRIAL_UNSUPPORTED`]), so no call puts one on a workspace and nothing
+    /// spends one: a workspace is created having used none and reports that for as
+    /// long as it exists.
     pub free_trial_consumed: bool,
     /// The Grafana Labs token `AssociateLicense` tied this workspace to a Grafana
     /// Labs account with, when the licence it holds carries one: what
@@ -502,10 +503,10 @@ pub struct Workspace {
     /// ([`Workspace::associate_license`]) and goes with it
     /// ([`Workspace::remove_license`]).
     pub grafana_token: Option<String>,
-    /// When the free trial this workspace is CURRENTLY in ends, if it is in one:
-    /// `WorkspaceDescription$freeTrialExpiration`. Past that instant the trial is
-    /// over and the workspace holds no licence, which [`Workspace::settle`]
-    /// materialises.
+    /// When the Grafana Enterprise free trial this workspace is in ends, if it is in
+    /// one: `WorkspaceDescription$freeTrialExpiration`. Workspaces no longer support
+    /// those trials ([`FREE_TRIAL_UNSUPPORTED`]), so no call starts one and no read
+    /// of a workspace reports that instant.
     pub free_trial_expiration: Option<SystemTime>,
     /// This workspace's Grafana API keys, keyed by their name: what
     /// `CreateWorkspaceApiKey` mints and `DeleteWorkspaceApiKey` removes. They
@@ -575,45 +576,6 @@ impl Workspace {
         // `secondsToLive` ran out is when it stopped being a key of this
         // workspace.
         self.api_keys.retain(|_, key| now < key.expires);
-        // A free trial is over at the instant it ends, whether or not anybody
-        // called: from then on the workspace holds no licence, and the trial it
-        // has now fully used stays consumed. This is the one way a trial is used
-        // up by being USED: the span ran out.
-        if self
-            .free_trial_expiration
-            .is_some_and(|expiration| now >= expiration)
-        {
-            self.free_trial_consumed = true;
-            self.license_type = None;
-            self.grafana_token = None;
-            self.free_trial_expiration = None;
-        }
-    }
-
-    /// Whether this workspace is CURRENTLY in its Grafana Enterprise free trial,
-    /// which is what holding a free-trial licence is: the state
-    /// `WorkspaceDescription$freeTrialExpiration` ("If this workspace is currently
-    /// in the free trial period for Grafana Enterprise, this value specifies when
-    /// that free trial ends") is reported for.
-    ///
-    /// A trial being used is not a trial used UP, so this is not what
-    /// `WorkspaceDescription$freeTrialConsumed` ("whether this workspace has already
-    /// fully used its free trial") reports — that is the persisted
-    /// [`Workspace::free_trial_consumed`], which only
-    /// [`Workspace::spend_free_trial`] and the clock set.
-    pub fn holds_free_trial(&self) -> bool {
-        self.license_type.as_deref() == Some(LICENSE_ENTERPRISE_FREE_TRIAL)
-    }
-
-    /// Record that the free trial this workspace was in is used up, because it is
-    /// giving that trial up here.
-    ///
-    /// A workspace gets ONE free trial and does not get it back by handing it in:
-    /// the trial a removal takes off the workspace, or a further licence writes over,
-    /// is spent from that call on, even though its span had not run out. A workspace
-    /// that was in no trial has none to spend, so nothing is recorded for it.
-    fn spend_free_trial(&mut self) {
-        self.free_trial_consumed |= self.holds_free_trial();
     }
 
     /// Put the Grafana Enterprise licence `license_type` on this workspace, tied to
@@ -621,61 +583,18 @@ impl Workspace {
     /// the stored record CHANGED.
     ///
     /// A workspace holds at most one licence, so associating one replaces whatever it
-    /// held: the licence, the token that ties it to a Grafana Labs account and — for a
-    /// free trial — the instant that trial ends ([`FREE_TRIAL_PERIOD`]) are one
+    /// held: the licence and the token that ties it to a Grafana Labs account are one
     /// record, written whole. Associating exactly what the workspace already holds
-    /// changes nothing, so a repeated association neither restarts the upgrade the
-    /// first one began nor gives a free trial a second span; and a free trial the
-    /// workspace was in stays consumed once something replaces it.
-    ///
-    /// A workspace gets ONE free trial, so the trial's end instant belongs to the
-    /// trial that STARTED, not to each call that names it: naming the free trial a
-    /// workspace is already in writes the licence record again but leaves that
-    /// instant exactly where the call that began the trial put it, whatever token
-    /// the repeat carries, and the trial still running is not yet a trial the
-    /// workspace has fully used.
-    pub fn associate_license(
-        &mut self,
-        license_type: &str,
-        grafana_token: Option<String>,
-        now: SystemTime,
-    ) -> bool {
+    /// changes nothing, so a repeated association does not restart the upgrade the
+    /// first one began.
+    pub fn associate_license(&mut self, license_type: &str, grafana_token: Option<String>) -> bool {
         if self.license_type.as_deref() == Some(license_type)
             && self.grafana_token == grafana_token
         {
             return false;
         }
-        // Whether this call names the free trial the workspace is ALREADY in: then the
-        // trial the earlier call started simply carries on under the licence record
-        // this call writes, rather than a second trial beginning here.
-        let continues_free_trial = license_type == LICENSE_ENTERPRISE_FREE_TRIAL
-            && self.license_type.as_deref() == Some(LICENSE_ENTERPRISE_FREE_TRIAL);
-        // A free trial this workspace was IN is given up by what replaces it, no
-        // less than by a removal ([`Workspace::spend_free_trial`]): the consumption
-        // is recorded before the new licence is written over it. A trial that carries
-        // on is not a trial anything replaced, so it is not recorded as used up while
-        // it still has a span left to run.
-        if !continues_free_trial {
-            self.spend_free_trial();
-        }
         self.license_type = Some(license_type.to_string());
         self.grafana_token = grafana_token;
-        // Only a free trial ENDS on its own: a licence held through a Grafana Labs
-        // account is "valid until the license is removed"
-        // (`WorkspaceDescription$licenseExpiration`). A trial that carries on keeps
-        // the instant it was already due to end; one that STARTS here ends a trial
-        // period from this call.
-        self.free_trial_expiration = if license_type != LICENSE_ENTERPRISE_FREE_TRIAL {
-            None
-        } else if continues_free_trial {
-            // The licence and its end instant are written, removed and ended
-            // together, so a workspace holding a free trial always carries the
-            // instant that trial ends: the fallback is what a record without one
-            // would get, never a span this call takes off a trial already running.
-            self.free_trial_expiration.or(Some(now + FREE_TRIAL_PERIOD))
-        } else {
-            Some(now + FREE_TRIAL_PERIOD)
-        };
         true
     }
 
@@ -685,17 +604,13 @@ impl Workspace {
     /// A workspace holds at most one licence, so the type the request NAMES is removed
     /// only when it is the one stored; for any other type the record keeps every member
     /// it had, there being no licence of that type on it to remove. Everything that
-    /// licence carried goes with it — the Grafana Labs token it was tied to, and the
-    /// trial span a free trial was running — while a removed free trial is given up
-    /// rather than handed back ([`Workspace::spend_free_trial`]).
+    /// licence carried goes with it — the Grafana Labs token it was tied to.
     pub fn remove_license(&mut self, license_type: &str) -> bool {
         if self.license_type.as_deref() != Some(license_type) {
             return false;
         }
-        self.spend_free_trial();
         self.license_type = None;
         self.grafana_token = None;
-        self.free_trial_expiration = None;
         true
     }
 
@@ -1031,10 +946,9 @@ impl Workspace {
             workspace_role_arn: self.workspace_role_arn.clone(),
             license_type: self.license_type.clone(),
             // "Whether this workspace has already fully used its free trial": the
-            // persisted fact that the one trial this workspace gets can no longer
-            // run, which is also what a further trial is gated on. A workspace still
-            // IN its trial has not fully used it, and reports the instant that trial
-            // ends instead.
+            // persisted fact, which stays `false` because workspaces no longer
+            // support Grafana Enterprise free trials and so none is ever spent
+            // ([`FREE_TRIAL_UNSUPPORTED`]).
             free_trial_consumed: Some(self.free_trial_consumed),
             // `licenseExpiration` is when a licence "purchased through Amazon Web
             // Services Marketplace ... ends and will need to be renewed", and this
@@ -1043,8 +957,9 @@ impl Workspace {
             // "does not have an expiration. It is valid until the license is
             // removed."
             license_expiration: None,
-            // Reported for a workspace that is currently IN a free trial, which is
-            // what holding a free-trial licence is ([`Workspace::holds_free_trial`]).
+            // Reported for a workspace that is currently IN a free trial. No call
+            // puts such a trial on a workspace, so no record carries that instant and
+            // no read reports one ([`FREE_TRIAL_UNSUPPORTED`]).
             free_trial_expiration: self
                 .free_trial_expiration
                 .map(::aws_smithy_types::DateTime::from),
@@ -1488,7 +1403,12 @@ pub fn is_downgrade(current: &str, requested: &str) -> bool {
 ///
 /// `UpdateWorkspaceConfigurationRequest$grafanaVersion` is what consumes this
 /// set — it "[c]an only be used to upgrade ..., not downgrade" — so the current
-/// version and every older one is not an upgrade target.
+/// version and every older one is not an upgrade target. The member's own
+/// documentation sends the caller here for the admissible set ("To know what
+/// versions are available to upgrade to for a specific workspace, see the
+/// ListVersions operation"), so the writer admits exactly what this set holds
+/// ([`refused_version_move`]) rather than any string that orders above the
+/// workspace's version.
 pub fn upgrade_targets(current: &str) -> Vec<String> {
     let current = version_order(current);
     SUPPORTED_GRAFANA_VERSIONS
@@ -1496,6 +1416,75 @@ pub fn upgrade_targets(current: &str) -> Vec<String> {
         .filter(|candidate| version_order(candidate) > current)
         .map(|candidate| (*candidate).to_string())
         .collect()
+}
+
+/// The modelled refusal of a `grafanaVersion` a workspace running `current` cannot
+/// be moved to, or `None` when `requested` is a move this service serves.
+///
+/// This is the ONE reading of that member's admissible set, so the writer and the
+/// reader cannot disagree about it: `UpdateWorkspaceConfigurationRequest$grafanaVersion`
+/// says "To know what versions are available to upgrade to for a specific workspace,
+/// see the ListVersions operation", and [`upgrade_targets`] is the set that operation
+/// publishes for the workspace. A request naming the version the workspace already
+/// runs moves it nowhere ("If not specified, keeps the current version") and is
+/// admitted whatever the catalogue holds — a workspace pinned by `CreateWorkspace` to
+/// a version the service has retired keeps running it. Anything else is refused: an
+/// EARLIER version because the member "[c]an only be used to upgrade ..., not
+/// downgrade", and a later one outside the catalogue because it is a version this
+/// service does not offer and never published for the workspace.
+pub fn refused_version_move(current: &str, requested: &str) -> Option<ValidationException> {
+    if requested == current {
+        return None;
+    }
+    if is_downgrade(current, requested) {
+        return Some(ValidationException {
+            message: format!(
+                "grafanaVersion {requested} is earlier than the version this workspace \
+                 runs ({current}); the version can only be upgraded"
+            ),
+            reason: "FIELD_VALIDATION_FAILED".to_string(),
+            field_list: Some(vec![ValidationExceptionField {
+                name: "grafanaVersion".to_string(),
+                message: format!("cannot downgrade from {current}"),
+            }]),
+        });
+    }
+    let targets = upgrade_targets(current);
+    if targets.iter().any(|target| target == requested) {
+        return None;
+    }
+    Some(version_not_an_upgrade_target(requested, &targets))
+}
+
+/// The modelled `ValidationException` for a `grafanaVersion` that is later than the
+/// version a workspace runs but is not one of the versions it can be upgraded to.
+///
+/// `reason` is `FIELD_VALIDATION_FAILED`, the value this service states for a member
+/// whose value it could not honour, and the field list names the member at fault, as
+/// every other refusal here does. The field entry states the whole condition on the
+/// member — the set `ListVersions` publishes for the workspace, spelled out, or the
+/// fact that the workspace already runs the newest version this service offers, in
+/// which case there is nothing to upgrade it to.
+fn version_not_an_upgrade_target(requested: &str, targets: &[String]) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "grafanaVersion {requested} is not a version this workspace can be upgraded to"
+        ),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "grafanaVersion".to_string(),
+            message: if targets.is_empty() {
+                "this workspace runs the latest version of Grafana, so there is no \
+                 version to upgrade it to"
+                    .to_string()
+            } else {
+                format!(
+                    "must be one of the versions ListVersions reports for this workspace: {}",
+                    targets.join(", ")
+                )
+            },
+        }]),
+    }
 }
 
 /// The ordering key a `ListVersions` page resumes at, for a `nextToken` that
@@ -1513,6 +1502,28 @@ pub fn catalog_version_order(token: &str) -> Option<Vec<u64>> {
     SUPPORTED_GRAFANA_VERSIONS
         .contains(&token)
         .then(|| version_order(token))
+}
+
+/// The position a listing of catalogue versions resumes at, or the modelled refusal
+/// of a `nextToken` of some other form.
+///
+/// The counterpart of [`decimal_id_resume`] for the listing whose tokens are
+/// versions: `None` resumes nothing (the first page), a catalogue version orders
+/// the resume by [`catalog_version_order`], and anything else is a member value the
+/// read cannot honour, which [`not_a_pagination_token`] reports as the modelled
+/// `ValidationException` naming the operation asked. Like its decimal counterpart it
+/// reads the REQUEST alone, so a handler can take this decision before it reads the
+/// store.
+pub fn catalog_version_resume(
+    operation: &str,
+    next_token: Option<&str>,
+) -> Result<Option<Vec<u64>>, ValidationException> {
+    match next_token {
+        None => Ok(None),
+        Some(token) => catalog_version_order(token)
+            .map(Some)
+            .ok_or_else(|| not_a_pagination_token(operation, token)),
+    }
 }
 
 /// The digest a bearer token is recognised by: the SHA-256 of the token, in
@@ -1837,21 +1848,26 @@ pub fn api_key_name_taken(workspace_id: &str, key_name: &str) -> ConflictExcepti
 /// caller gets the secret, the emulator keeps no credential it would accept, and
 /// nothing accumulates per call.
 ///
-/// `None` when the store minted no session-token secret, which leaves the
-/// operation to refuse rather than report a token it made up.
+/// A credential store that minted no session-token secret leaves the operation to
+/// refuse rather than report a token it made up, so the fault is reported as the
+/// cause it is ([`ServerFault::KeyNotMinted`]) rather than as any other: the
+/// sentence is built HERE, by the one function that can fail this way, so no
+/// caller can word the cause it did not hit.
 ///
 /// The operation that hands the token out persists only its
 /// [`bearer_token_digest`], never the token: that is what lets the workspace's own
 /// Grafana HTTP API recognise the token a client presents without any record
 /// holding the secret.
-pub fn mint_grafana_bearer_token(store: &::emulator_server::CredentialStore) -> Option<String> {
+pub fn mint_grafana_bearer_token(
+    store: &::emulator_server::CredentialStore,
+) -> Result<String, InternalServerException> {
     let minted = store.create(&::emulator_server::aws_credentials::AWS_SESSION);
     let token = minted
         .secret(::emulator_server::aws_credentials::SESSION_TOKEN)
         .map(str::to_string);
     // The token is not a credential of this emulator; see above.
     let _ = store.delete(&minted.id);
-    token
+    token.ok_or_else(|| ServerFault::KeyNotMinted.payload())
 }
 
 /// The workspace id the resource ARN `arn` names, or `None` when `arn` does not

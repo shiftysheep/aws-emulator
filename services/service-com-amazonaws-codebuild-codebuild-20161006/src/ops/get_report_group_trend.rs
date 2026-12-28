@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // performed from here because it reaches the account's object store
         // (`crate::state::build_run::settle_due_builds`).
         crate::state::settle_due_builds(
-            ctx.callback(),
+            ctx,
             &self.engine,
             &state,
             &crate::state::request_region(ctx.parts()),

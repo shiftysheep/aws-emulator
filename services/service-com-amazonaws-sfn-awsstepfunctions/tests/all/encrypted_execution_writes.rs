@@ -63,13 +63,20 @@ const REPORTED_CAUSE: &str = "the worker could not reach the dependency it needs
 /// withholds one cryptographic operation from the account reads this document rather than
 /// carrying a second copy of it.
 pub(crate) fn policy_delegating(actions: &[&str]) -> Value {
+    // Beside the narrowed grant the account keeps its own `kms:PutKeyPolicy` — "Required
+    // permissions: kms:PutKeyPolicy (key policy)" — because the legs that narrow a key's
+    // policy widen it again afterwards, and replacing a key policy is a permission the key
+    // policy itself grants. It is no cryptographic action, so what a row withholds is
+    // unchanged by it.
+    let mut delegated: Vec<&str> = actions.to_vec();
+    delegated.push("kms:PutKeyPolicy");
     json!({
         "Version": "2012-10-17",
         "Statement": [{
             "Sid": "EnableIAMUserPermissions",
             "Effect": "Allow",
             "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
-            "Action": actions,
+            "Action": delegated,
             "Resource": "*"
         }]
     })

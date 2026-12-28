@@ -108,6 +108,35 @@ pub fn dropped_keeping_documentation() -> Vec<&'static str> {
         .collect()
 }
 
+/// The trait entries that state a member's own CONSTRAINTS: the bounds, the expression and the
+/// presence rule a request's values are held to.
+///
+/// They are rules the service that SERVES a call holds a request to — it refuses the call and
+/// words the refusal itself — rather than facts a call is laid out from. A crate that only BINDS
+/// a call to another service's wire, and reads the answer back by that service's own shapes, has
+/// no reader for any of them.
+pub const CONSTRAINTS: [&str; 5] = [
+    "smithy.api#length",
+    "smithy.api#pattern",
+    "smithy.api#range",
+    "smithy.api#uniqueItems",
+    "smithy.api#required",
+];
+
+/// Every entry a crate embedding another service's model to BIND A CALL to it has no reader for:
+/// everything [`dropped_for_wire_facts`] names, and the [`CONSTRAINTS`] beside them.
+///
+/// This is the set to hand [`embed`] from the build script of a crate that calls OTHER services
+/// over their own wires — where the model says where each value belongs and the service that
+/// answers says whether the value was admissible.
+#[must_use]
+pub fn dropped_for_bound_calls() -> Vec<&'static str> {
+    dropped_for_wire_facts()
+        .into_iter()
+        .chain(CONSTRAINTS)
+        .collect()
+}
+
 /// Write the WIRE FACTS of `model` into `OUT_DIR`, under the model file's own name, for a
 /// crate that includes the copy from there by that name.
 ///

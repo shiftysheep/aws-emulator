@@ -52,9 +52,11 @@
 //! no single operation is done: the notifications this call's cluster events owe their
 //! clusters' Amazon SNS topics are published once the response has been rendered.
 //!
-//! The third is `override_protocol`, for one reading of the wire that belongs to the
+//! The third is `override_protocol`, for two readings of the wire that belong to the
 //! PROTOCOL rather than to any operation: the text a boolean member is carried as, and the
-//! sentence text outside that member's lexical space is refused with (see [`xsd_boolean`]).
+//! sentence text outside that member's lexical space is refused with (see [`xsd_boolean`]);
+//! and the decimal text a floating-point member of a success body is written as (see
+//! [`decimal_doubles`]).
 //!
 //! # How this service words five of its refusals
 //!
@@ -130,6 +132,7 @@ pub mod authentication_refusal;
 pub mod authorization;
 pub mod batch_update_targets;
 pub mod cache_parameter_group_not_found;
+pub mod decimal_doubles;
 pub mod enum_value;
 pub mod event_source_type;
 pub mod identifier_length_rules;
@@ -152,8 +155,8 @@ mod list_length;
 #[cfg(test)]
 mod violation_member;
 
+use decimal_doubles::DecimalDoubleQuery;
 use query_error_envelope::{ElastiCacheDefinition, RequestIdEnvelopeOperation};
-use service_common::query_boolean_values::QueryBooleanValues;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, ServerHttpProtocol, Service,
 };
@@ -180,11 +183,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
     envelope: RequestIdEnvelopeOperation<Eng>,
-    /// The protocol this service reads a request with: the framework's `awsQuery`, reading a
+    /// The protocol this service serves a call through: the framework's `awsQuery`, reading a
     /// boolean member's text in the lexical space the Query wire carries one in (see
-    /// [`xsd_boolean`]). Held in a field, built once, because `override_protocol` hands back
-    /// a reference to it.
-    protocol: QueryBooleanValues,
+    /// [`xsd_boolean`]) and writing a floating-point member of a success body as the decimal
+    /// AWS renders one as (see [`decimal_doubles`]). Held in a field, built once, because
+    /// `override_protocol` hands back a reference to it.
+    protocol: DecimalDoubleQuery,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -199,7 +203,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
         Self {
             entry: ElastiCacheDefinition::new(Arc::clone(&engine)),
             envelope: RequestIdEnvelopeOperation::new(engine),
-            protocol: xsd_boolean::protocol(),
+            protocol: decimal_doubles::protocol(),
         }
     }
 }
@@ -309,12 +313,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn ServerHttpProtocol> {
-        // The one thing this service reads differently from the framework's own `awsQuery`
-        // codec: the TEXT of a boolean member, whose lexical space on this wire is wider than
-        // the two words that codec reads, and whose refusal is the protocol layer's own fixed
-        // sentence rather than a reader's report of the value it was handed. Everything else
-        // about the protocol — routing, both envelopes, every other member's reading — is the
-        // framework's unchanged (see [`xsd_boolean`]).
+        // The two things this service carries differently from the framework's own `awsQuery`
+        // codec. Reading: the TEXT of a boolean member, whose lexical space on this wire is
+        // wider than the two words that codec reads, and whose refusal is the protocol layer's
+        // own fixed sentence rather than a reader's report of the value it was handed (see
+        // [`xsd_boolean`]). Writing: a floating-point member of a success body, rendered as the
+        // decimal with a fractional part AWS renders a `double` as, which that codec's writer
+        // drops for a whole value (see [`decimal_doubles`]). Everything else about the protocol
+        // — routing, both envelopes, every other member's reading and writing — is the
+        // framework's unchanged.
         Some(&self.protocol)
     }
 

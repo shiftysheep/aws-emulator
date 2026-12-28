@@ -832,7 +832,10 @@ pub fn source_control_details_over(
         // the synchronization that is running stamps it afterwards
         // ([`JobEntry::synchronize_source_control`]), so the one the job already carries
         // survives a call that laid other coordinates over it.
-        last_sync_timestamp: named.last_sync_timestamp.or(stored.last_sync_timestamp),
+        last_sync_timestamp: named
+            .last_sync_timestamp
+            .clone()
+            .or(stored.last_sync_timestamp),
     }
 }
 
@@ -1029,11 +1032,15 @@ impl JobEntry {
     /// synchronization is the moment the job and its repository were brought into agreement, so
     /// the instant is the service's own record of this call and every later read of the job
     /// reports it, until a further synchronization replaces it. Both directions record it here,
-    /// so a push and a pull cannot disagree about what the member means.
+    /// so a push and a pull cannot disagree about what the member means. The member is one the
+    /// published wire model does not declare, and the service reports it as a STRING of whole
+    /// milliseconds since the epoch ([`to_instant_string`]) rather than as the epoch-seconds
+    /// number a modelled `Timestamp` serialises to, so a client that reads it with the type the
+    /// service answers parses what it is handed.
     pub fn synchronize_source_control(&mut self, named: &SourceControlDetails, now: SystemTime) {
         let mut synchronized =
             source_control_details_over(self.source_control_details.as_ref(), named);
-        synchronized.last_sync_timestamp = Some(to_date_time(now));
+        synchronized.last_sync_timestamp = Some(to_instant_string(now));
         self.source_control_details = Some(synchronized);
         self.last_modified_on = now;
     }

@@ -311,7 +311,7 @@ async fn a_create_that_names_no_bucket_is_refused_in_this_services_own_words() {
 }
 
 #[tokio::test]
-async fn a_name_refusal_names_the_resource_the_request_addressed() {
+async fn a_name_refusal_echoes_the_request_path_it_answers() {
     let store = ObjectStore::start();
     let longest = *ACCESS_POINT_NAME_LEN.end();
     // The bound the MODEL states for the member the name arrives in
@@ -320,9 +320,11 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
 
     // One row per refusal that carries a `URI` member, per stage it comes from:
     // a segment LONGER than the wire can carry as a name, which this service
-    // cannot read as a resource name at all; and a name it did read but will not
-    // accept — one the wire cannot address, one an access point may not be given,
-    // on the create route and on a sub-resource route.
+    // cannot read as a resource name at all — so the refusal echoes the request
+    // target as received; and a name it did read but will not accept — one the
+    // wire cannot address, one an access point may not be given, on the create
+    // route and on a sub-resource route — so the refusal echoes the resource path
+    // that name addresses.
     //
     // The expected member is spelled per row rather than derived, so the form is
     // stated here rather than recomputed from the code under test.
@@ -333,7 +335,7 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
             format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("accesspoint/{}", "a".repeat(longest + 1)),
+            format!("/v20180820/accesspoint/{}", "a".repeat(longest + 1)),
         ),
         (
             "a name far past the addressable length, on the read",
@@ -341,7 +343,7 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
             format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("accesspoint/{}", "b".repeat(longest * 3)),
+            format!("/v20180820/accesspoint/{}", "b".repeat(longest * 3)),
         ),
         (
             "a name at the modelled maximum, on the create",
@@ -349,7 +351,7 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
             format!("/v20180820/accesspoint/{}", "c".repeat(modelled_longest)),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("accesspoint/{}", "c".repeat(modelled_longest)),
+            format!("/v20180820/accesspoint/{}", "c".repeat(modelled_longest)),
         ),
         (
             "a name past the modelled maximum, on the create",
@@ -360,7 +362,7 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
             ),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("accesspoint/{}", "d".repeat(modelled_longest + 1)),
+            format!("/v20180820/accesspoint/{}", "d".repeat(modelled_longest + 1)),
         ),
         (
             "a name past the modelled maximum, on a sub-resource",
@@ -371,7 +373,7 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
             ),
             INVALID_URI_CODE,
             INVALID_URI_MESSAGE,
-            format!("accesspoint/{}/policy", "e".repeat(modelled_longest + 1)),
+            format!("/v20180820/accesspoint/{}/policy", "e".repeat(modelled_longest + 1)),
         ),
         (
             "an upper-case name, on the create",
@@ -442,26 +444,34 @@ async fn a_name_refusal_names_the_resource_the_request_addressed() {
         assert_eq!(
             refused.text("URI"),
             Some(named.clone()),
-            "case {case:?}: expected the refusal to name {named:?}, got body {}",
+            "case {case:?}: expected the refusal to echo {named:?}, got body {}",
             refused.body
         );
     }
 
-    // EVERY refusal that carries the member names the resource under the service
-    // root: no leading separator and no API-version segment, so a caller can read
-    // the resource identity out of it, whatever the length of the name segment.
-    for uri in [
-        "/v20180820/accesspoint/reports.ap/policy".to_string(),
-        format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
+    // The two readings side by side on the SAME route and the same sub-resource,
+    // so what differs between them is only which reading refused the segment: a
+    // name too long for the path to carry leaves the request target to fix, and a
+    // name the path carried and the service then refused leaves the resource the
+    // caller named.
+    for (uri, expected) in [
+        (
+            "/v20180820/accesspoint/reports.ap/policy".to_string(),
+            "accesspoint/reports.ap/policy".to_string(),
+        ),
+        (
+            format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
+            format!("/v20180820/accesspoint/{}/policy", "f".repeat(longest + 1)),
+        ),
     ] {
         let resource_named = store
             .s3control(REGION, "GET", &uri, "")
             .await
             .text("URI")
             .unwrap_or_default();
-        assert!(
-            !resource_named.starts_with('/') && !resource_named.contains("v20180820"),
-            "case {uri:?}: expected a resource-relative URI member, got {resource_named:?}"
+        assert_eq!(
+            resource_named, expected,
+            "case {uri:?}: expected the refusal to echo {expected:?}, got {resource_named:?}"
         );
     }
 }

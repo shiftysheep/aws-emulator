@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateSourceServers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateSourceServers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Records every source server the request names as belonging to the application it names,
+//! and answers an empty success.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateSourceServers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Application membership is a single-valued property of the SOURCE SERVER record
+//! (`applicationID`), recorded on the application's own membership beside it, so this
+//! writes the application onto each named server: one already in ANOTHER application
+//! conflicts with the request rather than moving, and one already in this application is
+//! left untouched — which is what makes the `@idempotent` repeat of a request change
+//! nothing. The application and every source server are resolved in the account the request
+//! acts on BEFORE anything is written, so a request naming an id the account holds no
+//! record of is refused whole, with the modelled `ResourceNotFoundException`. See
+//! [`crate::state::ComAmazonawsMgnApplicationmigrationserviceState::associate_source_servers_with_application`].
 //!
 //! ## Shape of an operation
 //!
@@ -82,13 +85,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `AssociateSourceServersError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#AssociateSourceServers")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#AssociateSourceServers",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum AssociateSourceServersErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     UninitializedAccountException(UninitializedAccountException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -142,18 +152,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateSourceServers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateSourceServersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateSourceServers"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateSourceServersErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check, so an
+        // uninitialized account is told so rather than being told about a resource.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.application_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(
+                AssociateSourceServersErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        let now = crate::state::now_iso8601();
+        let changed = match store.associate_source_servers_with_application(
+            &account,
+            &input.application_id,
+            &input.source_server_i_ds,
+            &now,
+        ) {
+            Ok(changed) => changed,
+            Err(crate::state::ApplicationMembershipRefusal::NotFound(missing)) => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.application_id,
+                    "refused: ResourceNotFoundException",
+                );
+                return Err(
+                    AssociateSourceServersErrorModeled::ResourceNotFoundException(missing).into(),
+                );
+            }
+            Err(crate::state::ApplicationMembershipRefusal::Conflict(conflict)) => {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &input.application_id,
+                    "refused: ConflictException",
+                );
+                return Err(
+                    AssociateSourceServersErrorModeled::ConflictException(conflict).into(),
+                );
+            }
+        };
+
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &input.application_id,
+            if changed == 0 {
+                "unchanged"
+            } else {
+                "associated"
+            },
+        );
+        // The modelled response declares no member: the success a caller reads is the
+        // membership the store now holds, which `DescribeSourceServers` reports as the
+        // server's `applicationID` and `ListApplications` as the application's
+        // `totalSourceServers`.
+        Ok(AssociateSourceServersOutput {})
     }
 }

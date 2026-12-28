@@ -245,7 +245,7 @@ async fn an_unusable_request_is_refused_rather_than_answered() {
         );
         assert_eq!(
             message(&refused),
-            "Invalid or expired next token",
+            "Invalid pagination token because \"{0}\".",
             "case {case:?}: expected the stale-token sentence, got {refused}"
         );
     }

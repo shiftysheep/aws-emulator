@@ -236,6 +236,12 @@ async fn the_combining_member_is_read_behind_the_report_members_and_ahead_of_the
     let capacity = |value: &str| {
         enum_value_set_clause(value, "returnConsumedCapacity", &CAPACITY_VALUES)
     };
+    // The single-item PUT states the clause about the combining member as the REQUIREMENT
+    // ALONE, over the set that form publishes — the same member read in the same place, worded
+    // the way that surface words it
+    // (`tests/all/legacy_conditional_operator_refusals.rs` reads the forms back side by side).
+    let combining_alone =
+        || "Failed to satisfy constraint: Member must satisfy enum value set: [ALL, OR]".to_string();
 
     // Each row: the case, the operation, the request, and the WHOLE message it earns. Every row
     // carries a combining member outside its set beside a second member outside its own, and
@@ -247,7 +253,7 @@ async fn the_combining_member_is_read_behind_the_report_members_and_ahead_of_the
             json!({"TableName": TABLE, "Item": {"pk": {"S": "k2"}},
                    "ConditionalOperator": "Q",
                    "Expected": expected_entries(Some("LIKE"))}),
-            validation_envelope(&[combining("Q")]),
+            validation_envelope(&[combining_alone()]),
         ),
         (
             "a single-item put with the combining member alone",
@@ -255,7 +261,7 @@ async fn the_combining_member_is_read_behind_the_report_members_and_ahead_of_the
             json!({"TableName": TABLE, "Item": {"pk": {"S": "k2"}},
                    "ConditionalOperator": "and",
                    "Expected": expected_entries(None)}),
-            validation_envelope(&[combining("and")]),
+            validation_envelope(&[combining_alone()]),
         ),
         (
             "a single-item put beside its capacity report",

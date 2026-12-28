@@ -11,13 +11,9 @@
 //! filter, deserialized again (so the maps behind its objects are other instances), and
 //! under every OTHER filter of the table.
 
-use std::sync::Arc;
-
 use serde_json::{json, Value};
-use service_com_amazonaws_agentdiscovery_belfryglobaldp::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-use crate::public_record_search::search;
+use crate::public_record_search::{reported_identifiers as reported, served, standing_router};
 
 /// The documented maximum page size ("Max records per page. Default 20, max 100"), used
 /// to read a whole filtered result set in one page.
@@ -26,44 +22,6 @@ const WHOLE_PAGE: usize = 100;
 /// How many times a token is replayed under its own filter: each replay carries the
 /// filter document again, so each one is deserialized into fresh maps.
 const REPLAYS: usize = 4;
-
-/// A router serving this service over an engine nothing has written: the index it answers
-/// from is the one the service stands up for itself.
-fn router() -> MultiServiceRouter {
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::new(engine::InMemoryEngine::new())));
-    router
-}
-
-/// The identifier of each record a response reports, in the order it reports them.
-fn reported(case: &str, body: &Value) -> Vec<String> {
-    body["records"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: records must be a list, got {body}"))
-        .iter()
-        .map(|record| {
-            let identifier = &record["identifier"];
-            identifier["domain"]
-                .as_str()
-                .or_else(|| identifier["uri"].as_str())
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: an identifier names domain or uri, got {identifier}")
-                })
-                .to_string()
-        })
-        .collect()
-}
-
-/// Search with `body`, asserting the search is served, and return the parsed response.
-async fn served(case: &str, router: &MultiServiceRouter, body: &Value) -> Value {
-    let (status, response) = search(router, body).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200, got {status}: {response}"
-    );
-    response
-}
 
 /// The filter expressions the table spans, each a different SHAPE of document: the rows
 /// differ in how many members an object carries, whether a condition names one operator
@@ -99,10 +57,12 @@ fn filters() -> Vec<(&'static str, Value)> {
             json!({ "recordType": { "$in": ["AGENT", "TOOL", "SKILL"] } }),
         ),
         (
-            "a logical operator beside another field",
-            json!({ "$and": [{ "recordType": { "$eq": "AGENT" } },
-                             { "domain": { "$ne": "absent.example.com" } }],
-                    "recordVersion": { "$ne": "0.0.0" } }),
+            // A logical operator holds the WHOLE expression, so the deepest shape the
+            // rendering has to account for is a branch array whose objects carry an
+            // operand that is itself a list.
+            "a logical operator over branches, one carrying a list operand",
+            json!({ "$and": [{ "recordType": { "$in": ["AGENT", "TOOL"] } },
+                             { "domain": { "$ne": "absent.example.com" } }] }),
         ),
     ]
 }
@@ -117,7 +77,7 @@ fn criteria(filter: &Value, page_size: usize) -> Value {
 /// again, resumes exactly where the page that issued it ended, every time.
 #[tokio::test]
 async fn a_token_resumes_the_sequence_its_own_filter_document_produces() {
-    let router = router();
+    let router = standing_router();
     for (case, filter) in filters() {
         let whole = reported(
             case,
@@ -165,7 +125,7 @@ async fn a_token_resumes_the_sequence_its_own_filter_document_produces() {
 /// and no token follows it.
 #[tokio::test]
 async fn a_token_names_no_page_of_another_filters_sequence() {
-    let router = router();
+    let router = standing_router();
     let rows = filters();
     let mut tokens: Vec<(&str, String)> = Vec::new();
     for (case, filter) in &rows {

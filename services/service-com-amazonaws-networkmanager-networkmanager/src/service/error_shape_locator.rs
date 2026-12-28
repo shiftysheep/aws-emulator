@@ -91,11 +91,24 @@ mod tests {
     /// states rather than one about the id.
     const WELL_FORMED_ID: &str = "sse-connect-00000000000000999";
 
-    /// A response at `status` naming `shape` in the header, or naming none.
-    fn response(status: u16, shape: Option<&str>) -> RtResponse {
+    /// A response at `status` naming `shape` in both places, or naming none, whose text is
+    /// `stated`.
+    fn response(status: u16, shape: Option<&str>, stated: &str) -> RtResponse {
+        let discriminator = shape.map_or_else(String::new, |shape| {
+            format!(
+                r#""__type":{},"#,
+                ::serde_json::to_string(::service_common::error_type_locator::header_shape_named(
+                    shape
+                ))
+                .expect("the shape must serialize")
+            )
+        });
         let mut resp = RtResponse::new(
             aws_smithy_runtime_api::http::StatusCode::try_from(status).expect("a valid status"),
-            SdkBody::from(r#"{"__type":"ValidationException","Message":"refused"}"#),
+            SdkBody::from(format!(
+                r#"{{{discriminator}"Message":{}}}"#,
+                ::serde_json::to_string(stated).expect("the text must serialize")
+            )),
         );
         if let Some(shape) = shape {
             resp.headers_mut().insert(ERROR_TYPE_HEADER, shape.to_string());
@@ -110,59 +123,108 @@ mod tests {
             .map(ToString::to_string)
     }
 
+    /// The error shape `resp` names in its body, or `None` for one naming none.
+    fn discriminated_shape(resp: &RtResponse) -> Option<String> {
+        ::serde_json::from_slice::<Value>(resp.body().bytes().expect("an in-memory body"))
+            .ok()?
+            .get("__type")?
+            .as_str()
+            .map(ToString::to_string)
+    }
+
+    /// One row of the naming table: the case name, the status, the shape as the renderer wrote it,
+    /// the text the body carries, and the value the header must end up with.
+    type NamingCase = (&'static str, u16, Option<&'static str>, String, Option<String>);
+
     /// RULE: whatever form a renderer wrote the error shape in, the header this service answers
-    /// carries the bare shape name. The rows differ along the form the renderer used (bare, a
-    /// namespaced name, a locator-qualified name, both at once), along the status, and along a
-    /// response that names no shape at all.
+    /// carries the bare shape name.
+    ///
+    /// The rows differ along the form the renderer used (bare, a namespaced name, a
+    /// locator-qualified name, both at once), along the class of refusal the text states, along
+    /// the status, and along a response that names no shape at all.
     #[test]
     fn the_header_names_the_bare_error_shape_whatever_the_renderer_wrote() {
-        // (case, status, the shape as the renderer wrote it, the shape expected)
-        let rows: &[(&str, u16, Option<&str>, Option<&str>)] = &[
+        // (case, status, the shape as the renderer wrote it, the text, the value expected)
+        let rows: Vec<NamingCase> = vec![
             (
-                "the bare name, which is already what the wire carries",
+                "the bare name, which is already what a refusal of this service carries",
                 400,
                 Some("ValidationException"),
-                Some("ValidationException"),
+                "Invalid value for 'sseConnectId': must match sse-connect-<17hex>".to_string(),
+                Some("ValidationException".to_string()),
             ),
             (
                 "a namespaced name",
                 400,
                 Some("com.amazonaws.networkmanager#ValidationException"),
-                Some("ValidationException"),
+                "sseRegions must contain at least 2 regions.".to_string(),
+                Some("ValidationException".to_string()),
             ),
             (
                 "a locator-qualified name",
                 404,
                 Some("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.networkmanager/"),
-                Some("ResourceNotFoundException"),
+                "SSE Connect not found.".to_string(),
+                Some("ResourceNotFoundException".to_string()),
             ),
             (
                 "a namespaced name with a locator behind it",
                 409,
                 Some("com.amazonaws.networkmanager#ConflictException:http://internal.amazon.com/coral/com.amazonaws.networkmanager/"),
-                Some("ConflictException"),
+                "sseVendor is required.".to_string(),
+                Some("ConflictException".to_string()),
             ),
-            ("a failure naming no shape", 500, None, None),
+            (
+                "the refusal of a parameter the request left out",
+                400,
+                Some("ValidationException"),
+                crate::state::absent_sse_parameter("RegionName"),
+                Some("ValidationException".to_string()),
+            ),
+            (
+                "that same refusal written with a locator behind the name",
+                400,
+                Some(
+                    "ValidationException:http://internal.amazon.com/coral/com.amazonaws.networkmanager/",
+                ),
+                crate::state::absent_sse_parameter("SseVendor"),
+                Some("ValidationException".to_string()),
+            ),
+            (
+                "a failure naming no shape",
+                500,
+                None,
+                "The request has failed due to an internal error.".to_string(),
+                None,
+            ),
             (
                 "a success, which names none either",
                 200,
                 None,
+                "not an error at all".to_string(),
                 None,
             ),
         ];
 
-        for (case, status, written, expected) in rows {
-            let answered = with_bare_error_shape(response(*status, *written));
+        for (case, status, written, stated, expected) in rows {
+            let answered = with_bare_error_shape(response(status, written, &stated));
             assert_eq!(
                 answered.status().as_u16(),
-                *status,
+                status,
                 "case {case:?}: the status is the renderer's own"
             );
             assert_eq!(
-                named_shape(&answered).as_deref(),
-                *expected,
+                named_shape(&answered),
+                expected,
                 "case {case:?}: expected the header to name {expected:?}, got {:?}",
                 named_shape(&answered)
+            );
+            assert_eq!(
+                discriminated_shape(&answered),
+                expected,
+                "case {case:?}: both places must name the same shape, got {:?} and {:?}",
+                named_shape(&answered),
+                discriminated_shape(&answered)
             );
         }
     }
@@ -209,24 +271,26 @@ mod tests {
         (status, error_type, parsed)
     }
 
-    /// One row of the dispatch table: the case name, the call it makes, and the status and the
-    /// error shape the answer must name.
+    /// One row of the dispatch table: the case name, the call it makes, the status, the error
+    /// shape the answer must name (`None` for the layer that publishes none), and the text it must
+    /// carry.
     struct FailureCase {
         name: &'static str,
         method: &'static str,
         uri: String,
         body: Option<Value>,
         status: u16,
-        shape: &'static str,
+        shape: Option<&'static str>,
+        stated: String,
     }
 
-    /// RULE: driven through the production dispatch, every failure of this service names ONE
+    /// RULE: driven through the production dispatch, every refusal of this service names ONE
     /// shape — the same bare name in the header a client resolves it from and in the body's own
-    /// discriminator.
+    /// discriminator — and carries its text in the `Message` member.
     ///
-    /// The rows differ along the class of failure (a member left out, a value outside a declared
-    /// pattern, a value outside a declared length, a resource that does not exist) and the
-    /// status it is answered under.
+    /// The rows differ along the class of failure (a parameter left out of a body, a parameter
+    /// left out of a query string, a parameter supplied empty, a value outside a declared pattern,
+    /// a value outside a declared length) and along the operation that carried it.
     #[tokio::test]
     async fn every_failure_names_one_shape_in_both_places() {
         let router = router();
@@ -237,7 +301,26 @@ mod tests {
                 uri: format!("/sse-connects/{WELL_FORMED_ID}/routes"),
                 body: Some(json!({})),
                 status: 400,
-                shape: "ValidationException",
+                shape: Some("ValidationException"),
+                stated: crate::state::absent_sse_parameter("RegionName"),
+            },
+            FailureCase {
+                name: "ListSSERegions without the vendor it lists the Regions of",
+                method: "GET",
+                uri: "/sse-regions".to_string(),
+                body: None,
+                status: 400,
+                shape: Some("ValidationException"),
+                stated: crate::state::absent_sse_parameter("SseVendor"),
+            },
+            FailureCase {
+                name: "ListSSERegions with that vendor supplied empty",
+                method: "GET",
+                uri: "/sse-regions?sseVendor=".to_string(),
+                body: None,
+                status: 400,
+                shape: Some("ValidationException"),
+                stated: crate::state::required_sse_parameter("sseVendor"),
             },
             FailureCase {
                 name: "GetSseConnect on a connect id outside its pattern",
@@ -245,7 +328,8 @@ mod tests {
                 uri: "/sse-connects/sse-connect-zzz".to_string(),
                 body: None,
                 status: 400,
-                shape: "ValidationException",
+                shape: Some("ValidationException"),
+                stated: crate::state::invalid_sse_value("sseConnectId", "sse-connect-<17hex>"),
             },
             FailureCase {
                 name: "UpdateSseConnect naming fewer Regions than the list admits",
@@ -253,15 +337,8 @@ mod tests {
                 uri: format!("/sse-connects/{WELL_FORMED_ID}"),
                 body: Some(json!({ "SseRegions": ["us-west-2"] })),
                 status: 400,
-                shape: "ValidationException",
-            },
-            FailureCase {
-                name: "GetSseConnect on a well-formed id naming no connect",
-                method: "GET",
-                uri: format!("/sse-connects/{WELL_FORMED_ID}"),
-                body: None,
-                status: 404,
-                shape: "ResourceNotFoundException",
+                shape: Some("ValidationException"),
+                stated: crate::state::too_few_sse_regions("sseRegions", 2),
             },
         ];
 
@@ -273,6 +350,7 @@ mod tests {
                 body,
                 status,
                 shape,
+                stated,
             } = row;
             let (answered, header, parsed) = call(&router, method, &uri, body).await;
             assert_eq!(
@@ -280,14 +358,49 @@ mod tests {
                 "case {name:?}: expected HTTP {status}, got {answered} with {parsed}"
             );
             assert_eq!(
-                header, shape,
+                header,
+                shape.unwrap_or_default(),
                 "case {name:?}: expected the error type {shape:?}, got {header:?}"
             );
             assert_eq!(
                 parsed["__type"].as_str(),
-                Some(shape),
-                "case {name:?}: both places must name ONE shape, got {header:?} and {parsed}"
+                shape,
+                "case {name:?}: both places must name the same shape, got {header:?} and {parsed}"
+            );
+            assert_eq!(
+                parsed["Message"].as_str(),
+                Some(stated.as_str()),
+                "case {name:?}: expected the text {stated:?} in Message, got {parsed}"
             );
         }
+    }
+
+    /// RULE: a modelled error one of this service's handlers answers keeps naming its own shape,
+    /// which is what tells a caller the call reached the resource rather than being refused ahead
+    /// of it.
+    #[tokio::test]
+    async fn a_resource_that_does_not_exist_names_the_modelled_not_found_shape() {
+        let router = router();
+        let (answered, header, parsed) = call(
+            &router,
+            "GET",
+            &format!("/sse-connects/{WELL_FORMED_ID}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            answered, 404,
+            "expected HTTP 404 for a well-formed id naming no connect, got {answered} with \
+             {parsed}"
+        );
+        assert_eq!(
+            header, "ResourceNotFoundException",
+            "expected the modelled not-found shape, got {header:?}"
+        );
+        assert_eq!(
+            parsed["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "both places must name ONE shape, got {header:?} and {parsed}"
+        );
     }
 }

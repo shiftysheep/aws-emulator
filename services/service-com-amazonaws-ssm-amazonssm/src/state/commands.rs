@@ -2286,6 +2286,19 @@ pub fn command_filter_value_rejection(key: &str, value: &str, status_values: &[&
         {
             Some(filter_value_is_no_instant(key, value))
         }
+        // A `CommandId` filter narrows by the id Run Command MINTED for a command, and that id
+        // has one form ([`is_command_id`]): a value in another form is no command id at all,
+        // which is a value the key cannot take rather than a command nothing matches.
+        //
+        // RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+        // `ssm-command-invocation-filter-keys-accepted-and-refused` step `task#3`): a
+        // `CommandId` filter carrying a value that is no command id is refused with this
+        // sentence. The `InstanceId` key beside it stays a CRITERION: a managed node id is not
+        // this service's to mint for every node — an Amazon EC2 instance registers under the id
+        // that service gave it — and the same cluster serves a read narrowed by one.
+        COMMAND_FILTER_KEY_COMMAND_ID if !is_command_id(value) => {
+            Some(filter_value_outside_the_set(key, value))
+        }
         COMMAND_FILTER_KEY_STATUS if !status_values.contains(&value) => {
             Some(filter_value_outside_the_set(key, value))
         }
@@ -2305,6 +2318,37 @@ pub fn command_filter_value_rejection(key: &str, value: &str, status_values: &[&
 /// stated on its own.
 pub fn filter_value_outside_the_set(key: &str, value: &str) -> String {
     format!("Invalid filter value {value} for filter key {key}")
+}
+
+/// How Run Command states that ONE criterion was named twice — once as the listing's own
+/// argument and once as a filter carrying the same key.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-command-invocation-filter-keys-accepted-and-refused` step `task#2`): the sentence is
+/// fixed text around the MEMBER that was named both ways, and carries neither the value it was
+/// named with nor the operation it was sent to.
+pub fn criterion_named_twice(member: &str) -> String {
+    format!("Cannot provide {member} as both argument and filter")
+}
+
+/// Why a command listing's own arguments and its filters cannot hold together, or `None` when
+/// each criterion is named at most one way.
+///
+/// A listing of Run Command's history takes some criteria BOTH as members of its own and as
+/// filter keys of the same name — the command and the managed node each listing names — and
+/// the two spellings are two answers to the same question, so a request naming one criterion
+/// both ways is refused rather than served under one of them. `arguments` pairs each such
+/// member with the value the request stated for it, and the refusal names the first member
+/// the request stated twice ([`criterion_named_twice`]).
+pub fn argument_and_filter_rejection<'a, 'b>(
+    arguments: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    keys: impl IntoIterator<Item = &'b str>,
+) -> Option<String> {
+    let named: Vec<&str> = keys.into_iter().collect();
+    arguments.into_iter().find_map(|(member, value)| {
+        let stated = super::non_empty(value).is_some();
+        (stated && named.contains(&member)).then(|| criterion_named_twice(member))
+    })
 }
 
 /// How Run Command states a filter value that is no INSTANT, for the two keys that filter on

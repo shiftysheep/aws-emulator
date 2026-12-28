@@ -27,8 +27,8 @@
 //! The rows differ along what the rule generalises over: whether the cluster exists at all, the
 //! cluster's `authenticationMode` (`CONFIG_MAP`, `API_AND_CONFIG_MAP`, `API`), the
 //! `desiredState` the configuration records (`ENABLED`, `DISABLED`, `INHERIT_FROM_CLUSTER`, and
-//! none at all) and the reader the outcome is read through (Batch's describe, and Amazon EKS's
-//! own access-entry readers).
+//! none at all), the operation that records it (the create and the update) and the reader the
+//! outcome is read through (Batch's describe, and Amazon EKS's own access-entry readers).
 //!
 //! What is NOT asserted here: the window of Kubernetes versions itself and the entry-wise merge
 //! of a submit's overrides, which need no second service and are pinned by the owning crate's
@@ -75,6 +75,14 @@ const BATCH_NAMESPACE_POLICY: &str =
 
 /// The namespace every compute environment below has Batch manage pods in.
 const NAMESPACE: &str = "batch-jobs";
+
+/// The two sentences AWS Batch refuses `desiredState DISABLED` on an `API`-mode cluster with,
+/// spelled out here rather than imported from the service crate, for the same reason the statuses
+/// above are: a sentence of the emulator's own invention must not be able to make this suite pass.
+const DISABLED_ON_API_REFUSAL: &str = "EKS Access Entry desiredState cannot be DISABLED when \
+                                       cluster authentication mode is API. Clusters with API \
+                                       authentication mode require an Access Entry for Batch \
+                                       access.";
 
 /// How long a wait below gives the clock: far above the spans this emulator gives a compute
 /// environment's moves, and every wait looks again for the CONDITION rather than sleeping a
@@ -496,9 +504,9 @@ async fn a_compute_environment_is_created_only_for_a_cluster_eks_can_serve() {
                 row.case
             );
         } else {
-            assert!(
-                message.contains("DISABLED") && message.contains("API"),
-                "case {:?}: expected the refusal to state the rule, got {message:?}",
+            assert_eq!(
+                message, DISABLED_ON_API_REFUSAL,
+                "case {:?}: expected {DISABLED_ON_API_REFUSAL:?}, got {message:?}",
                 row.case
             );
         }
@@ -592,4 +600,64 @@ async fn the_access_entry_lives_on_the_cluster_and_follows_the_recorded_state() 
         json!({"status": INACTIVE}),
         "case {inherited:?}: expected the observed status alone, got {entry}"
     );
+}
+
+/// RULE: the refusal of an access entry a cluster cannot serve is the SAME two sentences whichever
+/// operation would record it — an `UpdateComputeEnvironment` that would leave an environment on a
+/// cluster authenticating only through entries asking Batch to stop managing one is refused with
+/// AWS's words, and changes nothing a later caller sees.
+#[tokio::test]
+async fn the_same_refusal_words_an_update_that_would_stop_the_entry() {
+    let router = router();
+    let case = "an update that would ask Batch to stop on a cluster that authenticates only \
+                through entries";
+    let principal = format!("arn:aws:iam::{ACCOUNT}:{BATCH_SERVICE_LINKED_ROLE}");
+
+    let cluster = create_cluster(&router, case, "updated-entry", "API").await;
+    let name = "ce-updated-entry";
+    batch(
+        &router,
+        case,
+        "/v1/createcomputeenvironment",
+        &create_body(name, &eks_configuration(&cluster, Some("ENABLED"))),
+    )
+    .await;
+    until_access_entry(&router, case, name, ACTIVE).await;
+    until_entry_present(&router, case, "updated-entry", &principal, true).await;
+
+    let (status, answered) = batch_call(
+        &router,
+        "/v1/updatecomputeenvironment",
+        &json!({
+            "computeEnvironment": name,
+            "eksConfiguration": {"accessEntry": {"desiredState": "DISABLED"}},
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the update refused with HTTP 400, got {status} with {answered}"
+    );
+    assert_eq!(
+        answered["__type"].as_str(),
+        Some("ClientException"),
+        "case {case:?}: expected a ClientException, got {answered}"
+    );
+    assert_eq!(
+        answered["message"].as_str(),
+        Some(DISABLED_ON_API_REFUSAL),
+        "case {case:?}: expected {DISABLED_ON_API_REFUSAL:?}, got {answered}"
+    );
+
+    // The refused update wrote nothing: the environment still records the state it was created
+    // with, and the entry is still on the cluster where Amazon EKS holds it.
+    let records = records_for(&router, case, name).await;
+    assert_eq!(
+        records
+            .first()
+            .and_then(|record| record.pointer("/eksConfiguration/accessEntry/desiredState")),
+        Some(&json!("ENABLED")),
+        "case {case:?}: a refused update leaves the recorded desiredState alone, got {records:?}"
+    );
+    until_entry_present(&router, case, "updated-entry", &principal, true).await;
 }

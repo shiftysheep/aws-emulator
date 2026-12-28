@@ -349,8 +349,14 @@ type OverrideRow = (
 async fn a_write_naming_its_own_encryption_is_stored_under_that_and_not_the_bucket_default() {
     // The bucket default applies "if and only if" the request names no encryption of its
     // own: "You can optionally tell Amazon S3 to encrypt data at rest by using server-side
-    // encryption with other key options" — so what the request names stands on its own,
-    // with nothing of the bucket's configuration merged into it.
+    // encryption with other key options" — so the ALGORITHM and the KEY the request names stand
+    // on their own, with nothing of the bucket's configuration merged into them. The S3 Bucket
+    // Key is the one setting that is not the write's to begin with: it belongs to the bucket's
+    // default encryption configuration and the request header only OVERRIDES it ("setting this
+    // header to true causes Amazon S3 to use an S3 Bucket Key",
+    // `PutObjectRequest$BucketKeyEnabled`), so an SSE-KMS write that states none of its own
+    // inherits the bucket's — which is what the rows below name beside each overridden member
+    // ([`super::object_write_bucket_defaults`] pins that rule over every write).
     let router = super::kms_key_references::router_with_kms();
     // The key each write names, and the one the bucket's default names, are keys KMS really
     // holds: a write stored under a KMS key resolves that reference against KMS before
@@ -395,7 +401,9 @@ async fn a_write_naming_its_own_encryption_is_stored_under_that_and_not_the_buck
             Reported {
                 algorithm: Some("aws:kms"),
                 key_id: Some(other_key),
-                bucket_key: None,
+                // The write states no Bucket Key of its own, so the object takes the one the
+                // bucket's default carries — under the key the write named.
+                bucket_key: Some("true"),
             },
         ),
         (

@@ -9,9 +9,9 @@
 //!
 //! 1. An optional response member the stored snapshot does not have is ABSENT, never a
 //!    placeholder (`SseType`, `Tags`).
-//! 2. `CompleteSnapshot` applies the seal: its 202 acknowledges the status the snapshot
+//! 2. `CompleteSnapshot` applies the seal: its 202 reports the status the snapshot
 //!    was in when the request arrived, no further block is accepted into it, and every
-//!    later call reads `completed` back.
+//!    later call — a repeat of the completion included — reads `completed` back.
 //! 3. A `blockToken` is judged against the expression the SERVICE enforces, and the
 //!    refusal reports that expression in the service's own modelled `ValidationException`.
 //! 4. A checksum algorithm `PutSnapshotBlock` does not support is refused through its own
@@ -173,12 +173,13 @@ async fn optional_response_members_are_absent_when_the_snapshot_has_none() {
     }
 }
 
-/// RULE 2: `CompleteSnapshot` APPLIES the seal and acknowledges the snapshot it sealed.
-/// Its 202 reports the status the record was in when the request arrived, the snapshot
-/// accepts no further block from that instant, everything written into it is still
-/// served, and every later call reads the sealed `completed` back.
+/// RULE 2: `CompleteSnapshot` APPLIES the seal and reports the record the request was taken
+/// against. Its 202 reports the status the record was in when the request arrived, the
+/// snapshot accepts no further block from that instant, everything written into it is still
+/// served, and every later call — a repeat of the completion included — reads the sealed
+/// `completed` back.
 #[tokio::test]
-async fn completing_a_snapshot_seals_it_and_acknowledges_the_status_it_sealed() {
+async fn completing_a_snapshot_seals_it_and_reports_the_record_it_was_taken_against() {
     let router = router();
 
     // Rows differ along how many blocks were written before the seal, including none.
@@ -248,13 +249,14 @@ async fn completing_a_snapshot_seals_it_and_acknowledges_the_status_it_sealed() 
             refused.error_code()
         );
 
-        // The acknowledgement of a repeat reports that request too, never the record the
-        // first one sealed; the listing below is what reads the sealed record.
+        // A repeat is taken against the record the first call sealed, so it reports that
+        // record's status; the listing below reads the same record another way.
         let read_back = complete_snapshot(&router, &snapshot_id, count).await;
         let observed = member(&read_back, "Status");
         assert_eq!(
-            observed, "pending",
-            "case {case:?}: a repeat acknowledges its own request, observed {observed:?}"
+            observed, "completed",
+            "case {case:?}: a repeat reports the record the first seal finalised, observed \
+             {observed:?}"
         );
 
         // A completed snapshot still serves everything that was written into it.

@@ -111,6 +111,20 @@ struct Row {
     spacing: Duration,
 }
 
+/// The `HealthyThresholdCount` every row's group is created with, which is the other run the
+/// ceiling on the spacing is shared out over ([`effective_spacing`]).
+const HEALTHY_THRESHOLD: i32 = 2;
+
+/// The spacing one row's checks really come at: the cadence it asked for, held so that the whole
+/// run of checks either of its thresholds counts falls inside the span this emulator holds a
+/// client's poll at (`elb::spacing_ceiling`) — the crate's own ceiling, read from the crate rather
+/// than re-derived, so a row states its CONFIGURATION and the rule's arithmetic stays the rule's.
+fn effective_spacing(row: &Row) -> Duration {
+    let unhealthy = i32::try_from(row.unhealthy_threshold).unwrap_or(1);
+    row.spacing
+        .min(elb::spacing_ceiling(HEALTHY_THRESHOLD, unhealthy))
+}
+
 /// The rows: both configurations the rule crosses — the cadence a group carries and the run its
 /// threshold makes — kept to the runs the clock owes inside one test's wait.
 const ROWS: [Row; 4] = [
@@ -164,7 +178,7 @@ async fn target_group(router: &MultiServiceRouter, row: &Row) -> String {
         form.push(p("HealthCheckIntervalSeconds", interval));
     }
     form.push(p("HealthCheckTimeoutSeconds", "2"));
-    form.push(p("HealthyThresholdCount", "2"));
+    form.push(p("HealthyThresholdCount", &HEALTHY_THRESHOLD.to_string()));
     form.push(p(
         "UnhealthyThresholdCount",
         &row.unhealthy_threshold.to_string(),
@@ -296,7 +310,7 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
         // checking rather than at the instant it began (`state::health_check_interval` states what
         // a group that asked for no cadence at all is checked at).
         let (began, first_due, spacing) = scheduled(&engine, row.case, &group);
-        let expected = row.spacing;
+        let expected = effective_spacing(row);
         assert_eq!(
             spacing, expected,
             "case {:?}: expected the checks {expected:?} apart, got {spacing:?}",
@@ -314,7 +328,7 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
 
     for (row, group) in &groups {
         let case = row.case;
-        let floor = row.spacing * row.unhealthy_threshold;
+        let floor = effective_spacing(row) * row.unhealthy_threshold;
         let (began, _, spacing) = scheduled(&engine, case, group);
 
         // THE CONDITION: the verdict the run of failing checks decides. Polled for — the deadline

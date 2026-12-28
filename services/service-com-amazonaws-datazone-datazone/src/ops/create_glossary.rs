@@ -182,11 +182,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, Glossary, DOMAIN_STATUS_AVAILABLE, GLOSSARY_STATUS_ENABLED,
+            acting_identity_arn, now_ms, Glossary, DOMAIN_STATUS_AVAILABLE,
+            GLOSSARY_STATUS_ENABLED,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateGlossaryErrorModeled::InternalServerException(InternalServerException {
@@ -295,6 +300,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the glossary, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let glossary = Glossary {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -309,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .status
                 .unwrap_or_else(|| GLOSSARY_STATUS_ENABLED.to_string()),
             usage_restrictions: input.usage_restrictions.unwrap_or_default(),
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             // Nothing has updated the glossary yet.
             updated_by: None,

@@ -2,21 +2,20 @@
 
 //! What ONE read of a build answers — the position a client that cannot look again is in.
 //!
-//! RULE under test: **a build's bring-up is waited out by the emulator, not by the client, so
-//! the FIRST `BatchGetBuilds` of a build whose commands state no time reports that build
-//! complete — `buildComplete` true, a terminal `buildStatus` from `StatusType`, `currentPhase`
-//! `COMPLETED` and an `endTime` — however little wall-clock time passed between the call that
-//! minted it and that read.** Every build walks `SUBMITTED`, `QUEUED` and `PROVISIONING`
-//! before its first command runs, and this emulator compresses that bring-up into one span it
-//! records on the build; a client has only the CALLS it makes to spend, so the report waits the
-//! remainder of that span out itself rather than answering the transient record to a caller
-//! that will never read again (`crate::state::build_provisioning`).
+//! RULE under test: **a build's bring-up span is READ off the record and never slept for, so
+//! the FIRST `BatchGetBuilds` of a build taken straight after the call that minted it reports
+//! that build still coming up — `buildComplete` false and a non-terminal `buildStatus` —
+//! however little wall-clock time passed between the mint and that read, and the client's own
+//! poll is what reports the outcome.** Every build walks `SUBMITTED`, `QUEUED` and
+//! `PROVISIONING` before its first command runs, and this emulator compresses that bring-up
+//! into one span it records on the build; a window the next request out-waits is
+//! indistinguishable from none at all, so nothing waits it out on the client's behalf
+//! (`crate::state::build_provisioning`).
 //!
 //! What this suite adds over its siblings: `minted_build_is_in_flight.rs` and
-//! `build_outcome_at_the_first_read.rs` drive the same read for builds that DO state time (and
-//! for the transient answer the minting call itself gives); this one pins the single-read
-//! convergence across the ways a read addresses its builds, which is what a client polling
-//! exactly once depends on.
+//! `build_outcome_at_the_first_read.rs` drive the same read for one build at a time; this one
+//! pins it across the ways a read ADDRESSES its builds and across a read that names several of
+//! them at once, which is what a client polling a batch of ids depends on.
 //!
 //! The rows span what the rule generalises over: which operation minted the build
 //! (`StartBuild`, `RetryBuild`), how the read ADDRESSES it (the `<projectName>:<uuid>` id, the
@@ -28,7 +27,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::build_log_delivery::buildspec;
-use super::project_build_lifecycle::{call, create_project, emulator, start_build, COMPLETED_PHASE};
+use super::project_build_lifecycle::{
+    assert_in_flight, call, create_project, emulator, read_until_complete, start_build,
+    COMPLETED_PHASE,
+};
 
 /// The terminal `StatusType` values a build may come to rest in
 /// (`smithy_query(query="shape",shape="StatusType")`: SUCCEEDED, FAILED, FAULT, TIMED_OUT,
@@ -123,8 +125,9 @@ async fn retry(router: &MultiServiceRouter, case: &str, id: &str) -> Value {
     body["build"].clone()
 }
 
-/// RULE: one read is enough — a build whose commands state no time is reported complete by the
-/// first `BatchGetBuilds` after the call that minted it.
+/// RULE: one read right after the mint reports the build still coming up, whichever way it
+/// addresses the build and however many builds it names, and the poll that follows reports the
+/// outcome the build's own commands came to.
 #[tokio::test]
 async fn one_read_after_the_mint_reports_the_builds_own_outcome() {
     let router = emulator();
@@ -172,23 +175,7 @@ async fn one_read_after_the_mint_reports_the_builds_own_outcome() {
             addresses.len()
         );
         for build in &reported {
-            let status = build["buildStatus"].as_str().unwrap_or_default();
-            assert!(
-                TERMINAL_STATUSES.contains(&status),
-                "case {case:?}: expected a terminal buildStatus out of {TERMINAL_STATUSES:?} on \
-                 the first read, got {status:?} in {build}"
-            );
-            assert_eq!(
-                (
-                    build["buildStatus"].as_str(),
-                    build["buildComplete"].as_bool(),
-                    build["currentPhase"].as_str(),
-                    build["endTime"].is_null(),
-                ),
-                (Some(SUCCEEDED), Some(true), Some(COMPLETED_PHASE), false),
-                "case {case:?}: the first read must report the build complete with an endTime, \
-                 got {build}"
-            );
+            assert_in_flight(case, "the one read taken after the mint", build);
         }
         let not_found = read["buildsNotFound"]
             .as_array()
@@ -204,5 +191,27 @@ async fn one_read_after_the_mint_reports_the_builds_own_outcome() {
             "case {case:?}: an id nothing was started under is reported not found and waited \
              for by nothing, got {read}"
         );
+
+        // And the poll a client makes next reports what the build's own commands came to.
+        for address in &addresses {
+            let settled = read_until_complete(&router, address).await;
+            let status = settled["buildStatus"].as_str().unwrap_or_default();
+            assert!(
+                TERMINAL_STATUSES.contains(&status),
+                "case {case:?}: expected a terminal buildStatus out of {TERMINAL_STATUSES:?}, \
+                 got {status:?} in {settled}"
+            );
+            assert_eq!(
+                (
+                    settled["buildStatus"].as_str(),
+                    settled["buildComplete"].as_bool(),
+                    settled["currentPhase"].as_str(),
+                    settled["endTime"].is_null(),
+                ),
+                (Some(SUCCEEDED), Some(true), Some(COMPLETED_PHASE), false),
+                "case {case:?}: the settled build reports itself complete with an endTime, \
+                 got {settled}"
+            );
+        }
     }
 }

@@ -13,12 +13,12 @@
 //! RULE: an import performs no domain validation and signs nothing above the leaf, so a
 //! SELF-SIGNED imported certificate is held exactly as any other imported one is: `ISSUED`, in
 //! the Region it was imported into, covering the names it carries — and it establishes NOTHING
-//! about who controls those names, which is why a tenant create that brings only one is refused
-//! about its DOMAIN. WHICH refusal it earns is what the import left usable: imported into the
-//! Region CloudFront presents from, over the name claimed, the certificate can be presented and
-//! the sentence is the one about a domain that was previously validated; imported anywhere else
-//! it cannot be presented at all, so nothing the call brings can serve the name and the sentence
-//! states that the request's domain name is not one.
+//! about who controls those names, which is why a tenant create that brings only one is
+//! refused. WHICH refusal it earns is what the import left usable: imported into the
+//! Region CloudFront presents from, over the name claimed, the certificate can be presented, so
+//! what is left unproven is the DOMAIN and the sentence is the one about a domain that was
+//! previously validated; imported anywhere else it cannot be presented at all, which is a fault
+//! of the CERTIFICATE and is refused with the certificate's own sentence.
 //!
 //! The rows differ along the Region the identical material is imported into; the name claimed
 //! is the name the certificate carries in every one of them, so nothing but the Region decides
@@ -50,9 +50,11 @@ const SUPPORTED_REGION: &str = "us-east-1";
 const UNVALIDATED_DOMAIN_SENTENCE: &str = "The specified domain isn't valid. Specify a domain \
      that was previously validated and try again.";
 
-/// The sentence a create that brings nothing able to serve its domain is refused with. A
-/// literal here for the same reason.
-const INVALID_DOMAIN_NAME_SENTENCE: &str = "The request contains an invalid domain name.";
+/// The sentence a create whose certificate CloudFront cannot present at all is refused with:
+/// the fault is the certificate's own, whatever its domain proves. A literal here for the same
+/// reason.
+const UNUSABLE_CERTIFICATE_SENTENCE: &str = "The specified SSL certificate doesn't exist, isn't \
+     in us-east-1 region, isn't valid, or doesn't include a valid certificate chain.";
 
 /// CloudFront beside the service that holds the certificates, over ONE shared engine, with a
 /// callback into the same router so the import goes through that service's own API.
@@ -165,7 +167,8 @@ struct Row {
     name: &'static str,
     region: &'static str,
     /// Whether CloudFront can present the import for the name claimed, which is what decides
-    /// which of the two DOMAIN refusals the call earns.
+    /// WHICH sentence the call earns: the certificate's own where it cannot, and the domain's
+    /// where it can.
     presentable: bool,
 }
 
@@ -192,9 +195,9 @@ const ROWS: &[Row] = &[
 ];
 
 /// A self-signed certificate an import holds proves nothing about the names it carries, so a
-/// tenant create that brings only one is refused about its DOMAIN and stores nothing — under the
-/// sentence about a domain that was previously validated where CloudFront can present the
-/// import, and under the one stating the request's domain name is not one where it cannot.
+/// tenant create that brings only one is refused and stores nothing — about its DOMAIN, under
+/// the sentence about a domain that was previously validated, where CloudFront can present the
+/// import, and about the CERTIFICATE where it cannot present it at all.
 #[tokio::test]
 async fn a_self_signed_import_proves_no_tenant_domain() {
     let emulator = Emulator::new();
@@ -215,7 +218,7 @@ async fn a_self_signed_import_proves_no_tenant_domain() {
         let expected = if row.presentable {
             UNVALIDATED_DOMAIN_SENTENCE
         } else {
-            INVALID_DOMAIN_NAME_SENTENCE
+            UNUSABLE_CERTIFICATE_SENTENCE
         };
         assert_eq!(
             answer.status, 400,

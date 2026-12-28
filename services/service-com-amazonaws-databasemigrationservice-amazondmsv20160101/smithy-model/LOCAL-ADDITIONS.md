@@ -101,10 +101,11 @@ serializer. The same mechanism is used by
   shape, and `types/mod.rs` re-exports the local declaration like any other, so
   `EndpointSetting` resolves unchanged wherever it is named.
 - **What the member carries**: the placement held with the setting's own catalog
-  record (`crate::state::EndpointSettingRecord::serverless_object`, read off the
-  model's serverless shapes and off what the setting configures by
-  `crate::state::endpoint_setting_catalog`), reported by the one projection every
-  reading of the catalog goes through
+  record (`crate::state::EndpointSettingRecord::serverless_object`, stated per
+  setting — and per engine where two engines reading one settings structure place
+  a shared setting differently — by `crate::state::endpoint_setting_catalog`, and
+  read off what the setting configures where that catalog states none), reported
+  by the one projection every reading of the catalog goes through
   (`crate::state::EndpointSettingRecord::to_shape`).
 
 ## What else is in the overlay

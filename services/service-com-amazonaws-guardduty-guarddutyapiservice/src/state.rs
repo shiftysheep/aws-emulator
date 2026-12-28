@@ -30,6 +30,9 @@ pub mod coverage;
 /// The published custom detection rule catalogue and the associations an account
 /// makes against one.
 mod custom_detection_rules;
+/// When the clock owes the removal of a deleted set's retained record, so an
+/// accepted delete ENDS on every set family.
+mod deleted_set_retention;
 /// The detector record and the member accounts, administrator and invitations
 /// around it.
 mod detectors;
@@ -89,6 +92,7 @@ mod threat_intel_sets;
 pub use account_enablement::*;
 pub use announced_list_location::*;
 pub use custom_detection_rules::*;
+pub use deleted_set_retention::*;
 pub use detectors::*;
 pub use entity_sets::*;
 pub use features::*;

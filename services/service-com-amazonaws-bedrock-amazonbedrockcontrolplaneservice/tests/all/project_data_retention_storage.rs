@@ -68,6 +68,11 @@
 //! [`a_write_needs_the_providers_approval_and_a_delete_does_not`] drives the approvals a scope
 //! can hold against the provider a write addresses — none, one for the other provider, one
 //! granted to another project, and one granted at a scope that reaches this project.
+//! [`the_destination_configuration_refusal_sentence_carries_no_part_of_the_request`] drives
+//! both halves of that first rule over both providers, both spellings of the project's
+//! identifier and the per-run bucket, key and bucket owner a rejected configuration can name,
+//! so a sentence that carried any of them — or that dropped a member name the
+//! `customer_managed` half enumerates — fails there.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
@@ -106,6 +111,11 @@ const CONFIGURATION_REQUIRED: &str =
 const CONFIGURATION_NOT_SUPPORTED: &str =
     "storageConfiguration must not be provided when storageDestination is amazon_managed.";
 
+/// Every member `DataRetentionStorageConfiguration` declares
+/// (`smithy_query(query="shape",shape="DataRetentionStorageConfiguration")`), which is what
+/// [`CONFIGURATION_REQUIRED`] enumerates: the remediation that sentence hands a caller.
+const CONFIGURATION_MEMBERS: &[&str] = &["s3BucketArn", "kmsKeyArn", "s3BucketOwner"];
+
 /// The sentence a write naming the account's default project is refused with.
 const DEFAULT_PROJECT_SENTENCE: &str = "The default project cannot carry a retention storage \
                                         configuration; the account scope applies.";
@@ -142,6 +152,39 @@ const BUCKET: &str = "retained-model-data";
 /// A key id of the width `KmsKeyArn` admits (`key/[a-zA-Z0-9-]{36}`), for the rows whose rule
 /// is not about what AWS KMS answers.
 const KEY_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+/// Assert `reply` is the refusal a request breaking the destination/configuration rule gets:
+/// 400 `ValidationException` carrying EXACTLY `sentence`.
+fn assert_refused_with(case: &str, reply: &Reply, sentence: &str) {
+    assert_eq!(
+        (reply.status, reply.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case {case}: expected 400 ValidationException, got {} {:?} {:?}",
+        reply.status,
+        reply.error,
+        reply.body
+    );
+    let message = reply.get("message");
+    assert_eq!(
+        message.as_str(),
+        Some(sentence),
+        "case {case}: expected {sentence:?}, got {message:?}"
+    );
+}
+
+/// Assert the refusal's message carries no `value` of the request that produced it — the
+/// sentence is FIXED text, so a per-run bucket, key, account, project or provider cannot be
+/// read off it.
+fn assert_message_carries_none_of(case: &str, reply: &Reply, values: &[&str]) {
+    let message = reply.text("message");
+    for value in values {
+        assert!(
+            !message.contains(value),
+            "case {case}: the sentence carries no part of the request, but {value:?} is in \
+             {message:?}"
+        );
+    }
+}
 
 /// `POST /projects`, answering the `(id, arn)` of the project it minted, with the provider
 /// approvals a retention storage WRITE to it needs already recorded
@@ -1309,5 +1352,126 @@ async fn a_write_needs_the_providers_approval_and_a_delete_does_not() {
             );
         }
     }
+}
+
+/// RULE: the sentence a destination/configuration disagreement is refused with is FIXED text
+/// naming the MODELLED member names and the modelled enum value and nothing else — one
+/// sentence per half of the rule, the same one whatever provider the write addresses, whatever
+/// spelling named the project, and whatever bucket, key and bucket owner a rejected
+/// `storageConfiguration` carried — and the `customer_managed` half names every member of a
+/// configuration, which is the remediation it hands the caller.
+///
+/// The rows vary everything AWS itself keeps out of the sentence: both providers the model
+/// publishes, both spellings a `ProjectIdentifier` admits, and — for the `amazon_managed`
+/// half — the bucket name, the key id and the owning account of the configuration it rejects,
+/// each inside its own member's pattern
+/// (`smithy_query(query="shape",shape="DataRetentionStorageConfiguration")`). None of those
+/// values may appear in the message, and the refusal must leave the pair holding nothing: the
+/// read reports the configuration absent and a delete of the never-set pair still succeeds.
+#[tokio::test]
+async fn the_destination_configuration_refusal_sentence_carries_no_part_of_the_request() {
+    let emu = emulator();
+    let (project_id, project_arn) = given_project(&emu, "retention-storage-sentence").await;
+
+    // (case, the bucket name, the key id, the account owning the bucket) — the per-run values
+    // a rejected `amazon_managed` configuration can name, including an owner that is another
+    // account ("You must specify the owner, even when the bucket belongs to another account").
+    let configurations = [
+        ("this account's bucket and key", BUCKET, KEY_ID, ACCOUNT),
+        (
+            "another account's bucket under a differently named key",
+            "retained.data-archive-2",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "210987654321",
+        ),
+    ];
+
+    for model_provider in MODEL_PROVIDERS {
+        for (spelling, identifier) in [("the id", &project_id), ("the ARN", &project_arn)] {
+            for (configuration_case, bucket, key_id, owner) in configurations {
+                let case = format!(
+                    "amazon_managed for {model_provider} by {spelling} carrying \
+                     {configuration_case}"
+                );
+                let reply = put_storage(
+                    &emu,
+                    identifier,
+                    model_provider,
+                    json!({
+                        "storageDestination": AMAZON_MANAGED,
+                        "storageConfiguration": {
+                            "s3BucketArn": format!("arn:aws:s3:::{bucket}"),
+                            "kmsKeyArn": key_arn(key_id),
+                            "s3BucketOwner": owner,
+                        },
+                    }),
+                )
+                .await;
+                assert_refused_with(&case, &reply, CONFIGURATION_NOT_SUPPORTED);
+                assert_message_carries_none_of(
+                    &case,
+                    &reply,
+                    &[bucket, key_id, owner, &project_id, &project_arn, model_provider],
+                );
+            }
+
+            // The other half of the rule: the request carries the destination alone, so the
+            // sentence has nothing of it to carry and enumerates the members instead.
+            let case = format!("customer_managed for {model_provider} by {spelling}");
+            let reply = put_storage(
+                &emu,
+                identifier,
+                model_provider,
+                json!({ "storageDestination": CUSTOMER_MANAGED }),
+            )
+            .await;
+            assert_refused_with(&case, &reply, CONFIGURATION_REQUIRED);
+            assert_message_carries_none_of(
+                &case,
+                &reply,
+                &[&project_id, &project_arn, model_provider],
+            );
+            let message = reply.text("message");
+            for member in CONFIGURATION_MEMBERS {
+                assert!(
+                    message.contains(member),
+                    "case {case}: the sentence names every member of a configuration, but \
+                     {member:?} is missing from {message:?}"
+                );
+            }
+        }
+    }
+
+    // Every one of those writes was refused, so each pair holds what it held before: nothing.
+    for model_provider in MODEL_PROVIDERS {
+        let read = get_storage(&emu, &project_arn, model_provider).await;
+        assert_eq!(
+            (read.status, read.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
+            "case {model_provider}: a refused write stores nothing, so the read reports the \
+             configuration absent, got {} {:?} {:?}",
+            read.status,
+            read.error,
+            read.body
+        );
+        let message = read.get("message");
+        assert_eq!(
+            message.as_str(),
+            Some(CONFIGURATION_NOT_FOUND_SENTENCE),
+            "case {model_provider}: expected {CONFIGURATION_NOT_FOUND_SENTENCE:?}, got \
+             {message:?}"
+        );
+        let deleted = delete_storage(&emu, &project_id, model_provider).await;
+        assert_deleted(
+            &format!("the delete of the never-set {model_provider} pair"),
+            &deleted,
+        );
+    }
+
+    let stored = stored_record_count(&emu);
+    assert_eq!(
+        stored, 0,
+        "case the store: a refused write stores nothing, got {stored} record(s)"
+    );
 }
 

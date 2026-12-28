@@ -86,6 +86,11 @@ pub struct ClaimedRun {
     /// Whether this build may restore its project's cache: a project whose cache was
     /// reset after the last save has nothing a build may restore.
     pub cache_restorable: bool,
+    /// The CREDENTIAL this run's calls to another service are signed with: the session
+    /// CodeBuild assumed the project's service role in for this build
+    /// ([`super::build_role_session`]), minted by the call that claimed the run, where the
+    /// credential store is. `None` where this emulator can establish nothing about the role.
+    pub role_session: Option<super::build_role_session::BuildRoleSession>,
 }
 
 /// The claim ONE RUN holds on the build it is performing, given back only if the task
@@ -144,12 +149,18 @@ impl Drop for HeldClaim<'_> {
 /// ([`HeldClaim`]), so however many calls a client abandons, one build has one run — and no
 /// build is left holding a claim no task is honouring, which is the state a reader would report
 /// as `IN_PROGRESS` for ever.
+///
+/// `ctx` is the request this pass is performed from: beside the in-process transport the run's
+/// own calls travel over, it carries the credential store the session each run acts in is
+/// minted through ([`super::build_role_session`]) — which the task performing a run cannot
+/// reach, since it holds nothing of the request.
 pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
-    callback: &EmbeddedEmulator,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
     engine: &::std::sync::Arc<Eng>,
     state: &::engine::ServiceState<ComAmazonawsCodebuildCodebuild20161006State>,
     region: &str,
 ) {
+    let callback = ctx.callback();
     // Where every build now stands: the ones a machine is free for are admitted here, the
     // ones still running report the phase they are in, and the ones whose queue window ran
     // out end here ([`super::build_queue`]).
@@ -182,7 +193,20 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     let performing: Vec<_> = due
         .runs
         .into_iter()
-        .map(|run| {
+        .map(|mut run| {
+            // The credential this run's own calls are signed with: the session CodeBuild
+            // assumed the project's service role in for this build, minted HERE because the
+            // credential store lives on the request and the task that performs the run does
+            // not hold the request ([`super::build_role_session`]). It is minted once per run,
+            // which is once per build: the run was claimed out of the store above.
+            run.role_session = super::build_role_session::build_role_session(
+                &**engine,
+                ctx.credential_store(),
+                run.build.service_role.as_deref(),
+                &run.id,
+                &super::project_arn(region, &run.project_name),
+                ::std::time::SystemTime::now(),
+            );
             ::tokio::spawn({
                 // What the run is performed with, held by the task rather than by the request:
                 // the store, the engine the services it calls live in, the emulator those calls
@@ -252,6 +276,10 @@ pub struct RecordedRun {
     /// The report runs this build produced, one per report group its buildspec declared —
     /// empty for a build that declared none, or one that never ran its commands.
     pub reports: Vec<super::ReportRun>,
+    /// How the build addresses the compressed log object its Amazon S3 delivery wrote
+    /// ([`super::build_log_object`]) — `None` for a build that delivered its log to no
+    /// bucket, or whose role did not let it write there.
+    pub log_object: Option<super::DeliveredLogObject>,
 }
 
 /// How many SECONDARY sources one build fetches: the most a build may be given, which is the
@@ -531,6 +559,8 @@ async fn perform<Eng: Send + Sync + 'static>(
             // Nothing of this build ran, so it produced no result file to read a report run
             // from.
             reports: Vec::new(),
+            // Nothing of this build ran, so it wrote no log to deliver anywhere.
+            log_object: None,
         };
     }
     // The variables the build environment is given come first: they are in place before the
@@ -550,6 +580,8 @@ async fn perform<Eng: Send + Sync + 'static>(
                 // Nothing of this build ran, so it produced no result file to read a report
                 // run from.
                 reports: Vec::new(),
+                // Nothing of this build ran, so it wrote no log to deliver anywhere.
+                log_object: None,
             };
         }
     }
@@ -704,6 +736,8 @@ async fn perform<Eng: Send + Sync + 'static>(
                 secondary_artifacts: Vec::new(),
                 cache_saved_millis: None,
                 reports: Vec::new(),
+                // Nothing of this build ran, so it wrote no log to deliver anywhere.
+                log_object: None,
             };
         }
     };
@@ -719,7 +753,43 @@ async fn perform<Eng: Send + Sync + 'static>(
         &[&resolved_variables, &resolved_spec_variables],
         &records,
     );
+    // As WHOM this build writes everything it puts in the object store: the role it runs as,
+    // and the session CodeBuild assumes that role in for it — the same principal every other
+    // call made for the build is authorized and refused as. A build that names no role is
+    // authorized against nothing. Composed here because the FIRST object a build writes is its
+    // own log file; its artifacts and its exported report data are written as the same
+    // identity below.
+    let identity = claimed
+        .build
+        .service_role
+        .as_deref()
+        .map(|role_arn| artifact_upload::UploadIdentity {
+            role_arn: role_arn.to_string(),
+            principal: super::role_session_arn(role_arn, &claimed.id)
+                .unwrap_or_else(|| role_arn.to_string()),
+            // The project this build belongs to, which the write states in its condition
+            // context: a grant on the role scoped to that project is decided against it
+            // (`super::build_tools::BuildPrincipal`).
+            project_arn: super::project_arn(region, project_name),
+            // And the credential the write is SIGNED with, so the store decides it as a write
+            // by that very session rather than by the emulator itself.
+            session: claimed.role_session.clone(),
+        });
     deliver_log(callback, region, &claimed.build, &records).await;
+    // The same log also goes to the BUCKET the build's log configuration names, when that
+    // delivery is enabled: ONE compressed object at the configured location, written as the
+    // build, which the build then addresses ([`super::build_log_object`]).
+    let log_object = match super::s3_log_destination(
+        claimed.build.logs.as_ref(),
+        &claimed.id,
+        claimed.build.encryption_key.as_deref(),
+    ) {
+        Some(destination) => {
+            super::deliver_log_object(callback, region, &destination, &records, identity.as_ref())
+                .await
+        }
+        None => None,
+    };
 
     // The report runs the buildspec declared are read from the result files the commands
     // wrote, which is part of the build's own finishing work: a build a phase failure ABORTED
@@ -745,6 +815,7 @@ async fn perform<Eng: Send + Sync + 'static>(
             secondary_artifacts: Vec::new(),
             cache_saved_millis: None,
             reports,
+            log_object,
         };
     }
     let spec = run.spec.clone();
@@ -752,22 +823,6 @@ async fn perform<Eng: Send + Sync + 'static>(
     // The id the store keys this build by, which is the id it reports: the destination's
     // namespace is composed from it, so it is never an empty segment.
     let build_id = claimed.id.as_str();
-    // As WHOM this build puts its output there: the role it runs as, and the session CodeBuild
-    // assumes that role in for it — the same principal every other call made for the build is
-    // authorized and refused as. A build that names no role is authorized against nothing.
-    let identity = claimed
-        .build
-        .service_role
-        .as_deref()
-        .map(|role_arn| artifact_upload::UploadIdentity {
-            role_arn: role_arn.to_string(),
-            principal: super::role_session_arn(role_arn, build_id)
-                .unwrap_or_else(|| role_arn.to_string()),
-            // The project this build belongs to, which the write states in its condition
-            // context: a grant on the role scoped to that project is decided against it
-            // (`super::build_tools::BuildPrincipal`).
-            project_arn: super::project_arn(region, project_name),
-        });
 
     // The primary destination, and then each secondary one: the same upload, each taking
     // the files the buildspec declared for it.
@@ -880,5 +935,6 @@ async fn perform<Eng: Send + Sync + 'static>(
         secondary_artifacts,
         cache_saved_millis: cached.then_some(claimed.due_millis),
         reports,
+        log_object,
     }
 }

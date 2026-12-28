@@ -38,9 +38,11 @@ pub const MESSAGE_TYPE_PRE_HASH: &str = "PRE_HASH";
 /// (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
 pub const SIGNING_ALGORITHM_ED25519_SHA_512: &str = "ED25519_SHA_512";
 
-/// The `SigningAlgorithmSpec` of prehashed Ed25519, which "accepts MessageType:RAW for a
-/// full message and MessageType:PRE_HASH for the 64-byte SHA-512 digest of a message"
-/// (the same documentation). See [`SIGNING_ALGORITHM_ED25519_SHA_512`].
+/// The `SigningAlgorithmSpec` of prehashed Ed25519 (HashEdDSA), which signs the SHA-512
+/// digest of the message and so takes "MessageType:PRE_HASH for the 64-byte SHA-512
+/// digest of a message" (the same documentation), or a `DIGEST` message, and no whole
+/// message ([`signed_message_types`] is that set).
+/// See [`SIGNING_ALGORITHM_ED25519_SHA_512`].
 pub const SIGNING_ALGORITHM_ED25519_PH_SHA_512: &str = "ED25519_PH_SHA_512";
 
 /// The `SigningAlgorithmSpec` of ML-DSA, the one algorithm whose message may be an
@@ -79,23 +81,23 @@ pub fn signs_message_type(signing_algorithm: &str, message_type: &str) -> bool {
 /// types an algorithm takes cannot disagree.
 ///
 /// Pure Ed25519 hashes the message inside the scheme, so "the ED25519_SHA_512 signing
-/// algorithm requires MessageType:RAW"; the prehashed one "accepts MessageType:RAW for a
-/// full message and MessageType:PRE_HASH for the 64-byte SHA-512 digest of a message",
-/// and takes `DIGEST` as well, where "KMS still performs the SHA-512 prehash" so that
-/// "the input is hashed twice"; an external μ is "used in ML-DSA signing", so ML-DSA is
-/// the only algorithm that takes one; and every other algorithm signs either the message
-/// or its digest, since it "begins with a hash function" that `DIGEST` skips. A
-/// `PRE_HASH` message is the prehashed algorithm's alone: "when the value of MessageType
-/// is PRE_HASH, the signing algorithm must be ED25519_PH_SHA_512" (all quoted from
+/// algorithm requires MessageType:RAW"; the prehashed one signs the SHA-512 digest of
+/// the message, so what it takes is a message type that CARRIES a digest — the
+/// `PRE_HASH` of "the 64-byte SHA-512 digest of a message", which is the prehashed
+/// algorithm's alone ("when the value of MessageType is PRE_HASH, the signing algorithm
+/// must be ED25519_PH_SHA_512"), and `DIGEST`, where "KMS still performs the SHA-512
+/// prehash" so that "the input is hashed twice" — while a WHOLE message under that
+/// algorithm is a pairing KMS refuses, however the model's prose reads; an external μ is
+/// "used in ML-DSA signing", so ML-DSA is the only algorithm that takes one; and every
+/// other algorithm signs either the message or its digest, since it "begins with a hash
+/// function" that `DIGEST` skips (quoted from
 /// `smithy_query(query="doc",shape="SignRequest",member="MessageType")`).
 pub fn signed_message_types(signing_algorithm: &str) -> &'static [&'static str] {
     match signing_algorithm {
         SIGNING_ALGORITHM_ED25519_SHA_512 => &[MESSAGE_TYPE_RAW],
-        SIGNING_ALGORITHM_ED25519_PH_SHA_512 => &[
-            MESSAGE_TYPE_RAW,
-            MESSAGE_TYPE_DIGEST,
-            MESSAGE_TYPE_PRE_HASH,
-        ],
+        SIGNING_ALGORITHM_ED25519_PH_SHA_512 => {
+            &[MESSAGE_TYPE_DIGEST, MESSAGE_TYPE_PRE_HASH]
+        }
         SIGNING_ALGORITHM_ML_DSA_SHAKE_256 => &[
             MESSAGE_TYPE_RAW,
             MESSAGE_TYPE_DIGEST,

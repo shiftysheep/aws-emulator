@@ -4,19 +4,14 @@
 
 use super::*;
 
-/// The `AWS/Usage` display name Amazon EFS publishes its API call counts under.
-const EFS_USAGE_SERVICE: &str = "EFS";
-
 /// Amazon Elastic File System's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `elasticfilesystem` service
 /// code (the "Amazon EFS quotas that you can increase" and "Quotas for Amazon EFS file
 /// systems" tables of the Amazon EFS User Guide), and the recorded default-quota
-/// listing of that code for which `QuotaCode` names which quota, for each code's
-/// adjustability and for the per-API request rates it publishes beside the resource
-/// planes. A throughput row carries the unit AWS publishes it in rather than being a
-/// count, and a request-rate row carries the one-second window and the `AWS/Usage`
-/// `CallCount` of the operation it throttles ([`request_rate`]). This service closes a
+/// listing of that code for which `QuotaCode` names which quota and for each code's
+/// adjustability. A throughput row carries the unit AWS publishes it in rather than being
+/// a count. This service closes a
 /// PLANE's sentence without a full stop, which is the form every plane here is worded
 /// through.
 ///
@@ -80,14 +75,15 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 /// plane. The `CreateAccessPoint`, `CreateFileSystem` and `PutLifecycleConfiguration` rates
 /// and the replication-configuration plane of a file system those four displaced name no
 /// other code that listing states, so all four are left to the default-quota-set gap.
+///
+/// It states two further bindings this catalog had bound to per-API rates, and each is
+/// published below under the code it names: the HARD LINKS one file may be reached by
+/// (`L-A139E5A7`) and the LOCKS a file system holds across unique file/process PAIRS
+/// (`L-C8C0D2A0`), each under the name it states for the plane, counted in `None` and as
+/// fixed. The `DeleteFileSystem` and `DescribeMountTargets` rates those two displaced name
+/// no other code that listing states, so both are left to the default-quota-set gap — and
+/// with them this service publishes no per-API rate row at all.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
-    // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
-    // a property of the service rather than a ceiling an account can have raised — so the
-    // class carries that adjustability and the one row the recorded listing reports the
-    // other way round states it for itself.
-    let rate = |code: &str, api: &str, per_second: f64| {
-        request_rate(code, EFS_USAGE_SERVICE, api, per_second).fixed()
-    };
     // The sentence this service publishes for a PLANE: its own phrase, closed WITHOUT a
     // full stop.
     //
@@ -269,7 +265,19 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum number of file systems that a customer account can have in an \
                  AWS Region",
             )),
-        rate("L-A139E5A7", "DeleteFileSystem", 5.0),
+        // The HARD-LINK plane of one file: how many names a single file on a file system may
+        // be reached by. The recorded listing states this code for that plane, so it carries
+        // it here, as fixed and in the `None` a count is published in; its limit is the one
+        // the "Quotas for Amazon EFS file systems" table publishes for the plane, and its
+        // sentence is worded in this service's plane voice because that listing states none
+        // for the row. The `DeleteFileSystem` rate this catalog had served here names no
+        // other code that listing states, so it is left to the default-quota-set gap.
+        quota("File hard links", 177.0)
+            .code("L-A139E5A7")
+            .fixed()
+            .describe(&plane_sentence(
+                "The maximum number of hard links to a file on an EFS file system",
+            )),
         // The read-IOPS plane of ONE file system running Elastic throughput: counted per
         // second, like the service's rates, but a plane of the file system rather than a
         // throttle on an API, so it carries no call count.
@@ -308,7 +316,22 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum total provisioned throughput for all connected clients on an \
                  EFS file system",
             )),
-        rate("L-C8C0D2A0", "DescribeMountTargets", 100.0),
+        // The LOCK plane of a file system counted across unique file/process PAIRS: how many
+        // locks one file system may hold for distinct pairs of a file and a process, a
+        // different quota from the file locks held at the same time (`L-509A1582` above). The
+        // recorded listing states this code for that plane, so it carries it here, as fixed
+        // and in the `None` a count is published in, at the limit the "Quotas for Amazon EFS
+        // file systems" table publishes for it; its sentence is worded in this service's
+        // plane voice because that listing states none for the row. The
+        // `DescribeMountTargets` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        quota("Locks across unique file/process pairs", 65_536.0)
+            .code("L-C8C0D2A0")
+            .fixed()
+            .describe(&plane_sentence(
+                "The maximum number of locks across unique file/process pairs on an EFS file \
+                 system",
+            )),
         // The BURSTING-THROUGHPUT plane, published under the code, in the megabytes, at the
         // limit and with the sentence the recorded listing states for it, over the
         // one-second window a throughput is counted in and as fixed: the throughput all of

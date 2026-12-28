@@ -60,7 +60,13 @@
 //! aggregate the standard object type the service defines for an order — the object its
 //! `StandardIdentifier` enum names `ORDER`, published as the standard template `_order`,
 //! whose identifier is the predefined search key `_orderId` — because an item a customer
-//! interacted with is recorded on the order it belongs to. A
+//! interacted with is recorded on the order it belongs to, and so is the payment gateway
+//! the customer paid through. The entries whose label or sentence describes a WEB PAGE the
+//! customer visited or a SEARCH they ran aggregate the standard object type the service
+//! defines for one browsing event — the object its `StandardIdentifier` enum names
+//! `WEB_ANALYTICS`, published as the standard template `_webAnalytics`
+//! ([`super::object_type_templates`], whose clickstream template reads an event's page out
+//! of its own `Page` member). A
 //! definition's `AttributeDetails` names its attribute in the
 //! `{ObjectTypeName.AttributeName}` form
 //! (`smithy_query(query="doc", shape="AttributeDetails", member="Expression")`).
@@ -118,6 +124,11 @@ const OBJECT_TYPE_CASE: &str = "_case";
 /// publishes that standard type (`_device`, the object its `StandardIdentifier` enum names
 /// `DEVICE`).
 const OBJECT_TYPE_DEVICE: &str = "_device";
+
+/// The standard object type holding one web browsing event a site reported for a customer,
+/// named as the service publishes that standard type (`_webAnalytics`, the object its
+/// `StandardIdentifier` enum names `WEB_ANALYTICS`).
+const OBJECT_TYPE_WEB_ANALYTICS: &str = "_webAnalytics";
 
 /// The standard object type holding one order a customer placed, named as the service
 /// publishes that standard type (`_order`, the object its `StandardIdentifier` enum names
@@ -182,7 +193,7 @@ const ATTRIBUTE_CASE_ID: &str = "CaseId";
 const ATTRIBUTE_DEVICE_ID: &str = "DeviceId";
 
 /// The contact record's attribute recording the error a customer faced on a call, read by
-/// the entry whose name states the error faced most often.
+/// the entries whose names state the error faced most often and the error faced last.
 const ATTRIBUTE_ERROR_FACED: &str = "ErrorFaced";
 
 /// `Statistic` reporting the first of the objects covered.
@@ -517,6 +528,59 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         object_type: OBJECT_TYPE_ORDER,
         attribute: "ItemTitle",
     },
+    StandardSpec {
+        name: "_frequent_page",
+        display_name: "Most frequently visited web page",
+        description: Some("Returns the most frequently visited web page by the customer."),
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: "Page",
+    },
+    StandardSpec {
+        name: "_frequent_payment_gateway",
+        display_name: "Most used payment gateway",
+        description: Some("Returns the most used payment gateway by the customer."),
+        // "Most used" is the value occurring most often over the objects covered, and the
+        // gateway a customer paid through is recorded on the order it paid for.
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: "PaymentGateway",
+    },
+    StandardSpec {
+        name: "_frequent_search_query",
+        display_name: "Most frequent search query",
+        description: Some("Returns the most frequent search query of the customer."),
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: "SearchQuery",
+    },
+    StandardSpec {
+        name: "_last_agent_id",
+        display_name: "Last agent identifier",
+        description: Some("Returns identifier of the last agent customer connected with."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: "AgentId",
+    },
+    StandardSpec {
+        name: "_last_channel",
+        display_name: "Last channel",
+        description: Some(
+            "Returns customer's last communication channel. Channels include voice, chat, \
+             task.",
+        ),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: "Channel",
+    },
+    StandardSpec {
+        name: "_last_error_faced",
+        display_name: "Last error faced",
+        description: Some("Returns the last error faced by the customer."),
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_ERROR_FACED,
+    },
 ];
 
 #[cfg(test)]
@@ -552,7 +616,8 @@ mod tests {
                     OBJECT_TYPE_COMMUNICATION_RECORD,
                     OBJECT_TYPE_CASE,
                     OBJECT_TYPE_DEVICE,
-                    OBJECT_TYPE_ORDER
+                    OBJECT_TYPE_ORDER,
+                    OBJECT_TYPE_WEB_ANALYTICS
                 ]
                 .contains(&spec.object_type),
                 "case {case:?}: expected an object type the service names, got {:?}",
@@ -737,6 +802,39 @@ mod tests {
                 "Most frequently interacted item title.",
                 Some("Returns the customer's most frequently interacted item title."),
             ),
+            (
+                "_frequent_page",
+                "Most frequently visited web page",
+                Some("Returns the most frequently visited web page by the customer."),
+            ),
+            (
+                "_frequent_payment_gateway",
+                "Most used payment gateway",
+                Some("Returns the most used payment gateway by the customer."),
+            ),
+            (
+                "_frequent_search_query",
+                "Most frequent search query",
+                Some("Returns the most frequent search query of the customer."),
+            ),
+            (
+                "_last_agent_id",
+                "Last agent identifier",
+                Some("Returns identifier of the last agent customer connected with."),
+            ),
+            (
+                "_last_channel",
+                "Last channel",
+                Some(
+                    "Returns customer's last communication channel. Channels include voice, \
+                     chat, task.",
+                ),
+            ),
+            (
+                "_last_error_faced",
+                "Last error faced",
+                Some("Returns the last error faced by the customer."),
+            ),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -859,6 +957,20 @@ mod tests {
             ("_frequent_error_faced", "{CTR.ErrorFaced}", "MAX_OCCURRENCE"),
             ("_frequent_item_id", "{_order.ItemId}", "MAX_OCCURRENCE"),
             ("_frequent_item_title", "{_order.ItemTitle}", "MAX_OCCURRENCE"),
+            ("_frequent_page", "{_webAnalytics.Page}", "MAX_OCCURRENCE"),
+            (
+                "_frequent_payment_gateway",
+                "{_order.PaymentGateway}",
+                "MAX_OCCURRENCE",
+            ),
+            (
+                "_frequent_search_query",
+                "{_webAnalytics.SearchQuery}",
+                "MAX_OCCURRENCE",
+            ),
+            ("_last_agent_id", "{CTR.AgentId}", "LAST_OCCURRENCE"),
+            ("_last_channel", "{CTR.Channel}", "LAST_OCCURRENCE"),
+            ("_last_error_faced", "{CTR.ErrorFaced}", "LAST_OCCURRENCE"),
         ] {
             let definition = seeded
                 .get(name)

@@ -106,6 +106,10 @@ pub mod pictures;
 /// with.
 mod stated_geometry;
 
+/// The text-showing operators that also move to the next line, stated as the operators they
+/// stand for, so the text a page sets with them is the text the parse reads.
+mod shown_lines;
+
 /// The bytes every PDF document starts with (`%PDF-`, the PDF file header).
 ///
 /// A document's format comes from its own leading bytes, never from anything the request
@@ -479,7 +483,7 @@ fn extract(
     deadline: Instant,
     pages_at_most: usize,
 ) -> Result<Vec<Page>, Unreadable> {
-    let document = ::pdf_extract::Document::load_mem(bytes).map_err(|error| {
+    let mut document = ::pdf_extract::Document::load_mem(bytes).map_err(|error| {
         ::tracing::debug!(
             error = %error,
             "the submitted PDF document could not be opened"
@@ -528,6 +532,14 @@ fn extract(
     // content stream is inflated in one piece by the extractor below, so the budget on that
     // expansion is applied here rather than to the text it finally yields.
     expansion::within_expansion_budget(&document, deadline)?;
+
+    // The short forms of the text-showing operators, written out as the operators they stand
+    // for, so a page that sets its lines with them states its text to the parse below
+    // ([`shown_lines`]). Done on the object graph the parser opened, before any page is
+    // extracted, and only for a page whose stream really states one of them.
+    for (_number, page_id) in &numbered {
+        shown_lines::as_long_form(&mut document, *page_id);
+    }
 
     let mut pages: Vec<Page> = Vec::with_capacity(numbered.len());
     let mut sink = Extracted::new(deadline);

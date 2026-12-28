@@ -215,49 +215,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let mut store = state.lock();
-        // An evaluator whose deletion the clock has already made due is gone before this
-        // call looks at the account's names, so the name it held is free for this create.
-        store.expire_deleted_evaluators(now);
+        // Everything this create decides out of its OWN store is decided under one guard,
+        // which is released with the block: the key question below reads another service's
+        // store and must not be asked with this one held.
+        let evaluator_id = {
+            let mut store = state.lock();
+            // An evaluator whose deletion the clock has already made due is gone before this
+            // call looks at the account's names, so the name it held is free for this create.
+            store.expire_deleted_evaluators(now);
 
-        // A replayed request carrying the same `clientToken` answers with the evaluator that
-        // token first produced, rather than minting a second one: "If this token matches a
-        // previous request, the service ignores the request, but doesn't return an error."
-        if let Some(evaluator_id) =
-            store.replayed_evaluator_result(Self::NAME, input.client_token.as_deref())
-        {
-            // `replayed_evaluator_result` answers only for an evaluator the store still
-            // holds, so this lookup cannot miss.
-            if let Some(record) = store.evaluators.get(&evaluator_id) {
-                return Ok(record.create_output(now));
+            // A replayed request carrying the same `clientToken` answers with the evaluator
+            // that token first produced, rather than minting a second one: "If this token
+            // matches a previous request, the service ignores the request, but doesn't
+            // return an error."
+            if let Some(evaluator_id) =
+                store.replayed_evaluator_result(Self::NAME, input.client_token.as_deref())
+            {
+                // `replayed_evaluator_result` answers only for an evaluator the store still
+                // holds, so this lookup cannot miss.
+                if let Some(record) = store.evaluators.get(&evaluator_id) {
+                    return Ok(record.create_output(now));
+                }
+            }
+
+            // The name "Must be unique within your account", so a name this account already
+            // holds is a conflict and not a second evaluator a caller reading by name could
+            // not tell apart.
+            if store.evaluator_names.contains_key(&input.evaluator_name) {
+                return Err(CreateEvaluatorErrorModeled::ConflictException(
+                    crate::state::evaluator_name_conflict(&input.evaluator_name),
+                )
+                .into());
+            }
+
+            // The store this request would grow is bounded, so a caller looping on create
+            // meets the modelled quota instead of this process's memory limit.
+            if store.evaluators.len() >= crate::state::MAX_EVALUATORS {
+                return Err(CreateEvaluatorErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "this account already holds the maximum of {} evaluators",
+                            crate::state::MAX_EVALUATORS
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            store.mint_evaluator_id(&input.evaluator_name, now)
+        };
+
+        // "Only symmetric encryption KMS keys are supported": the instructions and the
+        // rating scale this create persists are wrapped under the key the request names, so
+        // the create is conditioned on what KMS says that key is, what state it is in and
+        // whether this caller may have a data key drawn from it for THIS evaluator. Asked
+        // with no store of this service held, and before anything is written, so a refusal
+        // leaves this account holding no evaluator
+        // (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &crate::state::evaluator_arn(&region, &evaluator_id),
+                )
+                .with_context(crate::state::EVALUATOR_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(match refusal {
+                    crate::state::KeyRefusal::Validation(refused) => {
+                        CreateEvaluatorErrorModeled::ValidationException(refused)
+                    }
+                    crate::state::KeyRefusal::AccessDenied(refused) => {
+                        CreateEvaluatorErrorModeled::AccessDeniedException(refused)
+                    }
+                }
+                .into());
             }
         }
 
-        // The name "Must be unique within your account", so a name this account already
-        // holds is a conflict and not a second evaluator a caller reading by name could not
-        // tell apart.
-        if store.evaluator_names.contains_key(&input.evaluator_name) {
-            return Err(CreateEvaluatorErrorModeled::ConflictException(
-                crate::state::evaluator_name_conflict(&input.evaluator_name),
-            )
-            .into());
-        }
-
-        // The store this request would grow is bounded, so a caller looping on create meets
-        // the modelled quota instead of this process's memory limit.
-        if store.evaluators.len() >= crate::state::MAX_EVALUATORS {
-            return Err(CreateEvaluatorErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "this account already holds the maximum of {} evaluators",
-                        crate::state::MAX_EVALUATORS
-                    )),
-                },
-            )
-            .into());
-        }
-
-        let evaluator_id = store.mint_evaluator_id(&input.evaluator_name, now);
+        let mut store = state.lock();
         let name = input.evaluator_name.clone();
         let client_token = input.client_token.clone();
         // The evaluator is a configuration this control plane holds rather than a provisioned

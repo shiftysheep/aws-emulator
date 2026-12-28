@@ -88,6 +88,10 @@ pub struct UserSession {
     /// The last instant this service did something on the session: the most
     /// recent token minted into its lineage, so a refresh moves it.
     pub last_active_at: SystemTime,
+    /// What the request behind that most recent activity was made from
+    /// ([`SessionActivity`]): the device it named and the address it came from, which
+    /// `DeviceType`, `LastIPAddress` and `LastLocation` report.
+    pub activity: SessionActivity,
 }
 
 impl UserSession {
@@ -111,11 +115,17 @@ impl UserSession {
     /// This session as the modelled element a listing carries, told whether the
     /// calling access token belongs to it.
     ///
-    /// The members this service holds nothing behind carry NOTHING rather than a
-    /// value nothing observed: a session records no device, no address and no
-    /// place a call reached it from, and no link from a token session back to the
-    /// SSO session that created it, so `DeviceType`, `LastIPAddress`,
-    /// `LastLocation` and `OriginSessionId` are absent.
+    /// The device, the address and the place of its MOST RECENT activity are what the
+    /// request behind that activity was made from ([`SessionActivity`]): "Amazon Cognito
+    /// overwrites this value on each sign-in, refresh, and rotation"
+    /// (`SessionDescriptionType.DeviceType` in this service's model), so each is the
+    /// generation that last touched the session's own signal, reported with the documented
+    /// fallback where the request carried nothing to derive it from.
+    ///
+    /// `OriginSessionId` is "the ID of the SSO session that the token session originated
+    /// from", which "is null for sessions that were initiated through the API" (the same
+    /// shape): this service records no link from a token session back to a browser session,
+    /// so none is reported.
     #[must_use]
     pub fn to_description(&self, is_current_session: bool) -> SessionDescriptionType {
         SessionDescriptionType {
@@ -124,9 +134,9 @@ impl UserSession {
             client_id: self.client_id.clone(),
             create_date: Some(to_date_time(self.created_at)),
             last_active_date: Some(to_date_time(self.last_active_at)),
-            device_type: None,
-            last_ip_address: None,
-            last_location: None,
+            device_type: Some(self.activity.device_type.clone()),
+            last_ip_address: Some(self.activity.ip_address.clone()),
+            last_location: Some(self.activity.location()),
             origin_session_id: None,
             // "The IsCurrentSession field identifies the session that the
             // calling access token belongs to" (`ListUserSessions` in this
@@ -184,6 +194,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 client_id: None,
                 created_at: hosted.started_at,
                 last_active_at: hosted.started_at,
+                activity: hosted.activity.clone(),
             });
         }
 
@@ -232,8 +243,17 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     client_id: Some(record.client_id.clone()),
                     created_at: record.issued_at,
                     last_active_at: record.issued_at,
+                    activity: record.activity.clone(),
                 });
             session.created_at = session.created_at.min(record.issued_at);
+            // The device, the address and the place the session is reported as last
+            // active from are the LATEST generation's, which is what "Amazon Cognito
+            // overwrites this value on each sign-in, refresh, and rotation"
+            // (`SessionDescriptionType.DeviceType`) leaves: a tie keeps the activity
+            // already folded in, so one instant's generations do not reorder the answer.
+            if record.issued_at > session.last_active_at {
+                session.activity = record.activity.clone();
+            }
             session.last_active_at = session.last_active_at.max(record.issued_at);
         }
         token_sessions

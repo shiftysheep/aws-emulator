@@ -6,17 +6,21 @@
 //! the schema declares, for each container, the elements that may appear INSIDE it, how many
 //! times each may appear, and the ones it must carry, so an element is judged against the
 //! container it arrived in and a container against the children it owes. A document that
-//! misspells, misnests or invents an element, that repeats one the schema declares once, or
-//! that leaves out a child the schema requires, does not validate — and a codec
+//! misspells, misnests or invents an element, that states two VALUES for a child the schema
+//! declares once, or that leaves out a child the schema requires, does not validate — and a codec
 //! reads an element it does not know by IGNORING it, so what reaches a handler no longer says
 //! whether the caller spelled one. That is why this reads the BYTES the request carried.
 //!
 //! Each document's own schema is a table beside the record it describes
 //! ([`super::WEBSITE_DOCUMENT_SCHEMA`], [`super::ANALYTICS_DOCUMENT_SCHEMA`]), derived from
 //! the payload shape's closure in the model; this module is the walk over one of them, so two
-//! documents cannot drift apart on what "validates" means. The LEXICAL SPACE a document states
-//! a boolean in ([`document_boolean`]) is here for the same reason: it is one question about
-//! every document of this service, not about one of them.
+//! documents cannot drift apart on what "validates" means. Where two documents really are
+//! recorded differing — whether a child named TWICE with the SAME content states its member
+//! once or does not validate ([`DocumentSchema::repeats_that_agree`]) — the difference is a
+//! FIELD of that table, stated beside the document it is about, so this walk holds no knowledge
+//! of which document it is walking. The LEXICAL SPACE a document states a boolean in
+//! ([`document_boolean`]) is here for the opposite reason: it is one question about every
+//! document of this service, not about one of them.
 
 /// The schema one request document is judged against: the elements each container declares,
 /// and the children each container requires.
@@ -46,6 +50,20 @@ pub struct DocumentSchema {
     /// element a plain string and the published schema types it a number — the text then binds
     /// happily and this walk is the only place the number is owed.
     pub numeric: &'static [&'static str],
+    /// Whether a child this schema declares ONCE states that member ONCE when every occurrence
+    /// of it carries the SAME content.
+    ///
+    /// `true` where that is what the document's own API is recorded doing: a codec binding a
+    /// single member cannot tell one occurrence of it from two that state the same thing, so
+    /// such a document says exactly what one occurrence says and is served. Occurrences that
+    /// state DIFFERENT content state two values for one member either way, which no reading of
+    /// the published schema admits ([`DocumentFault::RepeatedChild`]).
+    ///
+    /// `false` — what every other document of this service carries — where the API is recorded
+    /// refusing a container that names a single member again whatever the occurrences state.
+    /// Which of the two a document is belongs to the DOCUMENT rather than to the walk, which is
+    /// why it is a field here and stated in that document's own table.
+    pub repeats_that_agree: bool,
 }
 
 impl DocumentSchema {
@@ -120,7 +138,10 @@ pub enum DocumentFault {
     /// The document is not a well-formed XML document at all, or it names an element the
     /// schema does not declare in the position it arrived in.
     Undeclared,
-    /// A container named a child the schema declares once inside it SEVERAL times.
+    /// A container named a child the schema declares once inside it SEVERAL times. Where the
+    /// document's schema says a repeat that AGREES states its member once
+    /// ([`DocumentSchema::repeats_that_agree`]) those occurrences have to state DIFFERENT
+    /// content; everywhere else naming the child again is enough.
     RepeatedChild {
         /// The container that named it twice.
         container: &'static str,
@@ -164,10 +185,12 @@ enum RootName {
 /// states them together ("not well-formed or did not validate against our published schema").
 ///
 /// A child the schema declares once inside its container and the document names twice is
-/// [`DocumentFault::RepeatedChild`]: the second element is a child the published schema does
-/// not declare there, so the document does not validate for the same reason an undeclared name
-/// does not. Only a LIST member of that container may be named again
-/// ([`DocumentSchema::repeatable`]).
+/// [`DocumentFault::RepeatedChild`]: the second element is a child the published schema does not
+/// declare there, so the document does not validate for the same reason an undeclared name does
+/// not. Only a LIST member of that container may be named again
+/// ([`DocumentSchema::repeatable`]) — and, where the document's own schema says so
+/// ([`DocumentSchema::repeats_that_agree`]), occurrences that all state the SAME content, which
+/// state that member once.
 ///
 /// An element the schema types as a NUMBER ([`DocumentSchema::numeric`]) whose text states
 /// something that is no number is [`DocumentFault::NonNumericText`]: the published schema
@@ -226,14 +249,13 @@ fn document_fault_of(
                     return Some(DocumentFault::Undeclared);
                 };
                 rooted = true;
-                if let Some(fault) = note(schema, &mut open, element) {
-                    return Some(fault);
-                }
+                note_named(&mut open, element);
                 let owed = schema.required_children(element);
                 open.push(Open {
                     element,
                     owed,
                     seen: Vec::new(),
+                    content: String::new(),
                 });
             }
             // A self-closing element (`<Condition/>`) is an element with no children at all:
@@ -250,7 +272,8 @@ fn document_fault_of(
                     });
                 }
                 rooted = true;
-                if let Some(fault) = note(schema, &mut open, element) {
+                note_named(&mut open, element);
+                if let Some(fault) = close(schema, &mut open, element, String::new()) {
                     return Some(fault);
                 }
             }
@@ -263,16 +286,31 @@ fn document_fault_of(
                             child,
                         });
                     }
+                    if let Some(fault) =
+                        close(schema, &mut open, container.element, container.content)
+                    {
+                        return Some(fault);
+                    }
                 }
                 None => return Some(DocumentFault::Undeclared),
             },
             // Text inside an element the schema types as a NUMBER: the one judgement this walk
             // makes about an element's CONTENT rather than about its name.
-            ::quick_xml::events::Event::Text(text) => {
+            ref event @ (::quick_xml::events::Event::Text(_)
+            | ::quick_xml::events::Event::CData(_)
+            | ::quick_xml::events::Event::GeneralRef(_)) => {
+                let spelled = character_data(event);
+                // The CONTENT is accumulated only where a repeat is judged by it: everywhere
+                // else this walk records names alone, exactly as it did before that reading
+                // existed, so no document pays for a rule its own schema does not ask for.
+                if schema.repeats_that_agree {
+                    if let Some(holder) = open.last_mut() {
+                        holder.content.push_str(spelled.trim());
+                    }
+                }
                 let Some(element) = parent.filter(|element| schema.is_numeric(element)) else {
                     continue;
                 };
-                let spelled = text.xml10_content().unwrap_or_default();
                 if numeric_element_states_no_number(&spelled) {
                     return Some(DocumentFault::NonNumericText { element });
                 }
@@ -285,6 +323,42 @@ fn document_fault_of(
             }
             _ => {}
         }
+    }
+}
+
+/// The CHARACTER DATA `event` carries, for the three XML forms an element's value is spelled
+/// in, and the empty string for every other event.
+///
+/// An element's value is the character data between its tags, and XML 1.0 writes that data in
+/// three forms: plain text, a CDATA section (§2.7 — "CDATA sections … are used to escape
+/// blocks of text containing characters which would otherwise be recognized as markup"), and a
+/// character or entity reference (§4.1), which the reader behind this walk reports as events of
+/// their own. All three state the same value, so a reader that notes only plain text reads an
+/// element whose value is written in either other form as an element carrying NOTHING — and a
+/// document that does state a value is then refused for stating none, or accepted for stating
+/// nothing.
+///
+/// ONE reading for every walk of this module's documents, so no two of them disagree about what
+/// an element carries. A reference is resolved by the reader's own escaping rules rather than by
+/// a table here; a CDATA section is taken verbatim, being the form that escapes nothing.
+pub(super) fn character_data(event: &::quick_xml::events::Event<'_>) -> String {
+    match event {
+        ::quick_xml::events::Event::Text(text) => {
+            text.xml10_content().unwrap_or_default().into_owned()
+        }
+        ::quick_xml::events::Event::CData(data) => {
+            String::from_utf8_lossy(data.as_ref()).into_owned()
+        }
+        ::quick_xml::events::Event::GeneralRef(reference) => reference
+            .decode()
+            .ok()
+            .and_then(|name| {
+                ::quick_xml::escape::unescape(&format!("&{name};"))
+                    .ok()
+                    .map(::std::borrow::Cow::into_owned)
+            })
+            .unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
@@ -319,42 +393,90 @@ pub fn document_states_an_integer(text: &str) -> bool {
 }
 
 /// One element the walk is INSIDE: its name, the children the schema still owes inside it,
-/// and the ones it has already named.
+/// the ones it has already named, and the CONTENT it has carried so far.
 struct Open {
     /// The element's name, as the schema declares it.
     element: &'static str,
     /// The children the schema requires inside it that it has not named yet.
     owed: Vec<&'static str>,
-    /// The DISTINCT children it has named, which is what a REPEAT is judged against.
+    /// The children it has named, each with the CONTENT that occurrence stated — which is what
+    /// a REPEAT is judged against.
     ///
-    /// Each name is recorded once, so this holds at most one entry per child the schema
-    /// declares inside the container (nine, for the largest container of this service's
-    /// schemas) however many elements the document writes: a second occurrence of a name is
-    /// what the repeat test reads, and a third says nothing more. That is what keeps the walk
-    /// linear in the size of the document rather than growing with the elements a caller
-    /// chose to repeat.
-    seen: Vec<&'static str>,
+    /// A name is recorded once per distinct content, so this holds at most one entry per child
+    /// the schema declares inside the container (nine, for the largest container of this
+    /// service's schemas) for every document that states each member once however many
+    /// elements it writes: a second occurrence is compared against the first and recorded only
+    /// when it agrees with none. That is what keeps the walk linear in the size of the
+    /// document rather than growing with the elements a caller chose to repeat.
+    seen: Vec<(&'static str, String)>,
+    /// What this element has carried so far: its own text and the elements inside it, written
+    /// as one canonical string, so two occurrences of one child are compared on everything they
+    /// state rather than on their name alone.
+    content: String,
 }
 
-/// Note `element` as named inside the container it arrived in — which is what satisfies that
-/// container's requirement for it — reporting the fault when that container has named it
-/// before and the schema declares it there only once.
-fn note(
+/// Note `element` as named inside the container it arrived in, which is what satisfies that
+/// container's requirement for it.
+fn note_named(open: &mut [Open], element: &'static str) {
+    if let Some(container) = open.last_mut() {
+        container.owed.retain(|child| *child != element);
+    }
+}
+
+/// Close `element`, whose content is `content`, into the container it arrived in: an occurrence
+/// of a child the schema declares there ONCE is compared against what the earlier occurrences of
+/// that name stated, and the content becomes part of that container's own where the comparison
+/// needs it.
+///
+/// Where the document's own schema says a repeat that agrees states its member once
+/// ([`DocumentSchema::repeats_that_agree`]), a second occurrence stating the SAME content states
+/// that member once — a codec binding a single member cannot tell one occurrence from two of
+/// them — and one stating DIFFERENT content states two values for one member, which is
+/// [`DocumentFault::RepeatedChild`]; everywhere else the second occurrence is that fault
+/// whatever it states, and no content is accumulated at all. A LIST member of the container may
+/// be named again with content of its own ([`DocumentSchema::repeatable`]).
+fn close(
     schema: &DocumentSchema,
     open: &mut [Open],
     element: &'static str,
+    content: String,
 ) -> Option<DocumentFault> {
     let container = open.last_mut()?;
-    let named_before = container.seen.contains(&element);
-    if named_before && !schema.repeats(container.element, element) {
+    // A LIST member states one entry per element, so each occurrence carries content of its own
+    // and nothing is compared: the content joins the container's and the walk moves on, which is
+    // also what keeps `seen` bounded by the children the schema declares rather than by the
+    // entries a caller wrote.
+    if schema.repeats(container.element, element) {
+        if schema.repeats_that_agree {
+            container
+                .content
+                .push_str(&format!("<{element}>{content}</{element}>"));
+        }
+        return None;
+    }
+    // Whether this container has named `element` before, and — where that schema says an
+    // agreeing repeat states its member once — whether what it stated then DIFFERS from what
+    // this occurrence states.
+    let named_before = container.seen.iter().any(|(child, stated)| {
+        *child == element && (!schema.repeats_that_agree || *stated != content)
+    });
+    if named_before {
         return Some(DocumentFault::RepeatedChild {
             container: container.element,
             child: element,
         });
     }
-    container.owed.retain(|child| *child != element);
-    if !named_before {
-        container.seen.push(element);
+    if !container
+        .seen
+        .iter()
+        .any(|(child, stated)| *child == element && *stated == content)
+    {
+        container.seen.push((element, content.clone()));
+    }
+    if schema.repeats_that_agree {
+        container
+            .content
+            .push_str(&format!("<{element}>{content}</{element}>"));
     }
     None
 }

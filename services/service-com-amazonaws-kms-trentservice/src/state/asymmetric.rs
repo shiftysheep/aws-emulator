@@ -153,6 +153,45 @@ pub fn encrypt_asymmetric(
     }
 }
 
+/// Why a request that names an encryption algorithm names no key: the member that had to
+/// carry one, in the fixed sentence KMS refuses such a request with. The member's name is
+/// the sentence's only variable part.
+fn identifier_must_not_be_null(member: &str) -> String {
+    format!("{member} must not be null")
+}
+
+/// The refusal of a request that names a NON-DEFAULT encryption algorithm and no key, or
+/// `None` when the combination is one a request may carry.
+///
+/// A key identifier is optional on the operations that open a ciphertext only because the
+/// ciphertext a SYMMETRIC key sealed names its own key: the member is "required only when
+/// the ciphertext was encrypted under an asymmetric KMS key"
+/// (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`, which
+/// `ReEncryptRequest$SourceKeyId` repeats), and the algorithm member is what says the
+/// ciphertext was — "specify the same algorithm that was used to encrypt the data …
+/// SYMMETRIC_DEFAULT, the only algorithm that is valid for symmetric encryption KMS keys"
+/// (`smithy_query(query="doc",shape="DecryptRequest",member="EncryptionAlgorithm")`). So a
+/// request naming any other algorithm asserts an asymmetric key and must name it, and the
+/// two members together are a REQUEST-VALIDATION rule: it is decided from the request alone,
+/// which is why every handler that takes the pair asks it before a ciphertext is parsed,
+/// resolved or opened. A request naming neither member is well formed — the algorithm
+/// defaults to the symmetric one — and so is one naming the symmetric default explicitly.
+///
+/// `member` is the key-identifier member of the asking operation, as the model spells it,
+/// because that is what the refusal names.
+pub fn algorithm_without_a_key(
+    key_id: Option<&str>,
+    encryption_algorithm: Option<&str>,
+    member: &str,
+) -> Option<String> {
+    if key_id.is_some() {
+        return None;
+    }
+    let algorithm = encryption_algorithm?;
+    (algorithm != ENCRYPTION_ALGORITHM_SYMMETRIC_DEFAULT)
+        .then(|| identifier_must_not_be_null(member))
+}
+
 /// The largest plaintext an asymmetric KMS key of `key_spec` encrypts under
 /// `encryption_algorithm`, in bytes, or `None` when the pair names no scheme with a
 /// ceiling this computes.

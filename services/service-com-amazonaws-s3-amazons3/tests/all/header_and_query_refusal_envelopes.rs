@@ -387,12 +387,11 @@ async fn an_object_write_header_outside_its_published_set_is_refused_the_same_wa
     }
 
     // The CHECKSUM TYPE the initiation asks for: a value outside `ChecksumType`
-    // (`[COMPOSITE, FULL_OBJECT]`) is a request S3 cannot carry out, named by the HEADER.
+    // (`[COMPOSITE, FULL_OBJECT]`) is a request S3 cannot carry out, named by the HEADER. A
+    // value differing from a published one only in CASE names that composition rather than
+    // standing outside the set, so it is served below instead.
     let expected = "Value for x-amz-checksum-type header is invalid.";
-    for (index, value) in ["PER_PART", "composite", "FULL-OBJECT", "SHA256"]
-        .iter()
-        .enumerate()
-    {
+    for (index, value) in ["PER_PART", "FULL-OBJECT", "SHA256"].iter().enumerate() {
         let initiated = initiate(
             &router,
             name,
@@ -412,8 +411,9 @@ async fn an_object_write_header_outside_its_published_set_is_refused_the_same_wa
         );
     }
 
-    // And the two published types are served, so the rows above are about the value.
-    for value in ["COMPOSITE", "FULL_OBJECT"] {
+    // And the two published types are served, however they are cased, so the rows above are
+    // about the value.
+    for value in ["COMPOSITE", "FULL_OBJECT", "composite", "full_object"] {
         let initiated = initiate(
             &router,
             name,

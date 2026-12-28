@@ -630,43 +630,52 @@ async fn an_echoed_value_is_quoted_in_full_however_long_it_is() {
     }
 }
 
-/// RULE 5, the withheld half at the PAGINATION TOKEN: a listing's `NextToken` past its bound is
-/// refused with the member and the requirement alone, at every operation that takes one, so no
-/// caller's cursor comes back inside error text.
+/// RULE 5 at the PAGINATION TOKEN: which half the token's clause states follows its own INPUT
+/// SHAPE, like every other member's — the CHANNEL listing withholds it, and the classic
+/// data-stream listings echo the whole token however long it is, with no elision marker.
 #[tokio::test]
-async fn a_pagination_token_past_its_bound_is_never_echoed() {
+async fn a_pagination_token_past_its_bound_is_stated_by_its_own_input_shape() {
     let emulator = Emulator::new();
 
-    // Every operation of this service that takes a `NextToken`, and a body that is valid apart
-    // from it (`grep -l NextToken src/ops/types/*_types.rs`).
-    let operations: [(&str, Value); 4] = [
-        ("ListShards", json!({})),
-        ("ListStreams", json!({})),
+    // Every operation of this service that takes a `NextToken`, a body that is valid apart from
+    // it (`grep -l NextToken src/ops/types/*_types.rs`), and whether its clause withholds the
+    // value.
+    let operations: [(&str, Value, bool); 4] = [
+        ("ListShards", json!({}), false),
+        ("ListStreams", json!({}), false),
         (
             "ListStreamConsumers",
             json!({ "StreamARN": stream_arn(REGION, "token-never-echoed") }),
+            false,
         ),
-        ("ListChannels", json!({})),
+        ("ListChannels", json!({}), true),
     ];
     // One character past the bound and far past it, so the rule is not a property of being one
-    // over; the token's own characters never reach the message either way.
+    // over: the echoing surfaces quote every character either way.
     for overshoot in [1usize, 1_000] {
         let token = "A".repeat(NEXT_TOKEN_MAX + overshoot);
-        for (operation, body) in &operations {
+        for (operation, body, withholds) in &operations {
             let case = format!("a token of {} characters on {operation}", token.len());
             let mut body = body.clone();
             body["NextToken"] = json!(token.clone());
             let message = refusal(&emulator, &case, operation, &body).await;
-            let expected = envelope(&[valueless(
-                "nextToken",
-                &above_the_ceiling(NEXT_TOKEN_MAX),
-            )
-            .as_str()]);
+            let clause = if *withholds {
+                valueless("nextToken", &above_the_ceiling(NEXT_TOKEN_MAX))
+            } else {
+                echoed(&token, "nextToken", &above_the_ceiling(NEXT_TOKEN_MAX))
+            };
+            let expected = envelope(&[clause.as_str()]);
+            assert_eq!(
+                message.len(),
+                expected.len(),
+                "case {case}: expected a message of {} characters, got one of {}",
+                expected.len(),
+                message.len()
+            );
             assert_eq!(
                 message, expected,
-                "case {case}: expected the token withheld, got a message of {} characters: \
-                 {message:?}",
-                message.len()
+                "case {case}: expected the clause {} the token",
+                if *withholds { "without" } else { "quoting" }
             );
         }
     }

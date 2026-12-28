@@ -184,12 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         use crate::state::{
-            caller_user_id, designation_name_conflict_message, designation_named,
+            acting_identity_arn, designation_name_conflict_message, designation_named,
             designation_policy_refusal, now_ms, Designation, DESIGNATION_TYPE_USER_CREATED,
             DOMAIN_STATUS_AVAILABLE, MAX_DESIGNATIONS_PER_DOMAIN,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDesignationErrorModeled::InternalServerException(InternalServerException {
@@ -285,6 +288,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the designation, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let designation = Designation {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -299,7 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The model defaults the member to protected and the request walk has already
             // applied that default, so what arrives here is what the caller asked for.
             deletion_protection: input.deletion_protection,
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             // Nothing has updated the designation yet, so its last update IS its creation.
             last_updated_at_ms: now,

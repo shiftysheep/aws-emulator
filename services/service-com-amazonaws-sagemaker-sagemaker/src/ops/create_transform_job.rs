@@ -254,9 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Services account" (`TransformJobName`'s model doc): a name already taken is
             // refused with the modelled in-use error, never overwritten — otherwise the
             // caller reads a 200 for a job it did not create and loses the one it did.
-            if store.transform_jobs.contains_key(&input.transform_job_name) {
+            if let Some(existing) = store.transform_jobs.get(&input.transform_job_name) {
                 return Err(CreateTransformJobErrorModeled::ResourceInUse(ResourceInUse {
-                    message: Some(name_already_taken(&arn)),
+                    // The sentence every job family answers a held name with, over the ARN
+                    // of the job already holding it (`crate::state::job_name`).
+                    message: Some(crate::state::job_name_in_use(&existing.arn)),
                 })
                 .into());
             }
@@ -369,9 +371,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The guard was released for the question above, so the name is resolved again: a
         // call that took it in the meantime keeps it, and this one is the duplicate.
-        if store.transform_jobs.contains_key(&input.transform_job_name) {
+        if let Some(existing) = store.transform_jobs.get(&input.transform_job_name) {
             return Err(CreateTransformJobErrorModeled::ResourceInUse(ResourceInUse {
-                message: Some(name_already_taken(&arn)),
+                message: Some(crate::state::job_name_in_use(&existing.arn)),
             })
             .into());
         }
@@ -440,17 +442,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             transform_job_arn: arn,
         })
     }
-}
-
-/// How this operation words a `TransformJobName` already registered: the ARN the name
-/// resolves to, quoted. Stated once, because the name is resolved twice — once under the
-/// guard the store questions are answered under, and once under the guard the record is
-/// written with (see `handle`).
-fn name_already_taken(arn: &str) -> String {
-    format!(
-        "Transform job names must be unique within an Amazon Web Services account and \
-         Amazon Web Services Region: \"{arn}\" already exists."
-    )
 }
 
 /// `MaxConcurrentTransforms` as the service resolves it: the request's value, or the

@@ -48,7 +48,8 @@ const PAGE_SIZES: &[usize] = &[10, 37, 200];
 /// `arc-zonal-shift` and `artifact` in the second, `ds-data` between `ds` and `dsql`, `ebs`
 /// between `dynamodb` and `ec2` and `ec2-instance-connect` between `ec2` and `ec2messages` in
 /// the third, `eks-auth` between `eks` and `elasticache` in the fourth, `cases` between
-/// `budgets` and `cassandra` in the fifth, `docdb-elastic` between `dms` and `drs` in the
+/// `budgets` and `cassandra` in the fifth, the elastic-cluster prefix a report DOES cover
+/// between `dms` and `drs` in the
 /// sixth, and the activation and support prefixes of one appliance family around its two
 /// covered services in the seventh — so an entry
 /// enumerated for a prefix the data does not cover is caught here as the shift it is rather
@@ -74,7 +75,7 @@ const CONSECUTIVE_RUNS: &[&[&str]] = &[
         "chime",
         "cleanrooms",
     ],
-    &["dlm", "dms", "drs"],
+    &["dlm", "dms", "docdb-elastic", "drs"],
     &[
         "elastictranscoder",
         "elemental-appliances-software",

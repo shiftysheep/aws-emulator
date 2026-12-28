@@ -9,11 +9,16 @@
 //! halves run over the same set of ARNs, so the two wordings are distinguished
 //! by the operation's kind and by nothing else.
 //!
-//! The mutations are the four operations whose ARN member targets the model's
-//! `RuleArn` and which are not `@readonly`
+//! The family is the six operations whose ARN input member targets the model's
+//! `RuleArn`. The mutations are the four of them whose input REQUIRES
+//! `ruleRevision`, the rule's optimistic-concurrency token, which only a call
+//! that changes the rule takes
 //! (`smithy_query(query="operation",operation="UpdateAutomationRule,DeleteAutomationRule,TagResource,UntagResource")`);
-//! the reports are the two that are
-//! (`GetAutomationRule`, `ListTagsForResource`).
+//! the reports are the other two (`GetAutomationRule`, `ListTagsForResource`).
+//! The split is the kind of call, NOT the `@readonly` trait: of the family the
+//! model marks only `ListTagsForResource` `@readonly`, so that trait would put
+//! the rule READ among the mutations. Both censuses are asserted against the
+//! model in [`crate::rule_operation_census`].
 //!
 //! Every case drives the service through the awsJson1_0 router a real caller
 //! reaches, using [`crate::automation_rule_lifecycle`]'s harness.
@@ -27,11 +32,14 @@ use crate::automation_rule_lifecycle::{
 use crate::error_payloads::error_message;
 
 /// The fixed sentence a REPORTING operation's not-found carries.
-const FIXED_NOT_FOUND_MESSAGE: &str = "The specified resource could not be found";
+///
+/// `pub(crate)` for the same reason as [`RULE_MUTATIONS`]: one spelling of each
+/// of the two wordings, so no suite asserting the split words it differently.
+pub(crate) const FIXED_NOT_FOUND_MESSAGE: &str = "The specified resource could not be found";
 
 /// The message a MUTATION's not-found carries, as the rule under test states it:
 /// the ARN the request supplied, and nothing else from the request.
-fn expected_mutation_message(rule_arn: &str) -> String {
+pub(crate) fn expected_mutation_message(rule_arn: &str) -> String {
     format!("Rule with ARN {rule_arn} does not exist")
 }
 
@@ -45,17 +53,28 @@ fn rule_id_of(rule_arn: &str) -> String {
 }
 
 /// The four mutations of a rule: the operations whose ARN member targets the
-/// model's `RuleArn` and which are not `@readonly`, i.e. every operation that
-/// takes `ruleRevision` as its optimistic-concurrency token.
+/// model's `RuleArn` and whose input requires `ruleRevision`, i.e. every
+/// operation that takes the rule's optimistic-concurrency token.
 ///
 /// `pub(crate)` because more than one suite asserts a rule over the WHOLE family
 /// — a census of it lives here once, so no suite can under-count it.
+/// [`crate::rule_operation_census`] asserts it against the model, in both
+/// directions.
 pub(crate) const RULE_MUTATIONS: [&str; 4] = [
     "UpdateAutomationRule",
     "DeleteAutomationRule",
     "TagResource",
     "UntagResource",
 ];
+
+/// The two reports on a rule: the rest of the same family — the operations that
+/// resolve a `RuleArn` without taking the revision token, so they change
+/// nothing. `GetAutomationRule` belongs here although the model marks only
+/// `ListTagsForResource` `@readonly`.
+///
+/// `pub(crate)` and counted here beside [`RULE_MUTATIONS`] for the same reason:
+/// the two halves of one census live in one place.
+pub(crate) const RULE_REPORTS: [&str; 2] = ["GetAutomationRule", "ListTagsForResource"];
 
 /// A request for one of [`RULE_MUTATIONS`], each sent exactly the members it
 /// models (`revision` is the optimistic-concurrency token every one of them
@@ -89,7 +108,10 @@ pub(crate) fn mutation_request(operation: &str, rule_arn: &str, revision: i64) -
 }
 
 /// The report requests, keyed the way each operation names the ARN.
-fn report_request(operation: &str, rule_arn: &str) -> Value {
+///
+/// `pub(crate)` for the same reason as [`mutation_request`]: one spelling of
+/// each report's request for every suite that drives the family.
+pub(crate) fn report_request(operation: &str, rule_arn: &str) -> Value {
     match operation {
         "GetAutomationRule" => json!({"ruleArn": rule_arn}),
         "ListTagsForResource" => json!({"resourceArn": rule_arn}),
@@ -98,7 +120,10 @@ fn report_request(operation: &str, rule_arn: &str) -> Value {
 }
 
 /// Assert a refusal's status, code and exact message.
-fn assert_not_found(response: &(u16, Value), expected_message: &str, case: &str) {
+///
+/// `pub(crate)` so a suite driving the same split reads the refusal the same
+/// way.
+pub(crate) fn assert_not_found(response: &(u16, Value), expected_message: &str, case: &str) {
     let (status, body) = response;
     assert_eq!(
         *status, 404,
@@ -172,9 +197,7 @@ async fn a_mutation_of_an_absent_rule_names_the_arn_it_was_sent() {
 /// discloses neither the ARN nor the rule id.
 #[tokio::test]
 async fn a_report_on_an_absent_rule_keeps_the_fixed_sentence() {
-    let operations = ["GetAutomationRule", "ListTagsForResource"];
-
-    for operation in operations {
+    for operation in RULE_REPORTS {
         let router = emulator();
         let created = call_ok(&router, "CreateAutomationRule", &minimal_rule("gone"), operation).await;
         let deleted_arn = string_member(&created, "ruleArn");
@@ -301,7 +324,7 @@ async fn the_wording_splits_only_once_the_rule_is_gone() {
             &format!("{case}: {operation} after the delete"),
         );
     }
-    for operation in ["GetAutomationRule", "ListTagsForResource"] {
+    for operation in RULE_REPORTS {
         let response = call(&router, operation, &report_request(operation, &rule_arn)).await;
         assert_not_found(
             &response,

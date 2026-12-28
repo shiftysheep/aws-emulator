@@ -800,27 +800,21 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
 /// `domain/<domainName>/export/<id>` of its smoke test — and the partition, region
 /// and account fields are not required to be this emulator's own, so an ARN naming
 /// another account is well-formed but simply names no stored export.
+///
+/// What an ARN of this service's namespace IS comes from the shared reader
+/// ([`::service_common::arn::parse_of`]), so this service does not carry its own copy
+/// of the ARN grammar; what stays here is this service's own part of the rule — the
+/// modelled `ExportArn` length bound and the `export/<id>` element walk.
 pub fn is_export_arn(candidate: &str) -> bool {
     if !(MIN_EXPORT_ARN_LEN..=MAX_EXPORT_ARN_LEN).contains(&candidate.len()) {
         return false;
     }
-    let mut fields = candidate.splitn(6, ':');
-    let (Some(prefix), Some(partition), Some(service), Some(_region), Some(_account), Some(resource)) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    ) else {
+    let Some(arn) = ::service_common::arn::parse_of(candidate, ARN_SERVICE) else {
         return false;
     };
-    if prefix != "arn" || partition.is_empty() || service != ARN_SERVICE {
-        return false;
-    }
     // The `export` keyword must be a whole path element, not a suffix of one, so a
     // resource like `notexport/abc` is not an export ARN.
-    let mut elements = resource.split('/');
+    let mut elements = arn.resource.split('/');
     let Some(id) = elements.next_back() else {
         return false;
     };

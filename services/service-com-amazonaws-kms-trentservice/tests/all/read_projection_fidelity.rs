@@ -57,6 +57,18 @@ async fn put_policy(router: &smithy_server_runtime::MultiServiceRouter, key_id: 
     .await;
 }
 
+/// A key of this Region with the default policy in force, as its key id.
+///
+/// Each document below is attached to a key of its own: a row's document may leave the
+/// caller no `kms:PutKeyPolicy` on the key it is attached to — "required permissions:
+/// kms:PutKeyPolicy (key policy)" (`smithy_query(query="doc",shape="PutKeyPolicy")`) — and
+/// what such a document then withholds is [`super::key_policy_lockout`]'s rule, not the
+/// rendering this suite is about.
+async fn fresh_key(router: &smithy_server_runtime::MultiServiceRouter, case: &str) -> String {
+    let metadata = create_key(router, &json!({"Description": case})).await;
+    text(case, &metadata, "KeyId")
+}
+
 /// The document `GetKeyPolicy` serves for `key_id`.
 async fn served_policy(
     router: &smithy_server_runtime::MultiServiceRouter,
@@ -80,8 +92,6 @@ async fn served_policy(
 async fn a_key_policy_is_served_in_the_canonical_layout_whatever_was_submitted() {
     let router = router();
     let root = account_root();
-    let metadata = create_key(&router, &json!({"Description": "policy layout"})).await;
-    let key_id = text("setup", &metadata, "KeyId");
 
     // Rows: the case, the document as submitted, and the text the key must serve.
     let rows: Vec<(&str, String, String)> = vec![
@@ -210,6 +220,7 @@ async fn a_key_policy_is_served_in_the_canonical_layout_whatever_was_submitted()
     ];
 
     for (case, submitted, expected) in rows {
+        let key_id = fresh_key(&router, case).await;
         put_policy(&router, &key_id, &submitted).await;
         let served = served_policy(&router, case, &key_id).await;
         assert_eq!(
@@ -219,9 +230,10 @@ async fn a_key_policy_is_served_in_the_canonical_layout_whatever_was_submitted()
 
         // The rendering is a FIXED POINT: attaching the text the key served stores the
         // same text again, so a caller that reads, edits nothing and puts it back sees no
-        // drift.
-        put_policy(&router, &key_id, &served).await;
-        let again = served_policy(&router, case, &key_id).await;
+        // drift. On a key of its own, for the reason [`fresh_key`] states.
+        let again_key = fresh_key(&router, case).await;
+        put_policy(&router, &again_key, &served).await;
+        let again = served_policy(&router, case, &again_key).await;
         assert_eq!(
             again, served,
             "case {case:?}: re-attaching the served document must serve the same text, got \

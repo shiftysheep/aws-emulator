@@ -207,9 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance this
-        // account does not hold is refused rather than read as a queue edit. Connect states
-        // ONE not-found sentence for every resource of the queue plane
-        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        // account does not hold is refused rather than read as a queue edit. The instance is
+        // the CONTAINER here, so that refusal states this service's fixed not-found sentence
+        // (`crate::state::resource_not_found`), while the QUEUE is the resource this request
+        // addressed and the queue plane names it (`crate::state::queue_not_found`).
         let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
             UpdateQueueMaxContactsErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -217,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let queue = instance.queues.get_mut(&input.queue_id).ok_or_else(|| {
             UpdateQueueMaxContactsErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
+                crate::state::queue_not_found(&input.queue_id),
             )
         })?;
 

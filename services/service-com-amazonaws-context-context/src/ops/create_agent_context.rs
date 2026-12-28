@@ -318,13 +318,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(remembered) = remembered {
             if remembered.fingerprint != fingerprint {
                 return Err(CreateAgentContextErrorModeled::ValidationException(
-                    crate::state::field_validation(
-                        "clientToken",
-                        format!(
-                            "The clientToken {} was already used for a different \
-                             CreateAgentContext request.",
-                            input.client_token.unwrap_or_default()
-                        ),
+                    crate::state::token_reused_with_other_request(
+                        "create a different agent context",
                     ),
                 )
                 .into());

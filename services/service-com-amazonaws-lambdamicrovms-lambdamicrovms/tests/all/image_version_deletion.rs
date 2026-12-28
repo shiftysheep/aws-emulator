@@ -27,12 +27,14 @@ use service_com_amazonaws_lambdamicrovms_lambdamicrovms::state::{
     no_active_version_message, FIRST_IMAGE_VERSION, IMAGE_STATE_UPDATED,
     IMAGE_STATE_UPDATE_FAILED, LAST_IMAGE_VERSION_REFUSAL, MANAGED_BASE_IMAGE_IDS,
     VERSION_DELETE_IMAGE_NOT_FOUND_REFUSAL, VERSION_STATE_DELETING, VERSION_STATE_SUCCESSFUL,
+    VERSION_STATUS_INACTIVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::image_build_outcome::get_version;
 use crate::image_denial_message::expected_denial_sentence;
 use crate::image_version_listing::list_versions;
+use crate::image_version_pedigree::publish_status;
 use crate::microvm_image_and_instance_paths::delete_image;
 use crate::microvm_lifecycle::{
     as_uri_value, call, call_for_error_type, emulator, expected_image_arn, image_body, poll_until,
@@ -444,33 +446,54 @@ async fn the_only_version_an_image_still_holds_cannot_be_deleted() {
     }
 }
 
+/// One row of the launch table below: what a failing assertion calls it, the image's
+/// name, the version the delete addresses, the version blocked beforehand (so the delete
+/// takes the LAST version the image serves) and the version the image serves afterwards.
+type DeletedLaunchRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
 /// RULE: a version a delete has taken can launch nothing — the image stops serving it, so
-/// an image whose ACTIVE version was deleted reports none and a launch that pins no
-/// version is refused, while deleting a version the image was NOT serving leaves its
-/// active version (and the launch that resolves it) exactly as it was. A launch pinned to
-/// the deleted version is refused once the record is gone.
+/// the version the image publishes is the latest of the ones it STILL serves: deleting the
+/// latest leaves it serving the one below, deleting another leaves that latest exactly as
+/// it was, and taking the last version it serves leaves it serving none, from which a
+/// launch that pins no version is refused. A launch pinned to the deleted version is
+/// refused once the record is gone.
 #[tokio::test]
 async fn a_deleted_version_can_no_longer_be_launched() {
     let router = emulator();
 
-    // Rows differ in whether the deleted version was the one the image was serving.
-    let rows: Vec<(&str, &str, &str, Option<&str>)> = vec![
+    // Rows differ in which of the versions the image serves the delete takes, and in
+    // whether the image is left serving another one at all.
+    let rows: Vec<DeletedLaunchRow<'_>> = vec![
         (
-            "the active version is deleted",
+            "the latest version the image serves is deleted",
             "launch-active-deleted",
             "2.0",
             None,
+            Some("1.0"),
         ),
         (
-            "an inactive version is deleted",
+            "a version below the latest one is deleted",
             "launch-inactive-deleted",
             "1.0",
+            None,
             Some("2.0"),
+        ),
+        (
+            "the last version the image serves is deleted",
+            "launch-none-served",
+            "2.0",
+            Some("1.0"),
+            None,
         ),
     ];
 
-    for (case, name, target, active_after) in rows {
+    for (case, name, target, blocked, active_after) in rows {
         let arn = image_with_versions(&router, case, name, 2).await;
+        // A row that leaves the image serving nothing blocks the version the delete does
+        // not take, so the delete is what takes the LAST version it serves.
+        if let Some(blocked) = blocked {
+            publish_status(&router, &arn, blocked, VERSION_STATUS_INACTIVE, case).await;
+        }
 
         let (status, deleted) = delete_version(&router, &arn, target).await;
         assert_eq!(
@@ -509,8 +532,8 @@ async fn a_deleted_version_can_no_longer_be_launched() {
             pinned["message"]
         );
 
-        // A launch that pins NO version resolves the image's active one, so it is refused
-        // exactly when the delete took the version the image was serving.
+        // A launch that pins NO version resolves the LATEST version the image still
+        // serves, so it is refused exactly when the delete took the last of them.
         let (status, unpinned) = run_microvm(&router, json!({"imageIdentifier": arn.clone()})).await;
         match active_after {
             None => {

@@ -11,10 +11,10 @@
 //! stated of the results returned, so a larger limit is served with the page capped at
 //! it (see [`page_size`]).
 //!
-//! A `LookupAttributes[].AttributeValue` is NOT held to the maximum its member publishes:
-//! the service reads whatever value the request carries as the filter it names, so a value
-//! past that maximum selects the events it matches and answers an empty page where it
-//! matches none (see [`readable_attribute`]).
+//! A `LookupAttributes[].AttributeValue` is held to the maximum its member publishes, in the
+//! characters that member COUNTS: four of them count twice over, so the length that decides a
+//! lookup is the weighed one and a value past it is no filter the service reads (see
+//! [`readable_attribute`] and [`weighed_value_length`]).
 //!
 //! ## Shape of an operation
 //!
@@ -381,6 +381,77 @@ pub(crate) const ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE: &str =
 /// is.
 pub(crate) const INVALID_LOOKUP_ATTRIBUTE_MESSAGE: &str = "Lookup attribute key is invalid.";
 
+/// How CloudTrail words a lookup attribute whose value measures PAST the maximum the member
+/// publishes: the sentence naming that maximum, and — for a value that carries any of the
+/// characters the maximum is WEIGHED by — the sentence stating the weighing after it.
+///
+/// The recorded refusal quotes neither the value, nor the key it was given for, nor the
+/// measure it reached: a client is told the limit and, where the weighing is what carried the
+/// value past it, which characters count twice towards that limit. Both sentences are built
+/// from the bound and the character list themselves
+/// ([`MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE`], [`DOUBLE_WEIGHED_VALUE_CHARACTERS`]), so what a
+/// client is told and what the service measures cannot drift apart.
+fn oversized_lookup_attribute_value_message(value: &str) -> String {
+    let mut message = format!(
+        "The maximum attribute value length is {MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE} characters."
+    );
+    if value
+        .chars()
+        .any(|character| DOUBLE_WEIGHED_VALUE_CHARACTERS.contains(&character))
+    {
+        // Each character as the sentence spells it: in single quotes, and in the escape
+        // notation for the one that has no printable spelling of its own (the line feed),
+        // which is how the member's own doc writes that character too.
+        let weighed: Vec<String> = DOUBLE_WEIGHED_VALUE_CHARACTERS
+            .iter()
+            .map(|character| format!("{character:?}"))
+            .collect();
+        message.push_str(&format!(
+            " The following characters ({}) count as two characters towards this limit.",
+            weighed.join(", ")
+        ));
+    }
+    message
+}
+
+/// The longest a lookup attribute's VALUE may measure: "The maximum length for the
+/// `AttributeValue` is 2000 characters"
+/// (`smithy_query(query="doc",shape="LookupAttribute",member="AttributeValue")`), the same
+/// figure the member's modelled `@length` publishes as its ceiling
+/// (`smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length`
+/// 1..2000).
+///
+/// It bounds the measure [`weighed_value_length`] takes, not the characters the value holds,
+/// because the member's doc qualifies the figure with a weighing
+/// ([`DOUBLE_WEIGHED_VALUE_CHARACTERS`]).
+const MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE: usize = 2_000;
+
+/// The characters one value counts TWICE towards [`MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE`]:
+/// "The following characters ('_', ' ', ',', '\n') count as two characters towards the 2000
+/// character limit" (the same member's doc). CARRIED from that sentence, which is the only
+/// statement of which characters are weighed.
+const DOUBLE_WEIGHED_VALUE_CHARACTERS: [char; 4] = ['_', ' ', ',', '\n'];
+
+/// What a lookup attribute's value MEASURES against
+/// [`MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE`]: one per character it holds, and two for each of
+/// the characters the member weighs double ([`DOUBLE_WEIGHED_VALUE_CHARACTERS`]).
+///
+/// Characters, never bytes: the member's doc states the limit of characters, so a value of
+/// multi-byte characters measures what it SPELLS and a value is not refused for the encoding
+/// it reached the service in.
+fn weighed_value_length(value: &str) -> usize {
+    value
+        .chars()
+        .map(|character| {
+            if DOUBLE_WEIGHED_VALUE_CHARACTERS.contains(&character) {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
 /// How CloudTrail words a `NextToken` it cannot read AT ALL: the fixed sentence for that
 /// error class, carrying no part of the request.
 ///
@@ -590,13 +661,15 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
 /// cannot read, the absent-value sentence for a value it cannot read, the
 /// attribute-not-valid sentence for a value outside its key's domain.
 ///
-/// A value's LENGTH decides a call at ONE end only. The floor is a value of no characters,
-/// which names nothing to filter on and is refused in its own words. There is NO ceiling: the
-/// maximum `LookupAttributeValue` publishes is not held to on the wire — a value past it is
-/// read as the filter it names and selects the events that match it, which is none of them
-/// for a value no event carries, so the lookup answers a served page rather than a refusal.
-/// The floor is this error class rather than the boundary's `ValidationException`, which is
-/// why the member carries `skip_validation`
+/// A value's LENGTH decides a call at BOTH ends. The floor is a value of no characters, which
+/// names nothing to filter on and is refused in its own words. The ceiling is the maximum the
+/// member publishes, measured as that member COUNTS
+/// ([`weighed_value_length`] against [`MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE`]): a value whose
+/// measure passes it is refused in the words that name that maximum
+/// ([`oversized_lookup_attribute_value_message`]), rather than served against a filter the
+/// service does not hold.
+/// Both bounds are this error class rather than the boundary's `ValidationException`, which
+/// is why the member carries `skip_validation`
 /// (`crate::ops::types::lookup_events_types`) and why this is the only reader of its bounds.
 fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsError> {
     if !LOOKUP_ATTRIBUTE_KEY_VALUES.contains(&attribute.attribute_key.as_str()) {
@@ -607,6 +680,11 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
     if attribute.attribute_value.is_empty() {
         return Err(invalid_lookup_attributes(
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
+        ));
+    }
+    if weighed_value_length(&attribute.attribute_value) > MAX_LOOKUP_ATTRIBUTE_VALUE_MEASURE {
+        return Err(invalid_lookup_attributes(
+            oversized_lookup_attribute_value_message(&attribute.attribute_value),
         ));
     }
     if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
@@ -1116,16 +1194,16 @@ mod tests {
         }
     }
 
-    /// The maximum the member publishes, which this operation does NOT hold a value to
+    /// The maximum the member publishes
     /// (`smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length`
-    /// 1..2000). Written here as the test's own figure, so a value built from it is a value
-    /// past the published maximum whatever the handler believes.
+    /// 1..2000, which the member's own doc repeats). Written here as the test's own figure,
+    /// so a value built from it measures what it does whatever the handler believes.
     const PUBLISHED_MAXIMUM: usize = 2_000;
 
     /// The characters the member's own doc qualifies that maximum with ("The following
     /// characters ('_', ' ', ',', '\n') count as two characters towards the 2000 character
-    /// limit", `smithy_query(query="doc",shape="LookupAttribute",member="AttributeValue")`):
-    /// the qualification bounds nothing either, so a value of them is read like any other.
+    /// limit", `smithy_query(query="doc",shape="LookupAttribute",member="AttributeValue")`),
+    /// written here as the test's own list.
     const DOUBLE_WEIGHED: [char; 4] = ['_', ' ', ',', '\n'];
 
     /// The refusal `readable_attribute` answers one attribute with, as the sentence a client
@@ -1145,19 +1223,21 @@ mod tests {
         ::std::iter::repeat_n(character, count).collect()
     }
 
-    /// RULE: a lookup attribute's VALUE is read as the filter it names whatever its length —
-    /// the maximum the member publishes is not held to — so no value is refused for being
-    /// long, while the floor keeps its own refusal: a value of no characters names nothing to
-    /// filter on.
+    /// RULE: a lookup attribute's VALUE is read as the filter it names up to the maximum the
+    /// member publishes, measured as that member counts — four characters count twice over —
+    /// and a value whose measure passes that maximum is refused, as a value of no characters
+    /// is refused in its own words.
     ///
-    /// The rows differ along what the rule generalises over: how far past the published
-    /// maximum the value reaches, which characters it is built from (the four the member's
-    /// doc qualifies the maximum with included), where those characters stand in it, how wide
-    /// a character is in bytes, and which key carries the value.
+    /// The rows differ along what the rule generalises over: where the value's measure stands
+    /// against the published maximum (at it, one past it, far past it), which characters it
+    /// is built from (the four the member weighs double included), where those characters
+    /// stand in it, how wide a character is in bytes, and which key carries the value.
     #[test]
-    fn a_value_is_read_whatever_its_length_and_only_the_empty_one_is_refused() {
+    fn a_value_is_read_up_to_the_published_measure_and_refused_past_it() {
         // (case, the key, the value, the sentence it is refused with)
-        let mut rows: Vec<(String, &str, String, Option<&str>)> = vec![
+        let oversized = oversized_lookup_attribute_value_message("");
+        let weighed_oversized = oversized_lookup_attribute_value_message("_");
+        let mut rows: Vec<(String, &str, String, Option<String>)> = vec![
             (
                 "one plain character".to_string(),
                 "EventName",
@@ -1174,56 +1254,138 @@ mod tests {
                 "one plain character past the published maximum".to_string(),
                 "EventName",
                 repeated('q', PUBLISHED_MAXIMUM + 1),
-                None,
+                Some(oversized.clone()),
             ),
             (
                 "far past the published maximum in plain characters".to_string(),
                 "ResourceName",
                 repeated('q', PUBLISHED_MAXIMUM * 2),
-                None,
+                Some(oversized.clone()),
             ),
             (
+                // One character, three bytes: the measure counts characters, so this value
+                // is past the maximum by one character and not by the bytes it spells.
                 "one three-byte character past the published maximum".to_string(),
                 "Username",
                 repeated('\u{4e2d}', PUBLISHED_MAXIMUM + 1),
+                Some(oversized.clone()),
+            ),
+            (
+                "the published maximum in three-byte characters".to_string(),
+                "Username",
+                repeated('\u{4e2d}', PUBLISHED_MAXIMUM),
                 None,
             ),
             (
                 "no characters at all".to_string(),
                 "EventName",
                 String::new(),
-                Some(ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE),
+                Some(ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string()),
             ),
         ];
         for weighed in DOUBLE_WEIGHED {
             rows.push((
                 format!("half the published maximum in {weighed:?}"),
                 "EventId",
+                repeated(weighed, PUBLISHED_MAXIMUM / 2),
+                None,
+            ));
+            rows.push((
+                format!("one {weighed:?} past half the published maximum"),
+                "EventId",
                 repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
-                None,
+                Some(weighed_oversized.clone()),
             ));
             rows.push((
-                format!("the published maximum in plain characters ending in {weighed:?}"),
+                format!("two short of the published count, ending in {weighed:?}"),
                 "AccessKeyId",
-                format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM)),
+                format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 2)),
                 None,
             ));
             rows.push((
-                format!("the published maximum in plain characters led by {weighed:?}"),
+                format!("the published count in plain characters led by {weighed:?}"),
                 "AccessKeyId",
                 format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
-                None,
+                Some(weighed_oversized.clone()),
             ));
         }
 
         for (case, key, value, expected) in &rows {
             let sentence = refusal_sentence(&attribute(key, value));
-            let expected = expected.map(str::to_string);
             assert_eq!(
                 sentence,
-                expected,
-                "case {case:?} under {key:?} ({} characters): expected {expected:?}, got \
-                 {sentence:?}",
+                *expected,
+                "case {case:?} under {key:?} ({} characters, measuring {}): expected \
+                 {expected:?}, got {sentence:?}",
+                value.chars().count(),
+                weighed_value_length(value),
+            );
+        }
+    }
+
+    /// RULE: a value past the maximum is refused in the service's own words — the sentence
+    /// naming the maximum, and the sentence stating the weighing after it for a value that
+    /// carries any of the four characters counted twice.
+    ///
+    /// The rows span a value of plain characters alone and a value carrying each of the four
+    /// weighed characters, so the wording is pinned as a client reads it rather than as this
+    /// handler happens to build it.
+    #[test]
+    fn a_value_past_the_maximum_is_refused_in_the_services_own_words() {
+        let plain = oversized_lookup_attribute_value_message("qqq");
+        assert_eq!(
+            plain, "The maximum attribute value length is 2000 characters.",
+            "case a value of plain characters: expected the length sentence alone, got {plain:?}"
+        );
+        for weighed in DOUBLE_WEIGHED {
+            let carried = oversized_lookup_attribute_value_message(&format!("q{weighed}q"));
+            assert_eq!(
+                carried,
+                "The maximum attribute value length is 2000 characters. The following \
+                 characters ('_', ' ', ',', '\\n') count as two characters towards this limit.",
+                "case a value carrying {weighed:?}: expected the length sentence and the \
+                 weighing after it, got {carried:?}"
+            );
+        }
+    }
+
+    /// RULE: the measure a value is held to counts one per character and two for each of the
+    /// four the member weighs double, so a value is measured by what it SPELLS rather than by
+    /// the bytes it reached the service in.
+    ///
+    /// The rows span a value of plain characters, of weighed ones, of a mixture, of multi-byte
+    /// characters, and the empty value.
+    #[test]
+    fn a_value_measures_one_per_character_and_two_per_weighed_one() {
+        // (case, the value, what it measures)
+        let mut rows: Vec<(String, String, usize)> = vec![
+            ("no characters at all".to_string(), String::new(), 0),
+            ("one plain character".to_string(), "q".to_string(), 1),
+            (
+                "three three-byte characters".to_string(),
+                repeated('\u{4e2d}', 3),
+                3,
+            ),
+            (
+                "every weighed character once, among plain ones".to_string(),
+                "a_b c,d\ne".to_string(),
+                5 + 2 * 4,
+            ),
+        ];
+        for weighed in DOUBLE_WEIGHED {
+            rows.push((
+                format!("seven {weighed:?} characters"),
+                repeated(weighed, 7),
+                14,
+            ));
+        }
+
+        for (case, value, expected) in &rows {
+            let measured = weighed_value_length(value);
+            assert_eq!(
+                measured, *expected,
+                "case {case:?} ({} characters): expected a measure of {expected}, got \
+                 {measured}",
                 value.chars().count(),
             );
         }

@@ -81,7 +81,7 @@ fn manifest_digest(manifest: &str) -> String {
 
 /// The manifest document this suite pushes for `label`.
 fn manifest_of(label: &str) -> String {
-    format!("{{\"schemaVersion\":2,\"image\":\"{label}\"}}")
+    format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"{label}\"}}")
 }
 
 /// A policy document as the wire carries it: padded with trailing spaces, which JSON

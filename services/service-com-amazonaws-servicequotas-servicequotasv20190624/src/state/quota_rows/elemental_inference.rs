@@ -13,23 +13,52 @@ use super::*;
 /// rows of the class cannot drift apart.
 const ELEMENTAL_INFERENCE_COUNT_UNIT: &str = "Count";
 
-/// The plane a burst request rate is counted on: the ACCOUNT, for the operations this
-/// service throttles account-wide, or the feed, input and stream COMBINATION, for the
-/// operations it throttles per stream of a feed.
+/// The `Unit` this service publishes a SUSTAINED request rate in: the requests per second
+/// the rate allows, which this service words as `Count/Second`.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which publishes its
+/// sustained rate rows in that unit — as against the `Count` its burst rows and its counted
+/// planes carry ([`ELEMENTAL_INFERENCE_COUNT_UNIT`]).
+const ELEMENTAL_INFERENCE_RATE_UNIT: &str = "Count/Second";
+
+/// The plane a request rate is counted on: the ACCOUNT, for the operations this
+/// service throttles account-wide, the feed, input and STREAM combination, for the media
+/// put, and the feed, input and OUTPUT combination, for the metadata read.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose media-put row
+/// names the stream combination and whose metadata-read row names the output combination, so
+/// the plane is stated per row rather than shared by the two operations this service
+/// throttles on one plane of a feed.
 const ACCOUNT_PLANE: &str = "in this account";
 const FEED_INPUT_STREAM_PLANE: &str = "for each feed, input, and stream combination";
+const FEED_INPUT_OUTPUT_PLANE: &str = "for each feed, input, and output combination";
 
 /// The sentence this service publishes for a BURST request-rate plane, with the operation
 /// the burst is measured on and the plane it is counted on named in it.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which words the burst
 /// plane of its feed-lifecycle operations for the account and the burst plane of its media
-/// and metadata operations for each feed, input and stream combination, in exactly this
-/// sentence around that operation's own name. The two differ only in the plane they name, so
-/// one constructor fills both and two rows of a plane cannot drift apart.
+/// and metadata operations for the combination each of those two names, in exactly this
+/// sentence around that operation's own name. The rows differ only in the plane they name,
+/// so one constructor fills them all and two rows of a plane cannot drift apart.
 fn burst_rate_description(api_name: &str, counted_plane: &str) -> String {
     format!(
         "The maximum number of {api_name} requests that you can send in one burst \
+         {counted_plane} in the current AWS Region."
+    )
+}
+
+/// The sentence this service publishes for a SUSTAINED request-rate plane: the same sentence
+/// as the burst plane's ([`burst_rate_description`]) with the allowance worded as one a
+/// caller may keep up PER SECOND rather than send at once.
+///
+/// The sustained rows' own sentences are not among the data available here, so this is the
+/// form this catalog words for the class — the service's own burst wording around the
+/// allowance the sustained rows publish — rather than a published fact, and such a row is
+/// replaced the moment its own sentence can be sourced (see the module header).
+fn sustained_rate_description(api_name: &str, counted_plane: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests that you can send per second \
          {counted_plane} in the current AWS Region."
     )
 }
@@ -38,14 +67,36 @@ fn burst_rate_description(api_name: &str, counted_plane: &str) -> String {
 /// counts and the plane it is counted on named in it.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which words its counted
-/// planes as the resources a caller may create in this account in the current Region. It is
-/// the wording of the class, so one constructor fills it for every counted plane of this
-/// service.
-fn resource_count_description(counted: &str) -> String {
+/// planes as the resources a caller may create in this account in the current Region, with
+/// the plane a count is taken on — where the count is taken on one feed rather than on the
+/// account — stated right after what the caller may create. It is the wording of the class,
+/// so one constructor fills it for every counted plane of this service.
+fn resource_count_description(counted: &str, counted_plane: &str) -> String {
     format!(
-        "The maximum number of {counted} that you can create in this account in the current \
-         AWS Region."
+        "The maximum number of {counted} that you can create{counted_plane} in this account in \
+         the current AWS Region."
     )
+}
+
+/// What [`resource_count_description`] takes for a plane counted on the ACCOUNT itself,
+/// whose sentence states no plane between what the caller creates and the account.
+const NO_INNER_PLANE: &str = "";
+
+/// One SUSTAINED request-rate plane of this service: how many calls of ONE operation a
+/// caller may keep up, as against the burst that may arrive at once.
+///
+/// Every member of such a row but the operation's own name and the limit is the same across
+/// the class — named `Request rate for <Api>`, published in this service's rate unit
+/// ([`ELEMENTAL_INFERENCE_RATE_UNIT`]), as a quota that cannot be raised (which is what this
+/// service publishes every one of its rate rows as) and with the class's sentence around the
+/// operation's own name and the plane the rate is counted on — so one constructor fills it
+/// and two rows of the class cannot drift apart.
+fn sustained_request_rate(code: &str, api_name: &str, counted_plane: &str, rate: f64) -> QuotaRow {
+    quota(format!("Request rate for {api_name}"), rate)
+        .code(code)
+        .unit(ELEMENTAL_INFERENCE_RATE_UNIT)
+        .fixed()
+        .describe(&sustained_rate_description(api_name, counted_plane))
 }
 
 /// One BURST request-rate plane of this service: how many calls of ONE operation may arrive
@@ -85,30 +136,40 @@ pub(in crate::state) fn elemental_inference_quotas() -> Vec<QuotaRow> {
         // per operation this service throttles.
         burst_request_rate("L-108A9B78", "CreateFeed", ACCOUNT_PLANE, 30.0),
         // The DICTIONARY plane of the account: a count published in the same unit as the
-        // rate planes above, and as adjustable.
+        // burst planes above, and as adjustable.
         quota("Total dictionaries per account", 10.0)
             .code("L-6FCCF60B")
             .unit(ELEMENTAL_INFERENCE_COUNT_UNIT)
-            .describe(&resource_count_description("dictionaries")),
+            .describe(&resource_count_description("dictionaries", NO_INNER_PLANE)),
         // The OUTPUT plane of ONE feed: a count published in the same unit, as a quota that
-        // cannot be raised, at the limit the recorded listing states under its code.
+        // cannot be raised, at the limit the recorded listing states under its code, and
+        // with the class's sentence stating the FEED the outputs are counted on.
         quota("Total outputs per feed", 30.0)
             .code("L-BD07C863")
             .unit(ELEMENTAL_INFERENCE_COUNT_UNIT)
             .fixed()
-            .describe(&resource_count_description("outputs per feed")),
+            .describe(&resource_count_description("outputs", " per feed")),
         // The MEDIA put and the METADATA read, the two operations this service throttles on
-        // one stream of a feed rather than on the account: the same burst class, counted on
-        // the feed, input and stream combination the call names. The metadata read's own
-        // published sentence is not among the data available here, so it carries that class
-        // form and is replaced the moment its own sentence can be sourced (see the module
-        // header).
+        // one plane of a feed rather than on the account: the same burst class, counted on
+        // the combination each row's own sentence names — the stream combination for the
+        // media put, the output combination for the metadata read.
         burst_request_rate("L-311DEE9A", "PutMedia", FEED_INPUT_STREAM_PLANE, 5.0),
         burst_request_rate("L-F477E895", "DeleteFeed", ACCOUNT_PLANE, 30.0),
         // The feed DISASSOCIATION: one more operation of the account-wide burst class,
         // published under the code that listing states its name, unit, adjustability and
         // burst allowance for.
         burst_request_rate("L-E456C39C", "DisassociateFeed", ACCOUNT_PLANE, 30.0),
-        burst_request_rate("L-AEBDDE2A", "GetMetadata", FEED_INPUT_STREAM_PLANE, 5.0),
+        burst_request_rate("L-AEBDDE2A", "GetMetadata", FEED_INPUT_OUTPUT_PLANE, 5.0),
+        // The FEED LISTING, one more operation of the account-wide burst class, published
+        // under the code a source available here states a burst row for. That source does not
+        // state the row's own allowance, so it carries the burst this service publishes its
+        // account-wide class at — the figure its sourced account-wide rows state — rather
+        // than a number chosen here.
+        burst_request_rate("L-9AF5ADD6", "ListFeeds", ACCOUNT_PLANE, 30.0),
+        // The SUSTAINED rates beside those bursts: the feed deletion, counted for the
+        // account, and the metadata read, counted on the feed, input and output combination,
+        // each at the rate a source available here states for its code.
+        sustained_request_rate("L-EC59C32F", "DeleteFeed", ACCOUNT_PLANE, 5.0),
+        sustained_request_rate("L-4B8FC9D2", "GetMetadata", FEED_INPUT_OUTPUT_PLANE, 2.0),
     ]
 }

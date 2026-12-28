@@ -17,8 +17,9 @@
 //! value supplied for parameter '<member>' is not valid. <requirement>` — for every class the
 //! recordings show it for, which is a modelled constraint, a parse and a page token this
 //! service did not issue. A parameter naming an instance profile the account has to already
-//! hold is refused in that SAME sentence, with its own requirement, which is what the class
-//! contributes (`tests/all/absent_instance_profile_refusal.rs`). The
+//! hold is refused in the OTHER rendering this service words — `Invalid parameter value for
+//! <member>: <requirement>`, the one that class is recorded in
+//! (`tests/all/absent_instance_profile_refusal.rs`). The
 //! refusal names the request it answers in the body's `requestId`, and nothing of the store
 //! changes.
 //!

@@ -232,6 +232,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.source_flow_config,
                 &input.destination_flow_config_list,
             )
+        })
+        // And a definition that asks for its output to be CATALOGED has to name a destination
+        // path a registration can stand on (`crate::state::uncatalogable_destination_path`),
+        // or the flow could never be cataloged as it asks to be.
+        .or_else(|| {
+            crate::state::uncatalogable_destination_path(
+                input.metadata_catalog_config.as_ref(),
+                &input.destination_flow_config_list,
+            )
+            .map(|reason| {
+                crate::state::request_failed(crate::state::CREATE_FLOW_REQUEST, reason)
+            })
         }) {
             return Err(CreateFlowErrorModeled::ValidationException(ValidationException {
                 message: Some(reason),

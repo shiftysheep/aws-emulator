@@ -9,8 +9,9 @@
 //! > Every status a submitted job walks through before a terminal one is OBSERVABLE to a client
 //! > that polls `DescribeJobs` at a cadence of its own: each move the clock owes a job falls due
 //! > a whole span of this service's clock ([`state::JOB_PHASE_MILLIS`]) after the move before
-//! > it, so no two of them fall due between one read of such a client and the next, and the
-//! > statuses it reads never go backwards.
+//! > it, so the LADDER is several of those spans long and a client whose reads are a span — or
+//! > several spans — apart still reads the job in flight, and the statuses it reads never go
+//! > backwards.
 //!
 //! `JobStatus` declares the ladder a job walks — `SUBMITTED`, `PENDING`, `RUNNABLE`,
 //! `STARTING`, `RUNNING` and the terminal pair — and `DescribeJobs` is what a client learns its
@@ -20,9 +21,10 @@
 //! "Jobs stuck in RUNNABLE status"), and a client that can never read them cannot tell them
 //! apart.
 //!
-//! The rows differ along what the rule generalises over: the CADENCE the client polls at
-//! (a whole span apart, and half a span apart — the gap between two of its reads) crossed with
-//! the PROGRAM the job's container runs (one that exits as soon as it is started, and one that
+//! The rows differ along what the rule generalises over: the CADENCE the client polls at (half
+//! a span, a whole span, and SEVERAL spans — the gap between two reads of a client that waits
+//! on a job of its own, which is the cadence the ladder has to outlast) crossed with the PROGRAM
+//! the job's container runs (one that exits as soon as it is started, and one that
 //! declares a wait of its own, which is what makes the `RUNNING` leg the program's rather than
 //! the clock's). No row depends on the one program or the one cadence a recording happened to
 //! use, and none of them asserts on elapsed time: every wait looks again for the CONDITION, and
@@ -101,11 +103,29 @@ const ROWS: &[Row] = &[
         reads_every: half_a_span,
         program: &["/bin/sh", "-c", "sleep 5; exit 0"],
     },
+    Row {
+        // The cadence the reported instance polled at: SEVERAL spans between two reads, which a
+        // ladder no longer than one of those gaps falls entirely inside.
+        case: "a client reading once every few spans, for a container that exits at once",
+        reads_every: several_spans,
+        program: &["echo", "hi"],
+    },
+    Row {
+        case: "a client reading once every few spans, for a container that declares a wait",
+        reads_every: several_spans,
+        program: &["/bin/sh", "-c", "sleep 5; exit 0"],
+    },
 ];
 
 /// Half of one span, which is a second cadence a client can poll at.
 fn half_a_span() -> Duration {
     span() / 2
+}
+
+/// SEVERAL spans: the gap a client that waits on a job of its own leaves between two reads,
+/// which is the cadence the whole ladder has to outlast.
+fn several_spans() -> Duration {
+    span() * 2
 }
 
 /// RULE: a client polling a submitted job at its own cadence reads the job IN FLIGHT before it
@@ -125,6 +145,8 @@ async fn a_polling_client_reads_every_job_through_a_status_of_its_run() {
         observe(&batch, &queue, 1, &ROWS[1]),
         observe(&batch, &queue, 2, &ROWS[2]),
         observe(&batch, &queue, 3, &ROWS[3]),
+        observe(&batch, &queue, 4, &ROWS[4]),
+        observe(&batch, &queue, 5, &ROWS[5]),
     );
 }
 

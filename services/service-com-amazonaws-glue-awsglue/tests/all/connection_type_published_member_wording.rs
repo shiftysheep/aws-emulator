@@ -44,8 +44,9 @@ async fn describe(router: &MultiServiceRouter, connection_type: &str) -> Value {
     .await
 }
 
-/// What the catalog states an ARN-valued property of this document must be.
-const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+/// What the catalog states the STORED SECRET must be: the ARN of a secret of the service that
+/// holds it, which is what the pattern published beside it admits.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in SecretsManager ARN format";
 
 /// The label the catalog publishes the stored secret under for a connector it CATALOGUES.
 const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
@@ -135,8 +136,8 @@ async fn the_stored_secret_is_published_as_the_catalog_records_it() {
         let validation = &secret["Validations"][0];
         assert_eq!(
             validation.get("Description").and_then(Value::as_str),
-            Some(ARN_VALIDATION_DESCRIPTION),
-            "case {case:?}: expected the form stated as {ARN_VALIDATION_DESCRIPTION:?}, got \
+            Some(SECRET_ARN_VALIDATION_DESCRIPTION),
+            "case {case:?}: expected the form stated as {SECRET_ARN_VALIDATION_DESCRIPTION:?}, got \
              {validation}"
         );
         let patterns = string_list(validation, "Patterns");
@@ -376,7 +377,29 @@ async fn the_tokens_of_an_oauth2_connection_are_described_as_the_catalog_names_t
         );
     }
 
-    for connection_type in ["ADOBEANALYTICS", "SALESFORCE", "ASANA"] {
+    for (connection_type, scope_description) in [
+        // The analytics platform's own entry records its account of the access, opening on the
+        // PHASES the provider's catalog names it by; the other two carry the one account every
+        // connector authorized that way publishes.
+        (
+            "ADOBEANALYTICS",
+            "Phases further define the type of protected resources that the connected app can \
+             access. You assign scopes to a connected app when you build it, and they're \
+             included with the OAuth2 tokens during the authorization flow.",
+        ),
+        (
+            "SALESFORCE",
+            "Scopes further define the type of protected resources that the connected app can \
+             access. You assign scopes to a connected app when you build it, and they're \
+             included with the OAuth2 tokens during the authorization flow.",
+        ),
+        (
+            "ASANA",
+            "Scopes further define the type of protected resources that the connected app can \
+             access. You assign scopes to a connected app when you build it, and they're \
+             included with the OAuth2 tokens during the authorization flow.",
+        ),
+    ] {
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
         assert_eq!(
@@ -389,11 +412,7 @@ async fn the_tokens_of_an_oauth2_connection_are_described_as_the_catalog_names_t
         let scope = &oauth2["Scope"];
         assert_eq!(
             scope.get("Description").and_then(Value::as_str),
-            Some(
-                "Scopes further define the type of protected resources that the connected app can \
-                 access. You assign scopes to a connected app when you build it, and they're \
-                 included with the OAuth2 tokens during the authorization flow."
-            ),
+            Some(scope_description),
             "case {connection_type}: expected the scopes described as the catalog states them, \
              got {scope}"
         );

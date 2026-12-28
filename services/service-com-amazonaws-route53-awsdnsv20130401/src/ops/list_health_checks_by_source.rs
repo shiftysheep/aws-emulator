@@ -202,13 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The health checks that name this source, read off the checks themselves and
             // in the account-wide listing's own order: the store keys them by id in a
             // `BTreeMap`, so the walk is a stable total order and a marker always resumes
-            // at the same place. It is also the order the marker is judged against, so a
-            // marker naming a check outside THIS source's listing names no page of it.
+            // at the same place. It is also the order the marker POSITIONS the page in, so
+            // a marker naming a check outside THIS source's listing resumes where its value
+            // sorts in this one.
             let matching = store
                 .health_checks_using_source(&input.health_check_source_id)
                 .map(|check| (check.id.clone(), check));
-            let served = marked_page(matching, &marker, page_size as usize)
-                .map_err(ListHealthChecksBySourceErrorModeled::InvalidInput)?;
+            let served = marked_page(matching, &marker, page_size as usize);
             // Cloned for the records this page SERVES and no others: the guard below is
             // released before another service's store is read.
             let page: Vec<StoredHealthCheck> = served.items.into_iter().cloned().collect();

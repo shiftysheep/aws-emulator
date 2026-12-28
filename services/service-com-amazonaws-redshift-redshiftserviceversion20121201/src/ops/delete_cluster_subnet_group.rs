@@ -183,9 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The stored name is the folded form, so the caller's spelling resolves
-        // the group whatever its case; a name that resolves to nothing is the
-        // group's own modelled NotFound fault, before anything is removed.
+        // A group's name resolves without regard to case, so the caller's spelling
+        // resolves the group whatever case it carries; a name that resolves to
+        // nothing is the group's own modelled NotFound fault, before anything is
+        // removed.
         let Some(position) = store.subnet_group_position(&input.cluster_subnet_group_name) else {
             return Err(
                 DeleteClusterSubnetGroupErrorModeled::ClusterSubnetGroupNotFoundFault(

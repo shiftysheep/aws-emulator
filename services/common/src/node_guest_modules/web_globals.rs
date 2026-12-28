@@ -5,8 +5,9 @@
 //!
 //! A managed runtime is a promise about the global object code is evaluated against, not only
 //! about the modules it can import: code written for `nodejs18.x` or later reads
-//! `structuredClone`, the event pair, the error class a web API raises, the byte container and
-//! the fetch types off that object without importing anything. This source is those names.
+//! `structuredClone`, the event pair, the error class a web API raises, the stream types, the
+//! byte container and the fetch types off that object without importing anything. This source
+//! is those names.
 //!
 //! Every one of them is COMPUTATION over values the run already holds — a deep copy, an event
 //! dispatch, a byte container, a header multi-map — with one exception: `fetch` is a REQUEST,
@@ -283,6 +284,441 @@ globalThis.__installWebGlobals = function (require) {
             }
         }
         return !event.defaultPrevented;
+    };
+
+    // ------------------------------------------------------------------ the stream types
+
+    // The WHATWG STREAMS: a readable source, a writable sink and the transform between them,
+    // which is the surface `ReadableStream`, `WritableStream` and `TransformStream` name.
+    //
+    // Every one of them stands on ONE queue below: chunks go in from whoever produces them and
+    // come out, in order, to whoever reads them, and a reader asking for a chunk that has not
+    // been produced yet is handed the promise that settles when it is. That is what a stream
+    // IS — nothing here moves bytes anywhere outside the run.
+
+    // The shared queue: what a producer enqueues, what a consumer reads, and how it ends.
+    function streamQueue() {
+        var chunks = [];
+        var readers = [];
+        var closed = false;
+        var failure = null;
+        var queue = {
+            // How much is waiting to be read, which is what a controller reports as the room
+            // left in its queue.
+            size: function () { return chunks.length; },
+            closed: function () { return closed; },
+            enqueue: function (chunk) {
+                if (closed || failure !== null) {
+                    throw new TypeError('Cannot enqueue a chunk into a closed stream');
+                }
+                if (readers.length > 0) {
+                    readers.shift().resolve({ value: chunk, done: false });
+                    return;
+                }
+                chunks.push(chunk);
+            },
+            close: function () {
+                if (closed || failure !== null) {
+                    return;
+                }
+                closed = true;
+                while (readers.length > 0) {
+                    readers.shift().resolve({ value: undefined, done: true });
+                }
+            },
+            error: function (reason) {
+                if (failure !== null) {
+                    return;
+                }
+                failure = reason === undefined ? new TypeError('The stream errored') : reason;
+                while (readers.length > 0) {
+                    readers.shift().reject(failure);
+                }
+            },
+            failure: function () { return failure; },
+            read: function () {
+                if (chunks.length > 0) {
+                    return Promise.resolve({ value: chunks.shift(), done: false });
+                }
+                if (failure !== null) {
+                    return Promise.reject(failure);
+                }
+                if (closed) {
+                    return Promise.resolve({ value: undefined, done: true });
+                }
+                return new Promise(function (resolve, reject) {
+                    readers.push({ resolve: resolve, reject: reject });
+                });
+            }
+        };
+        return queue;
+    }
+
+    // The controller a readable source is handed: the three things it may do to the stream it
+    // is the source of.
+    function ReadableStreamDefaultController(queue, strategy) {
+        this._queue = queue;
+        this._strategy = strategy === null || strategy === undefined ? {} : strategy;
+    }
+    ReadableStreamDefaultController.prototype.enqueue = function (chunk) {
+        this._queue.enqueue(chunk);
+    };
+    ReadableStreamDefaultController.prototype.close = function () {
+        this._queue.close();
+    };
+    ReadableStreamDefaultController.prototype.error = function (reason) {
+        this._queue.error(reason);
+    };
+    Object.defineProperty(ReadableStreamDefaultController.prototype, 'desiredSize', {
+        get: function () {
+            var high = this._strategy.highWaterMark;
+            return (high === undefined ? 1 : Number(high)) - this._queue.size();
+        }
+    });
+
+    // The reader a consumer takes to read the stream, which holds its LOCK until released.
+    function ReadableStreamDefaultReader(stream) {
+        this._stream = stream;
+        var settle = {};
+        this.closed = new Promise(function (resolve, reject) {
+            settle.resolve = resolve;
+            settle.reject = reject;
+        });
+        this._settle = settle;
+    }
+    ReadableStreamDefaultReader.prototype.read = function () {
+        if (this._stream === null) {
+            return Promise.reject(new TypeError('This reader has been released'));
+        }
+        var self = this;
+        return this._stream._pull().then(function (step) {
+            if (step.done) {
+                self._settle.resolve(undefined);
+            }
+            return step;
+        }, function (reason) {
+            self._settle.reject(reason);
+            throw reason;
+        });
+    };
+    ReadableStreamDefaultReader.prototype.cancel = function (reason) {
+        return this._stream === null
+            ? Promise.resolve(undefined)
+            : this._stream.cancel(reason);
+    };
+    ReadableStreamDefaultReader.prototype.releaseLock = function () {
+        if (this._stream !== null) {
+            this._stream._locked = false;
+            this._stream = null;
+        }
+    };
+
+    function ReadableStream(source, strategy) {
+        var held = source === null || source === undefined ? {} : source;
+        this._source = held;
+        this._queue = streamQueue();
+        this._locked = false;
+        this._started = false;
+        this._controller = new ReadableStreamDefaultController(this._queue, strategy);
+        var self = this;
+        // "start(controller) ... called immediately when the object is constructed".
+        if (typeof held.start === 'function') {
+            try {
+                Promise.resolve(held.start(this._controller)).then(undefined, function (reason) {
+                    self._queue.error(reason);
+                });
+            } catch (reason) {
+                this._queue.error(reason);
+            }
+        }
+    }
+    Object.defineProperty(ReadableStream.prototype, 'locked', {
+        get: function () { return this._locked; }
+    });
+    // One chunk, asking the source to produce more when none is waiting: "pull ... called
+    // repeatedly ... until the queue is full".
+    ReadableStream.prototype._pull = function () {
+        var self = this;
+        if (this._queue.size() === 0 && !this._queue.closed()
+            && this._queue.failure() === null && typeof this._source.pull === 'function') {
+            try {
+                Promise.resolve(this._source.pull(this._controller)).then(
+                    undefined,
+                    function (reason) { self._queue.error(reason); }
+                );
+            } catch (reason) {
+                this._queue.error(reason);
+            }
+        }
+        return this._queue.read();
+    };
+    ReadableStream.prototype.getReader = function () {
+        if (this._locked) {
+            throw new TypeError('This stream has already been locked for exclusive reading');
+        }
+        this._locked = true;
+        return new ReadableStreamDefaultReader(this);
+    };
+    ReadableStream.prototype.cancel = function (reason) {
+        this._queue.close();
+        if (typeof this._source.cancel === 'function') {
+            return Promise.resolve(this._source.cancel(reason)).then(function () {
+                return undefined;
+            });
+        }
+        return Promise.resolve(undefined);
+    };
+    ReadableStream.prototype[Symbol.asyncIterator] = function () {
+        var reader = this.getReader();
+        return {
+            next: function () { return reader.read(); },
+            return: function () {
+                reader.releaseLock();
+                return Promise.resolve({ value: undefined, done: true });
+            }
+        };
+    };
+    // "pipeTo(destination)": every chunk of this stream written to that sink, in order, with
+    // the sink closed once this stream has ended.
+    ReadableStream.prototype.pipeTo = function (destination, options) {
+        var reader = this.getReader();
+        var writer = destination.getWriter();
+        var held = options === null || options === undefined ? {} : options;
+        var pump = function () {
+            return reader.read().then(function (step) {
+                if (step.done) {
+                    return held.preventClose === true
+                        ? undefined
+                        : writer.close();
+                }
+                return Promise.resolve(writer.write(step.value)).then(pump);
+            });
+        };
+        return pump();
+    };
+    // "pipeThrough(transform)": the writable half is written to and the readable half is
+    // answered, which is what chaining a transform onto a stream is.
+    ReadableStream.prototype.pipeThrough = function (transform, options) {
+        this.pipeTo(transform.writable, options);
+        return transform.readable;
+    };
+    // "ReadableStream.from(iterable)": the values of an iterable as a readable stream.
+    ReadableStream.from = function (iterable) {
+        var iterator = typeof iterable[Symbol.asyncIterator] === 'function'
+            ? iterable[Symbol.asyncIterator]()
+            : iterable[Symbol.iterator]();
+        return new ReadableStream({
+            pull: function (controller) {
+                return Promise.resolve(iterator.next()).then(function (step) {
+                    if (step.done) {
+                        controller.close();
+                        return undefined;
+                    }
+                    controller.enqueue(step.value);
+                    return undefined;
+                });
+            }
+        });
+    };
+
+    // The controller a writable sink is handed, whose one power is to fail the stream.
+    function WritableStreamDefaultController(stream) {
+        this._stream = stream;
+        this.signal = typeof globalThis.AbortController === 'function'
+            ? new globalThis.AbortController().signal
+            : undefined;
+    }
+    WritableStreamDefaultController.prototype.error = function (reason) {
+        this._stream._failure = reason === undefined
+            ? new TypeError('The stream errored')
+            : reason;
+    };
+
+    function WritableStreamDefaultWriter(stream) {
+        this._stream = stream;
+        this.ready = Promise.resolve(undefined);
+        this.desiredSize = 1;
+        var settle = {};
+        this.closed = new Promise(function (resolve, reject) {
+            settle.resolve = resolve;
+            settle.reject = reject;
+        });
+        this._settle = settle;
+    }
+    WritableStreamDefaultWriter.prototype.write = function (chunk) {
+        return this._stream._write(chunk);
+    };
+    WritableStreamDefaultWriter.prototype.close = function () {
+        var self = this;
+        return this._stream._close().then(function () {
+            self._settle.resolve(undefined);
+            return undefined;
+        }, function (reason) {
+            self._settle.reject(reason);
+            throw reason;
+        });
+    };
+    WritableStreamDefaultWriter.prototype.abort = function (reason) {
+        return this._stream.abort(reason);
+    };
+    WritableStreamDefaultWriter.prototype.releaseLock = function () {
+        if (this._stream !== null) {
+            this._stream._locked = false;
+            this._stream = null;
+        }
+    };
+
+    function WritableStream(sink, strategy) {
+        var held = sink === null || sink === undefined ? {} : sink;
+        this._sink = held;
+        this._locked = false;
+        this._closed = false;
+        this._failure = null;
+        this._strategy = strategy === null || strategy === undefined ? {} : strategy;
+        this._controller = new WritableStreamDefaultController(this);
+        var self = this;
+        if (typeof held.start === 'function') {
+            try {
+                Promise.resolve(held.start(this._controller)).then(undefined, function (reason) {
+                    self._failure = reason;
+                });
+            } catch (reason) {
+                this._failure = reason;
+            }
+        }
+    }
+    Object.defineProperty(WritableStream.prototype, 'locked', {
+        get: function () { return this._locked; }
+    });
+    WritableStream.prototype._write = function (chunk) {
+        if (this._failure !== null) {
+            return Promise.reject(this._failure);
+        }
+        if (this._closed) {
+            return Promise.reject(new TypeError('Cannot write to a closed stream'));
+        }
+        if (typeof this._sink.write !== 'function') {
+            return Promise.resolve(undefined);
+        }
+        try {
+            return Promise.resolve(this._sink.write(chunk, this._controller)).then(function () {
+                return undefined;
+            });
+        } catch (reason) {
+            return Promise.reject(reason);
+        }
+    };
+    WritableStream.prototype._close = function () {
+        if (this._closed) {
+            return Promise.resolve(undefined);
+        }
+        this._closed = true;
+        if (typeof this._sink.close !== 'function') {
+            return Promise.resolve(undefined);
+        }
+        try {
+            return Promise.resolve(this._sink.close()).then(function () { return undefined; });
+        } catch (reason) {
+            return Promise.reject(reason);
+        }
+    };
+    WritableStream.prototype.getWriter = function () {
+        if (this._locked) {
+            throw new TypeError('This stream has already been locked for exclusive writing');
+        }
+        this._locked = true;
+        return new WritableStreamDefaultWriter(this);
+    };
+    WritableStream.prototype.close = function () { return this._close(); };
+    WritableStream.prototype.abort = function (reason) {
+        this._closed = true;
+        this._failure = reason === undefined ? new TypeError('The stream was aborted') : reason;
+        if (typeof this._sink.abort !== 'function') {
+            return Promise.resolve(undefined);
+        }
+        try {
+            return Promise.resolve(this._sink.abort(reason)).then(function () {
+                return undefined;
+            });
+        } catch (raised) {
+            return Promise.reject(raised);
+        }
+    };
+
+    // The controller a transformer is handed: what it enqueues goes to the readable half.
+    function TransformStreamDefaultController(queue) {
+        this._queue = queue;
+    }
+    TransformStreamDefaultController.prototype.enqueue = function (chunk) {
+        this._queue.enqueue(chunk);
+    };
+    TransformStreamDefaultController.prototype.terminate = function () {
+        this._queue.close();
+    };
+    TransformStreamDefaultController.prototype.error = function (reason) {
+        this._queue.error(reason);
+    };
+    Object.defineProperty(TransformStreamDefaultController.prototype, 'desiredSize', {
+        get: function () { return 1 - this._queue.size(); }
+    });
+
+    // "A TransformStream consists of a pair of streams: a writable stream ... and a readable
+    // stream": what is written to the one is handed to the transformer, and what the
+    // transformer enqueues is what the other answers. A transformer that states no transform
+    // passes every chunk through unchanged, which is what an identity transform stream is.
+    function TransformStream(transformer, writableStrategy, readableStrategy) {
+        var held = transformer === null || transformer === undefined ? {} : transformer;
+        var queue = streamQueue();
+        var controller = new TransformStreamDefaultController(queue);
+        this.readable = new ReadableStream({}, readableStrategy);
+        // The readable half IS this queue: the transformer's own enqueues are its chunks.
+        this.readable._queue = queue;
+        this.readable._controller = new ReadableStreamDefaultController(queue, readableStrategy);
+        this.writable = new WritableStream({
+            write: function (chunk) {
+                if (typeof held.transform !== 'function') {
+                    controller.enqueue(chunk);
+                    return undefined;
+                }
+                return held.transform(chunk, controller);
+            },
+            close: function () {
+                if (typeof held.flush !== 'function') {
+                    queue.close();
+                    return undefined;
+                }
+                return Promise.resolve(held.flush(controller)).then(function () {
+                    queue.close();
+                    return undefined;
+                });
+            },
+            abort: function (reason) {
+                queue.error(reason);
+                return undefined;
+            }
+        }, writableStrategy);
+        if (typeof held.start === 'function') {
+            held.start(controller);
+        }
+    }
+
+    // The two queuing strategies the standard names, each being the size one chunk counts as.
+    function CountQueuingStrategy(options) {
+        this.highWaterMark = options === null || options === undefined
+            ? 0
+            : Number(options.highWaterMark);
+    }
+    CountQueuingStrategy.prototype.size = function () { return 1; };
+
+    function ByteLengthQueuingStrategy(options) {
+        this.highWaterMark = options === null || options === undefined
+            ? 0
+            : Number(options.highWaterMark);
+    }
+    ByteLengthQueuingStrategy.prototype.size = function (chunk) {
+        return chunk === null || chunk === undefined || chunk.byteLength === undefined
+            ? 0
+            : chunk.byteLength;
     };
 
     // ------------------------------------------------------------------ the byte container
@@ -794,6 +1230,16 @@ globalThis.__installWebGlobals = function (require) {
         CustomEvent: CustomEvent,
         MessageEvent: MessageEvent,
         EventTarget: EventTarget,
+        ReadableStream: ReadableStream,
+        ReadableStreamDefaultController: ReadableStreamDefaultController,
+        ReadableStreamDefaultReader: ReadableStreamDefaultReader,
+        WritableStream: WritableStream,
+        WritableStreamDefaultController: WritableStreamDefaultController,
+        WritableStreamDefaultWriter: WritableStreamDefaultWriter,
+        TransformStream: TransformStream,
+        TransformStreamDefaultController: TransformStreamDefaultController,
+        CountQueuingStrategy: CountQueuingStrategy,
+        ByteLengthQueuingStrategy: ByteLengthQueuingStrategy,
         Blob: Blob,
         File: File,
         Headers: Headers,

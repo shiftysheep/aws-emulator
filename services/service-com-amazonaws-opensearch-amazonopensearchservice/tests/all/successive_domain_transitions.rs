@@ -4,23 +4,26 @@
 //! over the real wire path: a `restJson1` request through the multi-service router into
 //! the mounted service, so what is asserted is what a polling client sees.
 //!
-//! ONE rule, over every call that puts a domain into a processing state:
+//! ONE rule, over every call that changes a domain's configuration:
 //!
-//! > a call that changes a domain's configuration owes that domain exactly ONE span of
-//! > processing — `DomainStatus$Processing` true with `DomainProcessingStatus` naming what
-//! > is in flight while the span is open — and the FIRST read taken once that span has
-//! > elapsed publishes the idle configuration (`Processing` false,
-//! > `DomainProcessingStatus` `Active`, the change `Completed`, the data-plane endpoint
-//! > published), whichever read it is: a read inside the span neither postpones the settle
-//! > nor is needed to trigger it, so one wait per call is all a client spends, and every
-//! > operation gated on an idle domain is served from that same instant.
+//! > the window a domain rests in a processing state is the work the service has OUTSTANDING
+//! > for the call that started it — `DomainStatus$Processing` true with
+//! > `DomainProcessingStatus` naming what is in flight while that window is open — and the
+//! > FIRST read taken once it has elapsed publishes the idle configuration (`Processing`
+//! > false, `DomainProcessingStatus` `Active`, the change `Completed`, the data-plane
+//! > endpoint published), whichever read it is: a read inside the window neither postpones
+//! > the settle nor is needed to trigger it, so one wait per call is all a client spends, and
+//! > every operation gated on an idle domain is served from that same instant. A call the
+//! > service has nothing to provision for — one that only moves a setting of the cluster
+//! > already running — opens no window at all: the configuration it accepted is in force for
+//! > the reads taken straight after it.
 //!
-//! The rows span the calls that start such a span — the create, an update that reshapes
-//! the cluster (a blue/green change), an update that only sets a dynamic option, and an
-//! update that only sets an advanced option — taken back to back on the SAME domain, which
+//! The rows span the calls that change a configuration — the create, an update that reshapes
+//! the cluster, an update that only sets a dynamic option, and an update that only sets an
+//! advanced option — taken back to back on the SAME domain, which
 //! is what a client sequencing control-plane work does. Each is asserted in the same four
-//! positions: the answer the call itself gives, a read inside the span, the FIRST read past
-//! it, and a repeat of that read.
+//! positions: the answer the call itself gives, a read taken straight after it, the FIRST read
+//! past the window, and a repeat of that read.
 //!
 //! The axis that is NEW here is the SECOND and later span on one domain and the probe that
 //! polling inside a span does not postpone its settle: the create's own span is already
@@ -39,13 +42,14 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::service::domain_configuration::CONFIG_CHANGE_PENDING;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    CONFIG_CHANGE_APPLYING_CHANGES, CONFIG_CHANGE_COMPLETED, MAINTAINABLE_DATA_NODES,
-    NODE_TYPE_DATA, PROCESSING_STATUS_ACTIVE, PROCESSING_STATUS_CREATING,
+    CHANGE_STATUS_COMPLETED, CONFIG_CHANGE_APPLYING_CHANGES, CONFIG_CHANGE_COMPLETED,
+    MAINTAINABLE_DATA_NODES, NODE_TYPE_DATA, PROCESSING_STATUS_ACTIVE, PROCESSING_STATUS_CREATING,
     PROCESSING_STATUS_MODIFYING,
 };
 
+use super::change_progress::progress_status;
 use super::domain_lifecycle::{
-    error_code, provisioning_in_flight, string_member, Emulator, SETTLE_WAIT,
+    error_code, poll_until, provisioning_in_flight, string_member, Emulator, SETTLE_WAIT,
 };
 use super::domain_maintenance::{census, list, start, status};
 use super::vpc_endpoints_for_domain::list_for_domain;
@@ -67,6 +71,12 @@ struct Transition {
     update: Option<Value>,
     transient: &'static str,
     transient_change: &'static str,
+    /// Whether the service has work OUTSTANDING for this call, so the domain rests in
+    /// `transient` for the window that work is owed: the provisioning a create starts, and a
+    /// change that gives the domain nodes it did not have. A change that only moves a setting
+    /// of the cluster already running provisions nothing, so it opens no window and the two
+    /// members above are not what a read taken after it reports.
+    rests: bool,
 }
 
 /// The rows: the create, then the three kinds of update that change something — a
@@ -83,6 +93,7 @@ fn transitions() -> Vec<Transition> {
             update: None,
             transient: PROCESSING_STATUS_CREATING,
             transient_change: CONFIG_CHANGE_PENDING,
+            rests: true,
         },
         Transition {
             case: "an update that scales the data nodes out",
@@ -96,12 +107,14 @@ fn transitions() -> Vec<Transition> {
             })),
             transient: PROCESSING_STATUS_MODIFYING,
             transient_change: CONFIG_CHANGE_APPLYING_CHANGES,
+            rests: true,
         },
         Transition {
             case: "an update that moves the automated snapshot hour",
             update: Some(json!({ "SnapshotOptions": { "AutomatedSnapshotStartHour": 3 } })),
             transient: PROCESSING_STATUS_MODIFYING,
             transient_change: CONFIG_CHANGE_APPLYING_CHANGES,
+            rests: false,
         },
         Transition {
             case: "an update that sets an advanced option",
@@ -110,6 +123,7 @@ fn transitions() -> Vec<Transition> {
             })),
             transient: PROCESSING_STATUS_MODIFYING,
             transient_change: CONFIG_CHANGE_APPLYING_CHANGES,
+            rests: false,
         },
     ]
 }
@@ -237,11 +251,12 @@ async fn each_transition_settles_on_the_first_read_past_its_own_span() {
             }
         }
 
-        // Inside the span: the reads a client takes straight after the call report the
-        // transient state, which is what keeps the in-flight state and the refusals that
-        // go with it reachable. Two of them, because polling must not postpone the settle:
-        // the due instant belongs to the clock, not to whoever looks.
-        if transition.update.is_none() {
+        // Straight after the call: a call the service has work outstanding for leaves the
+        // domain resting in the transient state, which is what keeps the in-flight state and
+        // the refusals that go with it reachable; a call it has nothing to provision for has
+        // its configuration in force already. Two reads either way, because polling must not
+        // move the record: the due instant belongs to the clock, not to whoever looks.
+        if transition.rests && transition.update.is_none() {
             // The provisioning a create starts is owed from the instant that create ANSWERS —
             // that answer, asserted above, is where a client observes the status it rests in —
             // so the record is left resting in it for the reads below. An update's own window
@@ -249,27 +264,49 @@ async fn each_transition_settles_on_the_first_read_past_its_own_span() {
             provisioning_in_flight(&emulator, domain);
         }
         for probe in 1..=2 {
-            let inside = readiness(&emulator, domain, case).await;
-            assert_eq!(
-                (
-                    inside.processing,
-                    inside.processing_status.as_deref(),
-                    inside.config_change_status.as_deref(),
-                ),
+            let taken = readiness(&emulator, domain, case).await;
+            let expected = if transition.rests {
                 (
                     Some(true),
                     Some(transition.transient),
                     Some(transition.transient_change),
+                )
+            } else {
+                (
+                    Some(false),
+                    Some(PROCESSING_STATUS_ACTIVE),
+                    Some(CONFIG_CHANGE_COMPLETED),
+                )
+            };
+            assert_eq!(
+                (
+                    taken.processing,
+                    taken.processing_status.as_deref(),
+                    taken.config_change_status.as_deref(),
                 ),
-                "case {case} (read {probe} inside the span): expected the work reported in \
-                 flight, got {inside:?}"
+                expected,
+                "case {case} (read {probe} after the call): expected {}, got {taken:?}",
+                if transition.rests {
+                    "the work reported in flight"
+                } else {
+                    "the configuration in force, since the service provisions nothing for it"
+                }
             );
         }
 
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // The window closes on the CLOCK: what a client waits for is looked for again until
+        // it holds — the change the call started reported landed, read through the change's
+        // OWN progress projection — rather than waited out, so nothing here depends on how
+        // fast the host runs.
+        poll_until(case, || async {
+            progress_status(&emulator, domain, None).await["Status"].as_str()
+                == Some(CHANGE_STATUS_COMPLETED)
+        })
+        .await;
 
-        // The FIRST read past the span publishes the idle configuration: one wait per
-        // call is all a client spends, and no further poll is needed to materialise it.
+        // The read taken once it has closed publishes the idle configuration, on the DOMAIN's
+        // own descriptor rather than on the change record polled above: one wait per call is
+        // all a client spends, and no further poll is needed to materialise it.
         let settled = readiness(&emulator, domain, case).await;
         assert_eq!(
             settled,
@@ -279,7 +316,7 @@ async fn each_transition_settles_on_the_first_read_past_its_own_span() {
                 endpoint_published: true,
                 config_change_status: Some(CONFIG_CHANGE_COMPLETED.to_string()),
             },
-            "case {case}: expected the first read past the span to publish an idle domain, \
+            "case {case}: expected the read past the window to publish an idle domain, \
              got {settled:?}"
         );
 

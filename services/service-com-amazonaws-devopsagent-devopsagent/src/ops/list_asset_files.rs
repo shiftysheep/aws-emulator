@@ -241,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let items: Vec<AssetFileSummary> = page
             .by_ref()
             .take(page_size)
-            .map(crate::state::AssetFileRecord::to_summary)
+            .map(|file| file.to_summary(&asset.asset_type))
             .collect();
         // A `nextToken` is issued only when a file follows the page just served, so
         // the last page of a listing carries none.

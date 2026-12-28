@@ -29,6 +29,11 @@
 //! ([`super::health_check::StoredHealthCheck::monitored_alarm`]); a READ of a
 //! health check reports the copy and reaches no other service's store at all.
 //!
+//! Configuring a check with an alarm also RESOLVES it: the name has to be one the
+//! account's alarms answer to, and one that is not is refused rather than stored
+//! ([`unresolved_alarm_refusal`]), because a check configured with an alarm that is
+//! not there would monitor nothing while reporting that it monitors something.
+//!
 //! An alarm this service holds no reading of carries no configuration to report,
 //! which is the absent member: a check of another type, a check whose alarm the
 //! account never created (or has deleted), a CloudWatch that is not mounted beside
@@ -44,8 +49,8 @@ use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwat
 
 use super::HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC;
 use crate::ops::types::shared_types::{
-    CloudWatchAlarmConfiguration, Dimension, HealthCheckConfig, COMPARISON_OPERATOR_VALUES,
-    STATISTIC_VALUES,
+    AlarmIdentifier, CloudWatchAlarmConfiguration, Dimension, HealthCheckConfig,
+    COMPARISON_OPERATOR_VALUES, STATISTIC_VALUES,
 };
 
 /// Whether `value` is one of the values a modelled enum carries.
@@ -77,6 +82,52 @@ pub fn snapshot_of<Eng: Send + Sync + 'static>(
     let state = cloudwatch::state::service_state(engine)?;
     let store = state.lock();
     alarm_configuration(&store.alarms.get(alarm_name)?.alarm)
+}
+
+/// Why the alarm `identifier` names cannot be the alarm a health check monitors, or
+/// `None` when the account holds it.
+///
+/// Configuring a health check with an alarm RESOLVES that alarm against CloudWatch:
+/// Route 53 copies the alarm's settings onto the check at that moment
+/// ([`snapshot_of`]), so a name no alarm of the account answers to describes a check
+/// that would monitor nothing at all and the configuration is refused instead
+/// ([`unresolved_alarm_message`] states it, as `InvalidInput`, HTTP 400).
+///
+/// The alarms a health check can monitor are CloudWatch's METRIC alarms — the ones
+/// whose single metric, statistic, period and comparison a
+/// `CloudWatchAlarmConfiguration` describes — so a name only another kind of alarm
+/// answers to resolves to no alarm here either. The account's alarms are held under
+/// their names, which is also how the evaluator in [`super::health_check_status`]
+/// reaches the state of the alarm a check reads, so one name answers the same way on
+/// both paths.
+///
+/// `None` as well when this emulator holds no CloudWatch store to resolve a name
+/// against at all: a name is refused for resolving to no alarm, never for there being
+/// nowhere to resolve it.
+///
+/// Call it with this service's own store guard released: the two stores are never
+/// locked at once.
+pub fn unresolved_alarm_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identifier: &AlarmIdentifier,
+) -> Option<String> {
+    let state = cloudwatch::state::service_state(engine)?;
+    let held = state.lock().alarms.contains_key(&identifier.name);
+    (!held).then(|| unresolved_alarm_message(identifier))
+}
+
+/// The sentence a configuration naming a CloudWatch alarm the account does not hold is
+/// refused with (`InvalidInput`, HTTP 400).
+///
+/// The fixed text states what is wrong — the named alarm is not there — and the two
+/// variable parts are the alarm as the REQUEST named it: the `AlarmIdentifier`'s name
+/// and the Region it says the alarm was created in, so a caller can see which of the
+/// two it got wrong. Nothing from this service's state enters the sentence.
+pub fn unresolved_alarm_message(identifier: &AlarmIdentifier) -> String {
+    format!(
+        "The specified CloudWatch alarm doesn't exist. Name: {}, region: {}",
+        identifier.name, identifier.region
+    )
 }
 
 /// The copy of its alarm's settings a health check configured with `config` takes, or
@@ -123,20 +174,26 @@ fn alarm_configuration(
         namespace: alarm.namespace.clone()?,
         statistic,
         // The dimension set the alarm's metric is identified by, in the order
-        // CloudWatch holds it; an alarm on an undimensioned metric reports no
-        // dimension list at all.
-        dimensions: alarm
-            .dimensions
-            .as_ref()
-            .filter(|dimensions| !dimensions.is_empty())
-            .map(|dimensions| {
-                dimensions
-                    .iter()
-                    .map(|dimension| Dimension {
-                        name: dimension.name.clone(),
-                        value: dimension.value.clone(),
-                    })
-                    .collect()
-            }),
+        // CloudWatch holds it. "A metric is uniquely defined by a name, a
+        // namespace, and zero or more dimensions", and `Dimensions` admits a list
+        // of none (`@length` 0..10), so an alarm on an undimensioned metric is
+        // copied as the list it names rather than as no list at all: a client
+        // reading the configuration back cannot tell an empty dimension set from
+        // an absent one, and the metric it describes HAS a dimension set.
+        dimensions: Some(
+            alarm
+                .dimensions
+                .as_ref()
+                .map(|dimensions| {
+                    dimensions
+                        .iter()
+                        .map(|dimension| Dimension {
+                            name: dimension.name.clone(),
+                            value: dimension.value.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ),
     })
 }

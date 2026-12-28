@@ -414,12 +414,13 @@ async fn a_qualified_identifier_of_a_held_function_resolves_to_its_execution() {
     }
 }
 
-/// RULE (what a parameter violation IS kept for): the 400 belongs to a value that addresses no
-/// execution of this endpoint — an ARN of another Region, which is refused with the sentence
-/// that quotes the handle back — and it is drawn by that value whatever qualifier form it
-/// carries, so no qualifier the member admits is ever the thing refused.
+/// RULE (which resource an unresolvable handle names): a handle naming another REGION of AWS's
+/// catalog names a function of that Region, which this endpoint does not hold — which Region a
+/// handle names is part of the FUNCTION it carries rather than a fact about the handle's form —
+/// so it is answered with the not-found of the function, and it is answered that way whatever
+/// qualifier form the handle carries.
 #[tokio::test]
-async fn an_identifier_of_another_region_is_the_parameter_violation_whatever_it_is_qualified_by() {
+async fn an_identifier_of_another_region_names_a_function_this_endpoint_does_not_hold() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let function = "qualifier-forms-foreign";
@@ -444,21 +445,26 @@ async fn an_identifier_of_another_region_is_the_parameter_violation_whatever_it_
             let answer = drive(&router, operation, &arn).await;
             assert_eq!(
                 answer.status,
-                400,
-                "case {case:?}: expected 400, got {} {}",
+                404,
+                "case {case:?}: expected 404, got {} {}",
                 answer.status,
                 body_of(&answer)
             );
             assert!(
-                answer.error_code().contains(INVALID_PARAMETER),
-                "case {case:?}: expected {INVALID_PARAMETER}, got {:?}",
+                answer.error_code().contains(RESOURCE_NOT_FOUND),
+                "case {case:?}: expected {RESOURCE_NOT_FOUND}, got {:?}",
                 answer.error_code()
             );
-            let expected = format!("Invalid durable execution arn: '{arn}'");
             let reported = message(&answer);
             assert_eq!(
-                reported, expected,
-                "case {case:?}: expected {expected:?}, got {reported:?}"
+                reported, FUNCTION_NOT_FOUND,
+                "case {case:?}: expected {FUNCTION_NOT_FOUND:?}, got {reported:?}"
+            );
+            assert!(
+                !body_of(&answer).contains(&arn),
+                "case {case:?}: the refusal names the missing resource and nothing of the \
+                 request, got {}",
+                body_of(&answer)
             );
         }
     }

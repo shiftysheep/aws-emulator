@@ -20,14 +20,15 @@
 //!   declares no `@length`, so an empty list is refused the same way.
 //!
 //! A replay of the same `clientRequestToken` answers with the router that token already
-//! minted (`@idempotencyToken`), and a create asking for a `promptRouterName` another router
-//! of this account and region already holds is refused 400 — the name "must be unique within
-//! your Amazon Web Services account in the current region", so the router holding it is
-//! already there and the create cannot have it. Amazon Bedrock reports that as a fault of the
-//! submitted name, `ValidationException` (400), whatever the rest of the request
-//! asks for, and
-//! the sentence states that a prompt router of that name already exists
-//! ([`crate::state::prompt_router_already_exists_message`]).
+//! minted (`@idempotencyToken`) when it carries the SAME request, and is refused when it
+//! carries another ([`crate::state::create_request_bindings`]); a create asking for a
+//! `promptRouterName` another router of this account and region already holds is refused 400 —
+//! the name "must be unique within your Amazon Web Services account in the current region", so
+//! the router holding it is already there and the create cannot have it. Amazon Bedrock reports
+//! that as the CONFLICT with the router that holds the name, `ConflictException` (400, "Error
+//! occurred because of a conflict while performing an operation"), whatever the rest of the
+//! request asks for, and the sentence names the name the request asked for and the id of the
+//! router that already holds it ([`crate::state::prompt_router_already_exists_message`]).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -214,7 +215,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // router acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("promptRouterName", &input.prompt_router_name),
+            crate::state::token_member("models", &input.models),
+            crate::state::token_member("description", &input.description),
+            crate::state::token_member("routingCriteria", &input.routing_criteria),
+            crate::state::token_member("fallbackModel", &input.fallback_model),
+            crate::state::token_member("tags", &input.tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for a router this token has not been
+        // used for, so it is refused rather than answered with the router the first request
+        // minted. This API words that refusal about the token itself
+        // ([`crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS`]).
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted. A token whose router is gone names none, so it is bound to
+        // nothing and mints again.
         if let Some(minted) = input
             .client_request_token
             .as_ref()
@@ -226,6 +246,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned()
         {
             if let Some(existing) = store.prompt_router(&minted) {
+                if store
+                    .create_request_bindings
+                    .changed_members(
+                        Self::NAME,
+                        &region,
+                        input.client_request_token.as_deref(),
+                        &bound_members,
+                    )
+                    .is_some()
+                {
+                    return Err(validation(
+                        crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS.to_string(),
+                    ));
+                }
                 return Ok(CreatePromptRouterOutput {
                     prompt_router_arn: Some(existing.arn.clone()),
                 });
@@ -233,18 +267,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let name_key = (region.clone(), input.prompt_router_name.clone());
-        if store.prompt_router_names.contains_key(&name_key) {
+        if let Some(held_by) = store.prompt_router_names.get(&name_key) {
             // The name a create submits "must be unique within your Amazon Web Services
             // account in the current region", so a create under a name another router of this
             // account and region holds cannot have it. Amazon Bedrock reports that collision
-            // as a fault of the submitted name — `ValidationException` — and the sentence
-            // states that the name is taken, naming the name the request asked for and nothing
-            // of the router holding it
+            // as the CONFLICT it is with the router that holds the name — `ConflictException`
+            // — and the sentence names the name the request asked for beside the id of that
+            // router, read out of the ARN the store holds the name under
             // ([`crate::state::prompt_router_already_exists_message`]).
             let message = crate::state::prompt_router_already_exists_message(
                 &input.prompt_router_name,
+                crate::state::prompt_router_id_of(held_by),
             );
-            return Err(validation(message));
+            return Err(CreatePromptRouterErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // The account's prompt router quota. Enforcing it here is also what bounds this
@@ -283,7 +323,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .prompt_router_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store.prompt_routers.insert(arn.clone(), router);
 

@@ -137,10 +137,9 @@ fn athena_api_call_rate(
 /// `L-D0D8C912`, over that same window and metered by that API's own call count.
 ///
 /// The codes this listing states no quota for keep the row they have carried, as the module
-/// header states: `L-5A8D5237`, `L-722F8D5C`, `L-70FD91F7`, `L-E80DC288` and
-/// `L-B13EED8E`, the codes the bindings above vacated or left to fill, carry the DML query
-/// timeout, the `GetWorkGroup` burst multiplier, the `GetQueryExecution` replenishment rate,
-/// the Region's DATA CATALOG count and the
+/// header states: `L-70FD91F7`, `L-E80DC288` and
+/// `L-B13EED8E`, the codes the bindings above vacated or left to fill, carry the
+/// `GetQueryExecution` replenishment rate, the Region's DATA CATALOG count and the
 /// `ListQueryExecutions` replenishment rate those bindings displaced — the rate under
 /// `L-B13EED8E`, whose row that listing states carries a window and a metric, and the count
 /// under `L-E80DC288`, whose row it states carries neither — each at the limit its own code
@@ -152,10 +151,14 @@ fn athena_api_call_rate(
 /// carries a window and a metric, which is what that rate class publishes and what no row of
 /// the multiplier class does) and
 /// `L-56A94400` the prepared statements of ONE workgroup (a row that listing states carries
-/// neither, which is what a counted plane publishes). Three planes
+/// neither, which is what a counted plane publishes). It states two further bindings: the
+/// DPU plane of APACHE SPARK is the quota published under `L-5A8D5237`, at the limit it
+/// states for it, and the BURST MULTIPLIER on `StartQueryExecution` calls the quota
+/// published under `L-722F8D5C`, at the multiplier it states for it. Four planes
 /// are left with no code of their own and so are published under NO row rather than under a
-/// minted code: the `StartQueryExecution` burst multiplier (the code it had carried is the
-/// `StopQueryExecution` rate's, as that listing states), the `BatchGetQueryExecution` burst
+/// minted code: the DML query timeout and the `GetWorkGroup` burst multiplier (the codes
+/// those two had carried are the Spark DPU plane's and the `StartQueryExecution`
+/// multiplier's), the `BatchGetQueryExecution` burst
 /// multiplier (the code it had carried is the `BatchGetNamedQuery` multiplier's) and the
 /// `StopQueryExecution` burst multiplier, whose code is the workgroup plane's.
 pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
@@ -175,15 +178,21 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
             .code("L-0F303755")
             .unit("Minutes")
             .fixed(),
-        // The quota THIS code publishes is one nothing available here names — the recorded
-        // listing publishes the DeleteNamedQuery burst multiplier under the code the DML
-        // query timeout had carried — so the row carries that displaced plane, marked as
-        // the module header says such a row is: not a claim about AWS, and replaced the
-        // moment the quota this code publishes can be sourced.
-        quota("DML query timeout", 30.0)
+        // The DPU plane of Apache Spark, published under the code, under the name and at the
+        // limit the recorded listing states for it: the data processing units a Spark
+        // workload may run on concurrently, counted in the `None` a count is published in and
+        // at this code's published adjustability. Its sentence is not among the data
+        // available here, so it is worded in the voice this service words its other DPU plane
+        // (`L-E20AD6B8`) with rather than cited, and it is replaced the moment its own can be
+        // sourced. The DML query timeout this code had carried names no code that listing
+        // states, so this catalog publishes no row for it (see the module header).
+        quota("Apache Spark DPU concurrency", 160.0)
             .code("L-5A8D5237")
-            .unit("Minutes")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum number of DPUs (Data Processing Units) that can run \
+                 concurrently for Apache Spark in this account in the current Region.",
+            ),
         // The active-DDL-query plane: a count published over a one-second window and
         // metered by the DDL class of the service's active-query count, which the
         // recorded listing publishes as the SUM over that window rather than as the
@@ -328,11 +337,12 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     // `StopQueryExecution` rate under `L-EFB619E3`, the code the recorded listing binds it
     // to.
     quotas.push(athena_burst_multiplier("L-C60BEAE0", 1.0, "GetQueryExecution"));
-    // The `GetWorkGroup` burst multiplier, under the code that API's own multiplier vacated
-    // when the listing bound `L-CC64F7CE` to GetNamedQuery's: the quota `L-722F8D5C`
-    // publishes is one nothing available here names, so the row it has carried is what it
-    // carries.
-    quotas.push(athena_burst_multiplier("L-722F8D5C", 2.0, "GetWorkGroup"));
+    // The burst multiplier on `StartQueryExecution` calls, which the recorded listing
+    // publishes under THIS code, at the multiplier it states for it and with the sentence it
+    // states for the class around that API's own name. The `GetWorkGroup` multiplier this
+    // code had carried names no code that listing states, so this catalog publishes no row
+    // for it (see the module header).
+    quotas.push(athena_burst_multiplier("L-722F8D5C", 5.0, "StartQueryExecution"));
     // The `GetWorkGroup` replenishment rate, the rate plane this catalog had left with no
     // code of its own, under the code the sourced `StopQueryExecution` rate binding below
     // vacated and at the limit that code has carried. The recorded listing states the row

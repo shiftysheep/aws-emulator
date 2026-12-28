@@ -202,8 +202,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A create of a resource ON a bus REQUIRES the idempotency token on the wire: a request
+        // stating no `ClientToken` at all is refused for that member
+        // (`crate::state::absent_idempotency_token_fault`), and because the reading is made of the
+        // REQUEST alone it is made here — before the store is reached and before the bus the
+        // request names is resolved — so a create stating no token on a bus that does not exist
+        // is refused for the member it left out rather than for the bus it named.
+        //
         // The token a request DOES state decides replay
         // (`crate::state::idempotency_token_of`).
+        if let Some(reason) =
+            crate::state::absent_idempotency_token_fault(input.client_token.as_deref())
+        {
+            return Err(CreateEventSourceErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(reason),
+                },
+            )
+            .into());
+        }
+
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(CreateEventSourceErrorModeled::InternalException(InternalException {
                 message: Some("the event bus store is unavailable on this engine".to_string()),
@@ -452,10 +470,10 @@ fn reserve(
     // lookup is per region, because an EventSource belongs to the region of
     // its bus.
     //
-    // A create that states no value in that member states nothing to match
-    // against: the member is optional in the model, so such a create is served
-    // and mints its source once. The lookup below is what matches a retry
-    // stating a usable token to the record.
+    // A create that states no value in that member never reaches here: a create
+    // on a bus stating no `ClientToken` was refused for that member before the
+    // store was taken. The lookup below is what matches a retry stating a usable
+    // token to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(source) = state.event_source_by_client_token(&region, token) {
             if !matches_stored(source, input) {

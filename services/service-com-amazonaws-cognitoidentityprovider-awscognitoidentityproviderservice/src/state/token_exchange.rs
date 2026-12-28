@@ -384,6 +384,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         &mut self,
         exchange: &TokenExchange,
         now: SystemTime,
+        activity: &SessionActivity,
     ) -> Option<IssuedToken> {
         let issued_token_type = exchange.issued_token_type;
         let (issuer, signing_keys, acr_configuration, ttl, attribute_claims) = {
@@ -555,6 +556,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // it names no device a sign-in was made from.
                 device_key: None,
                 rotated_out_at: None,
+                // What the request that minted it was made from, which is what the
+                // lineage it starts is reported as active from.
+                activity: activity.clone(),
             },
         );
 

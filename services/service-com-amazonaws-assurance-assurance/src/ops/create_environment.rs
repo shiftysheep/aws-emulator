@@ -206,6 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The Regions an environment evaluates are a set, so a Region named twice in the
+        // scope is refused before anything is minted or stored, for the same reason as the
+        // scope combination above.
+        if let Some(region) =
+            crate::state::duplicate_region(input.regions.as_deref().unwrap_or(&[]))
+        {
+            return Err(CreateEnvironmentErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::duplicate_region_message(region),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // An environment's name and its portal domain each identify it to a client, so
@@ -252,9 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain_prefix: Some(domain.clone()),
             operator_role: input.operator_role,
             // `Environment$serviceRole` is "The IAM role AWS Assurance assumes to discover
-            // and evaluate the account's resources"; no member of this request names one,
-            // and reporting an ARN would name a role nothing in this account holds.
-            service_role: None,
+            // and evaluate the account's resources", which no member of this request names:
+            // it is the service-linked role of the accounts the environment evaluates, so it
+            // follows the environment's scope (see
+            // [`crate::state::service_role_for_scope`]).
+            service_role: crate::state::service_role_for_scope(&environment_scope),
             kms_key_arn: input.kms_key_arn,
             // What the request configured, reported back as the read shape
             // (`IdentityStoreInfo`) states it. `applicationArn` is the IAM Identity Center

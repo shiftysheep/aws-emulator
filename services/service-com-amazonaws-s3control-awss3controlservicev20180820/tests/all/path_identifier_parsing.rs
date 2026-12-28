@@ -8,11 +8,12 @@
 //! of input validation and ahead of every store — and a label in no form the
 //! service assigns for that resource addresses no resource at all. Such a request
 //! is refused `400 InvalidURI` with the fixed sentence "Couldn't parse the
-//! specified URI." and the resource-relative path it addressed in the `<URI>`
-//! member beside it, and it reads, writes and releases nothing. A label the path
-//! CAN carry is resolved instead: it reaches the resource it names, and names
-//! nothing when no such resource is held — the missing-resource refusal of that
-//! resource's own class.
+//! specified URI." and, in the `<URI>` member beside it, the path the reading
+//! that refused the label leaves the caller to change
+//! (`crate::unparsable_uri_echo`), and it reads, writes and releases nothing. A
+//! label the path CAN carry is resolved instead: it reaches the resource it
+//! names, and names nothing when no such resource is held — the missing-resource
+//! refusal of that resource's own class.
 //!
 //! The rows below span the identifier spaces whose labels this rule covers and,
 //! inside each, what the rule generalises over: the length of the label (at the
@@ -29,6 +30,7 @@ use crate::access_grants_data_plane::{create_grant, create_instance, create_loca
 use crate::access_grants_refusal_identities::assert_names_the_request;
 use crate::access_point_lifecycle::{call_in_region, Emulator, Reply, ACCOUNT, REGION};
 use crate::multi_region_access_point_lifecycle::{create as create_mrap, CreateCase};
+use crate::unparsable_uri_echo::Reading;
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::path_identifiers::ADDRESSABLE_ASYNC_REQUEST_TOKEN_LEN;
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
@@ -174,6 +176,26 @@ struct Call {
     body: String,
 }
 
+/// The path space the S3 Access Grants ids are addressed in, whose labels are
+/// held to the FORM this service assigns them in.
+const ACCESS_GRANTS_PATH: &str = "/v20180820/accessgrantsinstance/";
+
+impl Call {
+    /// The path this call's refusal echoes, decided by the reading that leaves
+    /// its label unaddressable: an Access Grants location or grant id is held to
+    /// the form the service assigns it in, so that refusal is about the resource
+    /// the label names and echoes the resource path; a Multi-Region Access Point
+    /// name and an asynchronous request token are held to a LENGTH alone, so a
+    /// label past it was never read as an identity and the refusal echoes the
+    /// request target as received.
+    fn expected_echo(&self) -> String {
+        match self.path.starts_with(ACCESS_GRANTS_PATH) {
+            true => Reading::Form.echoed(&self.path),
+            false => Reading::Length.echoed(&self.path),
+        }
+    }
+}
+
 /// Every route that addresses an S3 Access Grants LOCATION by id, for one id.
 fn location_calls(location_id: &str) -> Vec<Call> {
     let path = format!("/v20180820/accessgrantsinstance/location/{location_id}");
@@ -254,17 +276,11 @@ fn async_request_calls(token: &str) -> Vec<Call> {
     }]
 }
 
-/// The resource-relative path a refusal names the target it could not parse in:
-/// the request path without this service's API version segment.
-fn addressed_resource(path: &str) -> String {
-    path.strip_prefix("/v20180820/").unwrap_or(path).to_string()
-}
-
 /// Assert `reply` is the refusal of a request target this service could not
 /// parse: the status and code a client branches on, the fixed sentence with
-/// nothing of the request interpolated into it, the `<URI>` member naming
-/// `addressed` — the resource path the request addressed, with the identifier as
-/// the codec reads it — and the pair that names the response.
+/// nothing of the request interpolated into it, the `<URI>` member echoing
+/// `addressed` — the request path the caller sent, with the identifier as the
+/// codec reads it — and the pair that names the response.
 fn assert_unparsable(case: &str, call: &Call, reply: &Reply, addressed: &str) {
     assert_eq!(
         (reply.status, reply.code(), reply.text("Message")),
@@ -283,7 +299,7 @@ fn assert_unparsable(case: &str, call: &Call, reply: &Reply, addressed: &str) {
     assert_eq!(
         reply.text("URI").as_deref(),
         Some(addressed),
-        "case {case:?}: expected {} to name the resource path it could not parse, got body {}",
+        "case {case:?}: expected {} to echo the request path it could not parse, got body {}",
         call.operation,
         reply.body
     );
@@ -395,7 +411,7 @@ async fn a_path_identifier_in_no_assigned_form_is_refused_as_an_unparsable_targe
 
     for (case, call) in &cases {
         let reply = send(&fixture.emulator, call).await;
-        assert_unparsable(case, call, &reply, &addressed_resource(&call.path));
+        assert_unparsable(case, call, &reply, &call.expected_echo());
     }
     // A label of no assigned form is read ahead of every store, so none of the
     // refusals above read, changed or released anything: the location, the grant
@@ -549,7 +565,7 @@ async fn an_escaped_identifier_is_read_and_named_as_the_codec_reads_it() {
         (
             "an escaped scheme separator inside a request token",
             async_request_calls(&escaped_token).remove(0),
-            format!("async-requests/mrap/{token}"),
+            format!("/v20180820/async-requests/mrap/{token}"),
         ),
     ] {
         let reply = send(&fixture.emulator, &call).await;

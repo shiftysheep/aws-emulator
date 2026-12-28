@@ -3,13 +3,17 @@
 //! Who an outstanding challenge is FOR, as the response carrying it states it.
 //!
 //! RULE under test: a sign-in response that carries a further challenge names the user
-//! that challenge is outstanding for in its `ChallengeParameters` under `USERNAME` — the
-//! username as the pool STORES it. A challenge response "requires `USERNAME`" whatever
+//! that challenge is outstanding for in its `ChallengeParameters` — the username as the pool
+//! STORES it, under `USER_ID_FOR_SRP` on every challenge and under `USERNAME` beside it on
+//! every challenge whose parameters carry that entry. A challenge response "requires
+//! `USERNAME`" whatever
 //! challenge it answers
 //! (`smithy_query(query="doc",shape="AdminRespondToAuthChallengeRequest",member="ChallengeResponses")`),
 //! and the caller that has to make that call is the one being served the challenge, so a
 //! client driving the sequence reads the name out of the challenge it was just served
-//! rather than carrying it from a request the challenge did not echo.
+//! rather than carrying it from a request the challenge did not echo. The `MFA_SETUP`
+//! challenge is the one whose recorded parameters carry the name under `USER_ID_FOR_SRP`
+//! alone, so the resolved `USERNAME` is not echoed into it.
 //!
 //! The rows span what the rule generalises over rather than one challenge: the password
 //! change a temporary password owes, a factor whose code is DELIVERED, the setup a pool
@@ -39,6 +43,11 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The `ChallengeParameters` entry every outstanding challenge names its user in, which
 /// is the entry the response to that challenge carries back.
 const CHALLENGE_USERNAME: &str = "USERNAME";
+
+/// The `ChallengeParameters` entry every outstanding challenge names its user in — "in SRP
+/// challenges, Amazon Cognito returns the username attribute in `USER_ID_FOR_SRP`" — and the
+/// only one the `MFA_SETUP` challenge names it in.
+const USER_ID_FOR_SRP: &str = "USER_ID_FOR_SRP";
 
 /// The user every row signs in as, as the pool STORES it, and the number a delivered
 /// factor is sent to.
@@ -308,12 +317,28 @@ async fn every_outstanding_challenge_names_the_user_it_is_for() {
             "case {case:?}: expected the sign-in to owe {}, got {challenged}",
             row.challenge
         );
-        let named = parameter(case, &challenged, CHALLENGE_USERNAME);
+        let named = parameter(case, &challenged, USER_ID_FOR_SRP);
         assert_eq!(
             named, STORED_USERNAME,
             "case {case:?}: expected the challenge to name the stored user \
              {STORED_USERNAME:?}, got {named:?}"
         );
+        // The `MFA_SETUP` challenge names its user under that entry ALONE; every other
+        // challenge carries the name under `USERNAME` beside it.
+        if row.challenge == MFA_SETUP {
+            assert!(
+                challenged["ChallengeParameters"][CHALLENGE_USERNAME].is_null(),
+                "case {case:?}: the setup challenge carries no {CHALLENGE_USERNAME} entry, got \
+                 {challenged}"
+            );
+        } else {
+            let echoed = parameter(case, &challenged, CHALLENGE_USERNAME);
+            assert_eq!(
+                echoed, STORED_USERNAME,
+                "case {case:?}: expected the challenge to name the stored user \
+                 {STORED_USERNAME:?}, got {echoed:?}"
+            );
+        }
 
         // A challenge the RESPONSE operation serves names its user exactly as the
         // sign-in that started the sequence named it: the client reads the name of the

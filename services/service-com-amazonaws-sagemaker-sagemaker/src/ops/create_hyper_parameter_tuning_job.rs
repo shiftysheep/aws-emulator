@@ -687,16 +687,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
-        // The store bound is the emulator's OWN (`crate::state::MODEL_QUOTA`) rather than one
-        // of the published quotas the capacity check above evaluates.
+        // A name the account already holds is refused with the modelled `ResourceInUse`,
+        // never overwritten, in the one sentence every job family answers a held name with,
+        // over the ARN of the job already holding it (`crate::state::job_name`).
         if let Some(held) = store.tuning_jobs.get(&key) {
             return Err(CreateHyperParameterTuningJobErrorModeled::ResourceInUse(
                 ResourceInUse {
-                    message: Some(format!(
-                        "Hyperparameter tuning job names must be unique within an Amazon Web \
-                         Services account and Region, and \"{}\" is already in use.",
-                        held.name
-                    )),
+                    message: Some(crate::state::job_name_in_use(&held.arn)),
                 },
             )
             .into());

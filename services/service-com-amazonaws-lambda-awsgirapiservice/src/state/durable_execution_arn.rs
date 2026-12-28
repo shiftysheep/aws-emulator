@@ -13,13 +13,10 @@
 //!
 //! * the value does not READ as that identifier — it does not split into the parts the
 //!   identifier composes, or one of those parts is outside the form or the width the model
-//!   declares for the thing that part names — so there is nothing here to address a resource
+//!   declares for the thing that part names (the Region field naming no Region among them) — so
+//!   there is nothing here to address a resource
 //!   with: a parameter violation that QUOTES the value back
 //!   ([`invalid_durable_execution_arn_message`]), stated before anything is looked up;
-//! * the value reads as that identifier and names a REGION other than the one serving the
-//!   request, so the execution it addresses is one of another endpoint: a parameter violation
-//!   quoting the value back, like every other thing read off the handle's own text
-//!   ([`invalid_durable_execution_arn_message`]);
 //! * the value reads as that identifier and names a PARTITION this endpoint does not serve:
 //!   a parameter violation worded as the fixed sentence that carries nothing of the request
 //!   ([`INVALID_DURABLE_EXECUTION_ARN_MESSAGE`]);
@@ -31,11 +28,10 @@
 //! * the function is held and holds no such execution: the missing resource is the execution
 //!   ([`DURABLE_EXECUTION_DOES_NOT_EXIST_MESSAGE`]).
 //!
-//! Only the first TWO of them carry anything of the request: the value a caller sent is the one
+//! Only the FIRST of them carries anything of the request: the value a caller sent is the one
 //! thing that tells which of several handles was the one refused, so a refusal AWS words from
-//! the handle's own text — its parts, their widths, and the Region it names — quotes it. The
-//! other three are fixed text naming the parameter or the resource that is missing and nothing
-//! else.
+//! the handle's own text — its parts and their widths — quotes it. The other three are fixed
+//! text naming the parameter or the resource that is missing and nothing else.
 //!
 //! Which modelled error each operation answers them with is the operation's own: the reads
 //! and the lifecycle moves carry `ResourceNotFoundException` for the two absent resources,
@@ -61,21 +57,26 @@
 //! function's bare name ([`super::MAX_BARE_FUNCTION_NAME_LEN`]), the execution's own name
 //! ([`MAX_DURABLE_EXECUTION_NAME_LEN`]) and the execution's own id
 //! ([`MAX_EXECUTION_ID_LEN`]) — while the version the function part is qualified by names one
-//! this endpoint could have minted ([`names_a_mintable_version`]); a value failing any of those
-//! is quoted back.
+//! this endpoint could have minted ([`names_a_mintable_version`]) and its Region field names a
+//! Region AWS has at all ([`names_a_region`]); a value failing any of those is quoted back.
 //!
-//! Then, whether what it reads as is addressable HERE: the PARTITION and the Region the function
-//! ARN names are the ones this endpoint serves — an ARN of any other partition or Region
-//! addresses an execution of another endpoint, which this one could never resolve. The partition
-//! draws the fixed sentence that quotes nothing; the Region is compared with the one serving the
-//! request and draws the quoted-value refusal every other reading of the handle's own text
-//! draws.
+//! Then, whether what it reads as is addressable HERE: the PARTITION the function ARN names is
+//! the one this endpoint serves — an ARN of any other partition addresses an execution of
+//! another partition, which this one could never resolve — and it draws the fixed sentence that
+//! quotes nothing.
 //!
-//! Nothing beyond that is a parameter violation. The widths the parts happen to have in the
-//! values this service MINTS are not part of the identifier's grammar, so an ARN whose parts
-//! are within their declared widths is looked UP however those parts are written — and a
-//! function this account does not hold at the version named is the missing resource, whatever
-//! the shape of the execution name and id carried with it.
+//! Nothing beyond that is a parameter violation. WHICH Region the handle names, once it names
+//! one, is part of the FUNCTION the handle carries, and it is read exactly as every other
+//! operation of this service reads the Region of a `FunctionName` given as a full ARN: a Lambda
+//! function is a regional resource, so a handle naming another Region names a function this
+//! endpoint does not hold — the FUNCTION is the missing resource, with the whole sentence this
+//! API date gives it ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`]), rather than a value that failed
+//! to read as the
+//! identifier. The widths the parts happen to have in the values this service MINTS are not part
+//! of the identifier's grammar either, so an ARN whose parts are within their declared widths is
+//! looked UP however those parts are written — and a function this account does not hold at the
+//! version named is the missing resource, whatever the shape of the execution name and id
+//! carried with it.
 //!
 //! Nothing here can panic: the value a caller sends is UNTRUSTED text, and it is only ever
 //! split on `/` and `:` and compared — the ARN form goes through the crate's one shared
@@ -115,9 +116,9 @@ impl DurableExecutionFailure {
 /// PARTITION gets: the sentence names the parameter that is wrong and carries nothing of the
 /// request — not the value the caller sent, which this refusal deliberately does not echo.
 ///
-/// It is the partition's refusal alone. A handle of another REGION draws the quoted-value
-/// refusal below instead, which is what the recording of one requires
-/// ([`invalid_durable_execution_arn_message`]).
+/// It is the partition's refusal alone. A handle of another REGION names a function of that
+/// Region, which this endpoint does not hold, so it draws the not-found of the FUNCTION
+/// ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`]).
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
 /// `lambda.get-durable-execution-arn-in-a-foreign-partition-rejected`, where a read of an
@@ -145,8 +146,8 @@ pub const UNREADABLE_DURABLE_EXECUTION_ARN_PREFIX: &str = "Invalid durable execu
 /// `@pattern` and its `@length`, so the framework hands it to the handler — is answered `400
 /// InvalidParameterValueException` with `message` exactly this; and corpus
 /// `simparity-wire-aws-v1`, fixture `lambda-get-durable-execution-well-formed-arn-refusals`,
-/// step `task#3`, where a handle whose function ARN names a Region other than the one serving
-/// the request is answered this same sentence over that handle.
+/// step `task#3`, where a handle whose Region field is a token naming no Region is answered
+/// this same sentence over that handle ([`names_a_region`]).
 #[must_use]
 pub fn invalid_durable_execution_arn_message(execution_arn: &str) -> String {
     format!("{UNREADABLE_DURABLE_EXECUTION_ARN_PREFIX}'{execution_arn}'")
@@ -162,7 +163,10 @@ pub fn invalid_durable_execution_arn_message(execution_arn: &str) -> String {
 /// ResourceNotFoundException` with `Message` exactly this; the same sentence
 /// `ListDurableExecutionsByFunction` answers for a `FunctionName`/`Qualifier` pair that
 /// resolves to no function (fixture `lambda-durable-execution-list-and-callback-errors`,
-/// step `task#1`).
+/// step `task#1`); and corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-execution-arn-naming-another-region-rejected`, where a read of an execution
+/// under a handle rewritten to another Region — a function of a Region this endpoint does not
+/// serve — is answered that same sentence.
 pub const DURABLE_FUNCTION_NOT_FOUND_MESSAGE: &str = "Function not found";
 
 /// The WHOLE sentence a well-formed handle this account holds no execution under is refused
@@ -290,6 +294,34 @@ fn names_the_served_partition(function_reference: &str) -> bool {
         .is_some_and(|arn| arn.partition == super::runtime_version::SERVED_PARTITION)
 }
 
+/// Whether `region` NAMES a Region of AWS at all.
+///
+/// The Region field of a durable-execution handle is read in two steps, because two different
+/// things can be wrong with it. The first is read HERE: the member's `@pattern` writes that
+/// field as an unbounded run of its alphabet, so a value inside the pattern need name no Region
+/// — and a token that names none is no part of any identifier this endpoint could have minted,
+/// whatever function it is carried beside. What AWS publishes about Regions is the Account
+/// API's own catalog (`service_com_amazonaws_account_account::state::region_kind`, the one
+/// statement of that catalog in this tree, which `super::region_opt_in` reads for the same
+/// reason), so the question is asked of it rather than of a shape this module would guess at.
+///
+/// The second step is not a fact about the handle at all: a token that DOES name a Region, and
+/// is not the one serving the request, names a function of that Region — and a Lambda function
+/// is a regional resource, so the handle addresses a function this endpoint does not hold
+/// ([`DURABLE_FUNCTION_NOT_FOUND_MESSAGE`], answered by the resolution below, exactly as every
+/// other operation of this service answers a `FunctionName` of another Region).
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`, where a handle whose
+/// Region field is a token naming no Region is answered `400 InvalidParameterValueException`
+/// with the quoted-value refusal ([`invalid_durable_execution_arn_message`]); and corpus
+/// `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-execution-arn-naming-another-region-rejected`, where a handle rewritten to
+/// another Region of that catalog is answered the not-found of the FUNCTION instead.
+fn names_a_region(region: &str) -> bool {
+    ::service_com_amazonaws_account_account::state::region_kind(region).is_some()
+}
+
 /// Whether `qualifier` names a VERSION this endpoint could have minted.
 ///
 /// The function part of the handle is qualified by the version the execution runs under, and
@@ -373,6 +405,13 @@ pub fn resolve_durable_execution<'a>(
             .qualifier
             .as_deref()
             .is_some_and(names_a_mintable_version)
+        // …and the REGION the ARN names is one AWS has: the field is an unbounded run of the
+        // pattern's alphabet too, so a token naming no Region of the published catalog is part
+        // of no handle this endpoint could have minted ([`names_a_region`]). A token that DOES
+        // name one and is not this endpoint's own is not a fact about the handle: it names a
+        // function of that Region, which the resolution below reports as the function it does
+        // not hold.
+        && reference.region.as_deref().is_some_and(names_a_region)
         // …and the FUNCTION the ARN names is one a function could be named: the handle
         // carries the BARE name ("if you specify only the function name, it is limited to 64
         // characters in length", `super::MAX_BARE_FUNCTION_NAME_LEN`), so a wider run of the
@@ -389,13 +428,6 @@ pub fn resolve_durable_execution<'a>(
     // of the request.
     if !names_the_served_partition(function_reference) {
         return Err(foreign());
-    }
-    // …and of the REGION it names, which is compared with the Region serving the request: a
-    // handle of any other Region addresses an execution this endpoint could never resolve, and
-    // AWS refuses it the way it refuses everything else it reads off the handle's own text — by
-    // quoting the handle back, so the answer says WHICH of several handles was the one refused.
-    if reference.region.as_deref() != Some(region) {
-        return Err(unreadable());
     }
     let (record, version) = resolve_function(store, function_reference, None, region, now)
         // A function this emulator does not hold — at the version the identifier names —

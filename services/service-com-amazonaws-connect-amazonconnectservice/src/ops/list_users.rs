@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListUsers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListUsers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListUsers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Projects the addressed instance's stored user accounts onto `UserSummary`, in user-id
+//! order, one `MaxResults`-sized page at a time. An instance this account does not hold is a
+//! 404, and a cursor this service never issued is a 400.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +148,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListUsers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListUsersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListUsers"))
+        let _ = ctx;
+        // The path label is checked BEFORE any state is resolved: a label this service could
+        // never have minted names no instance that could exist, so it is answered as the
+        // client-input fault it is (`InvalidParameterException`, HTTP 400) rather than as a
+        // resource that is missing — the order `DescribeUser` resolves its labels in too.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(ListUsersErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter("InstanceId"),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListUsersErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service never issued names no position in the scan, so it is refused as
+        // the parameter this operation cannot act on rather than read as a restart from the
+        // beginning: the modelled `InvalidParameterException` (HTTP 400) in the one sentence
+        // every paginated operation of this service states for that cause.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListUsersErrorModeled::InvalidParameterException(crate::state::invalid_next_token())
+            })?),
+            None => None,
+        };
+
+        let store = state.lock();
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            ListUsersErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        })?;
+        // One entry per user the instance really holds, projected off the SAME stored record
+        // `DescribeUser` reports and keyed by the user id the page is cut in ascending order of.
+        let entries: Vec<(String, UserSummary)> = instance
+            .users
+            .iter()
+            .map(|(id, user)| (id.clone(), user.to_summary()))
+            .collect();
+        drop(store);
+
+        let (summaries, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_USERS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListUsersOutput {
+            user_summary_list: Some(summaries),
+            next_token,
+        })
     }
 }

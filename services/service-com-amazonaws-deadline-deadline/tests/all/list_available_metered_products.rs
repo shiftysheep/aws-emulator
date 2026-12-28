@@ -7,6 +7,9 @@
 //! * the listing reports the products this service publishes for metering — every
 //!   published row exactly once, each carrying the four members
 //!   `MeteredProductSummary` declares, inside the constraints the model states for them;
+//! * an application a vendor publishes beside another one of its applications is its own
+//!   family, with its own licence port and its own release line, so two of them that share a
+//!   vendor and number their releases alike are still two families on two ports;
 //! * paging hands back every row exactly once in at most `maxResults` per page, in one
 //!   stable order, and stops handing back a token at the end; a token that names no row is
 //!   a 400 `ValidationException`, and a `maxResults` outside the modelled range is refused
@@ -73,6 +76,16 @@ const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("houdini-20.5", "product-houdini", "sidefx", 1715),
     ("houdini-21.0", "product-houdini", "sidefx", 1715),
     ("houdini-22.0", "product-houdini", "sidefx", 1715),
+    ("karma-19.5", "product-karma", "sidefx", 1716),
+    ("karma-20.0", "product-karma", "sidefx", 1716),
+    ("karma-20.5", "product-karma", "sidefx", 1716),
+    ("karma-21.0", "product-karma", "sidefx", 1716),
+    ("karma-22.0", "product-karma", "sidefx", 1716),
+    ("mantra-19.5", "product-mantra", "sidefx", 1717),
+    ("mantra-20.0", "product-mantra", "sidefx", 1717),
+    ("mantra-20.5", "product-mantra", "sidefx", 1717),
+    ("mantra-21.0", "product-mantra", "sidefx", 1717),
+    ("mantra-22.0", "product-mantra", "sidefx", 1717),
     ("3dsmax-2024", "product-3dsmax", "autodesk", 2702),
     ("3dsmax-2025", "product-3dsmax", "autodesk", 2702),
     ("cinema4d-2024", "product-cinema4d", "maxon", 5057),
@@ -80,6 +93,7 @@ const PUBLISHED: &[(&str, &str, &str, i64)] = &[
     ("katana-7", "product-katana", "foundry", 6101),
     ("redshift-3.5", "product-redshift", "maxon", 5054),
     ("vray-6", "product-vray", "chaos", 30304),
+    ("vray-7", "product-vray", "chaos", 30304),
 ];
 
 /// The `meteredProducts` array of a successful answer.
@@ -273,6 +287,12 @@ async fn every_release_of_an_application_is_listed_under_its_family_and_its_one_
         ("houdini-20.0", true),
         ("houdini-22.0", true),
         ("houdini-20", false),
+        ("karma-20.0", true),
+        ("karma-22.0", true),
+        ("karma-20", false),
+        ("mantra-19.5", true),
+        ("mantra-21.0", true),
+        ("mantra-21", false),
         ("maya-2027", true),
         ("maya-20", false),
     ];
@@ -283,6 +303,62 @@ async fn every_release_of_an_application_is_listed_under_its_family_and_its_one_
             "case {product_id:?}: expected the listing to {} this release, got {listed:?}",
             if *want { "carry" } else { "omit" }
         );
+    }
+}
+
+#[tokio::test]
+async fn applications_published_side_by_side_are_separate_families_on_separate_ports() {
+    let emulator = Emulator::new();
+
+    let (status, body) = emulator.get(PRODUCTS_PATH).await;
+    assert_eq!(
+        status, 200,
+        "expected ListAvailableMeteredProducts to answer 200, got {status} with {body}"
+    );
+    let items = products_of("the published catalog", &body);
+
+    // The rule: an application a vendor publishes beside another one of its applications is
+    // its own family — its own licence port and its own release line — so a client that
+    // discovers one of them never configures another's port for it. The rows are the
+    // applications one vendor publishes beside each other (a host application and each
+    // renderer published with it), looked up by release numbers all of them publish, so a
+    // listing that confused two of them would report the other's port.
+    let side_by_side: &[(&str, &str, i64)] = &[
+        ("houdini", "sidefx", 1715),
+        ("karma", "sidefx", 1716),
+        ("mantra", "sidefx", 1717),
+    ];
+    let shared_releases: &[&str] = &["19.5", "20.0", "20.5", "21.0", "22.0"];
+
+    let mut ports: Vec<i64> = Vec::new();
+    for (application, vendor, port) in side_by_side {
+        for release in shared_releases {
+            let case = format!("{application}-{release}");
+            let row = items
+                .iter()
+                .find(|item| string_at(item, "productId") == case)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected the listing to publish this release, got {body}")
+                });
+            assert_eq!(
+                (
+                    string_at(row, "family"),
+                    string_at(row, "vendor"),
+                    row.get("port").and_then(Value::as_i64).unwrap_or_default(),
+                ),
+                (
+                    format!("{FAMILY_PREFIX}{application}"),
+                    (*vendor).to_string(),
+                    *port
+                ),
+                "case {case:?}: expected its own family on port {port}, got {row}"
+            );
+        }
+        assert!(
+            !ports.contains(port),
+            "case {application:?}: expected its own licence port, got {port} twice"
+        );
+        ports.push(*port);
     }
 }
 

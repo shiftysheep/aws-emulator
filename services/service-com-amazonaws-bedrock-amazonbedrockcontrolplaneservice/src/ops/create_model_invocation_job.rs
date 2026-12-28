@@ -350,10 +350,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The scope this create's `@idempotencyToken` answers inside: the Region the request
+        // addressed AND the `jobName` it carried. Reusing a token under ANOTHER name submits a
+        // second, distinct job rather than replaying the first — recorded behaviour of this
+        // API, and the reason the name is part of the scope rather than part of the request
+        // the token is bound to ([`crate::state::create_request_bindings`]).
+        let token_scope = format!("{region}/{}", input.job_name);
+        // The rest of the request the token is bound to, each member named as the API names
+        // it: a replay under the same name asking for other work is told its token is already
+        // bound rather than answered with the first job.
+        let bound_members = vec![
+            crate::state::token_member("roleArn", &input.role_arn),
+            crate::state::token_member("modelId", &input.model_id),
+            crate::state::token_member("inputDataConfig", &input.input_data_config),
+            crate::state::token_member("outputDataConfig", &input.output_data_config),
+            crate::state::token_member("vpcConfig", &input.vpc_config),
+            crate::state::token_member(
+                "timeoutDurationInHours",
+                &input.timeout_duration_in_hours,
+            ),
+            crate::state::token_member("tags", &input.tags),
+            crate::state::token_member("modelInvocationType", &input.model_invocation_type),
+        ];
+
         {
             let store = state.lock();
 
-            // `@idempotencyToken`: a replay answers with what the first request submitted.
+            // A token already bound to ANOTHER request under the same name asks for work this
+            // token has not been used for, so it is refused rather than answered with the
+            // first job.
+            //
+            // `@idempotencyToken`: a replay answers with what the first request submitted —
+            // the job that token submitted UNDER THIS NAME, since a reuse under another name
+            // is a second job.
             let replayed = input
                 .client_request_token
                 .as_ref()
@@ -364,11 +393,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .cloned();
             if let Some(minted) = replayed {
-                if let Some(job) = store.model_invocation_jobs.get(&minted) {
+                if let Some(job) = store
+                    .model_invocation_jobs
+                    .get(&minted)
+                    .filter(|job| job.name == input.job_name)
+                {
+                    if let Some(changed) = store.create_request_bindings.changed_members(
+                        Self::NAME,
+                        &token_scope,
+                        input.client_request_token.as_deref(),
+                        &bound_members,
+                    ) {
+                        return Err(CreateModelInvocationJobErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::token_bound_to_another_request_message(
+                                        Self::NAME,
+                                        &changed,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
                     return Ok(CreateModelInvocationJobOutput {
                         job_arn: job.arn.clone(),
                     });
                 }
+            }
+
+            // The job name is unique inside the account and Region: a create under a name
+            // another stored job holds asks for a second job of that name, which is the
+            // resource-state conflict the family reports
+            // ([`crate::state::job_name_already_exists_message`]). Read off the stored jobs
+            // themselves, so a name released by a removed job is free again.
+            if store
+                .model_invocation_jobs
+                .values()
+                .any(|job| job.region == region && job.name == input.job_name)
+            {
+                return Err(CreateModelInvocationJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::job_name_already_exists_message(
+                            Self::NAME,
+                            &input.job_name,
+                        )),
+                    },
+                )
+                .into());
             }
 
             // `modelId` has been resolved ahead of the pass above, so what remains here is
@@ -503,7 +575,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .model_invocation_job_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region, token.clone()), arn.clone());
+            // And the request that token now answers for, under the name it was used with.
+            store.create_request_bindings.bind(
+                Self::NAME,
+                &token_scope,
+                Some(&token),
+                bound_members,
+            );
         }
         store.model_invocation_jobs.insert(arn.clone(), job);
 

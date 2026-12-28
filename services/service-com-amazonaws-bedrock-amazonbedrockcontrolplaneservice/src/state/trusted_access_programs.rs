@@ -192,6 +192,70 @@ pub const TRUSTED_ACCESS_PROGRAMS: &[TrustedAccessProgram] = &[
     },
 ];
 
+/// The most enrollment preferences one writable scope may hold at once, past which a write that
+/// would add another is refused.
+///
+/// The emulator's own bound rather than a published quota, the way
+/// [`MAX_PROJECTS_PER_ACCOUNT`] is: a preference is stored under the program the request named
+/// ([`published_trusted_access_program`] decides only what is APPROVED, not what a scope may
+/// hold a preference for), so without a server-side cap a caller could grow this part of the
+/// store with nothing but fresh program identifiers. Generous beside the published catalog, so
+/// a client holding preferences for programs this emulator publishes none of still writes every
+/// one of them.
+pub const MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE: usize = 100;
+
+/// What an enrollment write past [`MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`] is refused with.
+///
+/// The emulator's own sentence, like the bound it reports: the operations model no quota error,
+/// so the write is refused with the class this service refuses a write it will not take with,
+/// and the sentence interpolates the bound from the constant above and nothing of the request.
+#[must_use]
+pub fn trusted_access_enrollment_quota_message() -> String {
+    format!(
+        "this scope already holds the maximum of {MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE} \
+         trusted access program enrollment settings"
+    )
+}
+
+/// What an enrollment WRITE answers while no applicable approval reaches the scope it
+/// addresses, or an applicable revocation has taken that scope's eligibility away.
+///
+/// Every enrollment write of the family states the rule — "Enabling requires applicable
+/// project, account, or organization approval and no applicable revocation, including when
+/// repeating an enabled setting; otherwise returns ConflictException and preserves the stored
+/// setting" (`smithy_query(query="doc",shape="PutTrustedAccessProgramProjectEnrollment")`, and
+/// the same sentence on the account write) — so the answer belongs to the family rather than to
+/// one of its operations.
+///
+/// It reports the thing the request needs and does not have, naming the program the request
+/// itself carried and the scope it addressed — the only variable parts — and nothing else of
+/// it: no account id, no project ARN.
+#[must_use]
+pub fn trusted_access_not_approved_message(
+    program_id: &str,
+    scope: &TrustedAccessEnrollmentScope,
+) -> String {
+    format!(
+        "No applicable approval for trusted access program {program_id} applies to this {}.",
+        scope.reported_as()
+    )
+}
+
+/// The published program a `TrustedAccessProgramIdentifier` names, in either spelling the shape
+/// admits, or `None` while this Amazon Bedrock publishes no program under it.
+///
+/// The ONE lookup over the published catalog, so an operation that reports a program and one
+/// that writes against it cannot disagree about which identifier names which row.
+#[must_use]
+pub fn published_trusted_access_program(
+    identifier: &str,
+) -> Option<&'static TrustedAccessProgram> {
+    let program_id = trusted_access_program_id(identifier);
+    TRUSTED_ACCESS_PROGRAMS
+        .iter()
+        .find(|program| program.program_id == program_id)
+}
+
 /// The ARN that names the published program `program_id`:
 /// `arn:<partition>:bedrock::aws:trusted-access-program/<id>`, as
 /// `TrustedAccessProgramIdentifier` spells it — "a trusted access program ID or its
@@ -309,6 +373,102 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     ) -> Option<&TrustedAccessEnrollment> {
         self.trusted_access_enrollments
             .get(&(scope.clone(), program_id.to_string()))
+    }
+
+    /// Whether `scope` has ROOM to hold a preference for `program_id`: either it already holds
+    /// one for that program, which a write REPLACES, or it holds fewer than
+    /// [`MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`].
+    ///
+    /// The bound every enrollment write asks about before it adds a row, so this part of the
+    /// store cannot grow past the live resources the quotas admit however many program
+    /// identifiers a caller sends.
+    #[must_use]
+    pub fn trusted_access_enrollment_has_room(
+        &self,
+        scope: &TrustedAccessEnrollmentScope,
+        program_id: &str,
+    ) -> bool {
+        self.trusted_access_enrollment(scope, program_id).is_some()
+            || self
+                .trusted_access_enrollments
+                .keys()
+                .filter(|(held, _)| held == scope)
+                .count()
+                < MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE
+    }
+
+    /// Store `opt_in` as the preference `scope` holds for `program_id`, and hand back the row
+    /// now stored — so a write reports exactly what the next read of that scope reports.
+    ///
+    /// "Changing the preference records a new updatedAt. Repeating the same stored preference
+    /// preserves updatedAt"
+    /// (`smithy_query(query="operation",operation="PutTrustedAccessProgramProjectEnrollment")`),
+    /// so the instant moves only where the VALUE does: a scope that holds no row gets one dated
+    /// by this write, a write that changes the preference re-dates the row, and a write
+    /// repeating what the row already holds leaves its instant where it was.
+    ///
+    /// The slot is reached through the entry API, so the row is keyed exactly as every read of
+    /// it is ([`Self::trusted_access_enrollment`]) and a further write REPLACES the one entry
+    /// that `(scope, programId)` pair holds rather than adding a second.
+    pub fn store_trusted_access_enrollment(
+        &mut self,
+        scope: &TrustedAccessEnrollmentScope,
+        program_id: &str,
+        opt_in: &str,
+        now: SystemTime,
+    ) -> &TrustedAccessEnrollment {
+        let stored = self
+            .trusted_access_enrollments
+            .entry((scope.clone(), program_id.to_string()))
+            .or_insert_with(|| TrustedAccessEnrollment {
+                opt_in: opt_in.to_string(),
+                updated_at: now,
+            });
+        if stored.opt_in != opt_in {
+            stored.opt_in = opt_in.to_string();
+            stored.updated_at = now;
+        }
+        stored
+    }
+
+    /// Whether an applicable approval, and no applicable revocation, leaves `scope` able to opt
+    /// IN to the program `program_identifier` names — what every enrollment write requires of a
+    /// request storing `enabled`, "including when repeating an enabled setting".
+    ///
+    /// An approval is the PROVIDER's to grant, and what this Amazon Bedrock publishes about a
+    /// program is the whole of what it knows about one ([`TRUSTED_ACCESS_PROGRAMS`]) — so an
+    /// identifier it publishes no program under is one no approval applies to, which is the
+    /// state `TrustedAccessProgramStatus` calls `requestable`. A published program is read off
+    /// the ONE projection every report of a program is resolved through
+    /// ([`Self::trusted_access_participation`]) rather than a second reading of the same facts,
+    /// so what a write accepts cannot disagree with the eligibility a read then reports:
+    /// `requestable` is "no applicable approval or revocation exists" and `revoked` is "an
+    /// applicable revocation removes eligibility"
+    /// (`smithy_query(query="shape",shape="TrustedAccessProgramStatus")`), while every other
+    /// status that resolution reports is one an approval reached.
+    #[must_use]
+    pub fn trusted_access_enabling_is_approved(
+        &self,
+        program_identifier: &str,
+        scope: &TrustedAccessEnrollmentScope,
+    ) -> bool {
+        let Some(program) = published_trusted_access_program(program_identifier) else {
+            return false;
+        };
+        let project_arn = match scope {
+            TrustedAccessEnrollmentScope::Project(arn) => Some(arn.as_str()),
+            TrustedAccessEnrollmentScope::Account | TrustedAccessEnrollmentScope::Organization => {
+                None
+            }
+        };
+        matches!(
+            self.trusted_access_participation(program, project_arn)
+                .status
+                .as_str(),
+            TRUSTED_ACCESS_STATUS_ELIGIBLE
+                | TRUSTED_ACCESS_STATUS_ENABLED
+                | TRUSTED_ACCESS_STATUS_DISABLED
+        )
     }
 
     /// `program`'s participation resolved for this account and, when the request named one,

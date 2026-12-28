@@ -403,7 +403,10 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                         "digest": config,
                         "size": config_bytes.len(),
                     },
-                    "layers": [],
+                    // An image has to have at least one layer, and this one's is that same
+                    // blob: a manifest naming one blob as its configuration and as its only
+                    // layer is what the recorded probe images push.
+                    "layers": [{"digest": config, "size": config_bytes.len()}],
                 })
                 .to_string();
                 call_at(

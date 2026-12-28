@@ -87,8 +87,13 @@ const APPLICATION_ID: &str = "ApplicationId";
 const ENVIRONMENT_ID: &str = "EnvironmentId";
 
 /// The number AWS AppConfig allocated for the rollout — the last pointer of the identifier,
-/// and the one property of this type that service computes.
+/// and one of the two properties of this type that service computes.
 const DEPLOYMENT_NUMBER: &str = "DeploymentNumber";
+
+/// The other: the lifecycle state that service reports the rollout in, which it moves as the
+/// rollout is carried out (`smithy_query(query="shape",shape="DeploymentState")` names the
+/// values it takes) and which no caller supplies.
+const DEPLOYMENT_STATE: &str = "State";
 
 /// The remaining members `StartDeployment` takes, each spelled as this type's schema spells
 /// the property it travels in.
@@ -143,9 +148,9 @@ pub fn read(store: Option<&Store>, identifier: &str) -> Option<Value> {
 /// `DeploymentState` the owning record holds the rollout in — or `None` for a rollout AWS
 /// AppConfig does not hold.
 ///
-/// The STATE travels beside the model rather than inside it: the type's schema declares no
-/// property for it, so no model this service reports may carry it, and what reads it is the
-/// request following that service's own lifecycle ([`progress`]).
+/// The state is IN the model ([`model`] projects it onto `State`) and travels beside it as well,
+/// for the request following that service's own lifecycle ([`progress`]) to judge the rollout by
+/// without reading the document back apart.
 ///
 /// The environment the rollout is in is brought up to the state the clock already owes it at
 /// `at` first, exactly as that service's own read of a deployment does
@@ -403,10 +408,13 @@ impl Addressed {
 /// The resource model one deployment renders as: the type's properties the owning service's own
 /// record carries, and only those it HAS.
 ///
+/// Both of the properties the owning service COMPUTES are in it — the number it allocated and
+/// the `DeploymentState` it reports the rollout in — because a read-only property is part of the
+/// record that service keeps and so part of every model reported for the resource.
+///
 /// `DynamicExtensionParameters` is NOT in it: the schema declares it `writeOnly` — it is the
 /// parameter map a declaration passes to the extensions invoked at the start of the rollout,
-/// which no read of the rollout reports. Neither is the `DeploymentState`, for the reason
-/// [`held`] states.
+/// which no read of the rollout reports.
 fn model(deployment: &appconfig::Deployment) -> Value {
     let mut model = Map::new();
     for (property, value) in [
@@ -434,6 +442,10 @@ fn model(deployment: &appconfig::Deployment) -> Value {
     model.insert(
         DEPLOYMENT_NUMBER.to_string(),
         Value::from(deployment.deployment_number),
+    );
+    model.insert(
+        DEPLOYMENT_STATE.to_string(),
+        Value::from(deployment.state.clone()),
     );
     if !deployment.tags.is_empty() {
         let mut tags: Vec<(&String, &String)> = deployment.tags.iter().collect();

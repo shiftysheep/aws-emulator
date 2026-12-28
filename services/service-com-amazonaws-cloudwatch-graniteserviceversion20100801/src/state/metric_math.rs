@@ -1466,17 +1466,24 @@ impl<'a> Evaluation<'a> {
     }
 
     /// `operator` over the time stamps `series` and the series `aligned` indexes carry, aligned
-    /// by time stamp: an operand with no datapoint at a time stamp the OTHER operand reports one
-    /// at is read as 0 there, so the combination answers every time stamp either side reports.
+    /// by time stamp: the combination answers the periods BOTH operands cover, reading an
+    /// operand that covers a period but reports no datapoint in it as 0 there.
     ///
-    /// The reading is per TIME STAMP and the same for every binary operator: `m1 + m2` keeps the
-    /// period in which only `m1` was published, and so does `m1 * m2`, whose product over that
-    /// period is the absent side's 0. A time stamp NEITHER side reports is in neither series, so
-    /// it is no part of the union walked below and the combination answers nothing for it — over
-    /// a metric nothing has ever written, an additive expression is the other operand's own
-    /// series and a multiplicative one is that series valued 0. A period whose two values leave
-    /// the operator no finite number (a quotient or a remainder by a zero, published or filled)
-    /// carries no datapoint either, and is reported as a dropped one.
+    /// What one operand COVERS is the closed span between its first and its last reported time
+    /// stamp ([`reported_span`]): a series says nothing about a period before it started
+    /// reporting or after it stopped, so a bucket outside that span is outside the data the
+    /// combination is derived from and is answered by neither side — which is what makes the
+    /// time stamps of a rate over two series that both report in the window the periods they
+    /// SHARE. A series that reports nothing at all over the window spans nothing and so bounds
+    /// nothing: against a metric nothing has ever written, an additive expression is the other
+    /// operand's own series and a multiplicative one is that series valued 0.
+    ///
+    /// Inside both spans the reading is per TIME STAMP and the same for every binary operator: a
+    /// HOLE between two reported periods is the absent side's 0, so `m1 + m2` and `m1 * m2` alike
+    /// keep that bucket rather than shortening the series. A period whose two values leave the
+    /// operator no finite number (a quotient or a remainder by a zero, published or filled)
+    /// carries no datapoint either, and is reported as a dropped one; a period neither operand
+    /// covers is not a dropped point, because no arithmetic was owed there.
     ///
     /// `indexed_is_left` says which side of the operator the INDEXED series is, so an operator
     /// that does not commute is applied the way the expression wrote it.
@@ -1510,8 +1517,16 @@ impl<'a> Evaluation<'a> {
         for key in aligned.keys() {
             union.entry(*key).or_insert(None);
         }
+        // The span each side covers, read off the time stamps it reports.
+        let own_span = reported_span(union.iter().filter_map(|(key, value)| value.map(|_| *key)));
+        let other_span = reported_span(aligned.keys().copied());
         let mut points = Vec::with_capacity(union.len());
         for (key, value) in union {
+            // A bucket one side does not cover at all is no part of the data the combination is
+            // derived from: neither side answers it, and nothing was dropped there.
+            if !covers(own_span, key) || !covers(other_span, key) {
+                continue;
+            }
             let held = aligned.get(&key).copied();
             // The operand with no datapoint in this bucket counts as 0 on either side.
             let own = value.unwrap_or(0.0);
@@ -1910,9 +1925,13 @@ impl<'a> Evaluation<'a> {
                 // carries a datapoint at, with EVERY member contributing a number there: a
                 // member that has no datapoint at that time stamp contributes 0, both to the
                 // statistic and to the count it is divided by. That is the same reading of an
-                // absent operand the operators apply over two series
+                // absent member the operators apply to an absent operand
                 // ([`Self::zip_indexed`]), so a fleet's average is per MEMBER rather than per
-                // present member and a member that went silent moves the aggregate.
+                // present member and a member that went silent moves the aggregate. What an
+                // aggregate does NOT take from those operators is their bound on which periods
+                // are answered: an array is one statistic over a whole set rather than a value
+                // derived from two series, so a member that joined the set part-way through the
+                // window shortens neither the set's series nor anybody else's.
                 //
                 // Each member is indexed once, and the grid of time stamps is the union of
                 // those indexes — so the work is the members' points plus the union times the
@@ -2130,11 +2149,13 @@ impl<'a> Evaluation<'a> {
     /// where it does NOT hold are filtered out — the "IF(m1 > 10, m1)" idiom, which keeps the
     /// matching time stamps and their values.
     ///
-    /// Decided over the UNION of the time stamps the condition and the branches carry, which is
-    /// how every other alignment of this language reads two series
+    /// Decided over the UNION of the time stamps the condition and the branches carry, reading
+    /// what has no datapoint at one of them as 0 the way the operators read an absent operand
     /// ([`Self::zip_indexed`]): a branch that has no datapoint at a time stamp the condition
     /// selects it at contributes 0 there, so the time stamp is still answered rather than
-    /// dropped out of a conditional series.
+    /// dropped out of a conditional series. The call selects BETWEEN values rather than deriving
+    /// one from two series, so it is not bounded by the spans the operators are bounded by: a
+    /// time stamp the condition decides is a time stamp the selected outcome answers.
     fn conditional(&mut self, values: Vec<MathValue>) -> Result<MathValue, MathError> {
         let (condition, when_true, when_false) = match values.as_slice() {
             [condition, when_true] => (condition, when_true, None),
@@ -2554,6 +2575,28 @@ fn point_map(series: &MathSeries) -> BTreeMap<i64, f64> {
         .iter()
         .map(|(timestamp, value)| (time_key(*timestamp), *value))
         .collect()
+}
+
+/// The closed span of time stamps an operand REPORTS over — its first and its last — or `None`
+/// when it reports none at all.
+///
+/// It is what one operand of an alignment covers: a series states nothing about a period before
+/// its first datapoint or after its last, while a series with no datapoint at all states nothing
+/// about any period and so bounds the alignment nowhere ([`covers`]).
+fn reported_span(keys: impl Iterator<Item = i64>) -> Option<(i64, i64)> {
+    let mut span: Option<(i64, i64)> = None;
+    for key in keys {
+        span = Some(match span {
+            None => (key, key),
+            Some((first, last)) => (first.min(key), last.max(key)),
+        });
+    }
+    span
+}
+
+/// Whether an operand reporting over `span` ([`reported_span`]) covers the period `key`.
+fn covers(span: Option<(i64, i64)>, key: i64) -> bool {
+    span.is_none_or(|(first, last)| first <= key && key <= last)
 }
 
 /// How many data points a value holds — what copying it costs.

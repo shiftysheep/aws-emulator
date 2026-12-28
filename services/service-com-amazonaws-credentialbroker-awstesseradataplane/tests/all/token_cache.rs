@@ -617,8 +617,10 @@ async fn a_grant_type_outside_the_modelled_value_set_is_refused() {
 }
 
 /// RULE: a grant the provider does not allow is refused with the modelled
-/// `ValidationException` and `GRANT_TYPE_NOT_ALLOWED`, and a session-binding URL the provider
-/// does not allow with `SESSION_BINDING_URL_NOT_ALLOWED`. Nothing is recorded for either.
+/// `ValidationException` and `GRANT_TYPE_NOT_ALLOWED`, in a sentence naming both the grant
+/// that was refused and the grants the provider DOES allow, and a session-binding URL the
+/// provider does not allow with `SESSION_BINDING_URL_NOT_ALLOWED`. Nothing is recorded for
+/// either.
 #[tokio::test]
 async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
     let broker = Broker::new().await;
@@ -630,6 +632,9 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
         path: &'static str,
         request: serde_json::Value,
         reason: &'static str,
+        /// The grants the provider the case names DOES allow, as the refusal renders them.
+        /// The rows span a provider allowing one grant, two grants and none at all.
+        allowed: &'static str,
     }
     let cases = vec![
         Case {
@@ -641,6 +646,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "sessionUri": "urn:ietf:params:oauth:request_uri:whatever",
             }),
             reason: "GRANT_TYPE_NOT_ALLOWED",
+            allowed: "CLIENT_CREDENTIALS, TOKEN_EXCHANGE",
         },
         Case {
             name: "a workload grant on a provider that allows only the consent grant",
@@ -650,6 +656,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "grantType": CLIENT_CREDENTIALS,
             }),
             reason: "GRANT_TYPE_NOT_ALLOWED",
+            allowed: "AUTHORIZATION_CODE",
         },
         Case {
             name: "a token exchange on a provider that allows only the consent grant",
@@ -659,6 +666,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "grantType": TOKEN_EXCHANGE,
             }),
             reason: "GRANT_TYPE_NOT_ALLOWED",
+            allowed: "AUTHORIZATION_CODE",
         },
         Case {
             name: "any grant on an API key provider, which allows none",
@@ -668,6 +676,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "grantType": CLIENT_CREDENTIALS,
             }),
             reason: "GRANT_TYPE_NOT_ALLOWED",
+            allowed: "",
         },
         Case {
             name: "starting consent on a provider that allows no consent grant",
@@ -677,6 +686,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "sessionBindingUrl": "https://example.com/cb",
             }),
             reason: "GRANT_TYPE_NOT_ALLOWED",
+            allowed: "CLIENT_CREDENTIALS, TOKEN_EXCHANGE",
         },
         Case {
             name: "a binding URL the provider does not allow",
@@ -686,6 +696,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "sessionBindingUrl": "https://attacker.example.com/return",
             }),
             reason: "SESSION_BINDING_URL_NOT_ALLOWED",
+            allowed: "",
         },
         Case {
             name: "the consent grant with no session named",
@@ -695,6 +706,7 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
                 "grantType": AUTHORIZATION_CODE,
             }),
             reason: "MISSING_REQUIRED_FIELD",
+            allowed: "",
         },
     ];
 
@@ -722,16 +734,21 @@ async fn a_grant_or_binding_url_the_provider_disallows_is_refused() {
         );
         if case.reason == "GRANT_TYPE_NOT_ALLOWED" {
             // The refusal names the grant the request asked for — for `StartOAuthSession`,
-            // the consent grant it is a request for.
+            // the consent grant it is a request for — AND the grants the provider allows.
             let grant = case
                 .request
                 .get("grantType")
                 .and_then(Value::as_str)
                 .unwrap_or(AUTHORIZATION_CODE);
+            let allowed = case.allowed;
             assert_eq!(
                 refused.text("message"),
-                format!("Grant type not allowed: {grant}"),
-                "case {name:?}: the refusal must name the grant it refused, got {refused:?}"
+                format!(
+                    "Grant type '{grant}' is not allowed for this credential provider. \
+                     Allowed: [{allowed}]"
+                ),
+                "case {name:?}: the refusal must name the refused grant and the grants the \
+                 provider allows, got {refused:?}"
             );
         }
     }

@@ -569,7 +569,8 @@ async fn the_admin_listing_refuses_what_it_cannot_resolve() {
             }),
             400,
             "InvalidParameterException",
-            "Invalid pagination token given.".to_string(),
+            "NextToken was invalid. Only include a token that was returned in a prior response."
+                .to_string(),
         ),
     ];
     for (case, body, status, code, message) in rows {

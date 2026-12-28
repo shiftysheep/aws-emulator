@@ -232,10 +232,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The store keys zones by id in a BTreeMap, so this walk is a stable
         // total order and a marker always resumes at the same place. The walk is
-        // the order the marker is judged against, FILTERED as the request asked:
-        // a marker naming a zone outside the listing it was sent to names no page
-        // of that listing. Only the id travels with each row, so the records the
-        // cursor skips are never projected.
+        // the order the marker POSITIONS the page in, FILTERED as the request
+        // asked: a marker naming a zone outside the listing it was sent to resumes
+        // where that id sorts in this listing. Only the id travels with each row,
+        // so the records the cursor skips are never projected.
         let matching = store
             .zones
             .values()
@@ -245,8 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .map(|zone| (zone.id.clone(), zone));
 
-        let page = marked_page(matching, &resume_after, page_size as usize)
-            .map_err(ListHostedZonesErrorModeled::InvalidInput)?;
+        let page = marked_page(matching, &resume_after, page_size as usize);
         let is_truncated = page.is_truncated();
         // The ONE hosted-zone projection every read of a zone shares
         // ([`crate::state::StoredZone::to_hosted_zone`]), so a row of this listing

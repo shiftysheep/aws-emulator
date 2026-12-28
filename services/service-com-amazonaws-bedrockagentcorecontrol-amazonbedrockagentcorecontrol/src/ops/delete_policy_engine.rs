@@ -173,59 +173,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeletePolicyEngineErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the policy store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // An engine whose own earlier deletion the clock has already made due is
-        // gone before this call looks for it, so a repeat past the span is the
-        // modelled 404 rather than a second acceptance.
-        store.expire_deleted_policy_engines_and_policies(now);
+        let (output, retired_grants) = {
+            let mut store = state.lock();
+            // An engine whose own earlier deletion the clock has already made due is
+            // gone before this call looks for it, so a repeat past the span is the
+            // modelled 404 rather than a second acceptance.
+            store.expire_deleted_policy_engines_and_policies(now);
 
-        // The id the path carries is the one the create minted, which is how the
-        // store is keyed; an id naming no stored engine is the modelled 404, in
-        // the sentence this plane words a missing engine with.
-        let record = store
-            .policy_engines
-            .get_mut(&input.policy_engine_id)
-            .ok_or_else(|| {
-                DeletePolicyEngineErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
+            // The id the path carries is the one the create minted, which is how the
+            // store is keyed; an id naming no stored engine is the modelled 404, in
+            // the sentence this plane words a missing engine with.
+            let record = store
+                .policy_engines
+                .get_mut(&input.policy_engine_id)
+                .ok_or_else(|| {
+                    DeletePolicyEngineErrorModeled::ResourceNotFoundException(
+                        crate::state::policy_engine_not_found(&input.policy_engine_id),
+                    )
+                })?;
+
+            // "The policy engine must not have any associated policies before
+            // deletion": an engine still holding one is refused the modelled 409 and
+            // left exactly as it was, so a policy is never cascaded away with the
+            // engine that evaluates it. A policy whose OWN deletion this engine has
+            // already accepted is on its way out and associated with nothing the
+            // caller still has to delete, so it does not hold the engine back.
+            let still_held = record
+                .policies
+                .values()
+                .filter(|policy| !policy.is_deleting())
+                .count();
+            if still_held > 0 {
+                return Err(DeletePolicyEngineErrorModeled::ConflictException(
+                    crate::state::policy_engine_has_policies(still_held),
                 )
-            })?;
+                .into());
+            }
 
-        // "The policy engine must not have any associated policies before
-        // deletion": an engine still holding one is refused the modelled 409 and
-        // left exactly as it was, so a policy is never cascaded away with the
-        // engine that evaluates it. A policy whose OWN deletion this engine has
-        // already accepted is on its way out and associated with nothing the
-        // caller still has to delete, so it does not hold the engine back.
-        let still_held = record
-            .policies
-            .values()
-            .filter(|policy| !policy.is_deleting())
-            .count();
-        if still_held > 0 {
-            return Err(DeletePolicyEngineErrorModeled::ConflictException(
-                crate::state::policy_engine_has_policies(still_held),
+            // The deletion is ACCEPTED here (202) and the engine reports `DELETING`
+            // from now on — "This is an asynchronous operation. Use the
+            // GetPolicyEngine operation to poll the status field to track
+            // completion"; the record itself goes when the span the clock owes
+            // passes, taking the policies still being removed from it with it.
+            // `DeletePolicyEngine` is `@idempotent`, so a repeat while the deletion
+            // is still under way reports that same engine instead of re-arming the
+            // clock.
+            record.accept_deletion(now);
+
+            (
+                record.delete_output(now, ctx.parts(), ctx.endpoint().as_str()),
+                ::std::mem::take(&mut record.key_grants),
             )
-            .into());
-        }
+        };
 
-        // The deletion is ACCEPTED here (202) and the engine reports `DELETING`
-        // from now on — "This is an asynchronous operation. Use the
-        // GetPolicyEngine operation to poll the status field to track
-        // completion"; the record itself goes when the span the clock owes
-        // passes, taking the policies still being removed from it with it.
-        // `DeletePolicyEngine` is `@idempotent`, so a repeat while the deletion
-        // is still under way reports that same engine instead of re-arming the
-        // clock.
-        record.accept_deletion(now);
+        // The engine no longer uses the key its policies were wrapped under, so the
+        // authorization this service held on that key is WITHDRAWN: a grant outlives nothing
+        // it was taken for, and `kms:ListGrants` on the key is where its owner reads that it
+        // is gone. Retired with no store of this service held, after the deletion has been
+        // accepted, and taken off the record so a repeat of this idempotent call does not
+        // retire it twice (`crate::state::policy_engine_key_grants`).
+        crate::state::retire_policy_engine_key_grants(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &retired_grants,
+        )
+        .await;
 
-        Ok(record.delete_output(now, ctx.parts(), ctx.endpoint().as_str()))
+        Ok(output)
     }
 }

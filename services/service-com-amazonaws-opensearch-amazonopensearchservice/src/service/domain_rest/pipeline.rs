@@ -187,8 +187,9 @@ const PAINLESS_LANG: &str = crate::state::alerting::PAINLESS_LANG;
 /// accessible through the `ctx` variable".
 const CTX: &str = "ctx";
 
-/// What a stop of this request's script budget calls the scripts it stopped.
-const SUBJECT: &str = "the ingest scripts of this request";
+/// What a stop of this request's script budget calls the scripts it stopped. It covers every
+/// caller script the request carries, since one engine runs all of them ([`Run`]).
+const SUBJECT: &str = "the scripts of this request";
 
 /// The engine's error type for a script that could not be compiled or raised while running,
 /// and the two reasons it carries for the two — the same pair every surface of this crate
@@ -197,21 +198,22 @@ const SCRIPT_EXCEPTION: &str = "script_exception";
 const COMPILE_ERROR: &str = "compile error";
 const RUNTIME_ERROR: &str = "runtime error";
 
-/// ONE REQUEST's ingest-script engine: the scripts its pipelines declare, compiled once, and
-/// the budget every one of them is run under.
+/// ONE REQUEST's script engine: the caller scripts it carries, compiled once, and the budget
+/// every one of them is run under.
 ///
-/// Held per request rather than per pipeline application, so a bulk load naming a pipeline on
-/// every item compiles each script once and spends ONE budget over the whole request — the
-/// work a request's scripts can do together is bounded whatever the body carries. The engine
-/// is stood up on the FIRST script a request meets, so a request whose pipelines declare none
-/// stands up none.
+/// Held per request rather than per application, so a bulk load naming a pipeline on every item
+/// — or carrying an update script on every item ([`super::document_script`]) — compiles each
+/// source once and spends ONE budget over the whole request: the work a request's scripts can
+/// do together is bounded whatever the body carries, and once a bound is breached no further
+/// script of that request runs ([`crate::state::scripting::Budget`]). The engine is stood up on
+/// the FIRST script a request meets, so a request that carries none stands up none.
 #[derive(Debug, Default)]
 pub struct Run {
     /// This request's engine and what its scripts may spend in it; `None` until a script
     /// needs one.
     budget: Option<Budget>,
     /// The compiled programs of this request, keyed by the source they were compiled from —
-    /// so one source is compiled once however many processors and documents reach it.
+    /// so one source is compiled once however many processors, items and documents reach it.
     compiled: BTreeMap<String, Program>,
 }
 
@@ -227,8 +229,9 @@ impl Run {
     ///
     /// Compiling RUNS the caller's own source through the engine's parser, so it happens off
     /// the async worker serving the request, as every other step that performs caller source
-    /// does.
-    fn compile(&mut self, script: &str) -> Result<(), ProcessorError> {
+    /// does. `pub(super)` because the update surfaces compile into the same request engine
+    /// ([`super::document_script`]), which is what keeps one request's scripts one budget.
+    pub(super) fn compile(&mut self, script: &str) -> Result<(), ProcessorError> {
         if self.compiled.contains_key(script) {
             return Ok(());
         }
@@ -265,8 +268,8 @@ impl Run {
     ///
     /// The program is the one [`Self::compile`] put in this request's engine; a script that
     /// has not been compiled yet — a pipeline stored before this request began — is compiled
-    /// here first.
-    fn ran(
+    /// here first. `pub(super)` for the reason [`Self::compile`] is.
+    pub(super) fn ran(
         &mut self,
         script: &str,
         document: &Value,

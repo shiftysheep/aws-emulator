@@ -48,11 +48,21 @@ pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = CLUSTER_DELETION_DELAY;
 /// instead of being outrun by them. A span of a millisecond is read past by every later
 /// call of the flow, which leaves the resource indistinguishable from one whose move had
 /// already happened when the accepting call answered — no caller can see the status that
-/// call reported, and no refusal that status carries is ever served. The span is
-/// therefore the one this service owes its other chosen moves
-/// ([`CLUSTER_DELETION_DELAY`]): long enough that the calls a client makes straight after
-/// the accepting one land inside it, short enough that a single poll of a client waiting
-/// for the terminal status carries it past.
+/// call reported, and no refusal that status carries is ever served.
+///
+/// It is bounded from the OTHER side as well, and by the same client: a flow of several
+/// such moves is driven by a client that POLLS for each terminal status, and a client
+/// polls on an interval of its own — one sized for the service it is talking to, which
+/// takes minutes over these moves. Every span that outlasts the gap between the accepting
+/// call and that client's next probe therefore costs the flow a WHOLE poll interval, not
+/// the span itself, and a flow of three such moves costs three of them; a span the probe
+/// after the accepting call already finds settled costs none. So the span is the one this
+/// service owes the other moves a client waits on — a cluster's activation, a node
+/// group's, a cluster update's ([`CLUSTER_ACTIVATION_DELAY`], [`UPDATE_COMPLETION_DELAY`])
+/// — rather than the longer one it owes a teardown ([`CLUSTER_DELETION_DELAY`]): an
+/// add-on's install, change and removal are no slower to settle than the cluster and node
+/// group they run on, so install, reconfigure and remove reach their verdicts inside one
+/// session rather than one poll interval each.
 ///
 /// * The call that starts the move answers with the transitional status (`CREATING`,
 ///   `UPDATING`, `DELETING`), which is where a client reads it.
@@ -61,17 +71,16 @@ pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = CLUSTER_DELETION_DELAY;
 /// * A suite that has to observe the window DRIVES the clock to hold that instant past
 ///   [`OWED_MOVE_SETTLEMENT_WINDOW`] rather than racing the span.
 ///
-/// The CLUSTER's own moves are not these: a cluster is the resource a client acts on
-/// while it is still being created, and it keeps its own [`CLUSTER_ACTIVATION_DELAY`],
-/// which a caller reading straight after the create lands inside as well, so the state
-/// errors of a cluster that is not running yet stay observable.
-pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = CLUSTER_DELETION_DELAY;
+/// A CLUSTER's own activation is owed in that same span for the same two reasons, which
+/// is why this names it rather than restating a number: a caller reading straight after
+/// the create lands inside it, so the state errors of a cluster that is not running yet
+/// stay observable, and the probe after it finds the cluster running.
+pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = CLUSTER_ACTIVATION_DELAY;
 
 /// How long the asynchronous update of an ADD-ON reports `InProgress`, and the add-on it
 /// changes `UPDATING`, before the clock owes the change ([`AddonRecord::apply_update`]).
 ///
 /// An add-on update is a step of the same client-driven flow its install is, so it
-/// settles in [`DRIVEN_MOVE_SETTLEMENT_DELAY`] rather than in the span a CLUSTER's own
-/// updates take ([`UPDATE_COMPLETION_DELAY`]), which a client acts against while the
-/// cluster is under them.
+/// settles in [`DRIVEN_MOVE_SETTLEMENT_DELAY`], which is the span a CLUSTER's own updates
+/// take as well ([`UPDATE_COMPLETION_DELAY`]) and for the same reasons.
 pub const ADDON_UPDATE_COMPLETION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;

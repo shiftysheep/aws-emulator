@@ -1,15 +1,45 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutTrustedAccessProgramProjectEnrollment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutTrustedAccessProgramProjectEnrollment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Stores the enrollment preference a named project of this account holds for one published
+//! trusted access program. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutTrustedAccessProgramProjectEnrollment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! The write stores ONE row — the `(project scope, programId)` pair's preference — and reports
+//! the row it left behind, so what the caller is told is what
+//! `GetTrustedAccessProgramProjectEnrollment` then reports. `updatedAt` is the row's own
+//! instant and moves only where the VALUE does: "Changing the preference records a new
+//! updatedAt. Repeating the same stored preference preserves updatedAt"
+//! (`smithy_query(query="operation",operation="PutTrustedAccessProgramProjectEnrollment")`),
+//! which is why the instant is decided by the store rather than by this handler.
+//!
+//! What the request has to satisfy, in the order the operation states it:
+//!
+//! * the `programIdentifier` is read first, because a value this service could not read as a
+//!   program identifier of this endpoint — an ARN of another partition, which
+//!   `TrustedAccessProgramIdentifier` refuses: "An ARN must use this request's AWS partition" —
+//!   describes no write at all;
+//! * then the project: "The project must be active in this Region and owned by the calling
+//!   account", so the default project is refused because the member documents it is not
+//!   supported, an ARN from another account, Region or partition is a `ValidationException`, a
+//!   project of this endpoint that does not exist is a `ResourceNotFoundException`, and
+//!   "archived projects reject all writes with ValidationException" — answered with the
+//!   project's own lifecycle sentence ([`crate::state::ARCHIVED_PROJECT_NOT_UPDATABLE`]), since
+//!   an archived project "rejects new inference requests and mutations" and this row is one of
+//!   the things that freezes;
+//! * then the program the row is stored under: the row is keyed by the program the caller
+//!   named, in either spelling the identifier admits, because the published catalog decides what
+//!   is APPROVED rather than what a scope may hold a preference for — the stance this service's
+//!   enrollment reads already take for such an identifier. A scope holds one row per program and
+//!   this emulator caps how many it may hold at once
+//!   ([`crate::state::MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`]), so a write that would add one
+//!   past that bound is refused rather than growing the store;
+//! * then the approval: "Enabling requires applicable project, account, or organization
+//!   approval and no applicable revocation, including when repeating an enabled setting;
+//!   otherwise returns ConflictException and preserves the stored setting", while "authorized
+//!   disable and inherit writes are allowed while ineligible or revoked" — so only a request
+//!   storing `enabled` is held to it, and the refusal leaves the stored row as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +201,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutTrustedAccessProgramProjectEnrollment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutTrustedAccessProgramProjectEnrollmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutTrustedAccessProgramProjectEnrollment"))
+        let now = ::std::time::SystemTime::now();
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                PutTrustedAccessProgramProjectEnrollmentErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "trusted access program state is not available on this engine"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+
+        // "An ARN must use this request's AWS partition"
+        // (`smithy_query(query="shape",shape="TrustedAccessProgramIdentifier")`): an ARN of
+        // another partition is one this service could not read as the identifier of a program
+        // of this endpoint, which draws the sentence this service states for such a value
+        // rather than naming a program to report missing.
+        if crate::state::trusted_access_program_arn_names_another_partition(
+            &input.program_identifier,
+        ) {
+            return Err(validation(
+                crate::state::TRUSTED_ACCESS_PROGRAM_IDENTIFIER_INVALID.to_string(),
+            ));
+        }
+
+        // "The default project is not supported; use PutTrustedAccessProgramAccountEnrollment
+        // for account-level enrollment": the project every account holds without having
+        // created it is a request this operation will not serve rather than a scope to write.
+        if crate::state::names_the_default_project(&input.project_identifier, &region) {
+            return Err(validation(DEFAULT_PROJECT_NOT_SUPPORTED.to_string()));
+        }
+        // "An ARN from another account, Region, or partition returns ValidationException":
+        // such an ARN names a project no request to this endpoint can address, which this
+        // service answers with the sentence it states for an ARN it read and could not resolve
+        // to a resource of this endpoint ([`crate::state::PROVIDED_ARN_INVALID`]).
+        if crate::state::project_arn_names_another_endpoint(&input.project_identifier, &region) {
+            return Err(validation(crate::state::PROVIDED_ARN_INVALID.to_string()));
+        }
+        // "A project that does not exist in the calling account returns
+        // ResourceNotFoundException", in either spelling the identifier admits.
+        let Some(project_arn) = store.project_arn_of(&input.project_identifier, &region) else {
+            return Err(
+                PutTrustedAccessProgramProjectEnrollmentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::project_not_found_message()),
+                    },
+                )
+                .into(),
+            );
+        };
+        // "Archived projects reject all writes with ValidationException": an archived project
+        // "rejects new inference requests and mutations"
+        // (`smithy_query(query="shape",shape="ProjectStatus")`) while its stored data stays
+        // readable, so this row stops being writable — answered with the project's own
+        // lifecycle sentence, the one every mutation of an archived project of this service
+        // states.
+        if store
+            .projects
+            .get(&project_arn)
+            .is_some_and(|project| project.status != crate::state::PROJECT_STATUS_ACTIVE)
+        {
+            return Err(validation(
+                crate::state::ARCHIVED_PROJECT_NOT_UPDATABLE.to_string(),
+            ));
+        }
+
+        // The row this write stores is the one every read of this scope reports, keyed by the
+        // program the caller named in either spelling the identifier admits — the published
+        // catalog decides what is APPROVED rather than what a scope may hold a preference for,
+        // which is the stance this service's enrollment READS already take for such an
+        // identifier.
+        let program_id = crate::state::trusted_access_program_id(&input.program_identifier);
+        let scope = crate::state::TrustedAccessEnrollmentScope::Project(project_arn);
+
+        // "Enabling requires applicable project, account, or organization approval and no
+        // applicable revocation, including when repeating an enabled setting; otherwise returns
+        // ConflictException and preserves the stored setting" — so a request storing `enabled`
+        // is refused wherever the resolved eligibility does not admit opting in, whatever the
+        // row already holds, and the store is left exactly as it was. "Authorized disable and
+        // inherit writes are allowed while ineligible or revoked", so neither asks this.
+        if input.opt_in == crate::state::TRUSTED_ACCESS_OPT_IN_ENABLED
+            && !store.trusted_access_enabling_is_approved(&input.program_identifier, &scope)
+        {
+            return Err(PutTrustedAccessProgramProjectEnrollmentErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::trusted_access_not_approved_message(
+                        program_id, &scope,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A scope holds one preference per program and this emulator caps how many it may hold
+        // at once, so a write that would add a row past that bound is refused rather than
+        // growing the store ([`crate::state::MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`]); a
+        // write that replaces a row this scope already holds adds none.
+        if !store.trusted_access_enrollment_has_room(&scope, program_id) {
+            return Err(validation(
+                crate::state::trusted_access_enrollment_quota_message(),
+            ));
+        }
+
+        // The response is read back out of the row the write left behind, so what the caller is
+        // told is exactly what the next read of this scope reports.
+        let stored = store.store_trusted_access_enrollment(&scope, program_id, &input.opt_in, now);
+
+        Ok(PutTrustedAccessProgramProjectEnrollmentOutput {
+            opt_in: stored.opt_in.clone(),
+            updated_at: crate::state::date_time(stored.updated_at),
+        })
     }
+}
+
+/// What this operation answers for a `projectIdentifier` naming the account's DEFAULT project.
+///
+/// The model states the rule — "The default project is not supported; use
+/// PutTrustedAccessProgramAccountEnrollment for account-level enrollment"
+/// (`smithy_query(query="operation",operation="PutTrustedAccessProgramProjectEnrollment")`) —
+/// and no recording of this service fixes the wording, so the refusal states that documented
+/// sentence itself, naming the operation that writes the scope such a caller meant: a CONSTANT,
+/// carrying no part of the request.
+const DEFAULT_PROJECT_NOT_SUPPORTED: &str = "The default project is not supported; use \
+     PutTrustedAccessProgramAccountEnrollment for account-level enrollment.";
+
+/// This operation's `ValidationException`, the class it refuses a request it will not take
+/// with — gathered here because the handler states several of them and each carries nothing
+/// but its own sentence.
+fn validation(message: String) -> PutTrustedAccessProgramProjectEnrollmentError {
+    PutTrustedAccessProgramProjectEnrollmentErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

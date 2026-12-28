@@ -99,6 +99,25 @@ impl ThreatIntelSetRecord {
         true
     }
 
+    /// Has this threat list's deletion ENDED — was it accepted long enough ago that
+    /// the CLOCK now owes the record's removal ([`deleted_set_reaped`])?
+    ///
+    /// The delete is accepted, then REPORTED through `GetThreatIntelSet`, and then
+    /// over: the record is kept for the span that follows
+    /// ([`DELETED_SET_RETENTION_MILLIS`]) and the clock takes it away after it, so the
+    /// id stops resolving and a caller polling the read to confirm its delete reaches
+    /// the family's absence refusal instead of reading `DELETED` for as long as it
+    /// cares to ask. The span runs from [`Self::deleted_at_millis`], the instant the
+    /// deletion was accepted, which is the instant this family's delete reports the
+    /// terminal status from.
+    ///
+    /// [`DELETED_THREAT_INTEL_SETS_RETAINED`] bounds how many records can pile up
+    /// inside that span; this is what ends a single one.
+    pub fn delete_completed(&self, now: i64) -> bool {
+        self.deleted_at_millis
+            .is_some_and(|deleted_at| deleted_set_reaped(deleted_at, now))
+    }
+
     /// Start the transition `Activate` asks for, from whatever status this list
     /// currently has: [`THREAT_INTEL_SET_ACTIVATING`] then
     /// [`THREAT_INTEL_SET_ACTIVE`] when it asks for the list to be used,

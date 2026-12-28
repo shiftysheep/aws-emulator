@@ -363,6 +363,31 @@ impl ObjectEncryption {
         self
     }
 
+    /// This record with the S3 Bucket Key setting of `bucket_default` taken on when the write
+    /// that asked for this encryption stated none of its own.
+    ///
+    /// An S3 Bucket Key is a property of the BUCKET's default encryption configuration — "to
+    /// encrypt new objects in your bucket, use bucket-level default encryption ... you can
+    /// enable S3 Bucket Keys for new objects" — and the request header only OVERRIDES it:
+    /// "setting this header to `true` causes Amazon S3 to use an S3 Bucket Key"
+    /// (`PutObjectRequest$BucketKeyEnabled`). So a write that names an SSE-KMS encryption of its
+    /// own — its own key id, say — but leaves that header off is still stored under the setting
+    /// in force on the bucket it writes into, and every later read of the object reports it
+    /// ([`Self::reported_bucket_key_enabled`]). Recorded behaviour: an object written naming a
+    /// key of its own into a bucket whose default names `aws:kms` with the Bucket Key on reports
+    /// that key AND that Bucket Key.
+    ///
+    /// Nothing is inherited where the encryption this write asked for is not an SSE-KMS one
+    /// ([`Self::uses_kms`]), because an S3 Bucket Key belongs to SSE-KMS and to nothing else,
+    /// and nothing is overridden where the write stated the member itself.
+    #[must_use]
+    pub fn inheriting_the_bucket_key(mut self, bucket_default: &Self) -> Self {
+        if self.bucket_key_enabled.is_none() && self.uses_kms() {
+            self.bucket_key_enabled = bucket_default.bucket_key_enabled;
+        }
+        self
+    }
+
     /// WHAT an object stored under this configuration is SEALED with, when it is sealed with a
     /// key at all: the key the object's data key is wrapped by, named by the only thing S3
     /// keeps about it — the KMS key's own ARN for SSE-KMS, and the DIGEST of the key the
@@ -1999,6 +2024,26 @@ impl Object {
             true => 1,
             false => i32::try_from(self.parts.len()).unwrap_or(i32::MAX),
         }
+    }
+
+    /// Whether the numbers this object's parts were assembled under ARE the positions they
+    /// occupy in it: the list `1, 2, … n`, with no number skipped.
+    ///
+    /// "A part number uniquely identifies a part and also defines its position within the object
+    /// being created" (`GetPart`'s own documentation), and a completion may assemble an object
+    /// from a list that leaves numbers out — the numbers need only ascend. For such an object the
+    /// two readings of a part number come apart: the number a part was uploaded under is no
+    /// longer the position it holds. A part-level read that has to mean both at once addresses
+    /// nothing, which is what [`Self::part_span`]'s callers ask this before resolving one
+    /// (recorded behaviour: a part read of an upload completed from a non-consecutive list is
+    /// refused, whichever of its numbers it names).
+    ///
+    /// An object no multipart upload assembled has a single part that is the whole object
+    /// ([`Self::part_span`]), whose one number is its one position, so this holds of it.
+    pub fn parts_are_numbered_by_position(&self) -> bool {
+        self.parts.iter().enumerate().all(|(at, part)| {
+            i64::from(part.part_number) == i64::try_from(at).unwrap_or(i64::MAX) + 1
+        })
     }
 
     /// The span of this object's bytes that `part_number` names, or `None` when the object

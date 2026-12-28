@@ -70,6 +70,7 @@ async fn every_catalogued_managed_rule_group_can_be_run_from_a_web_acl_rule() {
             expired_versions: _,
             rules: _,
             token_labels: _,
+            publishes_rule_named_labels: _,
         } = *group;
         let case = format!("{vendor_name}/{group_name}");
         let acl_name = format!("managed-acl-{index}");

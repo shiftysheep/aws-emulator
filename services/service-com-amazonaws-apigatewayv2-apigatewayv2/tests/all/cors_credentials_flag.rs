@@ -1,46 +1,50 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The credentials flag of the CORS configuration an api carries, through every writer of
-//! that configuration and every reader of it.
+//! The members of the CORS configuration an api carries, through every writer of that
+//! configuration and every reader of it.
 //!
-//! The rule these cases assert, one level above the recorded case (an HTTP api created with
-//! a `CorsConfiguration` naming one origin, one method, one header and a `MaxAge`, exported
-//! with the API Gateway extensions included):
+//! The rule these cases assert, one level above the recorded case (an HTTP api patched with
+//! a `CorsConfiguration` naming one origin, one method and a `MaxAge`, then read back):
 //!
-//! > The CORS configuration an api CARRIES states the credentials flag the api is standing
-//! > on: a configuration written without `AllowCredentials` allows no credentialed request,
-//! > which is the boolean `false`, so the member is materialised where the configuration is
-//! > STORED and every reader of it — `CreateApi`'s and `UpdateApi`'s own answer, `GetApi`,
-//! > and the exported definition's `x-amazon-apigateway-cors` extension — reports it.
-//! > The collections carry no such value: a list the document never configured stays
-//! > absent, and an api carrying no configuration at all carries no flag either.
+//! > The CORS configuration an api CARRIES holds exactly the `Cors` members the writer
+//! > supplied — not one member of the shape carries a `@default` or is `@required`, so a
+//! > member left unsaid has no modelled value and is stored and reported absent — and every
+//! > reader of the RESOURCE (`CreateApi`'s and `UpdateApi`'s own answer, `GetApi`) echoes
+//! > that exact key set back. Only a reader that writes the policy out IN FULL, the exported
+//! > definition's `x-amazon-apigateway-cors` extension, states `allowCredentials` for a
+//! > configuration that left it unsaid, because a policy allowing no credentialed request
+//! > allows them not at all.
 //!
-//! `smithy_query(query="shape", shape="Cors")` is where the member and its wire name come
+//! `smithy_query(query="shape", shape="Cors")` is where the members and their wire names come
 //! from: `AllowCredentials` ("specifies whether credentials are included in the CORS
 //! request") targets `__boolean` and travels as `allowCredentials`, beside the
-//! `allowHeaders`/`allowMethods`/`allowOrigins`/`exposeHeaders` collections and `maxAge`.
+//! `allowHeaders`/`allowMethods`/`allowOrigins`/`exposeHeaders` collections and `maxAge`;
+//! none of the six carries `@default` or `@required`.
 //!
-//! The rows span what the rule generalises over: how the flag was written (left unsaid, off,
-//! on), which other members the configuration carries and how many entries their lists hold,
-//! the wildcard entry, the published bounds of `Cors$MaxAge`, and which writer stored the
-//! document (the create, a patch, and an import of an exported definition).
+//! The rows span what the rule generalises over: which members the configuration carries and
+//! which it leaves unsaid (the flag among them, written off, written on, or absent), how many
+//! entries each list holds, the wildcard entry, the published bounds of `Cors$MaxAge`, and
+//! which writer stored the document (the create, a patch, and an import of an exported
+//! definition).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::api_export::{export_text, OAS30};
-use crate::api_lifecycle::{as_str, call, carried_cors, emulator};
+use crate::api_lifecycle::{as_str, call, emulator, exported_cors};
 
 /// The extension an exported definition states the api's CORS configuration under — the
 /// key this service's own definition reader reads it from.
 const CORS_EXTENSION: &str = "x-amazon-apigateway-cors";
 
-/// One CORS configuration a writer is handed, and the flag the api is left standing on.
+/// One CORS configuration a writer is handed, and the flag an exported definition states for
+/// it.
 struct Row {
     case: &'static str,
-    /// The `CorsConfiguration` as the request writes it.
+    /// The `CorsConfiguration` as the request writes it — which is also, member for member,
+    /// what every reader of the RESOURCE must report.
     written: Value,
-    /// The value of `allowCredentials` every reader of the stored configuration reports.
+    /// The value of `allowCredentials` the exported definition's CORS extension carries.
     expected: bool,
 }
 
@@ -60,6 +64,16 @@ fn rows() -> Vec<Row> {
         Row {
             case: "the flag left unsaid beside one origin alone",
             written: json!({ "allowOrigins": ["https://example.com"] }),
+            expected: false,
+        },
+        Row {
+            case: "the flag left unsaid beside one origin, one method and a MaxAge (the \
+                   recorded shape of the patched document)",
+            written: json!({
+                "allowOrigins": ["https://example.com"],
+                "allowMethods": ["GET"],
+                "maxAge": 600
+            }),
             expected: false,
         },
         Row {
@@ -136,18 +150,11 @@ async fn create_api(
 }
 
 #[tokio::test]
-async fn a_created_api_carries_the_credentials_flag_its_configuration_is_standing_on() {
+async fn a_created_api_carries_exactly_the_members_its_configuration_was_written_with() {
     let emulator = emulator();
 
     for (index, row) in rows().into_iter().enumerate() {
-        let expected = carried_cors(&row.written);
-        assert_eq!(
-            expected.get("allowCredentials"),
-            Some(&json!(row.expected)),
-            "case {:?}: the flag the api stands on must be {}, got {expected}",
-            row.case,
-            row.expected
-        );
+        let expected = row.written.clone();
         let (api_id, created) = create_api(
             &emulator,
             row.case,
@@ -177,17 +184,38 @@ async fn a_created_api_carries_the_credentials_flag_its_configuration_is_standin
              {expected}, got {fetched}",
             row.case
         );
+        // And no member the request left unsaid was materialised into the resource.
+        let reported = fetched["corsConfiguration"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        for member in [
+            "allowCredentials",
+            "allowHeaders",
+            "allowMethods",
+            "allowOrigins",
+            "exposeHeaders",
+            "maxAge",
+        ] {
+            assert_eq!(
+                reported.contains_key(member),
+                row.written.get(member).is_some(),
+                "case {:?}: {member} must be reported exactly when it was configured, got \
+                 {fetched}",
+                row.case
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn a_patched_configuration_carries_the_credentials_flag_too() {
+async fn a_patched_configuration_carries_exactly_the_members_the_patch_named() {
     let emulator = emulator();
 
     for (index, row) in rows().into_iter().enumerate() {
         // The api starts out allowing credentials for one named origin, so a patch that
-        // leaves the flag unsaid is a patch that CHANGES it: the configuration a patch
-        // names replaces the one the api carried.
+        // leaves the flag unsaid is a patch that DROPS it: the configuration a patch
+        // names replaces the one the api carried, member set and all.
         let (api_id, _) = create_api(
             &emulator,
             row.case,
@@ -196,7 +224,7 @@ async fn a_patched_configuration_carries_the_credentials_flag_too() {
         )
         .await;
 
-        let expected = carried_cors(&row.written);
+        let expected = row.written.clone();
         let (status, updated) = call(
             &emulator,
             "PATCH",
@@ -233,7 +261,14 @@ async fn an_exported_definition_states_the_credentials_flag_and_re_imports_with_
     let emulator = emulator();
 
     for (index, row) in rows().into_iter().enumerate() {
-        let expected = carried_cors(&row.written);
+        let expected = exported_cors(&row.written);
+        assert_eq!(
+            expected.get("allowCredentials"),
+            Some(&json!(row.expected)),
+            "case {:?}: the exported flag must be {}, got {expected}",
+            row.case,
+            row.expected
+        );
         let (api_id, _) = create_api(
             &emulator,
             row.case,
@@ -302,8 +337,9 @@ async fn an_exported_definition_states_the_credentials_flag_and_re_imports_with_
             row.case
         );
 
-        // And the document read back by this service's own reader describes an api with the
-        // same configuration: the flag survives the round trip.
+        // And the document read back by this service's own reader describes an api carrying
+        // the configuration the DOCUMENT states — the flag among its members, because the
+        // document names it.
         let (status, imported) = call(&emulator, "PUT", "/v2/apis", Some(json!({ "body": text })))
             .await;
         assert_eq!(

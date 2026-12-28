@@ -253,7 +253,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Keyed by the provider's OWN name, which is the key the store holds it under,
         // whichever documented form the request addressed it by.
         let stored_under = record.name.clone();
+        // The compute the provider was holding goes with it: those machines ARE its capacity, so
+        // a provider the account no longer holds cannot leave them running in the account
+        // ([`crate::state::capacity_provider::instances::terminate_managed_instances`]).
+        let managed_instance_ids = record.managed_instance_ids.clone();
         store.capacity_providers.remove(&stored_under);
+        let _released = crate::state::capacity_provider::instances::terminate_managed_instances(
+            &*self.engine,
+            &managed_instance_ids,
+        );
         Ok(DeleteCapacityProviderOutput {
             capacity_provider: deleted,
         })

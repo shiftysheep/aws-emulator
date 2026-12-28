@@ -123,6 +123,13 @@ fn updated(domain: &mut Domain, request: &Request<'_>, named: Option<&str>) -> R
             );
         }
         let schema = state::merged_index_schema(&index.schema, &update);
+        // The fields the index would then map, against the ceiling its own settings put on them:
+        // an explicit update is bounded by the same figure a dynamically mapped field is
+        // ([`ingest::total_fields_refusal`]), so one limit holds whichever change adds the
+        // field.
+        if let Some(reason) = ingest::total_fields_refusal(&index.schema, &schema) {
+            return error(400, ingest::ILLEGAL_ARGUMENT_EXCEPTION, &reason);
+        }
         let depth = state::index_schema_depth(&schema);
         if depth > state::INDEX_SCHEMA_MAX_DEPTH {
             return error(

@@ -2254,10 +2254,15 @@ fn type_namespace(type_name: &str) -> Option<String> {
 /// under is no type of its own unless the registry publishes that very name, so a resource
 /// segment nothing publishes names nothing.
 ///
-/// Which names those are is the catalogues this emulator already holds, so the registry that
-/// REPORTS a type and the APIs that act on one cannot disagree about which types exist: the
-/// set a template may declare
-/// ([`::service_com_amazonaws_cloudformation_cloudformation::state::resource_types`]), and the
+/// Which names those are is the question THE REGISTRY ITSELF answers, asked here rather than
+/// re-derived, so the registry that REPORTS a type and the APIs that act on one cannot
+/// disagree about which types exist: every resource type that registry holds an
+/// Amazon-Web-Services-published record for
+/// ([`::service_com_amazonaws_cloudformation_cloudformation::state::registry::holds_aws_published_resource_type`])
+/// is a type this API acts on — whether or not a template of this emulator may DECLARE one,
+/// because a registry read creates nothing and a type with no provisioner here is still in
+/// every account's registry. Beside that set: the types a template may declare
+/// ([`::service_com_amazonaws_cloudformation_cloudformation::state::resource_types`]) and the
 /// types a handler block is recorded for
 /// ([`::service_common::cfn_provisioning::handler_catalogued_resource_types`]) — a record
 /// ABOUT a type is a record OF it. The generic custom resource is a record of that registry
@@ -2268,12 +2273,13 @@ fn type_namespace(type_name: &str) -> Option<String> {
 /// Compared byte for byte, as the catalogues themselves are: a `TypeName` is case SENSITIVE,
 /// so `AWS::Logs::Loggroup` is not `AWS::Logs::LogGroup`.
 pub fn type_is_registered(type_name: &str) -> bool {
-    use ::service_com_amazonaws_cloudformation_cloudformation::state::resource_types;
+    use ::service_com_amazonaws_cloudformation_cloudformation::state::{registry, resource_types};
 
     let Some(namespace) = type_namespace(type_name) else {
         return false;
     };
-    resource_types::is_published(type_name)
+    registry::holds_aws_published_resource_type(type_name)
+        || resource_types::is_published(type_name)
         || resource_types::is_custom_resource(type_name)
         || ::service_common::cfn_provisioning::declared_handlers(type_name).is_some()
         || REGISTERED_NAMESPACES_OF_ANOTHER_PUBLISHER.contains(&namespace.as_str())
@@ -2792,8 +2798,9 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
         &["ConfigurationProfileId", "KmsKeyArn"],
     ),
     // `AWS::AppConfig::Deployment`: the number AWS AppConfig ALLOCATES for one rollout, which
-    // `StartDeployment` answers and no caller supplies.
-    ("AWS::AppConfig::Deployment", &["DeploymentNumber"]),
+    // `StartDeployment` answers and no caller supplies, and the lifecycle `State` that service
+    // reports the rollout in, which it computes as the rollout progresses.
+    ("AWS::AppConfig::Deployment", &["DeploymentNumber", "State"]),
     // `AWS::AppConfig::DeploymentStrategy`: the id AWS AppConfig mints for a rollout schedule,
     // which `CreateDeploymentStrategy` answers and every `DeploymentStrategyId` takes back.
     ("AWS::AppConfig::DeploymentStrategy", &["Id"]),
@@ -2812,7 +2819,12 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     // ([`native::job_templates`]).
     ("AWS::IoT::JobTemplate", &["Arn"]),
     ("AWS::Lambda::Function", &["Arn", "SnapStartResponse"]),
-    ("AWS::Logs::LogGroup", &["Arn"]),
+    // `AWS::Logs::LogGroup`: BOTH spellings of the group's ARN Amazon CloudWatch Logs
+    // publishes for it — the one with the trailing `:*` that scopes the group's events and the
+    // one without it that the `logGroupIdentifier` and `resourceArn` members of that service's
+    // own API take — each built by that service from the Region and the name
+    // ([`native::log_groups`]).
+    ("AWS::Logs::LogGroup", &["Arn", "LogGroupArn"]),
     ("AWS::S3::Bucket", &["Arn", "DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"]),
     ("AWS::SecretsManager::Secret", &["Id"]),
     ("AWS::SNS::Topic", &["TopicArn"]),

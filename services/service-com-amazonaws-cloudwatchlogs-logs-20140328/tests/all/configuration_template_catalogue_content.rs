@@ -26,8 +26,10 @@
 //! the rules generalise over: a record of named fields and a record carrying a nested document, a
 //! sender whose every field is optional and one whose every field is mandatory, each kind of
 //! destination (the bucket that writes objects, the log group, the stream, the trace
-//! destination), a sender that vends traces beside its records and one that vends traces alone,
-//! and a log type that publishes an S3 Tables datasource.
+//! destination), a sender that vends traces beside its records and one that vends traces alone, a
+//! sender that delivers to a log group ALONE, a service that vends from a second kind of resource,
+//! a kind of resource whose record carries fields its sender's other resources do not, and a log
+//! type that publishes an S3 Tables datasource.
 //!
 //! The content of the catalogue is published by each sending service (recorded AWS behaviour:
 //! the model enumerates no template's contents), so each row names the sender it came from.
@@ -69,13 +71,9 @@ const RESOURCE_ID_SUFFIX_PATH_FIELDS: [&str; 7] =
 const DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 
 /// The record a delivery to the X-Ray trace destination carries: the trace, which it may not
-/// drop, around the two fields the trace is attributed by — neither of them delivered when the
-/// delivery names no record fields.
-const TRACE_FIELDS: [(&str, bool); 3] = [
-    ("timestamp", false),
-    ("resourceArn", false),
-    ("trace", true),
-];
+/// drop, beside the one field the trace is attributed by — not delivered when the delivery names
+/// no record fields.
+const TRACE_FIELDS: [(&str, bool); 2] = [("resource_arn", false), ("trace", true)];
 const TRACE_RECORD_FIELDS: [&str; 1] = ["trace"];
 
 /// One template the catalogue publishes, as a client reads it: the four values that identify it,
@@ -208,20 +206,22 @@ const AUTOLOOP_FIELDS: [(&str, bool); 9] = [
 /// The record of an AgentCore resource's logs: the vended-log envelope the resource attributes
 /// its records with, the dimensions of the call it served, and the OpenTelemetry log record it
 /// emitted.
-const AGENTCORE_FIELDS: [(&str, bool); 21] = [
+const AGENTCORE_FIELDS: [(&str, bool); 23] = [
     ("timestamp", false),
     ("resource_arn", true),
     ("resource_id", false),
     ("event_timestamp", true),
-    ("account_id", false),
     ("request_id", false),
-    ("session_id", false),
-    ("span_id", false),
     ("trace_id", false),
-    ("service_name", false),
-    ("operation", false),
-    ("request_payload", false),
-    ("response_payload", false),
+    ("span_id", false),
+    ("operation_name", false),
+    ("operation_type", false),
+    ("start_time", false),
+    ("end_time", false),
+    ("duration_ms", false),
+    ("account_id", false),
+    ("request", false),
+    ("response", false),
     ("resource", false),
     ("attributes", false),
     ("timeUnixNano", false),
@@ -269,22 +269,33 @@ const EKS_SUFFIX_PATH_FIELDS: [&str; 7] =
 
 /// The record of an Application Load Balancer's connection logs: the connection-log entry
 /// format, every column of which a delivery of these logs carries.
-const ALB_CONNECTION_FIELDS: [(&str, bool); 15] = [
+const ALB_CONNECTION_FIELDS: [(&str, bool); 26] = [
+    ("type", true),
+    ("version", true),
     ("time", true),
-    ("client_ip", true),
-    ("client_port", true),
-    ("listener_port", true),
-    ("tls_protocol", true),
-    ("tls_cipher", true),
-    ("tls_handshake_latency", true),
-    ("leaf_client_cert_subject", true),
-    ("leaf_client_cert_validity", true),
-    ("leaf_client_cert_serial_number", true),
-    ("tls_verify_status", true),
-    ("conn_trace_id", true),
-    ("tls_keyexchange", true),
     ("elb", true),
-    ("ip_address", true),
+    ("listener", true),
+    ("client_port", true),
+    ("destination_port", true),
+    ("connection_time", true),
+    ("tls_handshake_time", true),
+    ("received_bytes", true),
+    ("sent_bytes", true),
+    ("incoming_tls_alert", true),
+    ("chosen_cert_arn", true),
+    ("chosen_cert_serial", true),
+    ("tls_cipher", true),
+    ("tls_protocol_version", true),
+    ("tls_keyexchange", true),
+    ("domain_name", true),
+    ("alpn_fe_protocol", true),
+    ("alpn_be_protocol", true),
+    ("alpn_client_preference_list", true),
+    ("tls_connection_creation_time", true),
+    ("tls_verify_status", false),
+    ("leaf_client_cert_subject", false),
+    ("leaf_client_cert_validity", false),
+    ("leaf_client_cert_serial_number", false),
 ];
 
 /// The record of a WorkMail organization's access-control logs: one access decision. The bare id
@@ -311,6 +322,71 @@ const WORKMAIL_ACCESS_CONTROL_FIELDS: [(&str, bool); 13] = [
 /// resource ARN beside it already names.
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
 
+/// The record of a Config CONFIGURATION RECORDER's configuration-item logs: the envelope the
+/// record is attributed by, and the configuration item itself, which a delivery may not drop.
+const CONFIG_FIELDS: [(&str, bool); 5] = [
+    ("timestamp", false),
+    ("resourceArn", false),
+    ("resource_id", false),
+    ("event_timestamp", false),
+    ("message", true),
+];
+
+/// The record of a GameLift Servers GAME SESSION QUEUE's queue-placement logs: the envelope, the
+/// ARN and the event instant of which a delivery may not drop, and the placement the line is
+/// about.
+const GAMELIFT_FIELDS: [(&str, bool); 7] = [
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("event_timestamp", true),
+    ("placement_id", false),
+    ("event_type", false),
+    ("summary", false),
+    ("data", false),
+];
+
+/// The record of an EC2 INSTANCE's console logs: the envelope, and the console line a delivery
+/// may not drop.
+const EC2_CONSOLE_FIELDS: [(&str, bool); 5] = [
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("resource_id", false),
+    ("event_timestamp", true),
+    ("message", true),
+];
+
+/// The record of an EventBridge EVENT SOURCE's informational logs: the instant the message was
+/// handled, the source it came from and the event itself.
+const EVENTS_EVENT_SOURCE_FIELDS: [(&str, bool); 8] = [
+    ("timestamp", false),
+    ("message_timestamp_ms", false),
+    ("resource_arn", false),
+    ("event_id", false),
+    ("message_type", false),
+    ("log_level", false),
+    ("details", false),
+    ("error", false),
+];
+
+/// The record of the AutoLoop DATA SYNC ENGINE's informational logs: the sender's record plus the
+/// dimensions of the SYNC, which the kinds of resource that vend its error logs do not report — so
+/// a kind of resource whose records carry fields the sender's others do not publishes its own
+/// schema.
+const AUTOLOOP_DATA_SYNC_FIELDS: [(&str, bool); 12] = [
+    ("timestamp", false),
+    ("resource_arn", false),
+    ("event_timestamp", false),
+    ("log_timestamp", false),
+    ("transformer_arn", false),
+    ("object_identifier", false),
+    ("event_identifier", false),
+    ("trace_identifier", false),
+    ("edge_subscription_identifier", false),
+    ("revision", false),
+    ("log_message", false),
+    ("edge_sync_configuration_identifier", false),
+];
+
 /// The table: one row per published template under test.
 fn rows() -> Vec<Row> {
     vec![
@@ -320,7 +396,7 @@ fn rows() -> Vec<Row> {
             sender: "DevOps Agent",
             service: "aidevops",
             log_type: "APPLICATION_LOGS",
-            resource_type: "subscription",
+            resource_type: "agent-space",
             destination_type: "S3",
             fields: &AIDEVOPS_FIELDS,
             not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
@@ -352,7 +428,7 @@ fn rows() -> Vec<Row> {
             resource_type: "event-busv2",
             destination_type: "XRAY",
             fields: &TRACE_FIELDS,
-            not_delivered_by_default: &["timestamp", "resourceArn"],
+            not_delivered_by_default: &["resource_arn"],
             formats: &[],
             suffix: None,
             s3_tables: None,
@@ -492,7 +568,7 @@ fn rows() -> Vec<Row> {
             resource_type: "event-busv2",
             destination_type: "XRAY",
             fields: &TRACE_FIELDS,
-            not_delivered_by_default: &["timestamp", "resourceArn"],
+            not_delivered_by_default: &["resource_arn"],
             formats: &[],
             suffix: None,
             s3_tables: None,
@@ -523,11 +599,128 @@ fn rows() -> Vec<Row> {
             suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
             s3_tables: None,
         },
+        // A sender that delivers to a LOG GROUP ALONE and binds its records to an S3 Tables
+        // datasource: no object layout is published for it, because it writes no objects, and a
+        // delivery that names no record fields carries the configuration item alone.
+        Row {
+            sender: "Config",
+            service: "config",
+            log_type: "AWS_CONFIG_CONFIGURATION_ITEM_LOGS",
+            resource_type: "configuration-recorder",
+            destination_type: "CWL",
+            fields: &CONFIG_FIELDS,
+            not_delivered_by_default: &[
+                "timestamp",
+                "resourceArn",
+                "resource_id",
+                "event_timestamp",
+            ],
+            formats: &LOG_GROUP_FORMATS,
+            suffix: None,
+            s3_tables: Some(("aws_config", "configuration_item")),
+        },
+        // One record at two destination types: the record is the SENDER's whatever receives it,
+        // and the object layout is published only where the delivery writes objects.
+        Row {
+            sender: "Amazon GameLift Servers",
+            service: "gamelift",
+            log_type: "QUEUE_PLACEMENT_LOGS",
+            resource_type: "gamesessionqueue",
+            destination_type: "S3",
+            fields: &GAMELIFT_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &OBJECT_FORMATS,
+            suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
+            s3_tables: None,
+        },
+        Row {
+            sender: "Amazon GameLift Servers",
+            service: "gamelift",
+            log_type: "QUEUE_PLACEMENT_LOGS",
+            resource_type: "gamesessionqueue",
+            destination_type: "CWL",
+            fields: &GAMELIFT_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &LOG_GROUP_FORMATS,
+            suffix: None,
+            s3_tables: None,
+        },
+        // A second kind of resource of a service that already vends another log type from another
+        // kind of resource.
+        Row {
+            sender: "Amazon EC2",
+            service: "ec2",
+            log_type: "CONSOLE_LOGS",
+            resource_type: "instance",
+            destination_type: "S3",
+            fields: &EC2_CONSOLE_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &OBJECT_FORMATS,
+            suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
+            s3_tables: None,
+        },
+        Row {
+            sender: "Amazon EC2",
+            service: "ec2",
+            log_type: "CONSOLE_LOGS",
+            resource_type: "instance",
+            destination_type: "CWL",
+            fields: &EC2_CONSOLE_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &LOG_GROUP_FORMATS,
+            suffix: None,
+            s3_tables: None,
+        },
+        // A record whose instant is the millisecond the message was handled rather than a
+        // record-ingestion timestamp.
+        Row {
+            sender: "Amazon EventBridge",
+            service: "events",
+            log_type: "INFO_LOGS",
+            resource_type: "event-sourcev2",
+            destination_type: "S3",
+            fields: &EVENTS_EVENT_SOURCE_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &OBJECT_FORMATS,
+            suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
+            s3_tables: None,
+        },
+        // Another sender whose vended traces go to the X-Ray destination ALONE, from a kind of
+        // resource that vends nothing else.
+        Row {
+            sender: "Amazon Bedrock",
+            service: "bedrock",
+            log_type: "TRACES",
+            resource_type: "project",
+            destination_type: "XRAY",
+            fields: &TRACE_FIELDS,
+            not_delivered_by_default: &["resource_arn"],
+            formats: &[],
+            suffix: None,
+            s3_tables: None,
+        },
+        // A kind of resource whose record carries fields the sender's other kinds of resource do
+        // not: the schema is published per log type, not per service.
+        Row {
+            sender: "AutoLoop",
+            service: "autoloop",
+            log_type: "INFO_LOGS",
+            resource_type: "datasyncengine",
+            destination_type: "S3",
+            fields: &AUTOLOOP_DATA_SYNC_FIELDS,
+            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            formats: &OBJECT_FORMATS,
+            suffix: Some((&ACCOUNT_SUFFIX_PATH_FIELDS, HOURLY_SUFFIX_PATH)),
+            s3_tables: None,
+        },
     ]
 }
 
 /// Every template the request's filters select, read page by page the way a client reads them.
-async fn slice(logs: &Logs, filter: &Value) -> Vec<Value> {
+///
+/// Shared with the sibling suites that read the same catalogue off the wire, so one suite's
+/// reading of a page is the reading every one of them asserts against.
+pub(crate) async fn slice(logs: &Logs, filter: &Value) -> Vec<Value> {
     let mut templates: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     loop {
@@ -552,21 +745,26 @@ async fn slice(logs: &Logs, filter: &Value) -> Vec<Value> {
 }
 
 /// What identifies one reported template.
-fn key_of(template: &Value) -> String {
-    let member = |name: &str| {
-        template
-            .get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
+pub(crate) fn key_of(template: &Value) -> String {
     [
-        member("service"),
-        member("logType"),
-        member("resourceType"),
-        member("deliveryDestinationType"),
+        member(template, "service"),
+        member(template, "logType"),
+        member(template, "resourceType"),
+        member(template, "deliveryDestinationType"),
     ]
     .join("|")
+}
+
+/// One string member of a reported template, empty where the catalogue publishes none.
+///
+/// Shared with the sibling suites that read the same catalogue off the wire, so one suite's
+/// reading of a member is the reading every one of them asserts against.
+pub(crate) fn member(template: &Value, name: &str) -> String {
+    template
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// Each published template under test is reported WHOLE as its sender publishes it.

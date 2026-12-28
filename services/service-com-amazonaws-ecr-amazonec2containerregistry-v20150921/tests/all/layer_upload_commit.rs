@@ -68,6 +68,11 @@ async fn given_upload(router: &MultiServiceRouter, case: &str, name: &str) -> St
         .to_string()
 }
 
+/// The smallest a layer part may be unless it is the LAST one of its upload: "Layer parts
+/// must be at least 5 MiB in size" (`LayerPartTooSmallException`). Spelled out here rather
+/// than imported, so a wrong floor in the implementation fails this suite.
+const MIN_PART: usize = 5 * 1024 * 1024;
+
 /// Stream `parts` into `upload_id` as consecutive layer parts.
 async fn upload_parts(
     router: &MultiServiceRouter,
@@ -123,20 +128,35 @@ fn absent_digest() -> String {
 ///
 /// The rows differ along what the rule generalises over: how many bytes the layer
 /// carries and how the client cut them into parts — the smallest layer one push sends, the
-/// few-byte and few-hundred-byte layers a tiny image pushes, a layer sent in equal parts, in
-/// parts of unequal sizes, in many small parts, and one of tens of kilobytes. The part
-/// boundaries are not part of the content, so the digest and the size follow from the bytes
-/// alone.
+/// few-byte and few-hundred-byte layers a tiny image pushes, a layer sent in one full part
+/// plus a remainder, and one sent in three parts. The part boundaries are not part of the
+/// content, so the digest and the size follow from the bytes alone.
+///
+/// Every part another part follows carries at least [`MIN_PART`] — "Layer parts must be at
+/// least 5 MiB in size" (`LayerPartTooSmallException`'s own documentation,
+/// `smithy_query(query="doc", shape="LayerPartTooSmallException")`), spelled out here rather
+/// than imported — so only a cut's LAST part may be smaller than that.
 #[tokio::test]
 async fn a_completed_upload_registers_its_layer_under_the_digest_of_its_bytes() {
     let cases: Vec<(&str, &str, Vec<usize>)> = vec![
         ("a two-byte layer", "two-bytes", vec![2]),
         ("a nineteen-byte layer", "nineteen-bytes", vec![19]),
         ("a 256-byte layer in one part", "small-layer", vec![256]),
-        ("a layer in three equal parts", "equal-parts", vec![1024, 1024, 1024]),
-        ("a layer in parts of unequal sizes", "uneven-parts", vec![7, 2, 4095, 13]),
-        ("a layer in many small parts", "many-parts", vec![3; 32]),
-        ("a layer of tens of kilobytes", "big-layer", vec![65_536, 17]),
+        (
+            "a layer in one full part and a remainder",
+            "floor-and-remainder",
+            vec![MIN_PART, 1024],
+        ),
+        (
+            "a layer in three parts, the last one small",
+            "three-parts",
+            vec![MIN_PART, MIN_PART, 13],
+        ),
+        (
+            "a layer of tens of kilobytes in one part",
+            "big-layer",
+            vec![65_553],
+        ),
     ];
 
     let router = emulator();

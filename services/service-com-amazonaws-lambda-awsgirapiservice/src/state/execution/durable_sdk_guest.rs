@@ -359,10 +359,11 @@ class InvokeConfig:
     """The configuration one CHAINED INVOCATION runs under.
 
     `function_name` is the function to invoke and `payload` the event it is handed, either of
-    which a handler may name here instead of in the call itself; `tenant_id` and `trace_id`
-    are the tenant the invocation is made under and the trace header it carries
-    (`ChainedInvokeOptions$TenantId`, `$XAmznTraceId`), and `name` is the name the operation
-    is recorded under.
+    which a handler may name here instead of in the call itself; `tenant_id`, `client_context`
+    and `trace_id` are the tenant the invocation is made under, the data about the invoking
+    function the invoked one is handed in its context object, and the trace header it carries
+    (`ChainedInvokeOptions$TenantId`, `$ClientContext`, `$XAmznTraceId`), and `name` is the
+    name the operation is recorded under.
     """
 
     def __init__(
@@ -372,6 +373,7 @@ class InvokeConfig:
         tenant_id=None,
         trace_id=None,
         name=None,
+        client_context=None,
         **options
     ):
         self.function_name = function_name
@@ -379,6 +381,7 @@ class InvokeConfig:
         self.tenant_id = tenant_id
         self.trace_id = trace_id
         self.name = name
+        self.client_context = client_context
         self.options = options
 
     def __repr__(self):
@@ -631,15 +634,18 @@ def _invoke_payload_text(payload):
     return _json.dumps(payload)
 
 
-def _invoke_call(target, input_text, tenant_id, execution_name=None):
+def _invoke_call(target, input_text, tenant_id, execution_name=None, client_context=None):
     """Invoke `target` and answer what the service said.
 
     The invocation is dispatched through the host's own call seam, so it is the very `Invoke`
     request a client makes: the invoked function RUNS, writes its own log and answers its own
     payload, and an invocation the service refuses is refused exactly as a client's is.
 
-    `tenant_id` is the RUN's own tenant, never a value the handler named, so a chained
-    invocation addresses the tenant of the execution that took it ([`DurableContext.invoke`]).
+    `tenant_id` is the tenant the invocation is made under and `client_context` the data about
+    the invoking function the invoked one is handed, each as the operation named it
+    (`ChainedInvokeOptions$TenantId`, `$ClientContext`) and otherwise the run's own
+    ([`DurableContext.invoke`]), so an invocation made for a tenant is one `Invoke` carries
+    that tenant on.
 
     `execution_name` is the `DurableExecutionName` the child execution is to be registered
     under, which the HOST reserved for this operation ([`_chained_child`]): naming it is what
@@ -654,6 +660,8 @@ def _invoke_call(target, input_text, tenant_id, execution_name=None):
         request["Payload"] = _base64.b64encode(input_text.encode("utf-8")).decode("ascii")
     if tenant_id is not None:
         request["TenantId"] = str(tenant_id)
+    if client_context is not None:
+        request["ClientContext"] = str(client_context)
     if execution_name:
         request["DurableExecutionName"] = str(execution_name)
     answered = _host.aws(_INVOKE_SERVICE, _INVOKE_OPERATION, "", _json.dumps(request))
@@ -1254,10 +1262,13 @@ class DurableContext:
         both raise `CallableRuntimeError` carrying that error's own message, so a handler that
         does not catch it fails this execution with the error the chain failed on.
 
-        The TENANT the invocation is made under is the RUN's own, read off the invocation
-        context this durable context was built from: a chained invocation stays inside the
-        tenant of the execution that took it, so no call of this operation can name another
-        one.
+        The OPTIONS this call names for the invocation are the ones the invocation is made
+        with: `tenant_id` is the tenant it is made under (`ChainedInvokeOptions$TenantId`) and
+        `client_context` the data about the invoking function the invoked one is handed in its
+        context object (`$ClientContext`), each named on this call or on a configuration passed
+        beside it. An invocation that names no tenant is made under the RUN's own, read off the
+        invocation context this durable context was built from, so a handler that names none
+        stays inside the tenant of the execution that took it.
         """
         target = function_name
         if target is None:
@@ -1275,7 +1286,18 @@ class DurableContext:
             held = _first_named(options, "payload", "Payload", "input", "event")
         if held is None:
             held = _member(config, "payload", "input")
-        tenant = getattr(self._context, "tenant_id", None)
+        tenant = _first_named(options, "tenant_id", "tenantId", "TenantId")
+        if tenant is None:
+            tenant = _member(config, "tenant_id", "tenantId", "TenantId")
+        if tenant is None:
+            tenant = getattr(self._context, "tenant_id", None)
+        client_context = _first_named(
+            options, "client_context", "clientContext", "ClientContext"
+        )
+        if client_context is None:
+            client_context = _member(
+                config, "client_context", "clientContext", "ClientContext"
+            )
         if name is None:
             name = _member(config, "name")
         input_text = _invoke_payload_text(held)
@@ -1291,7 +1313,11 @@ class DurableContext:
             tenant_id=tenant,
         )
         answered = _invoke_call(
-            target, input_text, tenant, _chained_child(identifier, target)
+            target,
+            input_text,
+            tenant,
+            _chained_child(identifier, target),
+            client_context,
         )
         refused = answered.get("refused")
         if refused:

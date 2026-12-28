@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::model_artifact_admission::{error_code, message, str_field, Emulator};
 use crate::sagemaker_job_execution_over_s3::{every_s3_action_on, given_job_role, own_image};
+use crate::training_job_execution::job_trial_component_arn;
 
 /// The bucket every run of this suite writes its artifact to.
 const BUCKET: &str = "training-job-run-artifacts";
@@ -240,12 +241,64 @@ async fn a_training_runs_artifacts_are_listable_and_then_deletable() {
         );
 
         // The component is a resource of its own, so losing the job's metadata leaves it
-        // listed — and `DeleteTrialComponent` is what takes it.
+        // listed — and `DeleteTrialComponent` is what takes it, once the lineage edges the run
+        // auto-tracked are released: a lineage entity that is still the source of an
+        // association is refused, which is the condition the caller clears with
+        // `DeleteAssociation` (the same order the lineage teardown of a run follows).
         assert_eq!(
             sourced_at(&emulator, case, &job_arn).await,
             vec![component.clone()],
             "case {case:?}: the run's component outlives the job's own metadata"
         );
+        let edges = emulator
+            .sagemaker_ok(
+                case,
+                "ListAssociations",
+                &json!({ "SourceArn": job_trial_component_arn(&job_arn, row.name, COMPONENT_SUFFIX) }),
+            )
+            .await;
+        let produced: Vec<String> = edges
+            .get("AssociationSummaries")
+            .and_then(Value::as_array)
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(|summary| str_field(summary, "DestinationArn"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            !produced.is_empty(),
+            "case {case:?}: the run is joined to what it produced, got {edges}"
+        );
+        let (status, refused) = emulator
+            .sagemaker(
+                "DeleteTrialComponent",
+                &json!({ "TrialComponentName": &component }),
+            )
+            .await;
+        assert_eq!(
+            (status, message(&refused)),
+            (400, "Cannot delete entity with associations.".to_string()),
+            "case {case:?}: a component still joined to what its run produced is refused, got \
+             {status} with {refused}"
+        );
+        for destination in &produced {
+            emulator
+                .sagemaker_ok(
+                    case,
+                    "DeleteAssociation",
+                    &json!({
+                        "SourceArn": job_trial_component_arn(
+                            &job_arn,
+                            row.name,
+                            COMPONENT_SUFFIX,
+                        ),
+                        "DestinationArn": destination,
+                    }),
+                )
+                .await;
+        }
         emulator
             .sagemaker_ok(
                 case,

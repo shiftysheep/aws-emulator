@@ -36,7 +36,8 @@
 //! - [`balances`] — the account balance `GetAccountBalance` reports, DERIVED from
 //!   the held records rather than stored.
 //! - [`pagination`] — the opaque `nextToken` the three paginated operations share,
-//!   minted and read through the workspace's own `page_tokens`.
+//!   minted and read through the workspace's own `page_tokens`, and the page SIZE
+//!   rule they share with it.
 //! - [`refusals`] — the wording the handlers state a shared failure in.
 
 pub mod balances;
@@ -48,7 +49,7 @@ pub mod seed;
 pub mod wire_enums;
 
 pub use balances::{account_balance_amounts, DerivedAmount};
-pub use pagination::{page, query_scope, InvalidPaginationToken};
+pub use pagination::{page, query_scope, InvalidPaginationToken, PageSize};
 pub use records::{
     BillingPeriodRange, BusinessUnitRecord, CreditMemoInfo, FinancialRecordRecord,
     FinancialRecordStore, InvoiceInfo, Money, PaymentInstrumentRecord, PaymentInstrumentStore,

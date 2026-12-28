@@ -1568,10 +1568,19 @@ pub struct StoredHypervisor {
     pub online_due: Option<SystemTime>,
     /// `LastSuccessfulMetadataSyncTime`, absent until a metadata sync has succeeded.
     pub last_successful_metadata_sync_time: Option<SystemTime>,
-    /// `LatestMetadataSyncStatus` — a `SyncMetadataStatus` value — absent until a
-    /// metadata sync has been started.
+    /// `LatestMetadataSyncStatus` — a `SyncMetadataStatus` value — as last PERSISTED, and
+    /// `None` for a record no status has ever been persisted for.
+    ///
+    /// What this field holds is an outcome NO operation of this API writes (a `FAILED` or
+    /// a `PARTIALLY_FAILED` sync the hypervisor itself reached out of band): a sync
+    /// STARTED through this API persists the instant it was requested at and nothing else
+    /// about its progress ([`Self::metadata_sync_started`]), so this field is never where
+    /// such a sync's status lives. What a read reports is
+    /// [`Self::latest_metadata_sync_status_as_of`].
     pub latest_metadata_sync_status: Option<String>,
-    /// `LatestMetadataSyncStatusMessage`.
+    /// `LatestMetadataSyncStatusMessage` as last persisted — the message beside the status
+    /// [`Self::latest_metadata_sync_status`] holds, kept and absent exactly as that field
+    /// is, and reported through [`Self::latest_metadata_sync_status_message_as_of`].
     pub latest_metadata_sync_status_message: Option<String>,
     /// When this record was created.
     pub created_time: SystemTime,
@@ -2623,8 +2632,9 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// reports the id it recorded.
     ///
     /// That leftover link resolves no hypervisor: the record is gone from this map, so
-    /// [`Self::hypervisor`] answers `None` for its ARN and every operation that resolves a
-    /// hypervisor refuses it as a missing one ([`MissingResource::Hypervisor`]) — the same
+    /// [`Self::hypervisor`] answers `None` for its ARN and every operation the record is the
+    /// SUBJECT of refuses it as a missing one ([`MissingResource::Hypervisor`], whose own doc
+    /// states that scope) — the same
     /// answer an ARN that was never imported takes, so which other resources still point at
     /// a deleted record never decides how a request naming it is refused.
     pub fn remove_hypervisor(&mut self, arn: &str) -> Option<StoredHypervisor> {
@@ -2813,11 +2823,15 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// [`MAPPINGS_NOT_CONFIGURED`] states), so a record reaching here has them and this
     /// writes the sync it is asked for.
     ///
-    /// What is persisted is the instant the sync was REQUESTED, the status and message
-    /// that instant puts the record in, and the time of a sync that had already
-    /// succeeded; every later report of the new sync's progress is derived from that
-    /// instant and the clock
-    /// ([`StoredHypervisor::latest_metadata_sync_status_as_of`]), so no reader moves it.
+    /// What is persisted about the new sync is the instant it was REQUESTED and nothing
+    /// else about its progress, beside the time of a sync that had already succeeded;
+    /// every report of the new sync's status, message and success time is derived from
+    /// that instant and the clock
+    /// ([`StoredHypervisor::latest_metadata_sync_status_as_of`]), so no reader moves it
+    /// and the record carries no second, stale copy of what those readers derive.
+    /// [`StoredHypervisor::latest_metadata_sync_status`] and its message are therefore
+    /// left exactly as they stand: a status this API never wrote is not rewritten by a
+    /// start either.
     ///
     /// A sync is also what MATERIALISES the hypervisor's virtual-machine inventory: it
     /// records every machine the hypervisor reports ([`synced_inventory`]) through
@@ -2842,9 +2856,6 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         // backwards or disappears because another sync was started.
         record.last_successful_metadata_sync_time = record.last_successful_metadata_sync_time_as_of(now);
         record.metadata_sync_started = Some(now);
-        let (status, message) = sync_status_as_of(now, now);
-        record.latest_metadata_sync_status = Some(status.to_string());
-        record.latest_metadata_sync_status_message = Some(message.to_string());
         // The machines are minted in the hypervisor's OWN region, read off the ARN this
         // store holds it under, so a machine and the hypervisor it runs on are regional
         // resources of one region.

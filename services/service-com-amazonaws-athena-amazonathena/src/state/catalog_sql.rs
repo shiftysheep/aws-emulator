@@ -2097,20 +2097,28 @@ fn committed_rows<Eng: Send + Sync + 'static>(
     output: &Destination,
     submission: &Submission<'_>,
 ) -> Result<Vec<String>, Failure> {
-    let added = match values.is_empty() {
-        true => None,
-        false => {
-            let sheet = Sheet {
-                columns: columns.to_vec(),
-                rows: values.to_vec(),
-            };
-            let directory = data::iceberg_commits::data_file_directory(&held.location);
-            Some(data::iceberg_commits::DataObject {
-                object: query_output::object_of(output, &directory, &sheet)?,
-                records: values.len(),
-            })
-        }
-    };
+    // WHICH PARTITION each row belongs to, by the transforms the table's own metadata states
+    // it is partitioned by: a table of this format is partitioned by a transform of one of its
+    // columns rather than by a column of its own, so the rows are grouped by the values those
+    // transforms give them and each group becomes ONE data file of that partition. A table
+    // that partitions nothing has one group holding every row of the write, which is the one
+    // data file such a commit has always written.
+    let spec = data::partition_spec(engine, metadata_location, target)?;
+    let mut added: Vec<data::iceberg_commits::DataObject> = Vec::new();
+    for (partition, rows) in partitioned_rows(&spec, columns, values)? {
+        let sheet = Sheet {
+            columns: columns.to_vec(),
+            rows,
+        };
+        let records = sheet.rows.len();
+        let directory =
+            data::iceberg_commits::partition_directory(&held.location, &spec, &partition);
+        added.push(data::iceberg_commits::DataObject {
+            object: query_output::object_of(output, &directory, &sheet)?,
+            records,
+            partition,
+        });
+    }
     let committed = data::iceberg_commits::committed(
         engine,
         target,
@@ -2140,6 +2148,60 @@ fn committed_rows<Eng: Send + Sync + 'static>(
         submission.now,
     )?;
     Ok(committed.data_files)
+}
+
+/// The rows `values` grouped by the PARTITION of the table they belong to, in the order of
+/// those partitions' values — each group as the partition's own values and the rows that fall
+/// in it.
+///
+/// `spec` is what the table is partitioned by. A table that partitions nothing has ONE group,
+/// holding every row of the write under no partition at all; a write of no row at all has no
+/// group, because a data file holding no record is not a file a commit adds.
+///
+/// A field whose source column this write does not carry — one the statement wrote no value
+/// into — holds no value, which is the same partition every other such row falls in.
+///
+/// A write whose rows fall into more partitions than this emulator writes objects for in one
+/// statement is REFUSED, under the same bound and the same wording as a write of a Hive table
+/// that would produce too many objects ([`query_output::too_many_objects`]): each partition is one
+/// data file this statement builds, and how many of them a write touches is the product of its
+/// rows and the values its partition column holds.
+fn partitioned_rows<'v>(
+    spec: &[::service_common::iceberg_partitioning::Field],
+    columns: &[SheetColumn<'_>],
+    values: &[Vec<Option<&'v str>>],
+) -> Result<
+    Vec<::service_common::iceberg_partitioning::PartitionGroup<Vec<Option<&'v str>>>>,
+    Failure,
+> {
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    // WHICH COLUMN each field of the spec reads, by the name the spec states — folded the way
+    // the catalog folds a column name, which is how a spec names the column it transforms.
+    let sources: HashMap<String, usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(at, column)| (glue_state::fold_name(column.name), at))
+        .collect();
+    // Grouped through the workspace's one grouping of a write by partition, which this layer
+    // supplies the CELLS to: a row here holds its values as the text the engine reported them
+    // as, read as the column's own Iceberg type ([`data::partition_spec`]).
+    ::service_common::iceberg_partitioning::grouped_by_partition(
+        spec,
+        values.to_vec(),
+        query_output::MAX_WRITTEN_OBJECTS,
+        |row, field| {
+            let held = sources
+                .get(&field.column)
+                .and_then(|at| row.get(*at).copied().flatten());
+            let cell = held.map_or(::service_common::iceberg_partitioning::Cell::Null, |text| {
+                ::service_common::iceberg_partitioning::cell_of_text(&field.column_type, text)
+            });
+            field.value(cell)
+        },
+    )
+    .ok_or_else(query_output::too_many_objects)
 }
 
 /// Whether a statement that rewrites rows rewrites a table of an OPEN TABLE FORMAT the
@@ -3557,7 +3619,8 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
         resolution
             .sources
             .iter()
-            .flat_map(data::DataSource::visible_columns),
+            .flat_map(data::DataSource::visible_columns)
+            .chain(resolution.declared.iter()),
     );
     // A VIEW's columns are among them: they are the ones its own query PROJECTS, each with the
     // type that query's own signature gives it, which no catalog entry declares (see
@@ -3602,7 +3665,8 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
             resolution
                 .sources
                 .iter()
-                .flat_map(data::DataSource::visible_columns),
+                .flat_map(data::DataSource::visible_columns)
+                .chain(resolution.declared.iter()),
         ),
     );
 
@@ -3622,6 +3686,11 @@ struct Resolution {
     sources: Vec<DataSource>,
     /// The catalog's own reporting tables the statement reads, already built.
     schema_tables: Vec<LocalTable>,
+    /// The columns of the relations above that are the RELATION's own rather than a catalog
+    /// table's — the columns a metadata table of a table of an open table format reports — each
+    /// with the type a data catalog would declare it with, so a statement reading one of them
+    /// is analysed against that type.
+    declared: Vec<DeclaredColumn>,
     /// The views to define over them, base-first.
     views: Vec<(String, String)>,
     /// The local names already resolved, ACROSS the whole statement, so a relation two
@@ -3777,7 +3846,7 @@ fn resolve<Eng: Send + Sync + 'static>(
                 let Some(state) = s3_state::service_state(engine) else {
                     return Err(Failure::emulator(OBJECT_STORE_UNREACHABLE));
                 };
-                let reported = {
+                let (reported, declared) = {
                     let store = state.lock();
                     data::metadata_table(
                         &store,
@@ -3788,6 +3857,12 @@ fn resolve<Eng: Send + Sync + 'static>(
                     )?
                 };
                 resolution.schema_tables.push(reported);
+                // What a metadata table's own columns ARE is the TABLE's, not this engine's:
+                // the fields of the partition structure `$partitions` reports are the fields of
+                // that table's partition spec. So they join the columns the statement's
+                // analysis resolves a reading and a type against, exactly as the columns of a
+                // catalog table the statement reads do.
+                resolution.declared.extend(declared);
                 resolution.resolved.insert(local.clone());
                 resolved.rewrites.insert(relation.written.clone(), local);
             }

@@ -250,6 +250,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::refusal_for_rule_actions(&input.actions) {
             return Err(CreateGatewayRuleErrorModeled::ValidationException(refusal).into());
         }
+        // ... and to the targets they route to: a model to send and a fallback chain to
+        // walk are "Supported only for inference targets", so a route carrying either for
+        // a target of another protocol configures routing this gateway could never
+        // perform and is refused before anything is stored
+        // (`crate::state::refusal_for_non_inference_routes`).
+        if let Some(refusal) =
+            crate::state::refusal_for_non_inference_routes(&input.actions, &gateway.targets)
+        {
+            return Err(CreateGatewayRuleErrorModeled::ValidationException(refusal).into());
+        }
         // A rule's priority is the order the gateway EVALUATES it in, so one
         // gateway holds at most one rule at any priority: a second rule at a
         // priority a sibling already holds would leave which of the two is

@@ -390,9 +390,13 @@ pub(super) fn octet_value(bytes: &[u8]) -> Option<Any> {
 
 /// A fresh sender nonce: [`NONCE_BYTES`] bytes from the system's randomness, as the one this
 /// plane sends on every answer.
+///
+/// Drawn through this crate's one source of unpredictable bytes
+/// ([`crate::state::fill_random`]), which is where the identifiers and the challenge password
+/// the control plane mints come from as well.
 pub(super) fn sender_nonce() -> Option<Vec<u8>> {
     let mut nonce = vec![0u8; NONCE_BYTES];
-    ::aws_lc_rs::rand::fill(&mut nonce).ok()?;
+    crate::state::fill_random(&mut nonce)?;
     Some(nonce)
 }
 
@@ -516,7 +520,7 @@ fn addresses(transported: &KeyTransRecipientInfo, certificate: &Certificate) -> 
 pub(super) fn sealed_envelope(recipient: &Certificate, content: &[u8]) -> Option<Vec<u8>> {
     let (algorithm, key_length) = content_encryption_algorithm(&ANSWER_CONTENT_ENCRYPTION)?;
     let mut key = vec![0u8; key_length];
-    ::aws_lc_rs::rand::fill(&mut key).ok()?;
+    crate::state::fill_random(&mut key)?;
     let (ciphertext, initialisation_vector) = aes_cbc_ciphertext(algorithm, &key, content)?;
     let transported = transported_key(recipient, &key)?;
 
@@ -637,5 +641,71 @@ fn aes_cbc_ciphertext(
             Some((buffer, initialisation_vector.as_ref().to_vec()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nonce this plane draws for every answer comes from the crate's one source of
+    /// unpredictable bytes, at the width RFC 8894 states, and is fresh per answer.
+    ///
+    /// The `CertRep` carrying it is pinned end to end by
+    /// `tests/all/connector_scep_enrolment.rs`, which drives `PKIOperation`; what this adds is
+    /// that the draw behind it is the same one the control plane's identifier mint uses.
+    #[test]
+    fn a_sender_nonce_is_drawn_fresh_at_the_width_this_plane_sends() {
+        let first = sender_nonce();
+        let second = sender_nonce();
+        assert_eq!(
+            first.as_ref().map(Vec::len),
+            Some(NONCE_BYTES),
+            "a sender nonce must be {NONCE_BYTES} bytes, got {first:?}"
+        );
+        assert_eq!(
+            second.as_ref().map(Vec::len),
+            Some(NONCE_BYTES),
+            "a second sender nonce must be {NONCE_BYTES} bytes, got {second:?}"
+        );
+        // The buffer went in as zeros, so a nonce of zeros is one nothing filled.
+        assert!(
+            first
+                .as_deref()
+                .is_some_and(|nonce| nonce.iter().any(|byte| *byte != 0)),
+            "a sender nonce must be drawn, got {first:?}"
+        );
+        assert_ne!(
+            first, second,
+            "two answers must not carry the same nonce, got {first:?} twice"
+        );
+    }
+
+    /// The content-encryption key of an answer is drawn the same way, so two answers sealing
+    /// the same content are not sealed under the same key.
+    ///
+    /// The width is read through the plane's own reading of the algorithm it seals an answer
+    /// under, rather than from a number written here.
+    #[test]
+    fn a_content_encryption_key_is_drawn_fresh_for_every_answer() {
+        let Some((_, key_length)) = content_encryption_algorithm(&ANSWER_CONTENT_ENCRYPTION)
+        else {
+            panic!("the algorithm this plane seals an answer under must be one it implements");
+        };
+        let mut first = vec![0_u8; key_length];
+        let mut second = vec![0_u8; key_length];
+        assert!(
+            crate::state::fill_random(&mut first).is_some()
+                && crate::state::fill_random(&mut second).is_some(),
+            "a content-encryption key of {key_length} bytes must be drawn"
+        );
+        assert!(
+            first.iter().any(|byte| *byte != 0),
+            "a content-encryption key must be drawn, got {first:?}"
+        );
+        assert_ne!(
+            first, second,
+            "two answers must not be sealed under the same key, got {first:?} twice"
+        );
     }
 }

@@ -28,11 +28,11 @@
 //! recorded envelope is this model's own. The two differ because the recorded responses
 //! differ, not because two authors chose differently.
 
-use ::aws_smithy_runtime_api::http::Response as WireResponse;
+use ::aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use ::service_common::error_type_locator::{without_error_shape_in_body, ERROR_TYPE_HEADER};
-use ::smithy_server_runtime::OperationError;
+use ::smithy_server_runtime::{OperationError, Service};
 
 /// The status a client-input refusal of the legacy surface carries: the `httpError` of the
 /// client-error shape the 2017-06-07 model declares for both mutating operations of that
@@ -318,6 +318,36 @@ impl LegacyRefusal {
             Self::BadRequest(body) => &body.message,
             Self::NotFound(body) => &body.message,
         }
+    }
+
+    /// This refusal as an ANSWER to `req`, rendered through the protocol every response of
+    /// this service passes through.
+    ///
+    /// WHY HERE: a refusal of this surface is reached at two seams — inside an operation's
+    /// handler, whose answer the framework's own sequence renders, and at the door this
+    /// service takes its pre-dispatch decisions at
+    /// ([`smithy_server_runtime::Service::override_operation`]), which renders its own. Both
+    /// answer the SAME class, so both render it the one way: through the service's own
+    /// protocol seam, which is where the absence of any error shape is stated
+    /// ([`without_error_shape`]). Rendering it here rather than at each of those doors is
+    /// what keeps the two from drifting.
+    #[must_use]
+    pub fn answered(&self, svc: &dyn Service, req: &WireRequest) -> WireResponse {
+        let definition = svc.definition();
+        let protocol = svc
+            .override_protocol()
+            .unwrap_or_else(|| definition.wire_protocol(req).protocol());
+        protocol
+            .serialize_error(
+                self.as_serializable(),
+                self.variant_schema(),
+                self.error_code(),
+                self.http_status(),
+            )
+            // The protocol writes one string member into its own envelope, so this cannot
+            // fail; a codec that somehow could not is answered in the envelope the framework
+            // renders a malformed request in.
+            .unwrap_or_else(|error| definition.framework_error_response(error, req))
     }
 }
 

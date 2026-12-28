@@ -454,13 +454,22 @@ async fn an_image_refusal_states_the_identifier_the_request_sent() {
 /// carries.
 #[tokio::test]
 async fn an_identifier_that_stopped_resolving_is_still_echoed_as_sent() {
-    // A manifest this suite pushes; its digest is whatever the registry computed over
-    // these bytes, read back from the push rather than written out here.
-    const MANIFEST: &str = r#"{"schemaVersion":2,"mediaType":"application/vnd.docker.distribution.manifest.v2+json","config":{},"layers":[]}"#;
-
     let router = emulator();
     let repository = "resolution-history";
     given_repository(&router, "the repository that held the image", repository).await;
+    // A manifest this suite pushes; its digest is whatever the registry computed over these
+    // bytes, read back from the push rather than written out here. An image has to have at
+    // least one layer (`PutImage`), so the blob is in the repository first and the manifest
+    // declares it.
+    let layer_bytes = b"the layer of the image whose identifiers stop resolving".to_vec();
+    let layer = given_layer(&router, "the image's layer", repository, &layer_bytes).await;
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
+        "layers": [{"digest": layer, "size": layer_bytes.len()}],
+    })
+    .to_string();
+    let manifest = manifest.as_str();
 
     let pushed = ok(
         &router,
@@ -468,7 +477,7 @@ async fn an_identifier_that_stopped_resolving_is_still_echoed_as_sent() {
         "PutImage",
         &json!({
             "repositoryName": repository,
-            "imageManifest": MANIFEST,
+            "imageManifest": manifest,
             "imageTag": "v1",
         }),
     )
@@ -483,7 +492,7 @@ async fn an_identifier_that_stopped_resolving_is_still_echoed_as_sent() {
         "PutImage",
         &json!({
             "repositoryName": repository,
-            "imageManifest": MANIFEST,
+            "imageManifest": manifest,
             "imageTag": "v2",
         }),
     )

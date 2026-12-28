@@ -68,8 +68,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 // handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400) for a
 // member whose value names no resource, `ResourceNotFoundException` (HTTP 404) for an
 // `agentSpaceId` or a `threatModelJobId` that resolves to nothing, `ConflictException`
-// (HTTP 409) for a job whose current status leaves nothing to stop, and
-// `InternalServerException` (HTTP 500).
+// (HTTP 409) for a job in a status no stop of it produced, and `InternalServerException`
+// (HTTP 500). A job a stop has ALREADY taken effect on is NOT one of them — see the status
+// gate in `handle`.
 #[smithy_macros::operation_error(
     "com.amazonaws.securityagent#StopThreatModelJob",
     extra_errors = [
@@ -186,11 +187,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A stop is for a job that is RUNNING (see
-        // `crate::state::ThreatModelJobRecord::is_stoppable`). A job that is already
-        // stopping has a stop in flight and a terminal one has nothing left to stop, so
-        // either conflicts with the job's current state: the service's `ConflictException`
-        // (HTTP 409), and the record left exactly as it was.
+        // A stop is satisfied the moment the job is in the state a stop puts it in, so a
+        // repeat of one — the normal reaction to a lost response, or a loop that stops until
+        // the job reads terminal — is answered as the success the first stop was: the
+        // operation's member-less output, and the record left exactly as the first stop and
+        // the clock left it, so the outcome that stop owes is not postponed by the retry (see
+        // `crate::state::ThreatModelJobRecord::stop_already_applied`).
+        if job.stop_already_applied() {
+            return Ok(StopThreatModelJobOutput {});
+        }
+
+        // Otherwise a stop is for a job that is RUNNING (see
+        // `crate::state::ThreatModelJobRecord::is_stoppable`). A job that ended for a reason
+        // of its own has a status no stop of it could have produced, so a stop conflicts with
+        // the job's current state: the service's `ConflictException` (HTTP 409), and the
+        // record left exactly as it was.
         if !job.is_stoppable() {
             return Err(StopThreatModelJobErrorModeled::ConflictException(
                 ConflictException {

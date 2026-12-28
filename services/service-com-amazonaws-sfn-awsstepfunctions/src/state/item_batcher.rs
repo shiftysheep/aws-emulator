@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 use super::integration::Failed;
 
 /// The member a batch carries its items under: "Items — an array of items".
-const ITEMS_MEMBER: &str = "Items";
+pub const ITEMS_MEMBER: &str = "Items";
 
 /// The member a batch carries the state's own `BatchInput` under.
 const BATCH_INPUT_MEMBER: &str = "BatchInput";
@@ -74,12 +74,17 @@ pub struct Batching {
 /// `items` grouped into the batches `batching` describes — the documents the state's
 /// iterations are handed, one per batch.
 ///
+/// `subject` is how a diagnosis NAMES the state these batches belong to
+/// ([`super::asl::named_state`]): the state's own name where the definition gives it one,
+/// and the subject a state tested by itself carries where it has none — no cause of this
+/// service quotes an empty name.
+///
 /// The `Err` is the `Map` state's own failure, under the language's data-limit error:
 /// an item larger than one batch may carry cannot be placed in any batch, and batches
 /// that together outgrow [`MAX_BATCHED_BYTES`] or outnumber [`MAX_BATCHES`] are not
 /// built past those bounds — a `BatchInput` is copied into every batch, so what one
 /// batch costs says nothing about what all of them cost.
-pub fn batches(state: &str, items: Vec<Value>, batching: &Batching) -> Result<Vec<Value>, Failed> {
+pub fn batches(subject: &str, items: Vec<Value>, batching: &Batching) -> Result<Vec<Value>, Failed> {
     let bytes_bound = match batching.max_bytes {
         0 => super::asl::MAX_PAYLOAD_BYTES,
         declared => declared.min(super::asl::MAX_PAYLOAD_BYTES),
@@ -100,15 +105,15 @@ pub fn batches(state: &str, items: Vec<Value>, batching: &Batching) -> Result<Ve
         let cost = item.to_string().len();
         if overhead.saturating_add(cost) > bytes_bound {
             return Err(too_large(format!(
-                "an item of the 'Map' state '{state}' is {cost} bytes, more than the \
-                 {bytes_bound} one batch of its 'ItemBatcher' may carry"
+                "an item of {subject} is {cost} bytes, more than the {bytes_bound} one batch of \
+                 its 'ItemBatcher' may carry"
             )));
         }
         let full_by_count = batching.max_items > 0 && held.len() >= batching.max_items;
         let full_by_bytes = held_bytes.saturating_add(cost) > bytes_bound;
         if !held.is_empty() && (full_by_count || full_by_bytes) {
             emitted = emitted.saturating_add(held_bytes);
-            exhausted(state, batched.len(), emitted)?;
+            exhausted(subject, batched.len(), emitted)?;
             batched.push(one(&held, batching));
             held = Vec::new();
             held_bytes = overhead;
@@ -120,25 +125,26 @@ pub fn batches(state: &str, items: Vec<Value>, batching: &Batching) -> Result<Ve
     // divide evenly into the bound it declared.
     if !held.is_empty() {
         emitted = emitted.saturating_add(held_bytes);
-        exhausted(state, batched.len(), emitted)?;
+        exhausted(subject, batched.len(), emitted)?;
         batched.push(one(&held, batching));
     }
     Ok(batched)
 }
 
 /// `Err` when the batches built so far have reached what ALL of one state's batches may
-/// hold: `count` of them, holding `emitted` bytes together.
-fn exhausted(state: &str, count: usize, emitted: usize) -> Result<(), Failed> {
+/// hold: `count` of them, holding `emitted` bytes together. `subject` names the state as
+/// every diagnosis of it does ([`batches`]).
+fn exhausted(subject: &str, count: usize, emitted: usize) -> Result<(), Failed> {
     if count >= MAX_BATCHES {
         return Err(too_large(format!(
-            "the 'ItemBatcher' of the 'Map' state '{state}' makes more than the {MAX_BATCHES} \
-             batches this emulator runs"
+            "the 'ItemBatcher' of {subject} makes more than the {MAX_BATCHES} batches this \
+             emulator runs"
         )));
     }
     if emitted > MAX_BATCHED_BYTES {
         return Err(too_large(format!(
-            "the batches of the 'Map' state '{state}' hold at least {emitted} bytes together, \
-             more than the {MAX_BATCHED_BYTES} this emulator carries"
+            "the batches of {subject} hold at least {emitted} bytes together, more than the \
+             {MAX_BATCHED_BYTES} this emulator carries"
         )));
     }
     Ok(())
@@ -182,6 +188,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    use super::super::asl::{named_state, MAP_STATE_SUBJECT};
+
+    /// How a diagnosis names the state these batches belong to, for a state the
+    /// definition gives a name ([`named_state`]) — what every caller of [`batches`]
+    /// hands it.
+    fn named() -> String {
+        named_state(MAP_STATE_SUBJECT, "Fan")
+    }
+
     #[test]
     fn items_are_grouped_into_the_batches_the_bound_describes() {
         let items: Vec<Value> = (1..=7).map(|index| json!({ "i": index })).collect();
@@ -196,7 +211,7 @@ mod tests {
                 max_items: *max_items,
                 ..Batching::default()
             };
-            let batched = batches("Fan", items.clone(), &batching).expect("the items batch");
+            let batched = batches(&named(), items.clone(), &batching).expect("the items batch");
             let sizes: Vec<usize> = batched.iter().map(item_count).collect();
             assert_eq!(
                 &sizes, expected,
@@ -226,7 +241,7 @@ mod tests {
             batch_input: Some(json!({ "run": "r-1" })),
             ..Batching::default()
         };
-        let batched = batches("Fan", vec![json!(1), json!(2), json!(3)], &batching)
+        let batched = batches(&named(), vec![json!(1), json!(2), json!(3)], &batching)
             .expect("the items batch");
         assert_eq!(
             batched,
@@ -247,7 +262,7 @@ mod tests {
             max_bytes: 14,
             ..Batching::default()
         };
-        let batched = batches("Fan", items, &batching).expect("the items batch");
+        let batched = batches(&named(), items, &batching).expect("the items batch");
         let sizes: Vec<usize> = batched.iter().map(item_count).collect();
         assert_eq!(
             sizes,
@@ -258,7 +273,7 @@ mod tests {
 
     #[test]
     fn an_item_larger_than_one_batch_fails_the_state() {
-        let refused = batches("Fan", vec![json!("aaaaaaaaaa")], &Batching { max_bytes: 4, ..Batching::default() })
+        let refused = batches(&named(), vec![json!("aaaaaaaaaa")], &Batching { max_bytes: 4, ..Batching::default() })
             .expect_err("an item no batch can carry is refused");
         assert_eq!(
             refused.error,
@@ -275,7 +290,7 @@ mod tests {
         let input: String = "a".repeat(overhead);
         let items: Vec<Value> = (0..256).map(|index| json!(index)).collect();
         let refused = batches(
-            "Fan",
+            &named(),
             items,
             &Batching {
                 max_items: 1,
@@ -300,7 +315,7 @@ mod tests {
     fn more_batches_than_this_emulator_runs_fail_the_state() {
         let items: Vec<Value> = (0..=MAX_BATCHES).map(|index| json!(index)).collect();
         let refused = batches(
-            "Fan",
+            &named(),
             items,
             &Batching {
                 max_items: 1,
@@ -313,6 +328,44 @@ mod tests {
             super::super::asl::DATA_LIMIT_ERROR,
             "a batch count past the ceiling is the language's data-limit failure, got {refused:?}"
         );
+    }
+
+    /// RULE: a diagnosis about one state's batches NAMES that state exactly ONCE, as the
+    /// subject its caller worded for it ([`named_state`]): the state's own name where the
+    /// definition gives it one, and the state under test where the definition `TestState`
+    /// takes is the state alone and carries none — never a name wrapped in a name, and
+    /// never an empty one.
+    #[test]
+    fn a_batcher_diagnosis_names_its_state_once_as_its_caller_worded_it() {
+        // (case, the subject the caller worded, the opening the cause carries)
+        let rows: &[(&str, String, &str)] = &[
+            (
+                "a state the definition names",
+                named_state(MAP_STATE_SUBJECT, "Fan"),
+                "an item of the 'Map' state 'Fan' is ",
+            ),
+            (
+                "the state tested by itself, which carries no name",
+                named_state(MAP_STATE_SUBJECT, ""),
+                "an item of the state under test is ",
+            ),
+        ];
+        for (case, subject, opening) in rows {
+            let refused = batches(
+                subject,
+                vec![json!("aaaaaaaaaa")],
+                &Batching {
+                    max_bytes: 4,
+                    ..Batching::default()
+                },
+            )
+            .expect_err("an item no batch can carry is refused");
+            assert!(
+                refused.cause.starts_with(opening),
+                "case {case:?}: expected a cause opening {opening:?}, got {:?}",
+                refused.cause
+            );
+        }
     }
 
     #[test]

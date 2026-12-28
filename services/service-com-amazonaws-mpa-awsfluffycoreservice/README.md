@@ -74,19 +74,40 @@ impl<Eng: Send + Sync + 'static> smithy_server_runtime::Operation for CreateThin
 
 ## Amazon Resource Names, and `skip_validation`
 
-This service words ONE refusal for every ARN-valued member: a value that is not a
-well-formed MPA ARN of the kind the member carries earns `ValidationException` (400) with
-the single sentence `src/state/addressed_arn.rs` states, whichever member carried it.
+A value that is not a well-formed MPA ARN of the kind its member carries earns
+`ValidationException` (400) on EVERY ARN-valued member of this service. WHICH SENTENCE it
+carries is PER MEMBER, because the text is recorded behaviour, and the class carries
+THREE — the refusal census at the top of `src/state.rs` names each one with the
+constructor that builds it, and they have to stay distinguishable by their text, so none
+of them is stated for another:
 
-That refusal is raised by the OPERATION, on its modelled error channel, so the sentence
+- a member that ADDRESSES AN APPROVAL TEAM is answered the standard constraint-violation
+  report, naming the member and the expression its value had to satisfy
+  (`addressed_arn::malformed_approval_team_arn`, in `src/state/addressed_arn.rs`);
+- a member that ADDRESSES AN IDENTITY SOURCE is answered the sentence that names the
+  member it rejected (`invalid_identity_source_arn` /
+  `INVALID_IDENTITY_SOURCE_ARN_MESSAGE`, in `src/state.rs`), on both operations that take
+  an `IdentitySourceArn`;
+- every other ARN-valued member is answered the one fixed sentence this service words the
+  rest of the class with (`invalid_arn` / `INVALID_ARN_MESSAGE`, in `src/state.rs`), which
+  names neither the member nor a grammar.
+
+So a member added later takes the sentence of the class its own resource kind falls in,
+not whichever constructor is nearest to hand; `src/state/addressed_arn.rs` holds the ARN
+GRAMMARS the members are judged against, not one sentence for all of them.
+
+That refusal is raised by the OPERATION, on its modelled error channel, so its sentence
 reaches the client under `ValidationException`'s own `@required` `Message` member. A
 refusal raised at the framework's constraint boundary cannot do that: it is rendered by
 the protocol's pre-handler envelope, which writes the message under a key that is not a
 member of the error shape, leaving an SDK that deserializes the refusal with no message at
-all. So each ARN-valued member carries `skip_validation` for itself on its input shape in
-`src/ops/types/`, and its grammar — the member's own `@pattern` and `@length`, named on the
-predicate — lives in `src/state/addressed_arn.rs`. Nothing else is taken off the boundary:
-every other member of every shape is still refused by the boundary walk.
+all. So each ARN-valued member whose grammar the MODEL declares carries `skip_validation`
+for itself on its input shape in `src/ops/types/`, and that grammar — the member's own
+`@pattern` and `@length`, named on the predicate — lives in `src/state/addressed_arn.rs`;
+a member the model gives no ARN grammar (`ResourceArn`, `IdentitySourceArn`) has nothing
+to take off the boundary and is judged by the predicate `src/state.rs` holds for its
+resource kind. Nothing else is taken off the boundary: every other member of every shape
+is still refused by the boundary walk.
 
 ## State
 

@@ -579,8 +579,8 @@ async fn a_live_name_is_unique_per_region_and_a_replayed_token_deploys_once() {
         minted,
         "a replayed token must answer with the deployment the first request minted"
     );
-    // And a DIFFERENT name under the same token still answers the first deployment, because
-    // the token — not the body — decides what a replay returns.
+    // And a DIFFERENT name under the same token is refused: the token is bound to the request
+    // it was first used with, so it cannot answer for a deployment of another model.
     let mut other = create_body(
         "token-deployment-two",
         &custom_model_arn(CATALOG_BASE_MODELS[1], "dddddd333333"),
@@ -588,10 +588,19 @@ async fn a_live_name_is_unique_per_region_and_a_replayed_token_deploys_once() {
         &[],
     );
     other["clientRequestToken"] = json!(token);
+    let refused = create(&emu, other).await;
     assert_eq!(
-        create(&emu, other).await.text("customModelDeploymentArn"),
-        minted,
-        "a replayed token deploys nothing a second time"
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ValidationException")),
+        "a token bound to another request must be refused, got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.text("message"),
+        "The client token was already used with different parameters.",
+        "the refusal is worded about the token, got {:?}",
+        refused.body
     );
 }
 

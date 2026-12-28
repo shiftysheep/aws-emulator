@@ -111,11 +111,11 @@ const ABSENT_DIGEST: &str =
 
 /// A Docker image manifest V2 schema 2 referencing no blob: what is under test is whether a
 /// registry holds an image and may serve it, not which blobs an image is built from — so the
-/// layer array the schema its media type names requires is there and empty.
+/// layer array the schema its media type names requires carries one descriptor, naming no blob.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// Batch, both Amazon ECR surfaces, IAM and CloudWatch Logs over ONE shared engine, the way

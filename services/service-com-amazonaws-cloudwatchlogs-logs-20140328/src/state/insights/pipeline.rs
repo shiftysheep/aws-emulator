@@ -506,6 +506,14 @@ fn store_structure(
             record.mark_structure(&container);
         }
     }
+    // A member the document wrote as a STRING carries text whatever it spells, which the record
+    // notes the same way, so a function defined over a number reads a parsed member by the type
+    // its document gave it ([`super::Record::texts`]).
+    for member in walked.strings {
+        if record.get(&member).is_some() {
+            record.mark_text(&member);
+        }
+    }
 }
 
 /// Report the ephemeral fields `names` as columns of the result.
@@ -719,29 +727,46 @@ fn parse_stage(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), 
 /// The regular expression one glob pattern stands for: every `*` captures the text it
 /// stands in for, and everything else matches itself.
 ///
-/// A `*` stands in for ONE RUN of the field's text, which is as far as the value it extracts
-/// reaches: the run ends where white space does, so a capture covers the value standing at that
-/// place in the text and never the text written after it — the words after a trailing `*`
-/// included. The pattern's literal parts are the only thing that can carry a space, so what a
-/// glob extracts is bounded by the pattern rather than by where the field happens to end.
+/// A `*` that the pattern writes LITERAL TEXT after stands in for one run of the field's text,
+/// which the literal after it ends: the run carries no white space, so such a capture covers the
+/// value standing at that place and not the words written after it. A `*` the pattern writes
+/// NOTHING after stands in for the REST OF THE LINE — there is no literal left to end its run,
+/// so it reaches to the end of the text it was matched against, white space and all. That is
+/// what makes the common "prefix, then the rest of the line" extraction carry the whole tail
+/// rather than its first word.
 ///
-/// A value a `*` may not cover is extracted by the OTHER form the command takes, the regular
-/// expression whose named groups say for themselves what each one matches.
+/// A value a bounded `*` may not cover is extracted by the OTHER form the command takes, the
+/// regular expression whose named groups say for themselves what each one matches.
 fn glob_to_pattern(glob: &str) -> String {
     let parts: Vec<&str> = glob.split('*').collect();
+    // Which wildcard has nothing written after it: the last one, and only when the pattern ends
+    // where it stands — a pattern whose text continues bounds every `*` it holds.
+    let trailing = parts
+        .len()
+        .checked_sub(1)
+        .filter(|last| parts.get(*last).is_some_and(|tail| tail.is_empty()));
     let mut pattern = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            pattern.push_str(GLOB_WILDCARD);
+            if Some(index) == trailing {
+                pattern.push_str(GLOB_TRAILING_WILDCARD);
+            } else {
+                pattern.push_str(GLOB_WILDCARD);
+            }
         }
         pattern.push_str(&::regex::escape(part));
     }
     pattern
 }
 
-/// What one `*` of a glob pattern compiles to: a captured run of characters that carries no
-/// white space, which is the extent of one value in a field's text ([`glob_to_pattern`]).
+/// What one `*` of a glob pattern compiles to where the pattern writes literal text after it: a
+/// captured run of characters that carries no white space, which is the extent of one value in a
+/// field's text ([`glob_to_pattern`]).
 const GLOB_WILDCARD: &str = r"(\S*)";
+
+/// What the LAST `*` of a glob pattern compiles to when the pattern writes nothing after it: the
+/// captured remainder of the line, white space and all ([`glob_to_pattern`]).
+const GLOB_TRAILING_WILDCARD: &str = r"(.*)";
 
 /// `eval`: define a field from an expression, as PPL writes it (`eval name = expression`).
 ///
@@ -794,13 +819,18 @@ fn rename(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Execu
                 break;
             }
             // A renamed field carries the WHOLE of what stood under the old name, a parsed
-            // structure's own mark included ([`super::Record::structures`]), so the string
-            // tests answer for it under its new name as they did under the old one.
+            // structure's own mark and the TYPE its document wrote it with included
+            // ([`super::Record::structures`], [`super::Record::texts`]), so the tests that read
+            // those answer for it under its new name as they did under the old one.
             let structure = record.holds_a_structure(&from);
+            let text = record.holds_text(&from);
             if let Some(value) = record.remove(&from) {
                 record.set(&to, value);
                 if structure {
                     record.mark_structure(&to);
+                }
+                if text {
+                    record.mark_text(&to);
                 }
             }
         }

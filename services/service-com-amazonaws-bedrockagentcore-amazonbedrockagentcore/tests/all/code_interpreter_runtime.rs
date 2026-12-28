@@ -833,8 +833,9 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
          that id does not echo it back, got {converged}"
     );
 
-    // A task STOPPED before it converges: the command never runs, so nothing it would
-    // have written is in the workspace, and the task settles in `canceled` with no run.
+    // A task STOPPED before it converges: its command chain is killed, so nothing it would
+    // have written is in the workspace, and the task settles in the status a killed command
+    // leaves — `failed`, with the status the kill signal left.
     let cancelled = tool(
         &router,
         "submit-a-task-to-cancel",
@@ -857,9 +858,12 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
             structured_text(&stopped, "taskStatus"),
             structured(&stopped, "exitCode").clone()
         ),
-        ("canceled".to_string(), Value::Null),
-        "a stop ends a task that has not finished in canceled, with nothing having exited, got \
-         {stopped}"
+        (
+            "failed".to_string(),
+            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE)
+        ),
+        "a stop kills a task that has not finished, so it ends failed on the status the kill \
+         signal left, got {stopped}"
     );
     let read_back = poll_task(&router, "read-the-stopped-task", &session, &cancel_id).await;
     assert_eq!(
@@ -867,7 +871,10 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
             structured_text(&read_back, "taskStatus"),
             structured(&read_back, "exitCode").clone()
         ),
-        ("canceled".to_string(), Value::Null),
+        (
+            "failed".to_string(),
+            Value::from(agentcore::state::KILLED_TASK_EXIT_CODE)
+        ),
         "a stopped task keeps what the stop left it with, got {read_back}"
     );
     let marker = tool(

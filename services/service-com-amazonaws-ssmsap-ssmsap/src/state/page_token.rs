@@ -44,10 +44,15 @@ pub enum PageError {
 ///
 /// What narrows a listing is the regional endpoint it was taken at, since every record of
 /// this service belongs to one Region, plus the parent record or records the request
-/// named. A `Filters` member is NOT part of it: filtering drops items from a listing
-/// without changing the key order of the ones it keeps, so a key still names the same
-/// position and a walk that keeps its filters still reports every matching item exactly
-/// once.
+/// named, plus any other member that selects WHICH of that parent's records the listing
+/// reports at all — a listing MODE that collapses several records down to one of each
+/// kind reports a set the other mode's own records sort inside, so a key the collapsed
+/// walk handed out names a position with uncollapsed records BELOW it that the other mode
+/// owes the caller. A `Filters` member is NOT part of it: a filter is the caller's own
+/// predicate on each item, re-stated on every page of the walk it belongs to, and it drops
+/// items from a listing without changing the key order of the ones it keeps, so a key
+/// still names the same position and a walk that keeps its filters still reports every
+/// matching item exactly once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Listing<'a> {
     /// `ListApplications`, whose keys are `ApplicationId`s, over one Region.
@@ -74,10 +79,20 @@ pub enum Listing<'a> {
         application_id: &'a str,
     },
     /// `ListConfigurationCheckOperations`, whose keys are `OperationId`s, over the one
-    /// application of one Region the request named.
+    /// application of one Region the request named AND the listing mode it was taken in.
+    ///
+    /// `latest_per_check` is the mode the handler selected the records under
+    /// ([`RegionState::configuration_check_operations_for`]): `true` collapses the runs of
+    /// each `ConfigurationCheckType` down to the most recently started one, `false`
+    /// reports every run. The two modes therefore report different record sets over the
+    /// same key order, so the mode is part of what a token marks rather than something a
+    /// later call may change under it. It is carried as the boolean the handler itself
+    /// selected by, so a request that leaves the member to its default and one that spells
+    /// that default out are one scope.
     ConfigurationCheckOperations {
         region: &'a str,
         application_id: &'a str,
+        latest_per_check: bool,
     },
     /// `ListConfigurationCheckDefinitions`, whose keys are `ConfigurationCheckType`s.
     /// The catalogue is the service's own, which neither a Region nor a record narrows,
@@ -108,6 +123,14 @@ pub enum Listing<'a> {
 /// record of its Region. It is distinct from every present value, which is written with
 /// its length first, because no id the model admits is empty.
 const ABSENT_SCOPE_VALUE: &str = "-";
+
+/// How [`Listing::token_prefix`] writes the listing mode that collapses the runs of each
+/// check down to the latest one, and the mode that reports every run
+/// ([`Listing::ConfigurationCheckOperations`]). The two are written as the scope values
+/// they are rather than as the mode names the model spells, since what the token is bound
+/// to is the record set the listing was taken over.
+const LATEST_PER_CHECK_SCOPE_VALUE: &str = "latest-per-check";
+const ALL_OPERATIONS_SCOPE_VALUE: &str = "all-operations";
 
 impl<'a> Listing<'a> {
     /// Marks a continuation token as this listing KIND's, and at which version it was
@@ -148,11 +171,20 @@ impl<'a> Listing<'a> {
             Self::Operations {
                 region,
                 application_id,
-            }
-            | Self::ConfigurationCheckOperations {
+            } => ::std::vec![Some(region), Some(application_id)],
+            Self::ConfigurationCheckOperations {
                 region,
                 application_id,
-            } => ::std::vec![Some(region), Some(application_id)],
+                latest_per_check,
+            } => ::std::vec![
+                Some(region),
+                Some(application_id),
+                Some(if latest_per_check {
+                    LATEST_PER_CHECK_SCOPE_VALUE
+                } else {
+                    ALL_OPERATIONS_SCOPE_VALUE
+                }),
+            ],
             Self::ConfigurationCheckDefinitions => Vec::new(),
             Self::OperationEvents {
                 region,

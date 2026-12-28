@@ -163,9 +163,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{caller_user_id, now_ms};
+        use crate::state::{acting_identity_arn, now_ms};
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateDomainUnitErrorModeled::InternalServerException(InternalServerException {
@@ -174,9 +178,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
         let now = now_ms();
-        // WHO this call attributes the change to, read before the store is written so the
-        // stamp cannot depend on anything the write did.
-        let updated_by = caller_user_id();
         store.settle_clock(now);
 
         // Authorization comes FIRST: a DataZone permission is held on a domain, so a
@@ -242,6 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // WHO this call attributes the change to: the profile the domain holds for the
+        // principal updating the unit, materialised now when it holds none for it yet. Read
+        // before the unit is taken mutably below.
+        let updated_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The unit was found under this same lock a few lines up, so it is still there; an
         // impossible disappearance is reported as a server fault rather than answered as
         // though the update had been applied.

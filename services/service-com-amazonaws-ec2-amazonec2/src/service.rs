@@ -111,10 +111,13 @@ pub mod authorization_diagnostics;
 /// the identity service's own seam, and the clause that points the refused caller at it.
 pub mod authorization_details;
 
-/// The `DryRun` flag a request carries, and the verdict EC2 gives it for an operation this
-/// emulator has not written yet: the answer [`FinishedEnvelope::served`] puts in place of the
-/// scaffold's 501, because the flag is a question about the CALLER that EC2 answers ahead of
-/// performing the request rather than one about the work the operation would have done.
+/// The `DryRun` flag a request carries, and the two verdicts EC2 gives it that no handler of
+/// this crate can give: for an operation this emulator has not written yet, the answer
+/// [`FinishedEnvelope::served`] puts in place of the scaffold's 501; and for a request the
+/// framework refused against a rule the MODEL declares for a value it stated, the answer that
+/// same place puts in front of that refusal — because the flag is a question about the CALLER
+/// that EC2 answers ahead of performing the request, rather than one about the work the
+/// operation would have done or about the values it would have read.
 pub mod dry_run;
 
 /// The one reading of an ec2Query request's own parameter list, and the bound the gates of this
@@ -399,6 +402,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // refusals this service's HANDLERS give for the rules the model cannot express
             // are a different path and already carry EC2's own codes (`crate::state`).
             Refusal::Invalid(violations) => {
+                // The `DryRun` PROBE, which stands in front of this whole refusal: the flag is
+                // answered without the request being made, so a value the request stated is
+                // never held to the rules the model declares for it — the verdict is stated
+                // around dispatch, where the request is at hand ([`dry_run`]), and this is
+                // where the refusal it stands in front of becomes known.
+                dry_run::refused_against_a_modelled_value(violations);
                 // The RESOURCE the request names first: EC2 resolves the resource a request is
                 // OF — the form of its id, then whether the account holds anything under it —
                 // before it answers for the request's own parameter values, so a request that
@@ -840,6 +849,15 @@ impl ServerProtocol for Ec2QueryEnvelope {
         if let Some(violation) = blob_parameters::unreadable_blob(request, input_schema) {
             return Err(ProtocolError::Invalid(vec![violation]));
         }
+        // And this is where the input is recorded as one whose `DryRun` probe this front door
+        // can answer — AFTER the two screens above, because a value no member of its declared
+        // type can hold is a refusal of the request's own FORM and the flag is read out of that
+        // very request ([`dry_run`]). What the record is for: the flag is answered WITHOUT the
+        // request being made, so the rules the model declares over the values it states are
+        // never reached, and a probe carrying one outside them is answered the verdict rather
+        // than the value's refusal — which the framework's walk, running while it builds the
+        // input, would otherwise have answered before any handler could.
+        dry_run::reading_an_input_that_declares_the_flag(input_schema);
         // The parameter list this request states its input in — its body, or its query string
         // for a request that sends its parameters in the URI
         // ([`request_parameters::parameter_list`]) — read by the same ec2Query reader the
@@ -1224,6 +1242,10 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // ([`resolution_order`]): cleared before the read that fills it, so one call's
         // refusal can never resolve another call's resource.
         resolution_order::forget_addressed_resource();
+        // Same for what the run knows about the `DryRun` flag of the call it serves
+        // ([`dry_run`]): cleared before the read and the walk that fill it, so one call's
+        // probe can never be answered from another call's refusal.
+        dry_run::forget_the_probed_input();
         // Same for the subnet option sets a projection hands the response renderer
         // ([`recorded_response_members`]): cleared before the call that fills the slot,
         // so one call's reported subnets can never carry another call's answer.
@@ -1364,6 +1386,16 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
                 dry_run::verdict_for_unwritten_operation(req, operation, &response)
             })
         {
+            response = verdict;
+        }
+        // The `DryRun` gate's other answer, for a request the FRAMEWORK refused against a rule
+        // the model declares for one of the values it stated: the flag is answered without the
+        // request being made, so those values are never reached and the probe's verdict stands
+        // in front of their refusal ([`dry_run`]). It is stated here because that refusal is
+        // found while the input is BUILT, which leaves no handler to answer the flag from its
+        // own place in its own sequence — and a request the framework accepted reaches this
+        // with nothing recorded, so its operation's own answer stands.
+        if let Some(verdict) = dry_run::verdict_for_a_refused_probe(req) {
             response = verdict;
         }
         // The PARAMETER BINDER's own refusal, answered last because it is found while the

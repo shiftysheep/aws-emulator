@@ -406,6 +406,19 @@ pub(super) fn result_window(domain: &Domain, named: &str) -> (usize, String) {
     (window, index_name)
 }
 
+/// How many terms one clause of a search of the index described by `schema` may name: that
+/// index's own `index.max_terms_count`, and the setting's own default
+/// ([`MAX_TERMS_COUNT`]) where it states none.
+///
+/// Read per INDEX rather than per request, because the engine builds the query once per shard:
+/// a search over two indexes is admitted by one and refused by the other where their settings
+/// differ, and raising the setting admits a clause the index refused before.
+pub(super) fn max_terms_count(schema: &::aws_smithy_types::Document) -> i64 {
+    setting_number(schema, MAX_TERMS_COUNT_SETTING)
+        .filter(|stated| *stated >= 0)
+        .unwrap_or(MAX_TERMS_COUNT)
+}
+
 /// How a search asks for its answer beside the query that selects the documents: the page it
 /// wants, the order it wants that page taken in, and the fragments it wants on each hit.
 ///
@@ -615,6 +628,24 @@ pub(super) fn selected_documents(
                 &index.index_name,
                 ingest::ILLEGAL_ARGUMENT_EXCEPTION,
                 &fielddata_disabled(field),
+            )));
+        }
+        // ONE clause's own BREADTH is bounded by this index's own `index.max_terms_count`: the
+        // engine builds a query per shard, so a clause naming more terms than the index admits
+        // is the shard failing to build it — refused per shard, as the bound above is, rather
+        // than compared against every document.
+        let named = select.most_terms();
+        let admitted = max_terms_count(&index.schema);
+        if i64::try_from(named).unwrap_or(i64::MAX) > admitted {
+            return Err(Box::new(all_shards_failed(
+                &index.index_name,
+                QUERY_SHARD_EXCEPTION,
+                &format!(
+                    "failed to create query: The number of terms [{named}] used in the Terms \
+                     Query request has exceeded the allowed maximum of [{admitted}]. This \
+                     maximum can be set by changing the [index.{MAX_TERMS_COUNT_SETTING}] index \
+                     level setting."
+                ),
             )));
         }
         // A bound the field it is compared against reads no value of its type from states no

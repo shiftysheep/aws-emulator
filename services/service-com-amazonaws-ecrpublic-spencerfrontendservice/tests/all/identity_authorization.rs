@@ -95,7 +95,20 @@ impl Emulator {
 
     /// One call to this service, with `access_key_id` in the SigV4 credential scope.
     async fn call(&self, access_key_id: &str, operation: &str, body: &Value) -> (u16, Value) {
-        let request = http::Request::builder()
+        self.addressed_call(access_key_id, None, operation, body)
+            .await
+    }
+
+    /// [`Self::call`] addressed to the endpoint `host` — what the request CLAIMS to have
+    /// reached, which is a claim and not where this emulator serves anything.
+    async fn addressed_call(
+        &self,
+        access_key_id: &str,
+        host: Option<&str>,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("content-type", "application/x-amz-json-1.1")
@@ -107,7 +120,11 @@ impl Emulator {
                      /{ARN_NAMESPACE}/aws4_request, SignedHeaders=host;x-amz-target, \
                      Signature=00"
                 ),
-            )
+            );
+        if let Some(host) = host {
+            builder = builder.header("host", host);
+        }
+        let request = builder
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
             ))
@@ -921,4 +938,192 @@ async fn a_refused_create_stores_nothing_and_the_missing_grant_restores_the_iden
         "case \"the terminal administrative read\": expected the created repository, \
          got {listed}"
     );
+}
+
+/// The repository names the published-address rows are driven over: forms the modelled
+/// `RepositoryName` pattern admits, differing along the separator between two runs and along
+/// how many namespacing slashes the name carries (`smithy_query(query="shape",
+/// shape="RepositoryName")`).
+const PUBLISHED_NAMES: [&str; 3] = ["gallery-probe", "team/app", "a1/b2.c3_d4"];
+
+/// The endpoint a request CLAIMS to have reached, as a `Host` field — the forms a client
+/// addresses this emulator by, and no claim at all. What a caller claims is a claim: the
+/// address the API publishes follows where the gallery's plane is SERVED.
+const CLAIMED_ENDPOINTS: [(&str, Option<&str>); 4] = [
+    ("the endpoint host an SDK client sends", Some("api.ecr-public.us-east-1.amazonaws.com")),
+    ("a loopback socket a client dialled directly", Some("127.0.0.1:38000")),
+    ("a bracketed IPv6 literal on a port nothing here bound", Some("[::1]:38001")),
+    ("no endpoint on the request at all", None),
+];
+
+/// The grants the creating principal carries: the create and both reads it is driven through.
+const AUTHOR_ACTIONS: [&str; 3] = [
+    "ecr-public:CreateRepository",
+    "ecr-public:DescribeRepositories",
+    "ecr-public:DescribeRegistries",
+];
+
+/// The grants the reading principal carries: the reads alone, so it creates nothing itself.
+const READER_ACTIONS: [&str; 2] = [
+    "ecr-public:DescribeRepositories",
+    "ecr-public:DescribeRegistries",
+];
+
+/// RULE: the gallery address this service publishes for a repository is a property of where
+/// that plane is SERVED, so every principal is published the same value — the identity a
+/// request speaks for reaches neither the authority nor the path of `Repository$repositoryUri`,
+/// and neither does what the request claims about the endpoint it reached. The owning account
+/// is reported in `registryId` instead, and the value stays the registry's own URI followed by
+/// the repository's name.
+///
+/// Driven here rather than on the assembled router because the rule needs this service beside
+/// IAM and STS — who a request speaks for lives in IAM's access-key registry and STS resolves
+/// it — and this crate depends on both, so its own test binary mounts exactly those three
+/// ([`Emulator`]). The router's `ecr_public_published_repository_uri_is_principal_independent`
+/// suite drove the same rule and is retired to a husk, because the binary that links every
+/// service of the workspace paid for a suite this crate can run.
+///
+/// The rows differ along what the rule generalises over: WHICH principal reads (an IAM user
+/// allowed to create, a second allowed only to read, and the account's own ambient credential),
+/// WHICH operation publishes the value (the create, the named read, the unfiltered page), the
+/// endpoint each request claims to have reached, and the repository-name forms the modelled
+/// pattern admits.
+#[tokio::test]
+async fn every_principal_is_published_the_same_gallery_address_for_a_repository() {
+    let emulator = Emulator::new();
+    let author = emulator
+        .user("gallery-author", Some(&allow_actions(&AUTHOR_ACTIONS)))
+        .await;
+    let reader = emulator
+        .user("gallery-reader", Some(&allow_actions(&READER_ACTIONS)))
+        .await;
+
+    for name in PUBLISHED_NAMES {
+        let case = format!("CreateRepository of {name:?}");
+        let (status, created) = emulator
+            .call(
+                &author.access_key_id,
+                "CreateRepository",
+                &json!({"repositoryName": name}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the granted create to be served, got {status} with {created}"
+        );
+        let published = published_uri(&case, &created["repository"]);
+        let registry_id = created["repository"]["registryId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a registryId, got {created}"))
+            .to_string();
+        assert_published_address(&case, &published, name, &registry_id);
+
+        for (claim, host) in CLAIMED_ENDPOINTS {
+            for (principal, access_key_id) in [
+                ("the reading IAM user", reader.access_key_id.as_str()),
+                ("the creating IAM user", author.access_key_id.as_str()),
+                ("the account's own credential", ACCOUNT_KEY),
+            ] {
+                let case = format!("{principal} reading {name:?} at {claim}");
+                // The named read and the unfiltered page: both publish the address, so both
+                // have to publish the one value.
+                let (status, named) = emulator
+                    .addressed_call(
+                        access_key_id,
+                        host,
+                        "DescribeRepositories",
+                        &json!({"repositoryNames": [name]}),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the granted read to be served, got {status} with \
+                     {named}"
+                );
+                let read = published_uri(&case, &named["repositories"][0]);
+                assert_eq!(
+                    read, published,
+                    "case {case:?}: expected the value the create published, got {read:?}"
+                );
+                assert_published_address(&case, &read, name, &registry_id);
+
+                let (status, page) = emulator
+                    .addressed_call(access_key_id, host, "DescribeRepositories", &json!({}))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the page to be served, got {status} with {page}"
+                );
+                let listed = page["repositories"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected a page, got {page}"))
+                    .iter()
+                    .find(|entry| entry["repositoryName"].as_str() == Some(name))
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected the page to carry {name:?}, got {page}")
+                    });
+                let paged = published_uri(&case, listed);
+                assert_eq!(
+                    paged, read,
+                    "case {case:?}: expected the page to publish the address the named read \
+                     published, got {paged:?}"
+                );
+
+                // The composition the model documents, read by the same principal: a
+                // repository's URI is the REGISTRY's URI followed by the repository's name.
+                let (status, registries) = emulator
+                    .addressed_call(access_key_id, host, "DescribeRegistries", &json!({}))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the registry read to be served, got {status} with \
+                     {registries}"
+                );
+                let registry_uri = registries["registries"][0]["registryUri"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected a registryUri, got {registries}")
+                    });
+                assert_eq!(
+                    read,
+                    format!("{registry_uri}/{name}"),
+                    "case {case:?}: expected the registry's URI followed by the repository's \
+                     name, got {read:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The `repositoryUri` one answer published.
+fn published_uri(case: &str, repository: &Value) -> String {
+    repository["repositoryUri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a repositoryUri, got {repository}"))
+        .to_string()
+}
+
+/// What every published gallery address carries, whoever asked: the repository's own name as
+/// its last path segment, and NONE of the facts that would make the value caller- or
+/// Region-specific — the owning account (reported in `registryId` instead), the private
+/// registry's `dkr` label, the API endpoint's own host, or a Region label.
+fn assert_published_address(case: &str, published: &str, name: &str, registry_id: &str) {
+    let (authority, path) = published
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {case:?}: expected an authority and a path, got {published:?}"));
+    assert!(
+        path.ends_with(name),
+        "case {case:?}: expected the repository's own name last, got {published:?}"
+    );
+    assert!(
+        !authority.is_empty(),
+        "case {case:?}: expected an authority a client can dial, got {published:?}"
+    );
+    for absent in [registry_id, "dkr", "amazonaws.com", API_REGION] {
+        assert!(
+            !authority.contains(absent),
+            "case {case:?}: expected the published authority to carry no {absent:?}, got \
+             {published:?}"
+        );
+    }
 }

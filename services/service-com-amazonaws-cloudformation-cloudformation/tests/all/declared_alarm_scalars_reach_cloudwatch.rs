@@ -238,11 +238,18 @@ fn rows() -> Vec<Row> {
             resource_type: "AWS::CloudWatch::CompositeAlarm",
             alarm_type: "CompositeAlarm",
             reported_in: "CompositeAlarms",
+            // The two suppression periods are measured against the suppressor alarm's own
+            // state, and each is "required only when ActionsSuppressor is specified"
+            // (`PutCompositeAlarmInput$ActionsSuppressorWaitPeriod` /
+            // `$ActionsSuppressorExtensionPeriod`), so the row names the alarm its periods are
+            // counted against — the metric alarm the quoted row deploys first — and keeps its
+            // own subject, which is the TYPE each quoted scalar reaches CloudWatch as.
             properties: json!({
                 "AlarmName": "alarm-scalars-composite-rollup",
                 "AlarmRule": "ALARM(alarm-scalars-quoted-errors)",
                 "AlarmDescription": "the roll-up over the stack's own alarms",
                 "ActionsEnabled": "true",
+                "ActionsSuppressor": "alarm-scalars-quoted-errors",
                 "ActionsSuppressorWaitPeriod": {"Ref": "WaitPeriod"},
                 "ActionsSuppressorExtensionPeriod": "60",
             }),
@@ -250,6 +257,7 @@ fn rows() -> Vec<Row> {
             reported: vec![
                 ("AlarmRule", json!("ALARM(alarm-scalars-quoted-errors)")),
                 ("ActionsEnabled", json!(true)),
+                ("ActionsSuppressor", json!("alarm-scalars-quoted-errors")),
                 ("ActionsSuppressorWaitPeriod", json!(120)),
                 ("ActionsSuppressorExtensionPeriod", json!(60)),
             ],

@@ -5,22 +5,25 @@
 //! THE RULE UNDER TEST: an operation that changes a trail "must be called from the Region
 //! in which the trail was created; otherwise, an InvalidHomeRegionException exception is
 //! thrown" (the model doc of the trail writes, e.g. `smithy_query` query="doc"
-//! shape="PutEventSelectors"), so it resolves the trail its identifier names across the
-//! ACCOUNT and refuses a trail homed elsewhere with the Region to call again in
-//! (`tests/all/home_region_refusal_wording.rs` pins that wording and spans the operations).
-//! That resolution is what this suite bounds from the other side: the home-Region refusal
-//! is for a trail the account really holds, and an identifier the account holds no trail
-//! for is still `TrailNotFoundException` — so the broader lookup swallows neither refusal.
+//! shape="PutEventSelectors"), which refuses a trail the called Region HOLDS but does not
+//! own — the shadow copy a multi-Region trail has in every Region — with the Region to
+//! call again in (`tests/all/home_region_refusal_wording.rs` pins that wording and spans
+//! the operations). That refusal is what this suite bounds from the other side: an
+//! identifier naming no trail the called Region holds is `TrailNotFoundException`, whether
+//! the account homes no trail of the name anywhere or homes a single-Region one elsewhere
+//! — so neither refusal swallows the other.
 //!
-//! What the two refusals turn on is the FORM of the identifier, which decides what it
+//! What the refusals also turn on is the FORM of the identifier, which decides what it
 //! names: a trail ARN carries a Region, so it names the trail of that name created in
 //! THAT Region and nothing when that Region homes none; a bare name carries no Region, so
-//! it names the trail of that name wherever the account homes it.
+//! it names the trail of that name the called Region can address.
 //!
 //! The rows span that class along what the rule generalises over: the operation (the two
 //! whose not-found refusals state different subjects — a trail's ARN and its bare name),
-//! the identifier form, the Region the call is made from, and whether the account homes a
-//! trail of the name at all and, if so, where.
+//! the identifier form, the Region the call is made from, whether the account homes a
+//! trail of the name at all and, if so, where, and whether that trail reaches the called
+//! Region (`tests/all/trail_write_region_visibility.rs` holds that half of the rule across
+//! every trail write).
 //!
 //! Every case goes over the wire through the shared harness (`tests/all/emulator.rs`).
 
@@ -74,13 +77,18 @@ const TRAIL_WRITES: &[TrailWrite] = &[
     }),
 ];
 
-/// Create `name` in `region` over the wire and hand back the ARN the service minted.
-async fn create_trail(emulator: &Emulator, region: &str, name: &str) -> String {
+/// Create `name` in `region` over the wire, applying to all Regions when `multi_region`
+/// is set, and hand back the ARN the service minted.
+async fn create_trail(emulator: &Emulator, region: &str, name: &str, multi_region: bool) -> String {
     emulator
         .call_in(
             "CreateTrail",
             region,
-            &json!({ "Name": name, "S3BucketName": BUCKET }),
+            &json!({
+                "Name": name,
+                "S3BucketName": BUCKET,
+                "IsMultiRegionTrail": multi_region,
+            }),
         )
         .await
         .expect_ok(&format!("CreateTrail {name} in {region}"))
@@ -107,9 +115,10 @@ fn home_region_message(called_region: &str, home_region: &str) -> String {
     )
 }
 
-/// An identifier the ACCOUNT homes no trail for is refused as a trail that does not exist,
-/// however broadly a write resolves one — while the very same call for a trail the account
-/// does home, made from another Region, is refused with that trail's home Region.
+/// An identifier naming no trail the called Region holds is refused as a trail that does
+/// not exist — whether no Region homes one of the name or a single-Region trail elsewhere
+/// does — while the very same call for a trail that Region DOES hold, as the shadow copy
+/// of a multi-Region trail homed elsewhere, is refused with that trail's home Region.
 #[tokio::test]
 async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
     // The Region a trail of the name under test is homed in, and a third Region that
@@ -117,15 +126,20 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
     let home_region = "us-west-2";
     let empty_region = "eu-west-1";
     let away_region = "us-east-1";
-    let name = "resolved-across-the-account";
+    // A multi-Region trail, so the away Region holds its shadow copy and a write made
+    // there addresses a trail it may not drive.
+    let name = "reaching-every-region";
+    // A single-Region trail homed beside it, which no other Region holds at all.
+    let single_region_name = "homed-in-one-region";
 
     let emulator = Emulator::new();
-    let arn = create_trail(&emulator, home_region, name).await;
+    let arn = create_trail(&emulator, home_region, name, true).await;
+    let single_region_arn = create_trail(&emulator, home_region, single_region_name, false).await;
 
     for (operation, subject, body) in TRAIL_WRITES {
         // (the case, the Region the call is made in, the identifier as the request
         // writes it, the refusal it answers)
-        let cases: [(&str, &str, String, Refusal); 5] = [
+        let cases: [(&str, &str, String, Refusal); 7] = [
             (
                 "a bare name no Region homes",
                 away_region,
@@ -165,6 +179,24 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
                 arn.clone(),
                 Refusal::HomeRegion,
             ),
+            (
+                "the bare name of a single-Region trail homed elsewhere",
+                away_region,
+                single_region_name.to_string(),
+                Refusal::NotFound {
+                    name: single_region_name.to_string(),
+                    arn: trail_arn(away_region, single_region_name),
+                },
+            ),
+            (
+                "the home-Region ARN of a single-Region trail, called from elsewhere",
+                away_region,
+                single_region_arn.clone(),
+                Refusal::NotFound {
+                    name: single_region_name.to_string(),
+                    arn: single_region_arn.clone(),
+                },
+            ),
         ];
 
         for (case, called_region, identifier, refusal) in cases {
@@ -194,8 +226,22 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
         }
 
         // None of those refusals wrote anything: the same call, made in the trail's own
-        // Region, is served — by the bare name and by the ARN alike.
-        for (form, identifier) in [("a bare name", name.to_string()), ("its ARN", arn.clone())] {
+        // Region, is served — by the bare name and by the ARN alike, for the trail that
+        // reaches every Region and for the one homed in this Region only.
+        for (form, identifier, expected) in [
+            ("a bare name", name.to_string(), arn.clone()),
+            ("its ARN", arn.clone(), arn.clone()),
+            (
+                "the single-Region trail's bare name",
+                single_region_name.to_string(),
+                single_region_arn.clone(),
+            ),
+            (
+                "the single-Region trail's ARN",
+                single_region_arn.clone(),
+                single_region_arn.clone(),
+            ),
+        ] {
             let served = emulator
                 .call_in(operation, home_region, &body(&identifier))
                 .await;
@@ -203,7 +249,7 @@ async fn an_identifier_no_trail_answers_to_is_refused_as_not_found() {
                 served
                     .expect_ok(&format!("{operation} by {form} in {home_region}"))
                     .get("TrailARN"),
-                Some(&json!(arn)),
+                Some(&json!(expected)),
                 "case {operation} by {form} in {home_region}: expected the trail the \
                  identifier names, got {served:?}"
             );

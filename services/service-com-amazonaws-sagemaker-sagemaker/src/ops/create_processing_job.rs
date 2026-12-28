@@ -331,12 +331,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(existing) = store.processing_jobs.get(&input.processing_job_name) {
             return Err(CreateProcessingJobErrorModeled::ResourceInUse(ResourceInUse {
                 // Recorded wire behaviour: the fixed text, with the ARN of the job already
-                // holding the name in round brackets as its only variable part.
-                message: Some(format!(
-                    "Job name must be unique within an AWS account and region, and a job \
-                     with this name already exists ({})",
-                    existing.arn
-                )),
+                // holding the name in round brackets as its only variable part — the one
+                // sentence every job family answers a held name with
+                // (`crate::state::job_name`).
+                message: Some(crate::state::job_name_in_use(&existing.arn)),
             })
             .into());
         }

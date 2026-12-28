@@ -198,16 +198,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // And the group has to be one a pool can be maintained for: a warm pool holds
         // instances the group starts, each worth one unit of On-Demand capacity, so a group
-        // whose mixed instances policy buys Spot capacity or counts its capacity in weights
-        // cannot hold one ([`crate::state::warm_pools::excludes_warm_pool`]). Taken against
+        // that buys Spot capacity — through the launch template it launches from or through a
+        // mixed instances policy — or counts its capacity in weights cannot hold one
+        // ([`crate::state::warm_pools::group_excludes_warm_pool`]). Taken against
         // the configuration the group HOLDS, before any member of the request is stored, so
         // the group keeps no warm-pool configuration at all.
-        if crate::state::warm_pools::excludes_warm_pool(group.mixed_instances_policy.as_ref()) {
+        if crate::state::warm_pools::group_excludes_warm_pool(&*self.engine, group) {
             crate::state::audit(
                 ctx.parts(),
                 "PutWarmPool",
                 &group_name,
-                "refused: the group's mixed instances policy supports no warm pool",
+                "refused: the group's launch source supports no warm pool",
             );
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,

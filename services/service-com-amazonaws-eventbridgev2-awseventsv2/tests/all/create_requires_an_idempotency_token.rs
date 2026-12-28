@@ -4,9 +4,9 @@
 //! `crate::an_idempotency_token_is_required`, which is where the rule lives, beside
 //! `crate::idempotency_token_value_boundary` for the values that member may carry.
 //!
-//! A call whose input declares the member is REFUSED when the request states it not at all —
-//! recorded behaviour requires the member on the wire, whatever the model's optional marking and
-//! its client-side default say — and refused in the constraint envelope the member's own
-//! `@length` 1..64 and `@pattern` put a value they exclude in. The suite that pins both readings
-//! spans every call that takes the member: the three creates and the rotation of a webhook
-//! credential.
+//! A create of a resource ON an event bus is REFUSED when the request states the member not at
+//! all — recorded behaviour requires it on the wire there, whatever the model's optional marking
+//! and its client-side default say — while the create of the event bus itself is served without
+//! one (`crate::a_bus_create_states_no_idempotency_token`). A value the member DOES state is
+//! refused in the constraint envelope its own `@length` 1..64 and `@pattern` put a value they
+//! exclude in.

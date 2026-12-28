@@ -184,7 +184,11 @@ fn created_configuration() -> Value {
 
 /// The service's own `smithy-model/`, parsed — the one source this suite reads the
 /// membership of the gate out of.
-fn model() -> Value {
+///
+/// Reachable from the sibling suites, so a case elsewhere that has to say which side of
+/// the gate an operation is on reads it off the model through [`declares_the_state_error`]
+/// rather than carrying a second list of its own.
+pub(crate) fn model() -> Value {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
@@ -195,7 +199,7 @@ fn model() -> Value {
 
 /// Whether `operation`'s own model declares the state error — the fact that decides
 /// whether the shared gate judges it.
-fn declares_the_state_error(model: &Value, operation: &str) -> bool {
+pub(crate) fn declares_the_state_error(model: &Value, operation: &str) -> bool {
     let shape = &model["shapes"][format!("com.amazonaws.connectcampaignsv2#{operation}")];
     assert_eq!(
         shape["type"].as_str(),

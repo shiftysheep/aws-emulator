@@ -5,13 +5,17 @@
 //!
 //! The rule under test, asserted over a table that spans the class rather than over one
 //! request — the rows differ in record type (`SRV`, `A`, `AAAA`, a service that publishes no
-//! DNS record at all), in network mode (`awsvpc`, `bridge`, `host`) and in the form of the
-//! triplet (`port` only, the complete `containerName`+`containerPort` pair, both, a half
-//! pair, neither, a container the revision does not declare, a port it does not publish):
+//! DNS record at all), in network mode (`awsvpc`, `bridge`, `host`, `none`) and in the form
+//! of the triplet (`port` only, the complete `containerName`+`containerPort` pair, both, a
+//! half pair, neither, a container the revision does not declare, a port it does not
+//! publish):
 //!
 //! * `ServiceRegistry$containerName`: "The container name value ... It's already specified
 //!   in the task definition" — a name none of the revision's `containerDefinitions` carries
 //!   is refused whatever the record type;
+//! * a revision whose `networkMode` is `none` puts its tasks on no network at all, so there
+//!   is no address and no port for a record of ANY type to resolve to and every entry
+//!   against it is refused, whatever else the entry names;
 //! * an address-only record (`A`, `AAAA`) resolves to an address its owner holds alone, so a
 //!   revision in the `bridge` or `host` network mode — whose tasks share the container
 //!   instance's address — cannot be registered in one;
@@ -147,24 +151,31 @@ fn unpublished_port_message(
 
 /// Register one revision in `network_mode` whose single container publishes
 /// [`CONTAINER_PORT`], and return its family (which is what a service names it by).
+///
+/// A revision in the [`NONE_NETWORK_MODE`] declares no port mapping at all:
+/// `RegisterTaskDefinition$networkMode` — "If the network mode is set to none, you cannot
+/// specify port mappings in your container definitions".
 async fn register_revision(router: &MultiServiceRouter, network_mode: &str, case: &str) -> String {
     let family = format!("registryrules-{network_mode}");
+    let mut container = json!({
+        "name": CONTAINER,
+        "image": "public.ecr.aws/nginx/nginx:latest",
+        "memory": 128,
+    });
+    if network_mode != NONE_NETWORK_MODE {
+        container["portMappings"] = json!([{
+            "containerPort": CONTAINER_PORT,
+            "hostPort": CONTAINER_PORT,
+            "protocol": "tcp",
+        }]);
+    }
     ok(
         router,
         "RegisterTaskDefinition",
         json!({
             "family": family,
             "networkMode": network_mode,
-            "containerDefinitions": [{
-                "name": CONTAINER,
-                "image": "public.ecr.aws/nginx/nginx:latest",
-                "memory": 128,
-                "portMappings": [{
-                    "containerPort": CONTAINER_PORT,
-                    "hostPort": CONTAINER_PORT,
-                    "protocol": "tcp",
-                }],
-            }],
+            "containerDefinitions": [container],
         }),
         case,
     )
@@ -743,6 +754,295 @@ async fn create_task_set_holds_its_registries_to_the_same_rule() {
         &task_sets[0]["serviceRegistries"],
         &json!([accepted]),
         "the stored task set carries the registry the accepted row named, got {described}"
+    );
+}
+
+/// The network mode that leaves a task on no network of its own, from the model's
+/// `NetworkMode` enum (`awsvpc`, `bridge`, `host`, `none`).
+const NONE_NETWORK_MODE: &str = "none";
+
+/// The family the revision in that mode is registered under.
+const NONE_REVISION: &str = "registryrules-none";
+
+/// The refusal a registry entry earns against a revision whose tasks are on no network,
+/// whatever DNS record type the registry publishes and whatever the entry names.
+fn none_network_mode_message(registry_arn: &str) -> String {
+    format!(
+        "The specified serviceRegistries value is not supported when specifying 'none' for \
+         networkMode. Change to 'awsvpc', 'host' or 'bridge' for networkMode, which are the \
+         supported network modes for service discovery. Registry: {registry_arn}"
+    )
+}
+
+/// A service that attaches no registry at all, created on the revision on no network — and
+/// what the update row below tries to attach one to.
+const NONE_MODE_SERVICE: &str = "noneregsvc";
+
+/// A service created on the `bridge` revision WITH a registry, which the update row below
+/// tries to move onto the revision on no network.
+const MOVED_SERVICE: &str = "movedregsvc";
+
+/// The `EXTERNAL`-controller service the task-set row below belongs to.
+const NONE_MODE_TASK_SET_SERVICE: &str = "nonetasksetsvc";
+
+#[tokio::test]
+async fn a_revision_on_no_network_takes_no_service_registry() {
+    let fixture = Fixture::build().await;
+    let router = &fixture.router;
+    register_revision(router, NONE_NETWORK_MODE, "setup").await;
+
+    // The rows span the registry's record type — `SRV`, `A`, `AAAA` and a Cloud Map service
+    // that publishes no DNS record at all — crossed with the forms of the entry the other
+    // rules in this suite key on: the bare registry, a `port`, and the complete
+    // `containerName`+`containerPort` pair. None of them makes a difference, because the mode
+    // leaves nothing for a record of any type to resolve to.
+    let registries: [(&str, &str); 4] = [
+        ("an SRV registry", fixture.srv.as_str()),
+        ("an A registry", fixture.a.as_str()),
+        ("an AAAA registry", fixture.aaaa.as_str()),
+        ("an HTTP-only registry", fixture.http.as_str()),
+    ];
+    let mut attempts = 0usize;
+    for (kind, registry_arn) in registries {
+        let forms: [(&str, Value); 3] = [
+            ("naming nothing else", json!({ "registryArn": registry_arn })),
+            (
+                "naming a port",
+                json!({ "registryArn": registry_arn, "port": REGISTRY_PORT }),
+            ),
+            (
+                "naming a container pair",
+                json!({
+                    "registryArn": registry_arn,
+                    "containerName": CONTAINER,
+                    "containerPort": CONTAINER_PORT,
+                }),
+            ),
+        ];
+        for (form, registry) in forms {
+            let case = format!("{kind} {form} on a {NONE_NETWORK_MODE} revision");
+            let expected = none_network_mode_message(registry_arn);
+            let (code, message) = refusal(
+                router,
+                "CreateService",
+                json!({
+                    "cluster": CLUSTER,
+                    "serviceName": format!("nonereg{attempts}"),
+                    "taskDefinition": NONE_REVISION,
+                    "desiredCount": 1,
+                    "launchType": "EC2",
+                    "serviceRegistries": [registry.clone()],
+                }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, expected.as_str()),
+                "case {case:?}: expected the create to be refused with {INVALID_PARAMETER} \
+                 {expected:?}, got ({code:?}, {message:?})"
+            );
+            attempts += 1;
+        }
+    }
+
+    // What the mode refuses is the REGISTRY, not the revision: the same revision deploys a
+    // service that attaches none, read back through the describe.
+    ok(
+        router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": NONE_MODE_SERVICE,
+            "taskDefinition": NONE_REVISION,
+            "desiredCount": 1,
+            "launchType": "EC2",
+        }),
+        "no registry",
+    )
+    .await;
+    let described = ok(
+        router,
+        "DescribeServices",
+        json!({ "cluster": CLUSTER, "services": [NONE_MODE_SERVICE] }),
+        "no registry",
+    )
+    .await;
+    let services = list(&described, "services", "no registry");
+    let found = services
+        .first()
+        .unwrap_or_else(|| panic!("no registry: expected the service to be described"));
+    let reported = &found["serviceRegistries"];
+    assert!(
+        reported.as_array().is_none_or(|entries| entries.is_empty()),
+        "case {NONE_MODE_SERVICE:?}: expected a service on the {NONE_NETWORK_MODE} revision to \
+         carry no registry, got {reported}"
+    );
+
+    // And `UpdateService` cannot attach one to it either.
+    let srv = fixture.srv.as_str();
+    let expected = none_network_mode_message(srv);
+    let (code, message) = refusal(
+        router,
+        "UpdateService",
+        json!({
+            "cluster": CLUSTER,
+            "service": NONE_MODE_SERVICE,
+            "serviceRegistries": [{ "registryArn": srv, "port": REGISTRY_PORT }],
+        }),
+        "attach on update",
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, expected.as_str()),
+        "case \"attach on update\": expected {INVALID_PARAMETER} {expected:?}, got ({code:?}, \
+         {message:?})"
+    );
+
+    // The other direction of the same rule: a service that ALREADY carries a registry cannot
+    // be moved onto the revision on no network, because what it holds would register nothing
+    // there.
+    let held = json!({
+        "registryArn": srv,
+        "containerName": CONTAINER,
+        "containerPort": CONTAINER_PORT,
+    });
+    ok(
+        router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": MOVED_SERVICE,
+            "taskDefinition": "registryrules-bridge",
+            "desiredCount": 1,
+            "launchType": "EC2",
+            "serviceRegistries": [held.clone()],
+        }),
+        "move setup",
+    )
+    .await;
+    let (code, message) = refusal(
+        router,
+        "UpdateService",
+        json!({
+            "cluster": CLUSTER,
+            "service": MOVED_SERVICE,
+            "taskDefinition": NONE_REVISION,
+        }),
+        "move onto the none revision",
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, expected.as_str()),
+        "case \"move onto the none revision\": expected {INVALID_PARAMETER} {expected:?}, got \
+         ({code:?}, {message:?})"
+    );
+    let described = ok(
+        router,
+        "DescribeServices",
+        json!({ "cluster": CLUSTER, "services": [MOVED_SERVICE] }),
+        "move readback",
+    )
+    .await;
+    let services = list(&described, "services", "move readback");
+    let found = services
+        .first()
+        .unwrap_or_else(|| panic!("move readback: expected the service to be described"));
+    assert_eq!(
+        &found["serviceRegistries"],
+        &json!([held]),
+        "a refused move must change nothing, got {found}"
+    );
+    let on_revision = string(found, "taskDefinition", "move readback");
+    assert!(
+        on_revision.contains("registryrules-bridge"),
+        "a refused move must leave the service on its own revision, got {on_revision:?}"
+    );
+
+    // `CreateTaskSet` attaches a registry to a revision through its own call, and is held to
+    // the same rule.
+    ok(
+        router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": NONE_MODE_TASK_SET_SERVICE,
+            "deploymentController": { "type": "EXTERNAL" },
+            "desiredCount": 1,
+        }),
+        "task set setup",
+    )
+    .await;
+    let (code, message) = refusal(
+        router,
+        "CreateTaskSet",
+        json!({
+            "cluster": CLUSTER,
+            "service": NONE_MODE_TASK_SET_SERVICE,
+            "taskDefinition": NONE_REVISION,
+            "externalId": "noneset0",
+            "launchType": "EC2",
+            "serviceRegistries": [{ "registryArn": srv, "port": REGISTRY_PORT }],
+        }),
+        "task set on the none revision",
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER, expected.as_str()),
+        "case \"task set on the none revision\": expected {INVALID_PARAMETER} {expected:?}, got \
+         ({code:?}, {message:?})"
+    );
+    let described = ok(
+        router,
+        "DescribeServices",
+        json!({ "cluster": CLUSTER, "services": [NONE_MODE_TASK_SET_SERVICE] }),
+        "task set readback",
+    )
+    .await;
+    let services = list(&described, "services", "task set readback");
+    let found = services
+        .first()
+        .unwrap_or_else(|| panic!("task set readback: expected the service to be described"));
+    let task_sets = list(found, "taskSets", "task set readback");
+    assert!(
+        task_sets.is_empty(),
+        "a refused CreateTaskSet stores nothing, got {found}"
+    );
+
+    // And every refused create stored no service: the cluster holds exactly the three the
+    // answered calls above created.
+    let listed = ok(
+        router,
+        "ListServices",
+        json!({ "cluster": CLUSTER }),
+        "listing",
+    )
+    .await;
+    let mut listed_names: Vec<String> = list(&listed, "serviceArns", "listing")
+        .into_iter()
+        .map(|arn| {
+            arn.as_str()
+                .unwrap_or_else(|| panic!("expected a service ARN, got {arn}"))
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    listed_names.sort();
+    let mut expected_names = vec![
+        MOVED_SERVICE.to_string(),
+        NONE_MODE_SERVICE.to_string(),
+        NONE_MODE_TASK_SET_SERVICE.to_string(),
+    ];
+    expected_names.sort();
+    assert_eq!(
+        listed_names, expected_names,
+        "a refused create stores nothing: expected the cluster to hold {expected_names:?}, got \
+         {listed_names:?}"
     );
 }
 

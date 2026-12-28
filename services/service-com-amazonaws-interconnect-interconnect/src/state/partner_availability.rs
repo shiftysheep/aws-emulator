@@ -243,6 +243,12 @@ pub struct StoredSearch {
     pub started: Instant,
 }
 
+impl super::RegionScoped for StoredSearch {
+    fn region(&self) -> &str {
+        &self.region
+    }
+}
+
 /// A fresh `SearchIdentifier`: the hyphenated v4 UUID the member's pattern
 /// (`^[0-9a-fA-F]{8}-…-[0-9a-fA-F]{12}$`, length exactly 36) describes.
 ///
@@ -610,24 +616,26 @@ impl ComAmazonawsInterconnectInterconnectState {
     /// The search `identifier` names IN `region`, which is the only search a request
     /// signed for that Region can reach by identifier.
     ///
-    /// A search belongs to the Region it was started in, so an identifier allocated
+    /// A search belongs to the Region it was started in ([`super::visible_in`], the one
+    /// predicate this crate scopes a stored record by), so an identifier allocated
     /// through another Region's endpoint resolves to nothing here — the same answer an
     /// identifier that was never allocated gets.
     pub fn search_in(&self, region: &str, identifier: &str) -> Option<&StoredSearch> {
         self.searches
             .get(identifier)
-            .filter(|stored| stored.region == region)
+            .filter(|stored| super::visible_in(*stored, region))
     }
 
     /// Every search a request signed for `region` sees, in `SearchIdentifier` order
-    /// (`searches` is a `BTreeMap`, so iteration already is).
+    /// (`searches` is a `BTreeMap`, so iteration already is), scoped by the predicate
+    /// every resolution here scopes the store by ([`super::visible_in`]).
     pub fn searches_in<'a>(
         &'a self,
         region: &'a str,
     ) -> impl Iterator<Item = (&'a String, &'a StoredSearch)> {
         self.searches
             .iter()
-            .filter(move |(_, stored)| stored.region == region)
+            .filter(move |(_, stored)| super::visible_in(*stored, region))
     }
 
     /// What the `clientToken` of a repeated start names in `region`: the search that
@@ -642,8 +650,8 @@ impl ComAmazonawsInterconnectInterconnectState {
     /// leave the store together.
     pub fn search_for_token(&self, region: &str, token: &str) -> Option<(&String, &StoredSearch)> {
         let id = self.search_tokens.get(&super::idempotency_key(region, token))?;
-        let (id, stored) = self.searches.get_key_value(id)?;
-        (stored.region == region).then_some((id, stored))
+        let stored = self.search_in(region, id)?;
+        Some((id, stored))
     }
 
     /// Drop every search whose documented [`SEARCH_RETENTION`] has elapsed, and every

@@ -200,6 +200,45 @@ pub(crate) async fn dial(
     dial_as(config, case, method, path, "application/json", body).await
 }
 
+/// How long a polled read of a cluster's API is given before the case fails, and how
+/// often it looks again: the ONE cadence every suite that waits for a clock-owed move of
+/// the DATA plane uses, so the waiting cannot drift between them. The interval is half the
+/// span the cluster's controllers decide again over, because a second read inside one of
+/// their syncs learns nothing the first did not and costs another connection.
+pub(crate) const DIAL_DEADLINE: Duration = Duration::from_secs(60);
+/// See [`DIAL_DEADLINE`].
+pub(crate) const DIAL_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+/// [`dial`] the path `path` again until `holds` is true of what it answered, and answer that
+/// read; panic naming `what` when [`DIAL_DEADLINE`] passes first.
+///
+/// The one place a suite waits for a move of the cluster's own Kubernetes API: nothing waits
+/// a span out and nothing measures elapsed time — the condition is LOOKED AT again until it
+/// holds.
+pub(crate) async fn dial_until<Holds>(
+    config: &Kubeconfig,
+    case: &str,
+    what: &str,
+    path: &str,
+    holds: Holds,
+) -> ApiAnswer
+where
+    Holds: Fn(&ApiAnswer) -> bool,
+{
+    let deadline = std::time::Instant::now() + DIAL_DEADLINE;
+    loop {
+        let read = dial(config, case, "GET", path, None).await;
+        if holds(&read) {
+            return read;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: {what} never held, last read {read:?}"
+        );
+        tokio::time::sleep(DIAL_POLL_INTERVAL).await;
+    }
+}
+
 /// The same request, with the client stating the media type it wrote the body in
 /// — what a client that writes its body in another encoding sends.
 pub(crate) async fn dial_as(

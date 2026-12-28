@@ -17,9 +17,10 @@
 //!   `smithy_query(query="shape",shape="ValidationExceptionField")`), and a message names
 //!   the member the same way a field entry does;
 //! * a clause states NO VALUE: the member and what it had to satisfy are the whole
-//!   message, so a caller's own input is never echoed back into an error body. Only an
-//!   ABSENT member keeps the `null` the framework writes for it, which is a fact of the
-//!   request's shape rather than a value the caller sent;
+//!   message, so a caller's own input is never echoed back into an error body. A member the
+//!   request never carried is stated the same way — the `null` the framework writes in
+//!   place of its value is a value half like any other, so it is dropped too
+//!   ([`withholds_value`]);
 //! * a `@pattern` requirement quotes the expression WITHOUT the `^`…`$` pair the model
 //!   writes around it (`service_common::validation::unanchored`): what the service
 //!   advertises is the expression, and the anchoring is how the model makes the match
@@ -187,14 +188,19 @@ fn stated_value_set(declared: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether the clause for `violation` states no value at all.
+/// Whether the clause for `violation` states no value at all — which it never does.
 ///
-/// Every value the caller submitted is withheld: the message is the member and the
-/// requirement. An ABSENT member is the one exception — there is no submitted value to
-/// withhold, and the `null` the framework states in its place reports the shape of the
-/// request rather than anything the caller sent.
-fn withholds_value(violation: &Violation) -> bool {
-    !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+/// A clause of this service is the member and the requirement and nothing else: no value
+/// half, whichever half the framework wrote for it. That covers both the value a PRESENT
+/// member echoes and the `null` the framework writes for a member the request never
+/// carried, which reads as a value of the member all the same, so a member that was absent
+/// is stated the way every other member is (`Value at '<Member>' failed to satisfy
+/// constraint: Member must not be null`).
+///
+/// Answered for every violation alike rather than per constraint class, so no class can
+/// come to state a value half of its own.
+fn withholds_value(_violation: &Violation) -> bool {
+    true
 }
 
 /// What this service answers a boundary constraint refusal with: the modelled
@@ -613,7 +619,9 @@ mod tests {
                     value: None,
                     sensitive: false,
                 },
-                "1 validation error detected: Value null at 'Catalog' failed to satisfy \
+                // No value half, the same as every other clause: the `null` the framework
+                // writes for a member that was not there is dropped with it.
+                "1 validation error detected: Value at 'Catalog' failed to satisfy \
                  constraint: Member must not be null",
             ),
         ];

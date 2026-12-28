@@ -19,10 +19,11 @@
 //! answered — so a request that arrives while this address is already reading as many bodies
 //! as it reads at once WAITS for its turn rather than being shed: the in-flight permit is
 //! acquired with a wait, inside the one request deadline. The cap and the deadline are the
-//! core's own ([`in_flight`], [`request_deadline`]), so what the bodies in flight hold at once
-//! is the in-flight cap times the body ceiling, exactly as it is on a core HTTP listener —
-//! while a client that indexes from more than one thread is served instead of losing its
-//! writes.
+//! core's own ([`in_flight`], [`request_deadline`]), and the BYTES one request will buffer are
+//! reserved beside the permit in proportion to the body it declares
+//! ([`crate::service::domain_rest::payload`]) — so what the bodies in flight hold at once is
+//! the figure a core HTTP listener holds, whatever one request's own ceiling is, while a client
+//! that indexes from more than one thread is served instead of losing its writes.
 //!
 //! A request the whole deadline could not even find a permit for is the one load this address
 //! sheds, and it is shed the way the ENGINE sheds load: the modelled JSON envelope of a
@@ -44,11 +45,19 @@
 //! ([`crate::service::domain_rest::credential_refusal`]), which verifies it against the
 //! credentials the emulator serving it holds, and credential material that emulator does not
 //! accept — a key it never minted, a signature that key's secret did not produce, a session
-//! token that is not that credential's own — is refused `403` here and reaches no index. A
-//! request presenting NO credential material is refused by nothing on this address, exactly as
-//! it is refused by nothing at the front door: it reaches the cluster, which is what decides a
-//! caller that speaks for nobody — the domain's own access policy, and its fine-grained access
-//! control where that is switched on.
+//! token that is not that credential's own — is refused `403` here and reaches no index.
+//!
+//! A request presenting NO credential material at all is decided by the CLUSTER, one call down,
+//! and not by nothing: [`crate::service::domain_rest::serve_published`] resolves such a request
+//! to the ANONYMOUS principal (`Request::deciding_principal`, for a request whose credential
+//! the emulator authenticated nobody for) and every route it can reach is then decided for that
+//! principal against the domain's own access policy and its fine-grained access control
+//! (`domain_rest::iam_refused`, `state::ingest::iam_decision`) — which admit it only where a
+//! policy in force ALLOWS an anonymous caller, and refuse it `403` otherwise. So this address
+//! fails CLOSED for a caller that speaks for nobody, exactly as the front door does; what the
+//! two share is the PLACE the decision is taken, which is the one place that holds the domain
+//! and its policy. The suite that pins it end to end is this crate's
+//! `tests/all/data_plane_unpoliced_requests.rs`.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -57,8 +66,10 @@ use std::time::Duration;
 
 use ::bytes::Bytes;
 use ::emulator_server::{listener_caps, ListenerConn};
-use ::http_body_util::{BodyExt as _, Full, Limited};
+use ::http_body_util::{BodyExt as _, Full};
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::service::domain_rest::payload;
 
 /// Serve HTTP/1.1 on one accepted connection until the client closes it, answering each
 /// request out of the records of the domain this address belongs to.
@@ -129,9 +140,78 @@ fn request_deadline() -> Duration {
     Duration::from_secs(listener_caps::HTTP_REQUEST_DEADLINE_SECS)
 }
 
-/// How many bytes of one request body this address reads: the core's per-connection ceiling.
+/// How many bytes of one request body this address reads: the documented maximum payload of a
+/// domain's own endpoint ([`payload`]), so a client that sizes a batch against that figure is
+/// served and one byte more is refused.
 fn body_ceiling() -> usize {
-    usize::try_from(listener_caps::MAX_BYTES_PER_CONN).unwrap_or(usize::MAX)
+    payload::MAX_PAYLOAD_BYTES
+}
+
+/// The BYTES the published addresses of this process buffer at once, as the granules of
+/// [`payload`]'s budget: a request reserves granules in proportion to the body it declares, so
+/// what the bodies in flight hold together is bounded however large one of them is.
+fn buffered_bytes() -> Arc<Semaphore> {
+    static BUFFERED: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(BUFFERED.get_or_init(|| {
+        Arc::new(Semaphore::new(
+            usize::try_from(payload::budget_granules()).unwrap_or(usize::MAX),
+        ))
+    }))
+}
+
+/// The body length the request's own `Content-Length` declares, or `None` where it declares
+/// none — which is how a chunked body arrives.
+fn declared_length(parts: &::http::request::Parts) -> Option<u64> {
+    parts
+        .headers
+        .get(::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// What reading one request body came to.
+enum Received {
+    /// The body, within what one request may carry.
+    Body(Vec<u8>),
+    /// A body PAST that ceiling: read to its end and discarded as it was read, so the client
+    /// that is still uploading meets the refusal rather than a closed socket, and nothing past
+    /// the ceiling is held.
+    TooLarge,
+    /// A body the connection did not deliver.
+    Unread,
+}
+
+/// Read one request body, holding at most [`body_ceiling`] bytes of it.
+///
+/// The frames are taken one at a time rather than collected, so a body past the ceiling costs
+/// one frame rather than its whole length: once the ceiling is passed what was held is dropped
+/// and the rest is read and discarded, which is what lets the refusal reach a client that is
+/// still sending.
+async fn received(mut body: ::hyper::body::Incoming) -> Received {
+    let ceiling = body_ceiling();
+    let mut held: Vec<u8> = Vec::new();
+    let mut over = false;
+    while let Some(frame) = body.frame().await {
+        let Ok(frame) = frame else {
+            return Received::Unread;
+        };
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if over {
+            continue;
+        }
+        if held.len().saturating_add(data.len()) > ceiling {
+            over = true;
+            held = Vec::new();
+            continue;
+        }
+        held.extend_from_slice(&data);
+    }
+    if over {
+        return Received::TooLarge;
+    }
+    Received::Body(held)
 }
 
 /// Answer one request accepted on a domain's published address.
@@ -157,12 +237,29 @@ async fn answer<Eng: Send + Sync + 'static>(
     let Ok(Ok(permit)) = acquired else {
         return rejected_execution();
     };
-    let limited = Limited::new(body, body_ceiling());
+    // And the BYTES this request will buffer are reserved beside the permit, in proportion to
+    // the body it declares, so the bodies in flight hold what one core listener holds however
+    // large one of them is ([`payload`]).
+    let reserved = ::tokio::time::timeout(
+        request_deadline(),
+        Arc::clone(&buffered_bytes()).acquire_many_owned(payload::reserved_granules(declared_length(
+            &parts,
+        ))),
+    )
+    .await;
+    let Ok(Ok(reserved)) = reserved else {
+        return rejected_execution();
+    };
     let served = ::tokio::time::timeout(request_deadline(), async move {
         // Held for the whole read and the whole answer, and released with them.
         let _permit: OwnedSemaphorePermit = permit;
-        let Ok(collected) = limited.collect().await else {
-            return plain(413, BODY_TOO_LARGE);
+        let _reserved: OwnedSemaphorePermit = reserved;
+        let collected = match received(body).await {
+            Received::Body(collected) => collected,
+            // The refusal of the HTTP layer in front of the cluster: the status and NO body at
+            // all, since nothing of the request was read ([`payload`]).
+            Received::TooLarge => return empty(413),
+            Received::Unread => return plain(400, NOT_A_REQUEST),
         };
         let mut builder = ::http::Request::builder()
             .method(parts.method.clone())
@@ -170,17 +267,22 @@ async fn answer<Eng: Send + Sync + 'static>(
         if let Some(fields) = builder.headers_mut() {
             *fields = parts.headers.clone();
         }
-        let Ok(received) = builder.body(collected.to_bytes().to_vec()) else {
+        let Ok(received) = builder.body(collected) else {
             return plain(400, NOT_A_REQUEST);
         };
         // The CREDENTIAL, in front of the cluster: material this emulator does not accept is
         // refused by the layer that owns credentials and reaches no index, as it is at the
-        // front door. A request presenting none is decided by the cluster below.
+        // front door.
         if let Some(refused) =
             crate::service::domain_rest::credential_refusal(&received, Some(&callback))
         {
             return owning_cors(refused);
         }
+        // A request presenting NONE is decided by the CLUSTER, in the one place that holds the
+        // domain and its policy: `serve_published` resolves it to the ANONYMOUS principal and
+        // every route it reaches is decided for that principal against the domain's access
+        // policy and its fine-grained access control, which refuse it `403` unless a policy in
+        // force allows an anonymous caller (see this module's docs).
         let answered = crate::service::domain_rest::serve_published(
             &*engine,
             &domain_name,
@@ -295,6 +397,21 @@ fn rejected_execution() -> ::http::Response<Full<Bytes>> {
         .unwrap_or_else(|_| ::http::Response::new(Full::new(rendered)))
 }
 
+/// One answer of this address's own carrying NO body: the status alone, which is what the HTTP
+/// layer answers a request it refused before reading it.
+fn empty(status: u16) -> ::http::Response<Full<Bytes>> {
+    ::http::Response::builder()
+        .status(status)
+        .header(::http::header::CONTENT_LENGTH, "0")
+        .header(::http::header::VARY, VARY_ORIGIN)
+        .body(Full::new(Bytes::new()))
+        .unwrap_or_else(|_| {
+            let mut response = ::http::Response::new(Full::new(Bytes::new()));
+            *response.status_mut() = ::http::StatusCode::INTERNAL_SERVER_ERROR;
+            response
+        })
+}
+
 /// One answer of this address's own, for a request the domain's surface never saw. Plain text,
 /// as the core's own HTTP listener answers the same four: none of them is an answer about a
 /// domain, so none of them is written in the engine's own protocol.
@@ -334,9 +451,6 @@ const HOST_REQUIRED: &str = "This address requires the host it is addressed by.\
 
 /// What it answers a WebSocket upgrade, which this address does not serve.
 const NO_WEBSOCKETS: &str = "This address does not serve WebSocket connections.\n";
-
-/// What it answers a request carrying more bytes than one request may.
-const BODY_TOO_LARGE: &str = "This request is larger than this address accepts.\n";
 
 /// What it answers a request that did not finish within one request deadline.
 const REQUEST_TIMED_OUT: &str = "This request took longer than this address allows.\n";

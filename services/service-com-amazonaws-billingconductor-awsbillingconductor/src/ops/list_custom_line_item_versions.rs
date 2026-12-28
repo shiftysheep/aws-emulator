@@ -177,8 +177,9 @@ fn in_filter(
 /// One generation of the item, as this operation reports a version.
 ///
 /// Every value comes from the generation the store holds — `CurrencyCode` from the
-/// partition of the item's ARN, exactly as `ListCustomLineItems` derives it — so a
-/// version read reports what the item WAS, and its newest element what the item is.
+/// partition of the item's ARN and `ProductCode` from the product its charges are
+/// presented under, exactly as `ListCustomLineItems` derives them — so a version read
+/// reports what the item WAS, and its newest element what the item is.
 ///
 /// `CreationTime` is "the time when the custom line item version was created", so it is
 /// the generation's OWN instant — the one it came into being at
@@ -205,10 +206,14 @@ fn element(
         charge_details: Some(version.charge_details.clone()),
         currency_code: Some(crate::state::custom_line_item_currency_code(&item.arn).to_string()),
         description: Some(version.description.clone()),
-        // Nothing in this service's surface sets a product code — neither
-        // `CreateCustomLineItem` nor `UpdateCustomLineItem` models a `ProductCode`
-        // member — so it is reported absent rather than invented.
-        product_code: None,
+        // "The product code that's associated with the custom line item": the product
+        // the charges of THIS generation are presented under, derived from the
+        // generation's own presentation details exactly as the reads of the item and the
+        // cost report over it derive theirs
+        // (`crate::state::custom_line_item_product_code`).
+        product_code: crate::state::custom_line_item_product_code(
+            version.presentation_service.as_deref(),
+        ),
         billing_group_arn: Some(version.billing_group_arn.clone()),
         creation_time: version.creation_time_millis(),
         last_modified_time: version.last_modified_time_millis,

@@ -1350,6 +1350,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
         // proves ([`crate::state::Authentication::after_challenge`]), which the identity
         // token states as its `acr` and `amr` claims.
         let authentication = crate::state::Authentication::after_challenge(&input.challenge_name);
+        // What this sign-in was made from, which the session it opens is reported as last
+        // active from.
+        let activity = crate::state::SessionActivity::of_request(ctx.parts());
         // A sign-in a DEVICE authenticated states that device in its access
         // token, which is the one thing the two issuances differ in.
         let mut authentication_result = match device_key.as_deref() {
@@ -1362,6 +1365,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 ctx.credential_store(),
                 &overrides,
                 &authentication,
+                &activity,
             ),
             None => guard.issue_tokens(
                 &input.user_pool_id,
@@ -1371,6 +1375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 ctx.credential_store(),
                 &overrides,
                 &authentication,
+                &activity,
             ),
         }
         .ok_or_else(internal_error)?;

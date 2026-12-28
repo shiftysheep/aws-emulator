@@ -10,11 +10,11 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is a domain
-//! > NAME, so it carries no port of its own: what the consumer builds `https://{value}/` from
-//! > is a name this service's portal plane ANSWERS for, while the `host:port` a client of this
-//! > machine opens a connection to is the one the portal's URL-typed members carry
-//! > (`Preview$PreviewUrl`). Reaching the site with the announced name as its host, the
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It carries the
+//! > ADDRESS this emulator serves that portal's site at, so what the consumer builds
+//! > `https://{value}/` from is the `host:port` a client of this machine opens a connection to —
+//! > the same address the portal's URL-typed members are built over
+//! > (`Preview$PreviewUrl`). Reaching the site at the announced address, the
 //! > consumer is
 //! > served the build of the portal's last settled publish and nothing else: refused while the
 //! > portal has published nothing, served `200` once `PublishPortal` has driven `PublishStatus`
@@ -22,7 +22,7 @@
 //! > to `DISABLED`.
 //!
 //! Every probe here is a REAL connection, opened to the address this emulator serves the
-//! portal's site at and carrying the announced name as its `Host` — the emulator's own endpoint
+//! portal's site at and carrying the announced value as its `Host` — the emulator's own endpoint
 //! is used for the control plane alone — because a value that passes every in-process check and
 //! is answered for by nothing is exactly the defect this pins.
 //!
@@ -222,9 +222,9 @@ fn announced(case: &str, source: &str, body: &Value) -> String {
 /// of the socket this emulator serves that portal's site on, read off the URL-typed member that
 /// sends a client to the site (`Preview$PreviewUrl`, which a `PreviewPortal` settles).
 ///
-/// The announced default domain is a NAME, which carries no port: it is what the consumer
-/// writes as the HOST of the request opened here, and this service's portal plane answers for
-/// it. The wait is for the CONDITION the control plane reports — a preview only STARTS a build —
+/// The announced default domain IS that authority: it is what the consumer writes as the HOST
+/// of the request opened here, and this service's portal plane answers for it. The wait is for
+/// the CONDITION the control plane reports — a preview only STARTS a build —
 /// so the probes below are not racing it.
 async fn served_address(emulator: &MultiServiceRouter, row: &Row, portal_id: &str) -> String {
     let case = row.case;

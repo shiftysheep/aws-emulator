@@ -224,6 +224,9 @@ enum Wire {
 fn query_dialect(wire: Wire, protocol: &Protocol) -> Option<super::query_wire::Dialect> {
     match (protocol, wire) {
         (Protocol::Ec2Query, _) => Some(super::query_wire::Dialect::Ec2Query),
+        // A service whose own model declares the `awsQuery` protocol speaks that wire to every
+        // client there is, exactly as the `ec2Query` one above does.
+        (Protocol::AwsQuery, _) => Some(super::query_wire::Dialect::AwsQuery),
         (_, Wire::AwsQuery) => Some(super::query_wire::Dialect::AwsQuery),
         (_, Wire::AsTheModelDeclares) => None,
     }
@@ -300,6 +303,17 @@ pub enum Protocol {
     /// collection is laid out and what the envelopes are
     /// ([`super::query_wire::Dialect::Ec2Query`]).
     Ec2Query,
+    /// A service whose own model declares `awsQuery` OUTRIGHT: the same form-encoded `Action`
+    /// answered with an XML document, built from that service's own model for every operation it
+    /// declares ([`super::query_wire::Dialect::AwsQuery`]) rather than by a client written for
+    /// the one service.
+    ///
+    /// It is the wire EVERY client of such a service speaks, whichever SDK generation calls it,
+    /// because that model names no second one — unlike the query-compatible AWS JSON services
+    /// above, which kept this surface for the generations released before they moved
+    /// ([`BundledSdk`]). Its refusals name no second vocabulary either: the `<Code>` an answer
+    /// carries IS the error shape the model declares, which is the class every SDK raises it as.
+    AwsQuery,
 }
 
 impl Api {
@@ -323,7 +337,8 @@ impl Api {
             | Protocol::IamQuery
             | Protocol::RdsQuery
             | Protocol::CloudFormationQuery
-            | Protocol::Ec2Query => "application/json".to_string(),
+            | Protocol::Ec2Query
+            | Protocol::AwsQuery => "application/json".to_string(),
         }
     }
 }
@@ -876,6 +891,33 @@ pub const APIS: &[Api] = &[
         // The answer of such a call is read out of the XML the service sent, member by member
         // off the output shape the model declares ([`super::query_wire::read`]), which states
         // every value in the form a JSON body carries it in; none of them carries bytes.
+        answer_model: None,
+    },
+    // `services/service-com-amazonaws-autoscaling-autoscaling-2011-01-01/smithy-model/
+    // com-amazonaws-autoscaling-autoscaling-2011-01-01.json`: awsQuery, sigv4Name `autoscaling`,
+    // endpointPrefix `autoscaling`, sdkId `Auto Scaling`. Its operations carry their input as the
+    // parameters of a form-encoded `Action` and answer an XML document, and its own model
+    // declares that wire, so the request is laid out from that same model
+    // ([`super::query_wire`], the `awsQuery` dialect) — one binding for every operation the model
+    // declares, exactly as Amazon EC2's `ec2Query` surface above is bound for all of its.
+    //
+    // A LIFECYCLE HOOK is what this service exists to invoke a function for: the group holds a
+    // launching or terminating instance in a wait state and notifies the function with the
+    // action's own token, and the handler CALLS BACK — `CompleteLifecycleAction` to let the
+    // instance carry on or to give it up, `RecordLifecycleActionHeartbeat` to keep it waiting
+    // while the handler works. A function that cannot reach this service cannot do the one thing
+    // the hook invoked it for; beside that, reading and steering the group it serves
+    // (`DescribeAutoScalingGroups`, `SetDesiredCapacity`, `TerminateInstanceInAutoScalingGroup`)
+    // is what a capacity or drain handler does.
+    Api {
+        sdk_token: "autoscaling",
+        signing_name: "autoscaling",
+        endpoint_prefix: "autoscaling",
+        model: Some(AUTOSCALING_MODEL),
+        protocol: Protocol::AwsQuery,
+        // The answer of such a call is read out of the XML the service sent, member by member off
+        // the output shape the model declares ([`super::query_wire::read`]), exactly as Amazon
+        // EC2's above; none of them carries bytes.
         answer_model: None,
     },
     // com-amazonaws-rdsdata-rdsdataservice.json`: restJson1, sigv4Name `rds-data`,
@@ -2666,7 +2708,10 @@ impl AwsAccess {
             // model: the two JSON ones, and Amazon EC2's `ec2Query`, whose form-encoded
             // `Action` is laid out by [`super::query_wire`] for every operation that model
             // declares.
-            Protocol::AwsJson { .. } | Protocol::RestJson(_) | Protocol::Ec2Query => {
+            Protocol::AwsJson { .. }
+            | Protocol::RestJson(_)
+            | Protocol::Ec2Query
+            | Protocol::AwsQuery => {
                 dispatch(
                     &self.callback,
                     api,
@@ -3360,13 +3405,18 @@ async fn read(
     // that legacy code itself, which is the vocabulary a client of that wire matches on. A
     // service whose model declares a query protocol outright names no second vocabulary: the
     // `<Code>` the answer carried IS the class every SDK reports it as.
-    let (error_type, query_error_code) = match (&refused_on_the_query_wire, dialect) {
-        (Some(refused), Some(super::query_wire::Dialect::AwsQuery)) => (
+    let (error_type, query_error_code) = match (&refused_on_the_query_wire, dialect, &api.protocol)
+    {
+        (
+            Some(refused),
+            Some(super::query_wire::Dialect::AwsQuery),
+            Protocol::AwsJson { .. },
+        ) => (
             super::query_wire::error_shape(api.sdk_token, &refused.code),
             Some(refused.code.clone()),
         ),
-        (Some(refused), _) => (Some(refused.code.clone()), None),
-        (None, _) => (error_type, query_error_code),
+        (Some(refused), _, _) => (Some(refused.code.clone()), None),
+        (None, _, _) => (error_type, query_error_code),
     };
     // A REST-bound answer carries its output members where that operation's own model says,
     // so what the guest reads back is the output document keyed by those members' own names.
@@ -3714,8 +3764,8 @@ fn well_formed_region(region: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        api_for, held_model, reachable_services, well_formed_operation, well_formed_region,
-        BundledSdk, ClientEndpoint, Protocol, Wire, APIS,
+        api_for, held_model, query_dialect, reachable_services, well_formed_operation,
+        well_formed_region, BundledSdk, ClientEndpoint, Protocol, Wire, APIS,
     };
 
     /// RULE: the SDK GENERATION a run's runtime bundles decides the wire each of its calls
@@ -3834,6 +3884,109 @@ mod tests {
                  got {reached:?}"
             );
         }
+    }
+
+    /// RULE: a service whose OWN model declares the `awsQuery` protocol is reached from a run on
+    /// that wire by every SDK generation, and each of its requests is laid out from that same
+    /// model — the operation as the `Action` field of a form-encoded body, with the API version
+    /// the model declares and the input's own members in the fields beside it.
+    ///
+    /// The rows span what the binding generalises over: an operation whose input carries several
+    /// members, one that carries none at all, and a name the model declares no operation of —
+    /// which is a call that is NOT MADE rather than one whose shape is guessed at.
+    #[test]
+    fn a_service_whose_model_declares_the_query_protocol_is_bound_from_it() {
+        let api = api_for("autoscaling")
+            .expect("a service whose model declares the query protocol is reachable from a run");
+        assert!(
+            matches!(api.protocol, Protocol::AwsQuery),
+            "case \"the protocol\": expected the entry to be bound from its own model, got {:?}",
+            api.protocol
+        );
+        // Either spelling of its SDK id reaches that one entry, as it does for every service.
+        let hyphenated = api_for("auto-scaling").map(|reached| reached.signing_name);
+        assert_eq!(
+            hyphenated,
+            Some("autoscaling"),
+            "case \"the package token\": expected the hyphenated id to reach the same service, \
+             got {hyphenated:?}"
+        );
+        // And it travels that wire whichever SDK generation the run's runtime bundles: the model
+        // names no second one.
+        for sdk in [
+            BundledSdk::Current,
+            BundledSdk::BeforeTheQueryApisMovedToJson,
+        ] {
+            let dialect = query_dialect(sdk.wire(api), &api.protocol);
+            assert_eq!(
+                dialect,
+                Some(super::super::query_wire::Dialect::AwsQuery),
+                "case {sdk:?}: expected the form-encoded Action wire of its own protocol, got \
+                 {dialect:?}"
+            );
+        }
+
+        // (case, the operation called, the input document, the fields the body must carry)
+        let rows: &[(&str, &str, ::serde_json::Value, &[&str])] = &[
+            (
+                "a callback carrying the hold's own members",
+                "CompleteLifecycleAction",
+                ::serde_json::json!({
+                    "AutoScalingGroupName": "asg-1",
+                    "LifecycleHookName": "hook-1",
+                    "LifecycleActionToken": "00000000-0000-4000-8000-000000000000",
+                    "LifecycleActionResult": "CONTINUE",
+                }),
+                &[
+                    "Action=CompleteLifecycleAction",
+                    "AutoScalingGroupName=asg-1",
+                    "LifecycleHookName=hook-1",
+                    "LifecycleActionToken=00000000-0000-4000-8000-000000000000",
+                    "LifecycleActionResult=CONTINUE",
+                ],
+            ),
+            (
+                "a read whose input carries no member at all",
+                "DescribeAutoScalingGroups",
+                ::serde_json::json!({}),
+                &["Action=DescribeAutoScalingGroups"],
+            ),
+        ];
+        for (case, operation, input, fields) in rows {
+            let bound = super::super::query_wire::bound(
+                "autoscaling",
+                operation,
+                input,
+                super::super::query_wire::Dialect::AwsQuery,
+            )
+            .unwrap_or_else(|refused| {
+                panic!("case {case:?}: expected {operation} to be bound, got {refused}")
+            });
+            let body = String::from_utf8(bound).expect("the body is text");
+            for field in *fields {
+                assert!(
+                    body.contains(field),
+                    "case {case:?}: expected the body to carry {field:?}, got {body:?}"
+                );
+            }
+            // The version the request names is the one the model itself declares.
+            assert!(
+                body.contains("Version=2011-01-01"),
+                "case {case:?}: expected the body to name the model's own API version, got \
+                 {body:?}"
+            );
+        }
+        let refused = super::super::query_wire::bound(
+            "autoscaling",
+            "NotAnOperationOfThisService",
+            &::serde_json::json!({}),
+            super::super::query_wire::Dialect::AwsQuery,
+        );
+        assert!(
+            refused.is_err(),
+            "case \"an operation the model does not declare\": expected a call that is not made, \
+             got {refused:?}"
+        );
     }
 
     /// RULE: every token that names ONE service answers with that service's own model, so what
@@ -3982,6 +4135,15 @@ mod tests {
                 super::Protocol::Ec2Query => assert_eq!(
                     api.signing_name, "ec2",
                     "case {:?}: expected Amazon EC2's own signing name on its protocol entry",
+                    api.sdk_token
+                ),
+                // A service whose own model declares `awsQuery`, bound from that model by
+                // `super::super::query_wire`: every one of its requests is laid out from the
+                // model this entry carries, so the one fact to hold is that it carries one.
+                super::Protocol::AwsQuery => assert!(
+                    api.model.is_some(),
+                    "case {:?}: a query-bound service is bound from its own model, so its entry \
+                     must carry one",
                     api.sdk_token
                 ),
             }

@@ -111,7 +111,8 @@ const REPOSITORY_PULL_ACTIONS: [&str; 2] = ["ecr:BatchGetImage", "ecr:GetDownloa
 /// documents decide a pull and what the registry holds, not which blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// How long a row waits for the clock-owed moves it depends on — the start a placement owes, the

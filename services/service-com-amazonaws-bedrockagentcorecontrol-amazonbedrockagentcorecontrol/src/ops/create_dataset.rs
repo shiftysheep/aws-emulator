@@ -220,53 +220,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => crate::state::DatasetIngestion::Ingested(Vec::new()),
         };
 
-        let mut store = state.lock();
+        // Everything this create decides out of its OWN store is decided under one guard,
+        // which is released with the block: the key question below reads another service's
+        // store and must not be asked with this one held.
+        let dataset_id = {
+            let mut store = state.lock();
 
-        // A dataset whose deletion the clock has already made due is gone before
-        // this create looks at the names this account holds, so the name it
-        // reserved is free again and a create carrying it is not a conflict.
-        store.expire_deleted_datasets(now);
+            // A dataset whose deletion the clock has already made due is gone before
+            // this create looks at the names this account holds, so the name it
+            // reserved is free again and a create carrying it is not a conflict.
+            store.expire_deleted_datasets(now);
 
-        // A replayed request carrying the same `clientToken` answers with the
-        // dataset that token first produced, rather than minting a second one:
-        // "If this token matches a previous request, the service ignores the
-        // request, but doesn't return an error."
-        if let Some(dataset_id) =
-            store.replayed_dataset_result(Self::NAME, input.client_token.as_deref())
-        {
-            // `replayed_dataset_result` answers only for a dataset the store
-            // still holds, so this lookup cannot miss.
-            if let Some(record) = store.datasets.get(&dataset_id) {
-                return Ok(record.create_output(now));
+            // A replayed request carrying the same `clientToken` answers with the
+            // dataset that token first produced, rather than minting a second one:
+            // "If this token matches a previous request, the service ignores the
+            // request, but doesn't return an error."
+            if let Some(dataset_id) =
+                store.replayed_dataset_result(Self::NAME, input.client_token.as_deref())
+            {
+                // `replayed_dataset_result` answers only for a dataset the store
+                // still holds, so this lookup cannot miss.
+                if let Some(record) = store.datasets.get(&dataset_id) {
+                    return Ok(record.create_output(now));
+                }
+            }
+
+            // The name "must be unique within the account", so a repeated name is a
+            // conflict rather than a second dataset later reads cannot tell apart. The
+            // refusal names the name the REQUEST carried and nothing of the dataset
+            // already holding it (`crate::state::name_conflicts`).
+            if store.dataset_names.contains_key(&input.dataset_name) {
+                return Err(CreateDatasetErrorModeled::ConflictException(
+                    crate::state::dataset_name_conflict(&input.dataset_name),
+                )
+                .into());
+            }
+
+            // The store this request would grow is bounded, so a caller looping on
+            // create meets the modelled quota instead of this process's memory limit.
+            if store.datasets.len() >= crate::state::MAX_DATASETS {
+                return Err(CreateDatasetErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "this account already holds the maximum of {} datasets",
+                            crate::state::MAX_DATASETS
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            store.mint_dataset_id(&input.dataset_name, now)
+        };
+
+        // The key this dataset's examples would be wrapped under: the member's pattern says
+        // what a key ARN looks like, never whether KMS holds such a key, what kind of key it
+        // is, what state it is in or whether this caller may have a data key drawn from it
+        // for THIS dataset. Asked with no store of this service held, and before anything is
+        // written, so a refusal leaves this account holding no dataset
+        // (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &crate::state::dataset_arn(&region, &dataset_id),
+                )
+                .with_context(crate::state::DATASET_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(match refusal {
+                    crate::state::KeyRefusal::Validation(refused) => {
+                        CreateDatasetErrorModeled::ValidationException(refused)
+                    }
+                    crate::state::KeyRefusal::AccessDenied(refused) => {
+                        CreateDatasetErrorModeled::AccessDeniedException(refused)
+                    }
+                }
+                .into());
             }
         }
 
-        // The name "must be unique within the account", so a repeated name is a
-        // conflict rather than a second dataset later reads cannot tell apart. The
-        // refusal names the name the REQUEST carried and nothing of the dataset
-        // already holding it (`crate::state::name_conflicts`).
-        if store.dataset_names.contains_key(&input.dataset_name) {
-            return Err(CreateDatasetErrorModeled::ConflictException(
-                crate::state::dataset_name_conflict(&input.dataset_name),
-            )
-            .into());
-        }
-
-        // The store this request would grow is bounded, so a caller looping on
-        // create meets the modelled quota instead of this process's memory limit.
-        if store.datasets.len() >= crate::state::MAX_DATASETS {
-            return Err(CreateDatasetErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "this account already holds the maximum of {} datasets",
-                        crate::state::MAX_DATASETS
-                    )),
-                },
-            )
-            .into());
-        }
-
-        let dataset_id = store.mint_dataset_id(&input.dataset_name, now);
+        let mut store = state.lock();
         let client_token = input.client_token.clone();
         let record = crate::state::DatasetRecord::created(
             &region,

@@ -187,8 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         // The instance is resolved on its own first and then the queue inside it, so a request
         // naming a resource this account does not hold is refused rather than answered with an
-        // empty page. Connect states ONE not-found sentence for every resource
-        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        // empty page. The instance is the CONTAINER, so that refusal states this service's
+        // fixed not-found sentence (`crate::state::resource_not_found`), while the QUEUE is the
+        // resource this request addressed and the queue plane names it
+        // (`crate::state::queue_not_found`).
         let instance = store
             .instances
             .get(&input.instance_id)
@@ -196,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let queue = instance
             .queues
             .get(&input.queue_id)
-            .ok_or_else(resource_not_found)?;
+            .ok_or_else(|| queue_not_found(&input.queue_id))?;
 
         // The association is the identifier the queue holds; the quick connect itself is the
         // INSTANCE's record, so every summary is projected off that record rather than built
@@ -241,9 +243,18 @@ fn invalid_next_token() -> ListQueueQuickConnectsError {
         .into()
 }
 
-/// This service's one not-found sentence (HTTP 404), stated for the instance and for the queue
-/// inside it alike ([`crate::state::resource_not_found`]).
+/// This service's one not-found sentence (HTTP 404), stated for the instance this listing is
+/// scoped to ([`crate::state::resource_not_found`]).
 fn resource_not_found() -> ListQueueQuickConnectsError {
     ListQueueQuickConnectsErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
         .into()
+}
+
+/// The same modelled 404 for the QUEUE this request addressed, which the queue plane names
+/// ([`crate::state::queue_not_found`]).
+fn queue_not_found(queue_id: &str) -> ListQueueQuickConnectsError {
+    ListQueueQuickConnectsErrorModeled::ResourceNotFoundException(crate::state::queue_not_found(
+        queue_id,
+    ))
+    .into()
 }

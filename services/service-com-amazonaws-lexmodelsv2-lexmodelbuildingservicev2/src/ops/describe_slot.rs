@@ -219,9 +219,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             locale_id: Some(slot.locale_id.clone()),
             intent_id: Some(slot.intent_id.clone()),
             creation_date_time: Some(crate::state::to_date_time(slot.creation_date_time)),
-            last_updated_date_time: Some(crate::state::to_date_time(
-                slot.last_updated_date_time,
-            )),
+            // A read of the slot itself reports the instant its definition was last
+            // written, which is the instant it was created at while no update has replaced
+            // it — unlike the listing's summary, which reports an update and nothing else.
+            last_updated_date_time: Some(crate::state::to_date_time(slot.last_changed())),
             multiple_values_setting: slot.multiple_values_setting.clone(),
             sub_slot_setting: slot.sub_slot_setting.clone(),
         })

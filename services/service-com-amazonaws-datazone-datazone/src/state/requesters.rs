@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHO is asking: the DataZone user a request speaks for, and which projects that user
-//! OWNS.
+//! WHO is asking: the DataZone user a request speaks for, which projects that user OWNS, and
+//! the user a call this service RECORDS the caller of is attributed to.
 //!
-//! Most of what this service reports about a caller is the single identity it authenticates
-//! every call as ([`super::caller_user_id`]). One question needs more than that: whether the
-//! principal presenting the credential already OWNS a project, because what a caller owns is
-//! what it needs no permission — and no review — to reach, and because a change to a
-//! project's own record is that project owner's to make
-//! ([`ComAmazonawsDatazoneDatazoneState::project_mutation_denied`]).
+//! Two questions about a caller need more than the identity this emulator publishes its own
+//! credential for ([`super::caller_user_id`]): whether the principal presenting the
+//! credential already OWNS a project, because what a caller owns is what it needs no
+//! permission — and no review — to reach, and because a change to a project's own record is
+//! that project owner's to make
+//! ([`ComAmazonawsDatazoneDatazoneState::project_mutation_denied`]); and WHICH DataZone user
+//! a call that records its caller as the actor names
+//! ([`ComAmazonawsDatazoneDatazoneState::acting_user_id`]).
 //!
 //! So the principal is resolved the way every other service in this emulator resolves one:
 //! from the access key id the request presented, through the token service's own resolution
@@ -21,20 +23,22 @@
 //!
 //! That principal is then matched against the DataZone users the domain holds, because
 //! ownership is recorded about a DataZone user: every domain holds a profile for the
-//! account's own principal from the instant it exists ([`super::caller_user_profile`]), and
-//! `CreateUserProfile` adds one for any other identity. A principal the domain holds no
-//! profile for is no DataZone user of that domain, so it owns nothing in it.
+//! account's own principal from the instant it exists ([`super::caller_user_profile`]),
+//! `CreateUserProfile` adds one for any other identity, and a principal that ACTS in the
+//! domain has one materialised for it as it acts. A principal the domain holds no profile for
+//! is no DataZone user of that domain, so it owns nothing in it.
 //!
 //! Nothing here opens a socket: both stores live in the one engine this service was
 //! constructed from.
 
 use std::time::SystemTime;
 
+use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_state;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
 
 use super::{
     ComAmazonawsDatazoneDatazoneState, Domain, MemberKind, Project, UserProfile,
-    DESIGNATION_PROJECT_OWNER,
+    DESIGNATION_PROJECT_OWNER, MAX_USER_PROFILES_PER_DOMAIN,
 };
 
 /// The identity a request speaks for, in the spellings a stored record names a user by.
@@ -109,6 +113,139 @@ pub fn caller_principal_arn<Eng: Send + Sync + 'static>(
     )
     .map(|caller| caller.identity);
     resolved.unwrap_or(long_term).arn
+}
+
+/// The IAM identity a request's credential ACTS AS, in the spelling a DataZone user profile
+/// is held under: the ROLE behind an assumed-role session, and the principal itself
+/// otherwise.
+///
+/// A role is never acted as directly — a client that assumes one calls with a SESSION of it,
+/// whose ARN names no IAM principal a profile is held for — so the DataZone user such a call
+/// is attributed to is the user of the role behind it, exactly as a session is resolved to an
+/// existing profile ([`session_profile`]). The role is addressed by the ARN the account holds
+/// it under, read from IAM's own record so a role held under a PATH is named the way IAM
+/// names it; an emulator with no IAM mounted to ask names the role of this account that the
+/// session's role name stands for.
+///
+/// Call it with NO store guard of this service held: it takes the locks of the stores that
+/// own the answer ([`caller_principal_arn`]).
+pub fn acting_identity_arn<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> String {
+    acting_identity_of(engine, caller_principal_arn(engine, ctx))
+}
+
+/// [`acting_identity_arn`] for a handler that has already resolved the principal its
+/// credential names ([`caller_principal_arn`]), so one call resolves the caller once and both
+/// questions about it — what it may do, and which DataZone user it acts as — are answered
+/// from that one answer.
+pub fn acting_identity_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    principal_arn: String,
+) -> String {
+    let Some(role) = ::service_common::iam_role::assumed_role_session_role_name(&principal_arn)
+    else {
+        return principal_arn;
+    };
+    let held = iam_state::service_state(engine)
+        .and_then(|iam| session_role_arn(&iam.lock(), &principal_arn));
+    held.unwrap_or_else(|| super::user_profile_principal_arn(Some(super::USER_TYPE_IAM_ROLE), role))
+}
+
+/// The ARN the account's IAM holds the ROLE behind an assumed-role session under, read from
+/// IAM's own record.
+///
+/// The ONE reading this crate makes of that question, taken both by the gate that decides what
+/// a request may do — "the temporary security credentials … have the permissions of the role"
+/// (`AssumeRole`), and the role is addressed by the ARN the account holds it under, which
+/// carries its PATH where the session ARN does not — and by the attribution path that resolves
+/// which DataZone user such a call acts as ([`acting_identity_of`]), so the two cannot disagree
+/// about which principal a session speaks for.
+///
+/// `None` when the value names no assumed-role session of this account, and when the account
+/// holds no role under the name one names. Takes the IAM store the caller already holds.
+pub fn session_role_arn(
+    store: &iam_state::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    principal_arn: &str,
+) -> Option<String> {
+    let role = ::service_common::iam_role::assumed_role_session_role_name(principal_arn)?;
+    store
+        .roles
+        .get(&iam_state::name_key(role))
+        .map(|held| held.arn.clone())
+}
+
+impl ComAmazonawsDatazoneDatazoneState {
+    /// The `UserProfileId` of the DataZone user a call the IAM principal `identity_arn` makes
+    /// inside the domain `domain_id` is ATTRIBUTED to, materialising the domain's implicit
+    /// profile for that principal when it holds none yet.
+    ///
+    /// A DataZone user profile for an IAM principal is implicit: the service holds one for
+    /// every principal that has acted in the domain, created when the principal first does
+    /// rather than by an explicit `CreateUserProfile` call. So the principal acting here is
+    /// resolved to the profile the domain already holds for it ([`Domain::user_profile`],
+    /// which reaches it however a later request spells the identity), and a principal the
+    /// domain holds none for is registered one now — the same record `CreateUserProfile`
+    /// would store for that identity ([`Self::register_user_profile`]): type `IAM`,
+    /// `ACTIVATED`, a minted `UserProfileId`, and the principal's own ARN under the details
+    /// union's `iam` member. The id it answers is what every member naming the DataZone user
+    /// who performed the call carries, and what `GetUserProfile` then resolves for that ARN.
+    ///
+    /// Called by a handler that is about to RECORD the caller as the actor, so nothing is
+    /// registered for a call that is refused. A domain this store no longer holds, and one
+    /// already holding [`MAX_USER_PROFILES_PER_DOMAIN`] profiles — the bound every
+    /// registration site keeps, so a create loop naming a new principal each time cannot grow
+    /// the emulator's heap without limit — register nothing, and the call is attributed to
+    /// the user the domain holds for this emulator's own published credential
+    /// ([`super::caller_user_id`]), the profile every domain carries from the instant it
+    /// exists.
+    pub fn acting_user_id(&mut self, domain_id: &str, identity_arn: &str, now: i64) -> String {
+        let Some(domain) = self.domains.get(domain_id) else {
+            return super::caller_user_id();
+        };
+        if let Some(profile) = domain.user_profile(identity_arn, None, None) {
+            return profile.id.clone();
+        }
+        if domain.user_profiles.len() >= MAX_USER_PROFILES_PER_DOMAIN {
+            return super::caller_user_id();
+        }
+        self.register_user_profile(domain_id, identity_arn, None, None, now)
+            .map_or_else(super::caller_user_id, |profile| profile.id.clone())
+    }
+
+    /// The user profiles a NEW domain is created holding, and the `UserProfileId` of the user
+    /// that CREATED it.
+    ///
+    /// A domain's creator has acted in it — it brought it into being — so the domain holds its
+    /// implicit profile from the instant it exists, which is what lets `GetUserProfile` answer
+    /// for the creating principal and the root domain unit record a user that resolves. Beside
+    /// it stands the profile of the user this emulator's own published credential speaks for
+    /// ([`super::caller_user_profile`]), which every domain carries; a domain whose creator IS
+    /// that principal holds the one profile, since a domain holds ONE profile per identity.
+    pub fn created_domain_user_profiles(
+        &mut self,
+        domain_id: &str,
+        identity_arn: &str,
+        now: i64,
+    ) -> (::std::collections::BTreeMap<String, UserProfile>, String) {
+        let (ambient_key, ambient) = super::caller_user_profile(domain_id);
+        let creator_key = super::user_profile_key(identity_arn, None);
+        let mut profiles = ::std::collections::BTreeMap::from([(ambient_key.clone(), ambient)]);
+        if creator_key == ambient_key {
+            return (profiles, super::caller_user_id());
+        }
+        let profile = super::user_profile_record(
+            self.mint_user_profile_id(now),
+            domain_id,
+            identity_arn,
+            None,
+            None,
+        );
+        let created_by = profile.id.clone();
+        profiles.insert(creator_key, profile);
+        (profiles, created_by)
+    }
 }
 
 /// The identity `principal_arn` speaks for IN `domain`: the principal itself, plus the

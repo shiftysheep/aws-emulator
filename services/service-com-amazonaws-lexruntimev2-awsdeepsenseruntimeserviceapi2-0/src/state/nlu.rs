@@ -1169,8 +1169,8 @@ fn heard_values(words: &str) -> Vec<String> {
 /// ([`heard_values`]).
 const VALUE_CONJUNCTION: &str = "and";
 
-/// The values a slot holds, one per `Scalar` entry: the entries of a `List`
-/// slot, or the one value of a slot holding a single one.
+/// The values a slot holds, one per entry holding a single value: the entries of
+/// a `List` slot, or the one value of a slot holding a single one.
 fn scalar_values(slot: &Slot) -> Vec<Value> {
     if let Some(values) = slot.values.as_ref() {
         return values
@@ -1186,12 +1186,10 @@ fn scalar_values(slot: &Slot) -> Vec<Value> {
 /// A single-valued slot holds the ONE value it was given: "when false, the slot
 /// returns only a single value" (`MultipleValuesSetting$allowMultipleValues`), so
 /// a slot shaped as a list of values keeps the first value of that list and is
-/// the single value it may hold, with no list of several beside it — under the
-/// shape a slot holding one value is reported with, "when the value is `Scalar`,
-/// it indicates that the `value` field contains a single value" (`Slot$shape`),
-/// whatever shape the writer gave it. A multi-valued slot holds the values it was
-/// given as the list it is, every one of them a value of its own
-/// ([`filled_list`]).
+/// the single value it may hold, with no list of several beside it and no shape
+/// marking one ([`shaped`]), whatever shape the writer gave it. A multi-valued
+/// slot holds the values it was given as the list it is, every one of them a value
+/// of its own ([`filled_list`]).
 pub(crate) fn under_arity(authored: &ModelSlot, slot: Slot) -> Slot {
     let mut values = scalar_values(&slot);
     if authored.allow_multiple_values {
@@ -1521,8 +1519,8 @@ fn with_slot_values(text: &str, slots: &HashMap<String, Slot>) -> String {
     rendered
 }
 
-/// A slot holding ONE value: the `value` that holds it, under the shape that says
-/// so ([`shaped`]).
+/// A slot holding ONE value: the `value` that holds it, and nothing beside it
+/// ([`shaped`]).
 fn filled(value: Value) -> Slot {
     shaped(Slot {
         value: Some(value),
@@ -1533,9 +1531,8 @@ fn filled(value: Value) -> Slot {
 /// A slot holding the values heard for a MULTI-VALUED slot: "when the `shape`
 /// value is `List`, it indicates that the `values` field contains a list of slot
 /// values" (`Slot$shape`), each of them one value the user provided for the slot
-/// and so a slot holding one value of its own ([`filled`]) — `Scalar`, carrying
-/// that value — with the slot's own value, what the user said for the slot as a
-/// whole, beside them.
+/// and so a slot holding one value of its own ([`filled`]), with the slot's own
+/// value, what the user said for the slot as a whole, beside them.
 ///
 /// A multi-valued slot reports this shape for every number of values it holds,
 /// one included: the shape says which member the values are IN, not how many were
@@ -1548,27 +1545,27 @@ fn filled_list(own: Value, values: Vec<Value>) -> Slot {
     })
 }
 
-/// `slot` under the shape that says WHICH of its members carries its value.
+/// `slot` under the shape that MARKS its value as being somewhere other than the
+/// slot's own `value`.
 ///
 /// Every member of `Slot` is optional, and three of them carry a value: the
 /// `value` of a single value, the `values` of a list and the `subSlots` of a
-/// composite. `shape` is what says which of the three a reader takes the value
-/// from — "when the `shape` value is `List`, it indicates that the `values` field
-/// contains a list of slot values. When the value is `Scalar`, it indicates that
-/// the `value` field contains a single value" (`Slot$shape`) — so every slot this
-/// service reports a value for names the shape of that value, rather than leaving
-/// a reader to guess it from which optional member happens to be present:
-/// `Composite` for a slot holding the constituent sub slots of a composite slot,
-/// `List` for one holding a list of values, `Scalar` for one holding a single
-/// value. A slot nothing has filled is reported as the documented `null` of
-/// `Intent$slots` and has no value for a shape to describe.
+/// composite. `shape` is what a reader after the value is pointed past `value` by
+/// — "when the `shape` value is `List`, it indicates that the `values` field
+/// contains a list of slot values" (`Slot$shape`) — so this service names the
+/// shape of exactly the slots whose value is NOT the one in `value`: `Composite`
+/// for a slot holding the constituent sub slots of a composite slot and `List` for
+/// one holding a list of values. A slot holding the single value `value` carries
+/// no shape beside it, there being nothing to point a reader past, and a
+/// slot nothing has filled is reported as the documented `null` of `Intent$slots`.
 fn shaped(mut slot: Slot) -> Slot {
     slot.shape = shape_of(&slot).map(str::to_string);
     slot
 }
 
-/// The member of the modelled `Shape` enum that names where `slot` carries its
-/// value, or `None` for a slot carrying none.
+/// The member of the modelled `Shape` enum that marks where `slot` carries its
+/// value, or `None` for a slot whose value is the single one in `value` and for a
+/// slot carrying none.
 fn shape_of(slot: &Slot) -> Option<&'static str> {
     if slot.sub_slots.is_some() {
         return Some(SHAPE_COMPOSITE);
@@ -1576,12 +1573,8 @@ fn shape_of(slot: &Slot) -> Option<&'static str> {
     if slot.values.is_some() {
         return Some(SHAPE_LIST);
     }
-    slot.value.as_ref().map(|_| SHAPE_SCALAR)
+    None
 }
-
-/// `Scalar`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
-/// holding a single value, which is the member `value` holds it in.
-const SHAPE_SCALAR: &str = "Scalar";
 
 /// `List`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
 /// holding a list of values, which is the member `values` holds them in.
@@ -2268,6 +2261,210 @@ mod tests {
                 "case {case:?}: expected {action}/{elicited:?} leaving the intent \
                  {intent_state}, got {actual:?}"
             );
+        }
+    }
+
+    /// `Scalar` and `List` as a WRITER of a slot map spells them: a caller or a
+    /// code hook names the shape of a slot it hands over, from the same modelled
+    /// `Shape` enum (`SHAPE_VALUES`), and the rows below hand those spellings in.
+    const WRITTEN_SCALAR: &str = "Scalar";
+    /// See [`WRITTEN_SCALAR`].
+    const WRITTEN_LIST: &str = "List";
+
+    /// One value of a slot: the words that filled it and the reading they
+    /// resolved to.
+    fn slot_value(said: &str) -> Value {
+        Value {
+            original_value: Some(said.to_string()),
+            interpreted_value: Some(said.to_string()),
+            resolved_values: Some(vec![said.to_string()]),
+        }
+    }
+
+    /// A slot as a WRITER gave it: the members it carries, under whatever shape
+    /// that writer named.
+    fn written(shape: Option<&str>, value: Option<&str>, values: Option<&[&str]>) -> Slot {
+        Slot {
+            value: value.map(slot_value),
+            shape: shape.map(str::to_string),
+            values: values.map(|values| {
+                values
+                    .iter()
+                    .map(|held| Slot {
+                        value: Some(slot_value(held)),
+                        shape: Some(WRITTEN_SCALAR.to_string()),
+                        ..Slot::default()
+                    })
+                    .collect()
+            }),
+            sub_slots: None,
+        }
+    }
+
+    /// One row of the table below: the case, the arity the bot authored for the
+    /// slot, the slot as a writer gave it, and what it is then held as — the
+    /// shape it names, the value in its own `value`, and the values of its list.
+    type ShapeRow<'a> = (
+        &'a str,
+        bool,
+        Slot,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a [&'a str]>,
+    );
+
+    /// RULE: `shape` MARKS a slot's value as being somewhere other than the slot's
+    /// own `value`, so a slot holding the single value `value` carries that value
+    /// alone — no shape and no list beside it, whatever shape the writer gave it —
+    /// while a slot whose value is elsewhere names where: `List` for the values of
+    /// a multi-valued slot, `Composite` for a composite's sub slots.
+    ///
+    /// The rows span what the rule generalises over: the ARITY the bot authored
+    /// for the slot, WHICH member the writer put the value in, HOW MANY values it
+    /// handed over, and the shape it named for them.
+    #[test]
+    fn a_slot_names_a_shape_only_where_its_value_is_not_the_one_in_value() {
+        let rows: [ShapeRow; 10] = [
+            (
+                "one value, written as the value it is, for a single-valued slot",
+                false,
+                written(None, Some("rowboat"), None),
+                None,
+                Some("rowboat"),
+                None,
+            ),
+            (
+                "one value written under the shape Scalar, for a single-valued slot",
+                false,
+                written(Some(WRITTEN_SCALAR), Some("rowboat"), None),
+                None,
+                Some("rowboat"),
+                None,
+            ),
+            (
+                "a List wrapping one value, for a single-valued slot",
+                false,
+                written(Some(WRITTEN_LIST), Some("rowboat"), Some(&["rowboat"])),
+                None,
+                Some("rowboat"),
+                None,
+            ),
+            (
+                // The slot may hold ONE value, so the list it was given is the
+                // first value of that list and nothing else.
+                "a List of three values, for a single-valued slot",
+                false,
+                written(
+                    Some(WRITTEN_LIST),
+                    None,
+                    Some(&["kayak", "canoe", "rowboat"]),
+                ),
+                None,
+                Some("kayak"),
+                None,
+            ),
+            (
+                "a list of values with no shape named, for a single-valued slot",
+                false,
+                written(None, None, Some(&["kayak", "canoe"])),
+                None,
+                Some("kayak"),
+                None,
+            ),
+            (
+                "one value, written as the value it is, for a multi-valued slot",
+                true,
+                written(None, Some("kayak"), None),
+                Some(SHAPE_LIST),
+                Some("kayak"),
+                Some(&["kayak"]),
+            ),
+            (
+                "a List wrapping one value, for a multi-valued slot",
+                true,
+                written(Some(WRITTEN_LIST), Some("kayak"), Some(&["kayak"])),
+                Some(SHAPE_LIST),
+                Some("kayak"),
+                Some(&["kayak"]),
+            ),
+            (
+                "a List of three values, for a multi-valued slot",
+                true,
+                written(
+                    Some(WRITTEN_LIST),
+                    Some("the fleet"),
+                    Some(&["kayak", "canoe", "rowboat"]),
+                ),
+                Some(SHAPE_LIST),
+                Some("the fleet"),
+                Some(&["kayak", "canoe", "rowboat"]),
+            ),
+            (
+                "a value under the shape Scalar, for a multi-valued slot",
+                true,
+                written(Some(WRITTEN_SCALAR), Some("canoe"), None),
+                Some(SHAPE_LIST),
+                Some("canoe"),
+                Some(&["canoe"]),
+            ),
+            (
+                // The sub slots of a composite are a value of their own, in a
+                // member of their own, so the slot that holds them says so.
+                "a value beside the sub slots of a composite, for a single-valued slot",
+                false,
+                Slot {
+                    sub_slots: Some(HashMap::from([(
+                        "Hull".to_string(),
+                        written(None, Some("wood"), None),
+                    )])),
+                    ..written(None, Some("rowboat"), None)
+                },
+                Some(SHAPE_COMPOSITE),
+                Some("rowboat"),
+                None,
+            ),
+        ];
+
+        for (case, multiple, given, shape, value, values) in rows {
+            let mut authored = model_slot("Craft", true);
+            authored.allow_multiple_values = multiple;
+            let held = under_arity(&authored, given);
+
+            assert_eq!(
+                held.shape.as_deref(),
+                shape,
+                "case {case:?}: expected the shape {shape:?}, got {held:?}"
+            );
+            assert_eq!(
+                held.value
+                    .as_ref()
+                    .and_then(|value| value.interpreted_value.as_deref()),
+                value,
+                "case {case:?}: expected the slot's own value {value:?}, got {held:?}"
+            );
+            let listed: Option<Vec<&str>> = held.values.as_ref().map(|values| {
+                values
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .value
+                            .as_ref()
+                            .and_then(|value| value.interpreted_value.as_deref())
+                    })
+                    .collect()
+            });
+            assert_eq!(
+                listed.as_deref(),
+                values,
+                "case {case:?}: expected the values {values:?}, got {held:?}"
+            );
+            for (index, entry) in held.values.iter().flatten().enumerate() {
+                assert_eq!(
+                    entry.shape, None,
+                    "case {case:?}: entry {index} of the list holds its one value in `value`, \
+                     so it names no shape, got {entry:?}"
+                );
+            }
         }
     }
 }

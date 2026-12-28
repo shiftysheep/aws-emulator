@@ -211,10 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, creator_membership, date_time, domain_not_found_message,
+            acting_identity_arn, creator_membership, date_time, domain_not_found_message,
             membership_from_request, now_ms, started_deployment, Membership, MembershipRefusal,
             Project, DOMAIN_STATUS_AVAILABLE, MAX_MEMBERSHIPS_PER_PROJECT,
             PROJECT_DEPLOYMENT_SETTLE_MS, PROJECT_STATUS_ACTIVE,
@@ -230,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // WHO is calling, resolved before this service's own store is locked: the answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateProjectErrorModeled::InternalServerException(InternalServerException {
                 message: "the DataZone store is unavailable".to_string(),
@@ -239,7 +243,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = now_ms();
         store.settle_clock(now);
 
-        let created_by = caller_user_id();
         // The domain a project is created IN is a resource this call RESOLVES: an
         // identifier that satisfies the modelled pattern but names no domain of this
         // account is that resource's own miss, reported as the modelled not-found naming
@@ -326,6 +329,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal that is creating the project, materialised now when the domain holds none
+        // for it yet. Resolved only once every refusal above is past, so a call that performs
+        // nothing registers nothing either.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let id = store.mint_id(now);
         let mut project = Project {
             id: id.clone(),

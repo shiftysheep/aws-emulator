@@ -36,7 +36,7 @@ const ASSET_NOT_FOUND: &str = "The given Asset doesn't exist. Try creating Asset
 
 /// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
 /// find (`crate::state::ResourceKind::DataProduct`).
-const DATA_PRODUCT_NOT_FOUND: &str = "Data product not found";
+const DATA_PRODUCT_NOT_FOUND: &str = "Requested dataProduct cannot be found in domain";
 
 /// The `ResourceNotFoundException` message DataZone answers for a project it cannot find
 /// (`crate::state::ResourceKind::Project`).

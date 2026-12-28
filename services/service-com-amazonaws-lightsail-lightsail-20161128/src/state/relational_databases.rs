@@ -87,6 +87,120 @@ pub fn is_postgres_engine(engine: &str) -> bool {
         })
 }
 
+/// The port the engine of a database whose blueprint engine is `engine` LISTENS
+/// ON — what `RelationalDatabaseEndpoint$port` reports, "the port that the
+/// database is listening on".
+///
+/// It is a property of the ENGINE and not of the process serving it: a MySQL
+/// server listens on 3306 and a PostgreSQL server on 5432, the ports those two
+/// products are served on wherever they run, and a Lightsail managed database
+/// exposes no setting that moves either (no operation of this service takes a
+/// port, and no member of a database reports one beside this endpoint). So the
+/// published pair carries the engine's own port, which is what a client builds a
+/// connection string or picks a driver's defaults from, rather than whatever port
+/// this process happened to bind the database's listener on — the address the
+/// core assigned is recorded as one the same plane answers at
+/// ([`::service_common::sql_wire_planes::OpenedSqlPlane::publish_on`]), so a
+/// client that dials the published pair reaches this database's wire.
+///
+/// The engine is classified by the predicate every per-engine helper here shares
+/// ([`is_postgres_engine`]).
+pub fn relational_database_engine_port(engine: &str) -> i32 {
+    match is_postgres_engine(engine) {
+        true => POSTGRES_ENGINE_PORT,
+        false => MYSQL_ENGINE_PORT,
+    }
+}
+
+/// The port a MySQL server listens on.
+const MYSQL_ENGINE_PORT: i32 = 3306;
+
+/// The port a PostgreSQL server listens on.
+const POSTGRES_ENGINE_PORT: i32 = 5432;
+
+/// The DNS name this emulator ANNOUNCES as a managed database's endpoint host —
+/// what `RelationalDatabaseEndpoint$address` reports, "the DNS address of the
+/// database".
+///
+/// The member carries a NAME a client resolves and then dials on the engine's own
+/// port ([`relational_database_engine_port`]), so what it names is the DB
+/// instance behind the database rather than the socket a process bound: the host
+/// is the backing DB instance's identifier ([`backing_database_id`]), the
+/// placement the database service holds that instance in, the Region it is in,
+/// and the database service's own label — the shape of the host that service
+/// publishes for a DB instance — written in the DNS zone this emulator may
+/// announce a name of its own in (`zone`, read through the tree's one reading of
+/// that question,
+/// [`::service_common::data_plane_addressing::announced_zone_of_authority`]).
+///
+/// The zone is the EMULATOR's rather than the one Amazon Web Services publishes
+/// its own endpoints in: a client resolves this value and dials it, and a name in
+/// AWS's zone resolves nowhere near this process or, worse, at genuine
+/// infrastructure. A name under the zone a resolver answers with the loopback
+/// interface leads back to the interface the core binds this database's listener
+/// on, and the pair this member and the port name is recorded as one that
+/// listener answers at, so what a client dials is what answers.
+pub fn relational_database_endpoint_address(
+    backing_database_id: &str,
+    region: &str,
+    zone: &str,
+) -> String {
+    format!(
+        "{backing_database_id}.{}.{region}.{DATABASE_SERVICE_DNS_LABEL}.{zone}",
+        database_placement_label(backing_database_id)
+    )
+}
+
+/// The label the database service's own endpoint hosts carry, between the Region
+/// and the zone.
+const DATABASE_SERVICE_DNS_LABEL: &str = "rds";
+
+/// How many characters the placement label of a DB instance's endpoint host
+/// carries: 12, the width that service writes it in.
+const DATABASE_PLACEMENT_LABEL_CHARACTERS: usize = 12;
+
+/// The label naming the placement the database service holds the DB instance
+/// `backing_database_id` in — the second label of its endpoint host.
+///
+/// Derived from the instance's own identifier, so one database is announced at
+/// one host for its whole lifetime and two databases are announced at two.
+fn database_placement_label(backing_database_id: &str) -> String {
+    let digest = Sha256::digest(backing_database_id.as_bytes());
+    hex::encode(digest)
+        .chars()
+        .take(DATABASE_PLACEMENT_LABEL_CHARACTERS)
+        .collect()
+}
+
+/// The DNS zone this emulator may ANNOUNCE a managed database's endpoint host
+/// in, for the request in `ctx`.
+///
+/// The tree's one reading of that question
+/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`]),
+/// applied to the address this request reached this emulator at: the zone a
+/// resolver answers with the loopback interface — the interface the core binds
+/// this database's listener on — for a request that reached an ADDRESS, the
+/// reached name itself for a request that reached one of this emulator's own
+/// names, and never a zone Amazon Web Services publishes its own endpoints in.
+///
+/// The authority is read the way every data plane of this tree reads it: the
+/// address of this emulator's own endpoint the request ADDRESSED, else the one
+/// address this process answers on (which is what an in-process call of another
+/// service is answered). An emulator served on no endpoint of its own binds every
+/// listener on the loopback interface, so that zone is the one left to announce
+/// in.
+pub fn announced_database_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let base = ctx.endpoint();
+    match addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+        .or_else(|| addressing::served_endpoint_authority(base.as_str()))
+    {
+        Some(authority) => addressing::announced_zone_of_authority(&authority),
+        None => addressing::LOOPBACK_ZONE.to_string(),
+    }
+}
+
 /// One log stream a managed database publishes: the name
 /// `GetRelationalDatabaseLogStreams` reports and `GetRelationalDatabaseLogEvents`
 /// takes, and what kind of log it is.
@@ -1014,16 +1128,20 @@ pub struct StoredRelationalDatabase {
     /// `RelationalDatabaseEndpoint$address` is "the DNS address of the
     /// database" and `$port` is "the port that the database is listening on",
     /// so the pair has to be an address a client can resolve and reach, where
-    /// this database's engine answers. AWS publishes a name in its own
-    /// `rds.amazonaws.com` zone; this emulator publishes the host and the port
-    /// of the listener the core opened for this database
-    /// ([`RelationalDatabasePlane`]), which is an address inside the emulator
-    /// and where this database's MySQL or PostgreSQL wire is served. An address
-    /// outside the emulator would send every client that follows the contract —
-    /// create, wait for `available`, connect — to a host nothing answers on.
+    /// this database's engine answers. The ADDRESS is the name this emulator
+    /// announces this database's own DB instance at
+    /// ([`relational_database_endpoint_address`]) — a name in the zone this
+    /// emulator may announce in, because a name in the zone AWS publishes its own
+    /// endpoints in resolves nowhere near this process or, worse, at genuine
+    /// infrastructure — and the PORT is the engine's own
+    /// ([`relational_database_engine_port`]), which is a property of the ENGINE
+    /// rather than of the process serving it. The socket the core bound for this
+    /// database answers at that pair as well as at the port the core assigned
+    /// ([`RelationalDatabasePlane`]), so a client that dials what this database
+    /// published reaches its wire.
     pub endpoint_address: String,
-    /// The port of that endpoint: the one the core assigned the listener, which
-    /// is the port this database is listening on.
+    /// The port of that endpoint: the port the blueprint's engine listens on,
+    /// which is the port this database is listening on.
     pub endpoint_port: i32,
     /// The certificate authority this database's server certificate is issued
     /// under, as `caCertificateIdentifier` reports it: the service's default

@@ -172,6 +172,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let filters = input.filters.as_deref().unwrap_or_default();
+        // Every key this report narrows by may be named ONCE: two filters on one key would be
+        // two answers to the same question, so the request is refused naming the key the caller
+        // repeated, through the one statement of that refusal the Automation reports share
+        // ([`crate::state::automation::duplicate_automation_filter_key`]).
+        if let Some(why) = crate::state::automation::duplicate_automation_filter_key(
+            filters.iter().map(|filter| filter.key.as_str()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_filter_key(why));
+        }
         for filter in filters {
             // A filter has to name one of the keys the model declares: a key outside that
             // set names no property of an automation execution, so the filter cannot be

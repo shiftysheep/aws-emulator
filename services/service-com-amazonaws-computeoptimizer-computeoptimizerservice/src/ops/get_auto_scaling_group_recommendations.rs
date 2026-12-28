@@ -410,18 +410,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // Each surviving group with the preferences its recommendation is generated
-        // under: the account's stored preferences resolved for that group's ARN.
+        // Each surviving group with the preferences its recommendation is generated under:
+        // the stored preferences resolved for that group — its ARN, its resource type and the
+        // account that OWNS it, which is the account this request names and selected the
+        // groups by. The records that apply to a resource are the ones scoped to the account
+        // that owns it ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::effective_preferences_for`]),
+        // so this reader resolves them exactly as every other recommendation reader of this
+        // service does for the resource it analysed, and exactly as the summary of these same
+        // groups projects them ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`]).
         let resolved: Vec<(
             &crate::state::AnalyzedAutoScalingGroup,
             String,
             crate::state::EffectivePreferences,
         )> = for_account
             .into_iter()
-            .filter_map(|(group, arn)| {
-                let parsed = crate::state::parse_resource_arn(&arn)?;
-                let preferences = guard.effective_preferences(&arn, parsed);
-                Some((group, arn, preferences))
+            .map(|(group, arn)| {
+                let preferences = guard.effective_preferences_for(
+                    &arn,
+                    crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP,
+                    &group.account_id,
+                );
+                (group, arn, preferences)
             })
             .filter(|(group, _, preferences)| {
                 input

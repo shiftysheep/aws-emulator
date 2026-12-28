@@ -311,7 +311,8 @@ pub(crate) async fn push(
     marker: &str,
     tag: Option<&str>,
 ) -> String {
-    let manifest = json!({"schemaVersion": 2, "marker": marker}).to_string();
+    let manifest =
+        json!({"schemaVersion": 2, "layers": [{"size": 1}], "marker": marker}).to_string();
     let mut body = json!({"repositoryName": repository, "imageManifest": manifest});
     if let Some(tag) = tag {
         body["imageTag"] = json!(tag);

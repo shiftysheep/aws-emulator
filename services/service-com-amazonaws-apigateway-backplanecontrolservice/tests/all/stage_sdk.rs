@@ -111,11 +111,13 @@ const PROJECTS: &[(&str, &[&str])] = &[
     (
         "ruby",
         &[
-            "generated_src/pet_store/README.md",
-            "generated_src/pet_store/VERSION",
-            "generated_src/pet_store/lib/pet_store.rb",
-            "generated_src/pet_store/lib/pet_store/client.rb",
-            "generated_src/pet_store/pet_store.gemspec",
+            "generated_src/petstore-sdk/README.md",
+            "generated_src/petstore-sdk/VERSION",
+            "generated_src/petstore-sdk/lib/petstore-sdk.rb",
+            "generated_src/petstore-sdk/lib/petstore-sdk/client.rb",
+            "generated_src/petstore-sdk/lib/petstore-sdk/errors.rb",
+            "generated_src/petstore-sdk/lib/petstore-sdk/types.rb",
+            "generated_src/petstore-sdk/petstore-sdk.gemspec",
         ],
     ),
 ];
@@ -687,7 +689,7 @@ async fn a_configured_value_is_used_and_an_unset_property_falls_back_to_its_publ
         .await
         .entries("GetSdk(ruby, defaults)");
     let version = defaulted
-        .get("generated_src/pet_store/VERSION")
+        .get("generated_src/petstore-sdk/VERSION")
         .expect("case GetSdk(ruby, defaults): the gem is named for the service");
     assert_eq!(
         version.trim(),
@@ -714,6 +716,8 @@ async fn a_configured_value_is_used_and_an_unset_property_falls_back_to_its_publ
             "generated_src/petstore_api/VERSION",
             "generated_src/petstore_api/lib/petstore_api.rb",
             "generated_src/petstore_api/lib/petstore_api/client.rb",
+            "generated_src/petstore_api/lib/petstore_api/errors.rb",
+            "generated_src/petstore_api/lib/petstore_api/types.rb",
             "generated_src/petstore_api/petstore_api.gemspec",
         ]
         .iter()
@@ -1238,8 +1242,8 @@ async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_
     // configured name under either of its spellings, the service name it defaults to, a name
     // carrying a separator, and one that is no gem name at all and is derived into one.
     let rows: &[(&[(&str, &str)], &str)] = &[
-        (&[("service.name", "Pet Store")], "pet_store"),
-        (&[("serviceName", "Widget Depot")], "widget_depot"),
+        (&[("service.name", "Pet Store")], "petstore-sdk"),
+        (&[("serviceName", "Widget Depot")], "widgetdepot-sdk"),
         (
             &[("service.name", "Pet Store"), ("ruby.gem-name", "widget-depot")],
             "widget-depot",
@@ -1287,45 +1291,322 @@ async fn every_file_of_a_ruby_sdk_sits_under_the_generated_directory_of_the_gem_
                 format!("{top}VERSION"),
                 format!("{top}lib/{gem}.rb"),
                 format!("{top}lib/{gem}/client.rb"),
+                format!("{top}lib/{gem}/errors.rb"),
+                format!("{top}lib/{gem}/types.rb"),
             ]),
-            "case {case}: expected the gem's gemspec, version, README, entry file and client, \
-             got {:?}",
+            "case {case}: expected the gem's gemspec, version, README, entry file, client, \
+             errors and types, got {:?}",
             entries.keys()
         );
         let gemspec = entries
             .get(&format!("{top}{gem}.gemspec"))
             .unwrap_or_else(|| panic!("case {case}: expected the gemspec of {gem}"));
         assert!(
-            gemspec.contains(&format!("spec.name = \"{gem}\"")),
+            gemspec.contains(&format!("spec.name = '{gem}'")),
             "case {case}: expected the gemspec to name the gem, got {gemspec}"
         );
         assert!(
-            gemspec.contains(&format!("\"lib/{gem}.rb\", \"lib/{gem}/client.rb\"")),
+            gemspec.contains(&format!(
+                "'lib/{gem}.rb', 'lib/{gem}/client.rb', 'lib/{gem}/errors.rb', \
+                 'lib/{gem}/types.rb'"
+            )),
             "case {case}: expected the gemspec to list the gem's own sources, got {gemspec}"
         );
         // The gem states its version in its own VERSION file, which the gemspec reads.
         assert!(
-            gemspec.contains("File.read(File.expand_path(\"../VERSION\", __FILE__)).strip"),
+            gemspec.contains("File.read(File.expand_path('../VERSION', __FILE__)).strip"),
             "case {case}: expected the gemspec to read the gem's VERSION, got {gemspec}"
         );
-        // The entry file is what `require "<gem>"` loads, and it loads the client.
+        // The entry file is what `require '<gem>'` loads, and it loads the client.
         let entry = entries
             .get(&format!("{top}lib/{gem}.rb"))
             .unwrap_or_else(|| panic!("case {case}: expected the entry file of {gem}"));
         assert!(
-            entry.contains(&format!("require_relative \"{gem}/client\"")),
+            entry.contains(&format!("require_relative '{gem}/client'")),
             "case {case}: expected the entry file to load the client, got {entry}"
         );
-        // The gem is a client of the service the request's `service.name` named, under
-        // either of that property's spellings.
-        let service = parameters
-            .iter()
-            .find(|(name, _)| *name == "service.name" || *name == "serviceName")
-            .map(|(_, value)| *value)
-            .unwrap_or_else(|| panic!("case {case}: every row configures the service name"));
+        // The gem is a client of the API itself, which the gemspec states as its summary.
         assert!(
-            gemspec.contains(&format!("spec.summary = \"{service}\"")),
-            "case {case}: expected the gemspec to name the service {service:?}, got {gemspec}"
+            gemspec.contains("spec.summary = 'sdk-pet-store'"),
+            "case {case}: expected the gemspec to name the api, got {gemspec}"
+        );
+    }
+}
+
+/// One row of the ruby-literal table: the case, the request's `parameters`, the gem the
+/// project is laid out under, and the module every file of the gem declares.
+type RubyRow<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
+
+/// Every double-quoted string literal of Ruby `source`, as the runs between its quote
+/// characters.
+///
+/// A naive reading of Ruby source, exact for the generated project: no file of it carries an
+/// escaped quote, and no comment of it carries a quote either, because the only values it
+/// writes into a comment are the api's own name and the sentence stating what it was
+/// generated from.
+fn double_quoted_literals(source: &str) -> Vec<&str> {
+    source.split('"').skip(1).step_by(2).collect()
+}
+
+/// Every Ruby source file of a generated project, by its entry path.
+fn ruby_sources(entries: &BTreeMap<String, String>) -> Vec<(&String, &String)> {
+    entries
+        .iter()
+        .filter(|(path, _)| path.ends_with(".rb") || path.ends_with(".gemspec"))
+        .collect()
+}
+
+/// RULE: every string literal a generated `ruby` project writes is SINGLE-quoted — the form a
+/// Ruby literal that stands for its own text takes — and the only double-quoted literals it
+/// carries are the ones that really do interpolate a value of the call. And the gem it lays
+/// out carries, beside the gemspec, the `VERSION` the gemspec reads, the README and the entry
+/// file, three files under the gem's own namespace directory: the client class, the error
+/// classes a failed call is raised as, and one request and one response class per operation
+/// of the deployment.
+///
+/// The rows differ along what the rule generalises over: where the gem name comes from (the
+/// service name it defaults to, a configured name under either of the property's spellings, a
+/// name carrying a separator), the service the module is named from (one that already names a
+/// Ruby module and one that does not), and whether the version is configured — the gem name
+/// and the service name being the two values every one of those files is written from.
+#[tokio::test]
+async fn every_literal_of_a_generated_ruby_gem_is_single_quoted_and_it_carries_errors_and_types()
+{
+    let gateway = Gateway::new();
+    let (api, _, _) = deployed_api(&gateway).await;
+
+    let rows: &[RubyRow<'_>] = &[
+        (
+            "the gem and the module defaulted to the service name",
+            &[("service.name", "Pet Store")],
+            "petstore-sdk",
+            "PetStore",
+        ),
+        (
+            "the service named under the camelCase spelling",
+            &[("serviceName", "Widget Shop")],
+            "widgetshop-sdk",
+            "WidgetShop",
+        ),
+        (
+            "a configured gem name beside another service name",
+            &[
+                ("service.name", "Widget Shop"),
+                ("ruby.gem-name", "widget-depot"),
+                ("ruby.gem-version", "4.2.7"),
+            ],
+            "widget-depot",
+            "WidgetShop",
+        ),
+        (
+            "a gem name that is no single path segment, derived into one",
+            &[("service.name", "Pet Store"), ("ruby.gem-name", "../escape")],
+            "escape",
+            "PetStore",
+        ),
+        (
+            "a service name that already names a Ruby module, kept as it is",
+            &[("service.name", "WidgetAPI")],
+            "widgetapi-sdk",
+            "WidgetAPI",
+        ),
+    ];
+    for (case, parameters, gem, module_name) in rows {
+        let entries = get_sdk(&gateway, &api, STAGE, "ruby", parameters)
+            .await
+            .entries(case);
+        let top = format!("generated_src/{gem}/");
+
+        // The gem carries its errors and its types beside the client.
+        for member in ["errors", "types", "client"] {
+            let path = format!("{top}lib/{gem}/{member}.rb");
+            assert!(
+                entries.contains_key(&path),
+                "case {case}: expected the gem to carry {path}, got {:?}",
+                entries.keys()
+            );
+        }
+
+        // Every double-quoted literal of every Ruby file interpolates; everything else the
+        // project states is written single-quoted.
+        for (path, source) in ruby_sources(&entries) {
+            for literal in double_quoted_literals(source) {
+                assert!(
+                    literal.contains("#{"),
+                    "case {case}: expected every double-quoted literal of {path} to \
+                     interpolate, got {literal:?} in {source}"
+                );
+            }
+        }
+
+        // The errors file opens the gem's module and declares the one class every failed
+        // call of the api is raised as.
+        let errors = entries
+            .get(&format!("{top}lib/{gem}/errors.rb"))
+            .unwrap_or_else(|| panic!("case {case}: expected the errors of {gem}"));
+        assert!(
+            errors.starts_with(&format!("module {module_name}\n")),
+            "case {case}: expected the errors to open the module {module_name}, got {errors}"
+        );
+        assert!(
+            errors.contains("class ApiError < StandardError"),
+            "case {case}: expected the errors to declare the api's own error, got {errors}"
+        );
+
+        // The types file declares one request and one response class per deployed operation,
+        // named for the same words the client's own method is named from.
+        let types = entries
+            .get(&format!("{top}lib/{gem}/types.rb"))
+            .unwrap_or_else(|| panic!("case {case}: expected the types of {gem}"));
+        assert!(
+            types.starts_with(&format!("module {module_name}\n")),
+            "case {case}: expected the types to open the module {module_name}, got {types}"
+        );
+        for (method, _, _) in DEPLOYED {
+            let name = capitalized_first(method);
+            for shape in ["Request", "Response"] {
+                assert!(
+                    types.contains(&format!("class {name}{shape} < Struct.new(")),
+                    "case {case}: expected the types to declare {name}{shape}, got {types}"
+                );
+            }
+        }
+
+        // The gemspec and the entry file state the gem's own name and paths single-quoted.
+        let gemspec = entries
+            .get(&format!("{top}{gem}.gemspec"))
+            .unwrap_or_else(|| panic!("case {case}: expected the gemspec of {gem}"));
+        for stated in [
+            format!("spec.name = '{gem}'"),
+            "spec.summary = 'sdk-pet-store'".to_string(),
+            format!("'lib/{gem}/errors.rb'"),
+            format!("'lib/{gem}/types.rb'"),
+        ] {
+            assert!(
+                gemspec.contains(&stated),
+                "case {case}: expected the gemspec to state {stated:?}, got {gemspec}"
+            );
+        }
+        let entry = entries
+            .get(&format!("{top}lib/{gem}.rb"))
+            .unwrap_or_else(|| panic!("case {case}: expected the entry file of {gem}"));
+        for member in ["errors", "types", "client"] {
+            let stated = format!("require_relative '{gem}/{member}'");
+            assert!(
+                entry.contains(&stated),
+                "case {case}: expected the entry file to state {stated:?}, got {entry}"
+            );
+        }
+    }
+}
+
+/// `name` with its first character uppercased, which turns a generated client method's name
+/// into the name of its request and response class.
+fn capitalized_first(name: &str) -> String {
+    let mut characters = name.chars();
+    match characters.next() {
+        None => String::new(),
+        Some(first) => first.to_ascii_uppercase().to_string() + characters.as_str(),
+    }
+}
+
+/// RULE: the error classes a generated `ruby` gem declares are the NON-SUCCESS status codes
+/// the deployed methods declare a response for — one class per code, however many methods
+/// declare it — and a success code is the client's answer rather than a failure of it, so it
+/// declares none.
+///
+/// The rows differ along what the rule generalises over: the class of the status code (a
+/// success, a client error, a server error), whether one method or two declare it, and the
+/// code's own digits.
+#[tokio::test]
+async fn the_errors_of_a_generated_ruby_gem_are_the_statuses_its_methods_declare() {
+    let gateway = Gateway::new();
+    let (api, root) = create_versioned_api(&gateway, "sdk-widget-shop").await;
+    put_method(
+        &gateway,
+        &api,
+        &root,
+        "GET",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    put_integration(&gateway, &api, &root, "GET", json!({ "type": "MOCK" })).await;
+    let widgets = string_member(
+        &create_resource(&gateway, &api, &root, "widgets").await,
+        "id",
+        "CreateResource(widgets)",
+    );
+    put_method(
+        &gateway,
+        &api,
+        &widgets,
+        "GET",
+        json!({ "authorizationType": "NONE" }),
+    )
+    .await;
+    put_integration(&gateway, &api, &widgets, "GET", json!({ "type": "MOCK" })).await;
+
+    // (the resource the method sits on, the statuses it declares a response for)
+    let declared: &[(&str, &[&str])] = &[
+        (root.as_str(), &["200", "404", "500"]),
+        (widgets.as_str(), &["200", "404", "429"]),
+    ];
+    for (resource, statuses) in declared {
+        for status in *statuses {
+            let answer = gateway
+                .call(
+                    "PUT",
+                    &format!("/restapis/{api}/resources/{resource}/methods/GET/responses/{status}"),
+                    Some(json!({})),
+                )
+                .await;
+            assert_eq!(
+                answer.status, 201,
+                "case PutMethodResponse({status}): expected 201, got {} with {:?}",
+                answer.status, answer.body
+            );
+        }
+    }
+    deploy(&gateway, &api, STAGE).await;
+
+    let case = "GetSdk(ruby) of an api declaring method responses";
+    let entries = get_sdk(
+        &gateway,
+        &api,
+        STAGE,
+        "ruby",
+        &[("service.name", "Widget Shop"), ("ruby.gem-name", "widget-depot")],
+    )
+    .await
+    .entries(case);
+    let errors = entries
+        .get("generated_src/widget-depot/lib/widget-depot/errors.rb")
+        .unwrap_or_else(|| panic!("case {case}: expected the errors of the gem"));
+    // (the status code, whether the gem declares a class for it)
+    let expected: &[(&str, bool)] = &[
+        ("404", true),
+        ("429", true),
+        ("500", true),
+        ("200", false),
+        ("403", false),
+    ];
+    for (status, declared) in expected {
+        let class = format!("class Error{status} < ApiError");
+        assert_eq!(
+            errors.contains(&class),
+            *declared,
+            "case {case}: expected {class:?} declared={declared}, got {errors}"
+        );
+    }
+    // `GET /widgets` carries no `operationName`, so its types are named for the verb and the
+    // path parts.
+    let types = entries
+        .get("generated_src/widget-depot/lib/widget-depot/types.rb")
+        .unwrap_or_else(|| panic!("case {case}: expected the types of the gem"));
+    for shape in ["GetWidgetsRequest", "GetWidgetsResponse"] {
+        assert!(
+            types.contains(&format!("class {shape} < Struct.new(")),
+            "case {case}: expected the types to declare {shape}, got {types}"
         );
     }
 }

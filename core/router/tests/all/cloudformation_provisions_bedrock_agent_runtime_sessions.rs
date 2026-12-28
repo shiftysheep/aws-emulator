@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::time::Instant;
 
-use crate::query_wire::{elements, form_encode, opt_element, outputs_of, physical_ids_of};
+use crate::query_wire::{elements, opt_element, outputs_of, physical_ids_of};
 
 /// The Region every request here is signed for, and so the Region the stacks, the sessions and
 /// the keys belong to.
@@ -110,31 +110,7 @@ fn authorization(service: &str) -> String {
     )
 }
 
-/// Call one CloudFormation action over its awsQuery wire.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
-}
+use crate::cloudformation_query_wire::cloudformation;
 
 /// Call one Bedrock Agent runtime operation on the URI its own `@http` binding names, over the
 /// restJson1 wire that model declares.

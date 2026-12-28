@@ -461,9 +461,12 @@ fn violates_schema_message(module_name: &str, arn: &str, finding: &str) -> Strin
 
 #[cfg(test)]
 mod tests {
+    use ::serde_json::{json, Value};
+
     use super::{
-        arn_resource, compiled_schema, refuse_unattachable_modules, stated_modules,
-        FULL_ACTIVATION, MODULE_VERSION_STATUS_ACTIVE,
+        arn_resource, compiled_schema, refuse_unattachable_modules,
+        refuse_unsatisfied_configuration, stated_modules, FULL_ACTIVATION,
+        MODULE_VERSION_STATUS_ACTIVE,
     };
     use crate::ops::types::{
         Flow, FlowModule, FlowPhase, FlowPipeline, PhasedPipeline, SequentialPipeline,
@@ -788,28 +791,27 @@ mod tests {
         // The rows are documents the catalog's own schema admits and documents it
         // does not, read off that schema: it is an object of named properties,
         // each of a declared type, admitting no property it does not name.
-        let property = ::serde_json::from_str::<::serde_json::Value>(schema)
+        let document = ::serde_json::from_str::<Value>(schema)
             .expect("the catalog's configurationSchema is a JSON document");
-        let named = property["properties"]
+        let named = document["properties"]
             .as_object()
             .and_then(|properties| properties.keys().next().cloned())
             .expect("the schema names a property");
+        let (admitted, mistyped) = admitted_and_mistyped(&document["properties"][&named]);
+        // A schema requiring a property of its own is not satisfied by a document
+        // stating none, so what the empty object earns is read off the schema too.
+        let requires_nothing = document.get("required").is_none();
         for (case, values, accepted) in [
             ("no parameters at all", None, true),
-            ("the empty object", Some("{}".to_string()), true),
+            ("the empty object", Some("{}".to_string()), requires_nothing),
             (
-                "an array for the named property, as the schema declares",
-                Some(format!(r#"{{"{named}":["example.com"]}}"#)),
+                "a value of the type the schema declares for the named property",
+                Some(format!(r#"{{"{named}":{admitted}}}"#)),
                 true,
             ),
             (
-                "a string where the schema declares an array",
-                Some(format!(r#"{{"{named}":"example.com"}}"#)),
-                false,
-            ),
-            (
-                "a number in the array where the schema declares strings",
-                Some(format!(r#"{{"{named}":[7]}}"#)),
+                "a value of another type for the named property",
+                Some(format!(r#"{{"{named}":{mistyped}}}"#)),
                 false,
             ),
             (
@@ -833,46 +835,60 @@ mod tests {
             );
         }
 
-        // A version carrying no schema takes no parameters at all, and is
-        // attached where none are stated.
-        let (bare_module, bare_version) = listed_modules()
-            .into_iter()
-            .find_map(|candidate| {
-                candidate
-                    .listed_versions()
-                    .into_iter()
-                    .find(|version| {
-                        version.status == MODULE_VERSION_STATUS_ACTIVE
-                            && version.configuration_schema.is_none()
-                    })
-                    .map(|version| (candidate, version))
-            })
-            .expect("the catalog holds an attachable version carrying no configurationSchema");
-        let bare = arn(bare_module.module_id, bare_version.version);
-        let attach_bare = |values: Option<&str>| {
-            let mut attached = module("Main", &bare);
-            attached.selected_actions = Some(
-                bare_version
-                    .configurable_actions
-                    .iter()
-                    .map(|action| (*action).to_string())
-                    .collect(),
-            );
-            attached.configuration_values = values.map(str::to_string);
-            refuse_unattachable_modules(&sequential(vec![attached]), &[])
+        // A version carrying no schema takes no parameters at all. Every entry
+        // of the published catalog carries one, so the rule is stated against a
+        // version RECORD carrying none rather than against a catalog entry.
+        let bare = AvailableModuleVersion {
+            version: "1.0.0",
+            status: MODULE_VERSION_STATUS_ACTIVE,
+            permissions: &["FILTER"],
+            configurable_actions: &[],
+            configuration_schema: None,
+            release_notes: None,
+            created_at: 0,
+            updated_at: 0,
         };
+        let mut stated_none = module("Main", &stated);
         assert_eq!(
-            attach_bare(None),
+            refuse_unsatisfied_configuration(&stated_none, &bare),
             Ok(()),
             "expected a version carrying no configurationSchema to be attachable with no \
              parameters"
         );
-        let refused = attach_bare(Some("{}"));
+        stated_none.configuration_values = Some("{}".to_string());
+        let refused = refuse_unsatisfied_configuration(&stated_none, &bare);
         assert!(
             refused.is_err(),
             "expected parameters stated for a version carrying no configurationSchema to be \
              refused, got {refused:?}"
         );
+    }
+
+    /// A value the declared schema of one property admits, and one it does not.
+    ///
+    /// Read off the property's own declaration rather than written per module, so
+    /// the rows hold for whatever the catalog publishes: the admitted value takes
+    /// the declared type at the lowest bound the declaration states, and the
+    /// mistyped one takes another type altogether. Where the declared type is a
+    /// string, the filler is alphanumeric, which every pattern the catalog
+    /// declares admits.
+    fn admitted_and_mistyped(property: &Value) -> (Value, Value) {
+        match property["type"].as_str().unwrap_or_default() {
+            "array" => (json!(["example.com"]), json!("not-a-list")),
+            "object" => (json!({}), json!("not-an-object")),
+            "boolean" => (json!(true), json!("not-a-boolean")),
+            "integer" | "number" => (
+                json!(property["minimum"].as_i64().unwrap_or_default()),
+                json!("not-a-number"),
+            ),
+            _ => {
+                let shortest = property["minLength"].as_u64().unwrap_or(1).max(1);
+                (
+                    json!("a".repeat(usize::try_from(shortest).unwrap_or(1))),
+                    json!(7),
+                )
+            }
+        }
     }
 
     /// The resource field of a `ModuleVersionArn` names the module and the

@@ -363,13 +363,17 @@ async fn a_publish_to_an_encrypted_topic_is_served_only_where_the_key_admits_it(
 async fn a_refused_publish_delivers_nothing_and_is_served_once_the_key_policy_grants_it() {
     let emulator = emulator();
     // A key whose policy admits only a read of the key itself: the publish has no authority to
-    // seal a message under it until a statement grants the data-key operations.
+    // seal a message under it until a statement grants the data-key operations. It admits the
+    // account's own `kms:PutKeyPolicy` beside that read, because the leg below REPLACES this
+    // document and replacing a key policy is a permission the key policy grants ("Required
+    // permissions: kms:PutKeyPolicy (key policy)") — it is no data-key operation, so the
+    // refusal under test is unchanged by it.
     let key = given_key(
         &emulator,
         vec![statement(
             "Allow",
             account_principal(&account()),
-            json!("kms:DescribeKey"),
+            json!(["kms:DescribeKey", "kms:PutKeyPolicy"]),
             "*",
             None,
         )],

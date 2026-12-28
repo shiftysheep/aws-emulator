@@ -62,6 +62,10 @@ const ARRAY_PRESERVING_READINGS: &[&str] = &["array_sort", "array_distinct", "sl
 pub struct ColumnTypes {
     /// Folded column name -> the reported type name, where exactly one is known.
     held: HashMap<String, Option<String>>,
+    /// Folded column name -> the RECORD type it is declared as, for a column whose values are
+    /// a structure: such a column reports no single type name of its own, and a reading INTO
+    /// it answers the type of the field it reads ([`ColumnTypes::field_type`]).
+    nested: HashMap<String, String>,
 }
 
 impl ColumnTypes {
@@ -79,7 +83,39 @@ impl ColumnTypes {
     /// A name already recorded under ANOTHER type carries no type after this: a reference to
     /// it names no one column, so the statement's own text decides nothing about its type.
     fn declare(&mut self, name: &str, data_type: &str) {
+        if hive_types::is_nested(data_type) {
+            self.nested
+                .insert(glue_state::fold_name(name), data_type.to_string());
+        }
         self.record(name, hive_types::reported_type(data_type));
+    }
+
+    /// The type a READING INTO a column whose values are a structure answers: the type of the
+    /// field the reading addresses, resolved through the record type that column is declared
+    /// as.
+    ///
+    /// `parts` are the parts of the qualified name the statement wrote, in order: the FIRST
+    /// part naming such a column is the structure, and every part after it is a step into it —
+    /// which is the same reading the statement's own values are resolved by
+    /// ([`super::nested_values`]). `None` where the name steps into no structure at all, and
+    /// where the field it reaches is itself a structure, whose SQL name is written out of its
+    /// own fields.
+    fn field_type(&self, parts: &[::sqlparser::ast::Ident]) -> Option<String> {
+        let at = parts
+            .iter()
+            .position(|part| self.nested.contains_key(&glue_state::fold_name(&part.value)))?;
+        let mut declared = self
+            .nested
+            .get(&glue_state::fold_name(&parts.get(at)?.value))?
+            .clone();
+        let steps = parts.get(at + 1..)?;
+        if steps.is_empty() {
+            return None;
+        }
+        for step in steps {
+            declared = hive_types::field_type(&declared, &step.value)?;
+        }
+        hive_types::reported_type(&declared)
     }
 
     /// Record that the column `name` is REPORTED as the type `reported`.
@@ -344,10 +380,14 @@ fn named_type(expression: &Expr, types: &ColumnTypes) -> Option<String> {
         Expr::Nested(inner) => type_of(inner, types),
         Expr::Identifier(ident) => types.reported(&ident.value).map(str::to_string),
         // A qualified name's LAST part is the column; the ones in front of it name the
-        // relation it is read from.
-        Expr::CompoundIdentifier(parts) => {
-            types.reported(&parts.last()?.value).map(str::to_string)
-        }
+        // relation it is read from — unless one of them names a column whose values are a
+        // STRUCTURE, in which case the parts after it step INTO that structure and the
+        // reading answers the type of the field it reaches.
+        Expr::CompoundIdentifier(parts) => types.field_type(parts).or_else(|| {
+            types
+                .reported(&parts.last()?.value)
+                .map(str::to_string)
+        }),
         // A conversion has the type it converts TO, which the statement wrote down.
         Expr::Cast { data_type, .. } => hive_types::reported_type(&data_type.to_string()),
         // A CALL whose own signature fixes a result type has that type, whatever it is applied

@@ -14,8 +14,11 @@
 //! Two things have to hold for the fetch, and each is answered by the service that owns the
 //! facts:
 //!
-//! 1. **a path to the registry**, which is Amazon VPC's and is read off the placement's own
-//!    subnet:
+//! 1. **a path to the registry**, which is Amazon VPC's and is read off the subnet the task's
+//!    own interface was created in — for a task on capacity AWS owns, which is the only one
+//!    whose own interface the fetch travels: a task placed on a container instance has its
+//!    images fetched by the AGENT on that machine, over that machine's interface
+//!    ([`unfetchable_image`]):
 //!
 //!    * a subnet whose route table sends `0.0.0.0/0` to a PUBLIC NAT gateway reaches the
 //!      internet — "with a public NAT gateway, internet-bound traffic from a private subnet
@@ -282,6 +285,11 @@ pub struct TaskLaunch {
     /// The task's CONTAINERS, each with the image it runs and the program its launch names for
     /// it — what the runtime is to create the container out of ([`LaunchedContainer`]).
     pub containers: Vec<LaunchedContainer>,
+    /// Whether the task was placed ON a CONTAINER INSTANCE of its cluster, whose Amazon ECS
+    /// container agent is what fetches the images of the containers it creates there: the pull
+    /// then travels that MACHINE's own network interface rather than the interface an `awsvpc`
+    /// task was allocated, which carries the task's own traffic ([`unfetchable_image`]).
+    pub hosted_on_container_instance: bool,
 }
 
 /// ONE container of a launched task, as the step that CREATES the containers reads it: the
@@ -641,6 +649,10 @@ pub fn evaluate_image_pulls<Eng: Send + Sync + 'static>(engine: &Eng) {
             // a container whose definition names none runs it.
             verdict.image_working_directories =
                 declared_image_working_directories(engine, launch, &verdict.cached_image_sources);
+            // And the environment each image declares, which is what a container of it starts
+            // with whatever program it runs.
+            verdict.image_environments =
+                declared_image_environments(engine, launch, &verdict.cached_image_sources);
             let uncreatable =
                 unstartable_container_image(engine, launch, &verdict.cached_image_sources)
                     .or_else(|| {
@@ -927,6 +939,35 @@ fn declared_image_working_directories<Eng: Send + Sync + 'static>(
         .collect()
 }
 
+/// The ENVIRONMENT each image of `launch` declares, as the registry that holds the image reports
+/// it (`config.Env`, whose entries "act as defaults and are merged with any specified when
+/// creating a container", which an `ENV` instruction of the document the image was built from
+/// sets).
+///
+/// Collected here for the same reason [`declared_image_working_directories`] is, and for EVERY
+/// image of the launch: a container starts with the variables its image declares whatever program
+/// it runs, so a definition that states none of its own still runs its program with them
+/// ([`super::container_runtime`] merges the launch's own over them).
+fn declared_image_environments<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch: &TaskLaunch,
+    cached_image_sources: &[(String, String)],
+) -> Vec<(String, Vec<(String, String)>)> {
+    use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program::declared_image_environment;
+
+    launch
+        .containers
+        .iter()
+        .map(|container| &container.image)
+        .filter_map(|image| {
+            let running = running_reference(image, cached_image_sources);
+            let addressed = reference_into_this_registry(engine, running, &launch.task_arn);
+            let declared = declared_image_environment(engine, &addressed);
+            (!declared.is_empty()).then(|| (image.clone(), declared))
+        })
+        .collect()
+}
+
 /// The reference the container that runs `image` really runs: the UPSTREAM image a repository
 /// that caches one served, and `image` itself for every other reference
 /// ([`ContainerRecord::running_image`] is the same reading off the stored record).
@@ -1012,6 +1053,12 @@ pub struct ImagePullVerdict {
     /// ([`ContainerRecord::image_declared_working_directory`]) so the run performs the program
     /// there. Empty for a task no image of which declares one.
     pub image_working_directories: Vec<(String, String)>,
+    /// `(image reference, the ENVIRONMENT that image declares)` for each of the task's images
+    /// whose configuration carries one ([`declared_image_environments`]): the `(name, value)`
+    /// pairs a container of that image starts with, recorded on the container
+    /// ([`ContainerRecord::image_declared_environment`]) so the run performs its program with
+    /// them. Empty for a task no image of which declares any.
+    pub image_environments: Vec<(String, Vec<(String, String)>)>,
     /// Whether the failure is one the fetch WAITED for rather than one it was answered: a
     /// placement with no path to the registry answers nothing, so the attempt ends in a
     /// connection timeout ([`FAILED_IMAGE_FETCH_TIMEOUT`]), while a registry that refused the
@@ -1041,6 +1088,7 @@ impl ImagePullVerdict {
             cached_image_sources: Vec::new(),
             image_programs: Vec::new(),
             image_working_directories: Vec::new(),
+            image_environments: Vec::new(),
         }
     }
 
@@ -1409,11 +1457,24 @@ fn reference_into_this_registry<'image, Eng: Send + Sync + 'static>(
 /// Why the containers of `launch` cannot be launched where the task is placed — the first
 /// image no path reaches and the `stoppedReason` that earns — or `None` when every image can
 /// be fetched, or when this emulator holds no network facts about the placement at all.
+///
+/// A task placed on a CONTAINER INSTANCE of the cluster is answered by nothing here: the fetch
+/// is made by the Amazon ECS container agent running on that machine — "the EC2 launch type
+/// runs your tasks on Amazon EC2 instances registered to your cluster", and the agent is what
+/// creates the containers on it — so the interface it travels is the MACHINE's own, not the one
+/// an `awsvpc` task of it was allocated, which carries the task's own traffic. This emulator
+/// holds that machine as one whose agent reached Amazon ECS, because that registration is what
+/// made it capacity at all and what keeps `ContainerInstance$agentConnected` true
+/// ([`super::ec2_capacity`]) — so its pull is not refused for want of a path, and what the
+/// registry answers about each image is decided for such a task exactly as for any other.
 fn unfetchable_image(
     store: &ComAmazonawsEc2Amazonec2State,
     launch: &TaskLaunch,
     registry_regions: &[Option<String>],
 ) -> Option<(String, String)> {
+    if launch.hosted_on_container_instance {
+        return None;
+    }
     // The subnet the task's elastic network interface was given, which is the one the
     // launch named first
     // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::mint_task_attachments`]).
@@ -1768,9 +1829,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// ([`TaskRecord::launch_steps_taken`]).
     ///
     /// A task that shares the networking of the host that runs it carries no placement of
-    /// its own, so the PATH half decides nothing for it: the path it fetches an image over
-    /// is that host's. The registry half is decided for it like any other task — the image
-    /// a reference names is the same image whichever networking the task runs with.
+    /// its own, and a task placed on a container instance has its images fetched by the AGENT
+    /// on that machine either way, over that machine's own interface: the PATH half decides
+    /// nothing for either ([`unfetchable_image`]). The registry half is decided for them like
+    /// any other task — the image a reference names is the same image whichever networking the
+    /// task runs with.
     pub fn launches_awaiting_image_pull(&self) -> Vec<TaskLaunch> {
         self.tasks
             .values()
@@ -1801,6 +1864,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 secrets: self.launched_task_secrets(task),
                 log_targets: self.launched_task_log_targets(task),
                 containers: self.launched_containers(task),
+                // Whether the task was placed on a CONTAINER INSTANCE of the cluster, whose own
+                // agent is what fetches the images of the containers it creates
+                // ([`unfetchable_image`]).
+                hosted_on_container_instance: task.container_instance_arn.is_some(),
             })
             .collect()
     }
@@ -1962,6 +2029,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .find(|(image, _)| Some(image.as_str()) == container.image.as_deref())
                     {
                         container.image_declared_working_directory = Some(directory.clone());
+                    }
+                    // And the ENVIRONMENT that image declares, which a container of it starts
+                    // with under every variable its own launch states
+                    // ([`super::container_runtime`]).
+                    if let Some((_, declared)) = verdict
+                        .image_environments
+                        .iter()
+                        .find(|(image, _)| Some(image.as_str()) == container.image.as_deref())
+                    {
+                        container.image_declared_environment = declared.clone();
                     }
                 }
                 if task.launch_failure.is_none() && task.is_pending() {

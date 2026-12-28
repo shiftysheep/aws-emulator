@@ -287,13 +287,10 @@ impl Edit {
                 403,
                 Some("MissingAuthenticationTokenException".to_owned()),
                 None,
-                // The uncustomized body of this response type: the rendered document and the
-                // single line feed that terminates it, unlike the customization deployed
-                // below, which ends at its own template's rendering.
-                format!(
-                    "{}\n",
-                    gateway_body("message", "\"Missing Authentication Token\"")
-                ),
+                // The uncustomized body of this response type: the rendered document, which is
+                // the whole of it, as the customization deployed below ends at its own
+                // template's rendering.
+                gateway_body("message", "\"Missing Authentication Token\""),
             ),
             _ => (200, None, None, SERVED_BODY.to_owned()),
         }

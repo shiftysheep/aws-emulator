@@ -245,6 +245,10 @@ async fn a_zone_that_agrees_with_the_named_subnet_is_served() {
             param("ImageId", AMI),
             param("MinCount", "1"),
             param("MaxCount", "1"),
+            // A current-generation type: the rows reach the Region's NEWEST zone, which offers
+            // only those (the `DescribeInstanceTypeOfferings` suite asserts that rule), while
+            // the type EC2 defaults to is a previous generation.
+            param("InstanceType", "t3.micro"),
             param("SubnetId", &subnet_id),
         ];
         params.extend(extra);

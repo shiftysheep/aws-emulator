@@ -49,11 +49,23 @@ pub(in crate::state) fn iotthingsgraph_quotas() -> Vec<QuotaRow> {
         // The transactions per second each API operation whose code a source available here
         // names serves, published over the one-second window the recorded listing states
         // for the class.
+        tps_limit("L-19877104", "SearchFlowExecutions"),
         tps_limit("L-5403F04A", "GetUploadStatus"),
         tps_limit("L-563B2C2B", "CreateFlowTemplate"),
+        tps_limit("L-74BF2A1A", "GetNamespaceDeletionStatus"),
         tps_limit("L-972FA3D1", "UpdateSystemTemplate"),
         tps_limit("L-A6120C65", "UndeploySystemInstance"),
         tps_limit("L-A7E96D49", "SearchSystemInstance"),
+        tps_limit("L-B8ACA268", "AssociateEntityToThing"),
+        tps_limit("L-E286E5D0", "GetSystemInstance"),
+        // The SIZE one upload request may carry, which this service publishes measured in
+        // megabytes rather than counted, at the limit a source available here states for its
+        // code. The sentence AWS publishes under that code is not among that data, and this
+        // service's sourced sentences are each a restatement of their own row's name, so the
+        // row publishes none rather than a wording chosen here (see the module header).
+        quota("Upload request size", 1.0)
+            .code("L-EB21B17C")
+            .unit("Megabytes"),
     ]
 }
 

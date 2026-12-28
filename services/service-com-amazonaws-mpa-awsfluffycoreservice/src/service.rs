@@ -212,11 +212,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // PERMITTED caller's bad request.
         //
         // This service rewords NOTHING here, and the malformed Amazon Resource
-        // Name — the one class it does state its own text for
+        // Name — the one class it does state its own text for, in the three
+        // wordings that class carries per member
         // ([`crate::state::INVALID_ARN_MESSAGE`] for most members, the
         // per-member constraint report
         // [`crate::state::addressed_arn::malformed_approval_team_arn`] for the
-        // ones that address an approval team) — is deliberately not reworded
+        // ones that address an approval team, and
+        // [`crate::state::INVALID_IDENTITY_SOURCE_ARN_MESSAGE`] for the ones
+        // that address an identity source) — is deliberately not reworded
         // here either, because this seam cannot publish it where the model says
         // it goes. A refusal this seam words is rendered by the protocol's
         // pre-handler envelope, which writes the message under a key of its own
@@ -229,10 +232,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // So every ARN-valued member of this service is taken off the constraint
         // boundary and judged by the operation that takes it instead
         // ([`crate::state::addressed_arn`], which states that rule and why), and
-        // the one sentence reaches the caller as the modelled
-        // `ValidationException` a handler returns. Every other refusal the
-        // boundary raises keeps the framework's own wording: this service records
-        // no rule for one.
+        // the sentence that member's class earns reaches the caller as the
+        // modelled `ValidationException` a handler returns. Every other refusal
+        // the boundary raises keeps the framework's own wording: this service
+        // records no rule for one.
         let _ = refusal;
         None
     }

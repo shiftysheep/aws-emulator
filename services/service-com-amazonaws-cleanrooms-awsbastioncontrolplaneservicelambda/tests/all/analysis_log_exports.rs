@@ -15,6 +15,10 @@
 //! granted, which status the query is stored in, which destination the logs go to, which
 //! membership the export is addressed under), so no row is the one recorded case.
 //!
+//! The sentence a lookup answers with when the identifier names no export of the membership in
+//! the path is its own table at the end of this suite
+//! ([`an_export_lookup_that_resolves_to_nothing_states_the_requested_export_and_membership`]).
+//!
 //! The object the write leaves in the caller's bucket is asserted where a bucket can be
 //! staged through the object store's own write — the unit tests of
 //! `crate::state::analysis_log_exports`, whose harness mounts Amazon S3 beside Clean Rooms.
@@ -880,5 +884,180 @@ async fn the_listing_reports_the_stored_exports_of_its_membership() {
         error_code(&refused),
         "ValidationException",
         "case an unknown token: unexpected error code, got {refused}"
+    );
+}
+
+/// Identifiers in the model's `AnalysisLogExportIdentifier` form (`len 36..36`, pattern
+/// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`, from
+/// `smithy_query(query="shape",shape="AnalysisLogExportIdentifier")`) that no start in this
+/// suite mints, so the lookup reaches the not-found path with validation satisfied.
+const NEVER_MINTED_EXPORT_IDS: [&str; 4] = [
+    "00000000-0000-0000-0000-000000000000",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    "0123456f-89ab-cdef-0123-456789abcdef",
+    "5e5e5e5e-7c7c-4d4d-9a9a-000000000001",
+];
+
+/// The fixed text of the refusal: everything that is not one of the two identifiers the
+/// request carried.
+const MESSAGE_HEAD: &str = "Query analysis log export '";
+const MESSAGE_JOIN: &str = "' not found for membership '";
+const MESSAGE_TAIL: &str = "'. Verify that the export ID is correct and try again.";
+
+/// RULE: a lookup for an analysis log export that resolves to nothing under the membership in
+/// the path is refused with the service's one sentence for that class — the export class, the
+/// requested export identifier and the membership identifier, each quoted and in that order,
+/// then the clause that says which of the two to check — with both variable parts taken from
+/// the request's own path labels and nothing else interpolated.
+///
+/// The rows differ along what the rule generalises over: the FORM of the export identifier
+/// (four ids nothing ever minted, and an id that names an export of ANOTHER membership) and
+/// WHICH membership the request addresses it through, so the two identifiers appear in both
+/// orders across the table and the recorded case is one row among several.
+#[tokio::test]
+async fn an_export_lookup_that_resolves_to_nothing_states_the_requested_export_and_membership() {
+    let emulator = Emulator::new();
+    let membership_id = join(
+        &emulator,
+        "export-not-found-message",
+        &["CAN_QUERY", "CAN_EXPORT_QUERY_ANALYSIS_LOG"],
+    )
+    .await;
+    let other_membership_id = join(
+        &emulator,
+        "export-not-found-message-other",
+        &["CAN_QUERY", "CAN_EXPORT_QUERY_ANALYSIS_LOG"],
+    )
+    .await;
+
+    // One real export per membership, so a row can address each through the other.
+    let mut started_ids = Vec::new();
+    for membership in [&membership_id, &other_membership_id] {
+        let query_id = settled_query(&emulator, membership).await;
+        let (status, started) = start_export(
+            &emulator,
+            membership,
+            export_request(&query_id, BUCKET, Some("spark")),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: StartAnalysisLogExport must succeed, got {status} with {started}"
+        );
+        started_ids.push(
+            started["analysisLogExport"]["analysisLogExportId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("no analysisLogExportId in {started}"))
+                .to_string(),
+        );
+    }
+    let (kept, elsewhere) = (started_ids[0].clone(), started_ids[1].clone());
+
+    // (row label, the membership the request addresses, the export identifier it addresses).
+    let mut rows: Vec<(String, String, String)> = NEVER_MINTED_EXPORT_IDS
+        .iter()
+        .map(|id| {
+            (
+                format!("never minted {id}"),
+                membership_id.clone(),
+                id.to_string(),
+            )
+        })
+        .collect();
+    rows.push((
+        "held by another membership".to_string(),
+        membership_id.clone(),
+        elsewhere.clone(),
+    ));
+    rows.push((
+        "this membership's export addressed through the other one".to_string(),
+        other_membership_id.clone(),
+        kept.clone(),
+    ));
+
+    for (case, addressed_membership, export) in &rows {
+        let (status, refused) = get_export(&emulator, addressed_membership, export).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected 404, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {refused}"
+        );
+
+        let message = error_message(&refused);
+        let expected =
+            format!("{MESSAGE_HEAD}{export}{MESSAGE_JOIN}{addressed_membership}{MESSAGE_TAIL}");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        // The same sentence the state slice composes, so every lookup of the class agrees.
+        assert_eq!(
+            message,
+            cleanrooms_state::analysis_log_export_not_found_message(export, addressed_membership),
+            "case {case:?}: the refusal must be the class's one sentence, got {message:?}"
+        );
+        // The two variable parts are the REQUEST's, in the frame's order: the export
+        // identifier first, the membership the lookup was scoped to second.
+        assert!(
+            message.starts_with(&format!("{MESSAGE_HEAD}{export}{MESSAGE_JOIN}")),
+            "case {case:?}: expected the requested export id right after {MESSAGE_HEAD:?}, got \
+             {message:?}"
+        );
+        assert!(
+            message.ends_with(&format!("{addressed_membership}{MESSAGE_TAIL}")),
+            "case {case:?}: expected the addressed membership before {MESSAGE_TAIL:?}, got \
+             {message:?}"
+        );
+
+        assert_eq!(
+            refused["resourceId"].as_str(),
+            Some(export.as_str()),
+            "case {case:?}: expected the requested export id as resourceId, got {:?}",
+            refused.get("resourceId")
+        );
+        assert_eq!(
+            refused["resourceType"].as_str(),
+            Some("MEMBERSHIP"),
+            "case {case:?}: expected resourceType MEMBERSHIP, got {:?}",
+            refused.get("resourceType")
+        );
+    }
+
+    // Nothing the refusals touched moved: each export still reads back under the membership
+    // that started it, so the sentence above belongs to the lookup and not to the store.
+    for (membership, export) in [(&membership_id, &kept), (&other_membership_id, &elsewhere)] {
+        let (status, read) = get_export(&emulator, membership, export).await;
+        assert_eq!(
+            status, 200,
+            "the export {export} must survive every refusal, got {status} with {read}"
+        );
+        assert_eq!(
+            read["analysisLogExport"]["analysisLogExportId"].as_str(),
+            Some(export.as_str()),
+            "the export {export} must read back as itself, got {read}"
+        );
+    }
+
+    // A membership the store holds nothing for is refused about the MEMBERSHIP, not about the
+    // export, so the two classes keep their own sentences.
+    let (status, refused) = get_export(&emulator, ABSENT_UUID, &kept).await;
+    assert_eq!(
+        status, 404,
+        "case a membership nothing holds: expected 404, got {status} with {refused}"
+    );
+    let message = error_message(&refused);
+    assert!(
+        !message.starts_with(MESSAGE_HEAD),
+        "case a membership nothing holds: an absent membership is not an export refusal, got \
+         {message:?}"
+    );
+    assert_eq!(
+        refused["resourceId"].as_str(),
+        Some(ABSENT_UUID),
+        "case a membership nothing holds: expected the membership as resourceId, got {refused}"
     );
 }

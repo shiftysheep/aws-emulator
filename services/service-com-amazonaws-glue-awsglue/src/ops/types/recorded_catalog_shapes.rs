@@ -306,9 +306,17 @@ pub struct PutDataCatalogExportConfigurationInput {
 /// ([`crate::state::requested_asset_type_identifier`]), so the two spellings cannot be read
 /// differently, and nothing else about the request changes: the asset type is still optional on
 /// the wire, and the requirement its documentation states is the handler's.
+/// It is declared here rather than in the generated `types/` module for the reason the shapes
+/// above are. `skip_validation = ["Identifier"]`: an `AssetId` is RESOLVED by this surface and
+/// not constraint-checked on the wire — a put stores the identifier its caller chose verbatim,
+/// whatever its shape, and every operation that ADDRESSES one answers the asset it names or this
+/// surface's own miss (the reason is written out on `crate::ops::types::GetAssetInput`). It drops
+/// only that member's constraint traits; its `@required` trait is untouched, and every other
+/// member keeps its modelled bounds at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#PutAssetRequest",
-    model = "smithy-model/local-additions.json"
+    model = "smithy-model/local-additions.json",
+    skip_validation = ["Identifier"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct PutAssetInput {
@@ -339,9 +347,13 @@ pub struct AssetFormInput {
 /// member names, for the reason [`PutAssetInput`] takes the asset type under two
 /// ([`crate::state::requested_attachment_form_type_identifier`] reads whichever the request
 /// carried).
+/// `skip_validation = ["AssetIdentifier"]` for the reason [`PutAssetInput`] carries it on its own
+/// identifier: an `AssetId` is resolved by this surface rather than constraint-checked on the
+/// wire.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#PutAttachmentRequest",
-    model = "smithy-model/local-additions.json"
+    model = "smithy-model/local-additions.json",
+    skip_validation = ["AssetIdentifier"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct PutAttachmentInput {

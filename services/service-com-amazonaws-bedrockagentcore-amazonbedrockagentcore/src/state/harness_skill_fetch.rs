@@ -14,6 +14,11 @@
 //! three is read and left unfetched: nothing here opens a git connection or reaches a
 //! filesystem of a runtime that does not exist, so no instruction is invented for one.
 //!
+//! A fetch is carried out BY THE RUNTIME rather than by the caller, so what it read is reported
+//! to the caller as the result of the load it made ([`super::skills_tool_runs`]): the fetch
+//! answers [`FetchedSkill`], which keeps each document beside the URI it was read from, and the
+//! documents of one skill are the content of the one result that skill's load is reported with.
+//!
 //! The fetch is made WITH THE HARNESS'S EXECUTION ROLE — "the IAM role that provides
 //! permissions for the harness to access Amazon Web Services services" — so the permissions in
 //! force on that role decide whether the agent gets the skill at all. A skill's URI names a
@@ -144,6 +149,22 @@ impl ConfiguredSkill {
     }
 }
 
+/// One skill the fetch really READ, and the documents that stood under its URI.
+///
+/// What one of them says is instruction the agent runs with, so it stands in the prompt the turn
+/// is composed over; the documents are kept beside the URI they were read from because the load
+/// of a skill is also REPORTED to the caller, under the URI it was asked for
+/// ([`super::skills_tool_runs`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedSkill {
+    /// The `s3://bucket/prefix` URI the skill is configured with, which is what the load of it
+    /// was asked for.
+    pub uri: String,
+    /// The text of each object the fetch read under that URI, in the order the listing reported
+    /// them. Never empty: a URI nothing was read under is no fetched skill.
+    pub documents: Vec<String>,
+}
+
 /// Why an invocation cannot be served: the permissions in force on the harness's execution role
 /// withhold a skill it is configured with, so the agent would be running instructions it had no
 /// permission to fetch.
@@ -155,29 +176,29 @@ pub struct SkillFetchWithheld {
     pub message: String,
 }
 
-/// Fetch the instructions of every skill `skills` names, as the execution role `role_arn`, and
+/// Fetch the documents of every skill `skills` names, as the execution role `role_arn`, and
 /// answer them in the order the skills are configured in.
 ///
 /// `region` is the Region the request was signed for, which is the Region of the object store
-/// the URIs are read from. The answer is the text of the objects the fetch really read: a skill
-/// this emulator does not reach contributes nothing, and so does a URI the object store holds
-/// no object under.
+/// the URIs are read from. The answer is the text of the objects the fetch really read, each
+/// beside the URI it was read under: a skill this emulator does not reach contributes nothing,
+/// and so does a URI the object store holds no object under.
 ///
 /// `Err` only where the permissions in force WITHHELD a fetch, which refuses the invocation.
 ///
 /// Call it with NO store guard held — it awaits.
-pub async fn fetched_skill_instructions(
+pub async fn fetched_skills(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     role_arn: &str,
     skills: &[ConfiguredSkill],
-) -> Result<Vec<String>, SkillFetchWithheld> {
+) -> Result<Vec<FetchedSkill>, SkillFetchWithheld> {
     // A Region that is not a Region LABEL would re-point the authority of the endpoint URL the
     // client below carries, so nothing is asked of it and no skill is fetched.
     let Some(region) = ::service_common::arn::region_label(region) else {
         return Ok(Vec::new());
     };
-    let mut fetched: Vec<String> = Vec::new();
+    let mut fetched: Vec<FetchedSkill> = Vec::new();
     let mut budget = MAX_SKILL_BYTES;
     for skill in skills.iter().take(MAX_SKILLS_FETCHED) {
         let ConfiguredSkill::ObjectStore(uri) = skill else {
@@ -272,6 +293,8 @@ pub async fn fetched_skill_instructions(
             }
             continue;
         }
+        // The documents of THIS skill, which are the content the load of it is reported with.
+        let mut documents: Vec<String> = Vec::new();
         for key in &keys {
             let resource = object_arn(role_arn, &bucket, key);
             let reading = decided(
@@ -315,9 +338,15 @@ pub async fn fetched_skill_instructions(
             {
                 budget = budget.saturating_sub(bytes.len());
                 if let Ok(text) = String::from_utf8(bytes) {
-                    fetched.push(text);
+                    documents.push(text);
                 }
             }
+        }
+        if !documents.is_empty() {
+            fetched.push(FetchedSkill {
+                uri: uri.clone(),
+                documents,
+            });
         }
     }
     Ok(fetched)

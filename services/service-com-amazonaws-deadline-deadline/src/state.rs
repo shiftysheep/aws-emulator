@@ -108,6 +108,10 @@ pub use queue_role::*;
 mod role_trust;
 pub use role_trust::*;
 
+/// Telling a RETRY of a create from a client token spent again on another request.
+mod create_idempotency;
+pub use create_idempotency::*;
+
 /// The license endpoints this account holds, and the moves the clock owes each one.
 mod license_endpoints;
 pub use license_endpoints::*;
@@ -1948,11 +1952,6 @@ struct RememberedCreate {
     recorded: u64,
 }
 
-/// The fingerprint stored for an operation whose client token identifies the RESOURCE the
-/// first call made rather than the parameters it carried (see
-/// [`ComAmazonawsDeadlineDeadlineState::remembered_resource`]). Nothing compares it.
-const NO_REQUEST_FINGERPRINT: &str = "";
-
 /// What a client token already spent means for the request presenting it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenReplay {
@@ -1982,33 +1981,14 @@ impl ComAmazonawsDeadlineDeadlineState {
         format!("{prefix}-{}", hex::encode(&digest[..16]))
     }
 
-    /// The resource the earlier call that spent this client-token key made, whatever
-    /// parameters that call carried.
-    ///
-    /// What a CREATE's token identifies is the resource the first call made, which is the
-    /// answer every later call under that token is given. An operation that CHANGES a
-    /// resource the request already names has no such answer to hand back, so it compares the
-    /// parameters instead ([`remembered_request`](Self::remembered_request)).
-    pub fn remembered_resource(&self, key: &str) -> Option<&str> {
-        self.idempotency
-            .get(key)
-            .map(|remembered| remembered.resource_id.as_str())
-    }
-
-    /// Remember what a call with this client-token key made, for an operation whose token
-    /// identifies the resource rather than the parameters (see
-    /// [`remembered_resource`](Self::remembered_resource)).
-    pub fn remember_resource(&mut self, key: String, resource_id: &str) {
-        self.remember_request(key, resource_id, NO_REQUEST_FINGERPRINT);
-    }
-
     /// What the earlier call that spent this client-token key did, and whether the request
     /// presenting the key now is the retry it claims to be.
     ///
     /// `fingerprint` is [`request_fingerprint`] of the parameters the request carries: a
     /// token identifies ONE request, so the same token presented with other parameters is
     /// [`TokenReplay::OtherRequest`] and the operation refuses it
-    /// ([`client_token_reused`]) rather than applying a second, different change.
+    /// ([`client_token_reused`]) rather than applying a second, different change — the
+    /// reading a CREATE of this service makes through [`CreateToken`], and an UPDATE directly.
     pub fn remembered_request(&self, key: &str, fingerprint: &str) -> TokenReplay {
         match self.idempotency.get(key) {
             None => TokenReplay::Unspent,

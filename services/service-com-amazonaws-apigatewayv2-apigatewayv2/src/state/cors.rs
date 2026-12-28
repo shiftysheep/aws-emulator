@@ -150,26 +150,26 @@ fn served_cors_method(method: &str) -> Option<&'static str> {
 }
 
 /// The configuration an api CARRIES for the one this request describes: the same document,
-/// with every `AllowMethods` entry spelled as the method it names and the credentials flag
-/// the api is left standing on materialised.
+/// member for member, with every `AllowMethods` entry spelled as the method it names.
 ///
-/// Two readings, both about what a later reader of the api REPORTS:
+/// One reading, about what a later reader of the api REPORTS: a method entry is admitted in
+/// any case (see [`validate_cors_methods`]) and API Gateway reports the configuration back
+/// with the method's own canonical spelling, which is also the spelling a preflight's
+/// `Access-Control-Allow-Methods` carries — so the document is canonicalised where it is
+/// STORED and every later reader reports one spelling. The wildcard is no method and is left
+/// as it came.
 ///
-/// * a method entry is admitted in any case (see [`validate_cors_methods`]) and API Gateway
-///   reports the configuration back with the method's own canonical spelling, which is also
-///   the spelling a preflight's `Access-Control-Allow-Methods` carries — so the document is
-///   canonicalised where it is STORED and every later reader reports one spelling. The
-///   wildcard is no method and is left as it came;
-/// * `AllowCredentials` is the one member of the document whose ABSENCE still leaves the api
-///   standing on a value: a configuration that does not allow credentialed requests allows
-///   them not at all, which is the boolean `false`, and the preflight the api answers is
-///   decided by that same value (`crate::service::invoke`). So the configuration an api
-///   carries states the flag it is standing on, however it was written, and every reader of
-///   it — `GetApi`, the create's and the patch's own answer, the exported definition's CORS
-///   extension — reports the policy in full rather than one under-specified document per
-///   writer. The LISTS have no such value: a member that allows nothing and a member never
-///   configured are the same policy only once a list is there to be empty, so an absent list
-///   is left absent (`ExposeHeaders` here) and only the flag is materialised.
+/// Nothing else about the document changes here, and in particular NO member is materialised.
+/// Not one member of the `Cors` shape carries a `@default` or is `@required`
+/// (`crate::ops::types::Cors`), so a member the request left unsaid has no modelled value and
+/// the resource holds exactly the key set that was configured: a reader of the api —
+/// `GetApi`, `GetApis`, the create's and the patch's own answer — echoes back the members the
+/// writer supplied and no others, which is what a client diffing the policy it just wrote
+/// compares against. Where a reader has to state a policy IN FULL — the `allowCredentials`
+/// key of an exported definition's CORS extension (`crate::ops::export_api`) — the value a
+/// configuration without the member stands on is supplied by that serializer, and a
+/// behaviour that reads the flag reads an absent one as allowing no credentialed request
+/// (`crate::service::invoke`).
 ///
 /// Shared by every writer of an api's CORS document, so the create, the patch and an import
 /// cannot store the same configuration differently.
@@ -182,7 +182,6 @@ pub fn canonical_cors_configuration(mut cors: wire::Cors) -> wire::Cors {
             }
         }
     }
-    cors.allow_credentials.get_or_insert(false);
     cors
 }
 
@@ -291,18 +290,18 @@ mod tests {
         );
     }
 
-    /// The credentials flag a stored configuration states, over the ways a document can be
-    /// written: with the flag off, with it on, and without it at all, each beside a
-    /// different set of the document's other members — because the flag the api is standing
-    /// on is the same whatever else the policy configures.
+    /// The members a stored configuration carries, over the ways a document can be written:
+    /// with the credentials flag off, with it on, and without it at all, each beside a
+    /// different set of the document's other members — because a stored configuration holds
+    /// exactly the members that were configured, whatever else the policy says.
     #[test]
-    fn a_stored_configuration_states_the_credentials_flag_it_is_standing_on() {
-        let rows: Vec<(&str, wire::Cors, bool)> = vec![
+    fn a_stored_configuration_holds_exactly_the_members_the_document_configured() {
+        let rows: Vec<(&str, wire::Cors, Option<bool>)> = vec![
             (
                 "no member at all",
                 wire::Cors::default(),
-                // A configuration carrying nothing still allows no credentialed request.
-                false,
+                // Nothing was configured, so nothing is reported.
+                None,
             ),
             (
                 "the flag left unsaid beside one allowed origin",
@@ -310,7 +309,7 @@ mod tests {
                     allow_origins: Some(vec!["https://example.com".to_string()]),
                     ..wire::Cors::default()
                 },
-                false,
+                None,
             ),
             (
                 "the flag left unsaid beside every other member",
@@ -322,7 +321,7 @@ mod tests {
                     max_age: Some(120),
                     allow_credentials: None,
                 },
-                false,
+                None,
             ),
             (
                 "the flag written off",
@@ -331,7 +330,7 @@ mod tests {
                     allow_origins: Some(vec![CORS_WILDCARD.to_string()]),
                     ..wire::Cors::default()
                 },
-                false,
+                Some(false),
             ),
             (
                 "the flag written on",
@@ -340,7 +339,7 @@ mod tests {
                     allow_origins: Some(vec!["https://example.com".to_string()]),
                     ..wire::Cors::default()
                 },
-                true,
+                Some(true),
             ),
             (
                 "the flag written on beside nothing else",
@@ -348,26 +347,26 @@ mod tests {
                     allow_credentials: Some(true),
                     ..wire::Cors::default()
                 },
-                true,
+                Some(true),
             ),
         ];
         for (case, written, expected) in rows {
             let stored = canonical_cors_configuration(written);
             assert_eq!(
-                stored.allow_credentials,
-                Some(expected),
-                "case {case:?}: expected the stored flag to be {expected}, got {:?}",
+                stored.allow_credentials, expected,
+                "case {case:?}: expected the stored flag to be {expected:?}, got {:?}",
                 stored.allow_credentials
             );
         }
 
-        // And the LISTS are not materialised with it: a member the document never
+        // And the lists are not materialised either: every member the document never
         // configured stays absent.
         let stored = canonical_cors_configuration(wire::Cors {
             allow_origins: Some(vec!["https://example.com".to_string()]),
             ..wire::Cors::default()
         });
         for (member, value) in [
+            ("allowCredentials", stored.allow_credentials.is_none()),
             ("allowHeaders", stored.allow_headers.is_none()),
             ("allowMethods", stored.allow_methods.is_none()),
             ("exposeHeaders", stored.expose_headers.is_none()),

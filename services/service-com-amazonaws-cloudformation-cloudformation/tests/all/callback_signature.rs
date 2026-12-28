@@ -33,7 +33,12 @@ fn callback_request(signing_name: &str, region: &str, target: &str, body: &str) 
 }
 
 /// Sign `request` with this process's own emulator credentials, as the callback does.
-fn sign_with_the_emulators_credentials(case: &str, request: &mut http::Request<Vec<u8>>, signing_name: &str, region: &str) {
+///
+/// `pub(crate)`, because the suite that drives a whole deployment with request authentication ON
+/// ([`crate::estate_deployed_outside_the_default_region`]) has to present exactly this signature
+/// on every call it makes: one signer for both, so neither can drift from what the emulator's own
+/// verifier recomputes.
+pub(crate) fn sign_with_the_emulators_credentials(case: &str, request: &mut http::Request<Vec<u8>>, signing_name: &str, region: &str) {
     let keys = SigV4Authenticator::for_this_process();
     sign_callback_request(
         request,

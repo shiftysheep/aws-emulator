@@ -246,13 +246,13 @@ pub async fn store_terminology_files(
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     // The files need a bucket to live in, and this one is the service's own
     // rather than anything a caller created, so the write stands it up first.
-    create_terminology_bucket(&client, &bucket, region).await;
+    ensure_bucket(&client, &bucket, region).await;
 
     let announced = announced_formats(record);
     for format in [FORMAT_CSV, FORMAT_TSV, FORMAT_TMX] {
         let key = terminology_object_key(&record.name, format);
         if !announced.iter().any(|announced| announced == format) {
-            withdraw(&client, &bucket, &key).await;
+            withdraw_object(&client, &bucket, &key).await;
             continue;
         }
         // The resource's OWN format reports "the custom terminology input file
@@ -263,14 +263,14 @@ pub async fn store_terminology_files(
         } else {
             rendered_file(record, format)
         };
-        store(&client, &bucket, &key, body, content_type(format)).await;
+        store_object(&client, &bucket, &key, body, content_type(format)).await;
     }
 
     let auxiliary = auxiliary_object_key(&record.name);
     if warnings.is_empty() {
-        withdraw(&client, &bucket, &auxiliary).await;
+        withdraw_object(&client, &bucket, &auxiliary).await;
     } else {
-        store(
+        store_object(
             &client,
             &bucket,
             &auxiliary,
@@ -293,14 +293,14 @@ pub async fn withdraw_terminology_files(
     let bucket = terminology_bucket(region);
     let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
     for format in [FORMAT_CSV, FORMAT_TSV, FORMAT_TMX] {
-        withdraw(
+        withdraw_object(
             &client,
             &bucket,
             &terminology_object_key(&record.name, format),
         )
         .await;
     }
-    withdraw(&client, &bucket, &auxiliary_object_key(&record.name)).await;
+    withdraw_object(&client, &bucket, &auxiliary_object_key(&record.name)).await;
 }
 
 /// The media type a file in `format` carries.
@@ -313,7 +313,10 @@ fn content_type(format: &str) -> &'static str {
 }
 
 /// Write one file of this store.
-async fn store(
+///
+/// Shared by every resource of this service whose reported locations name an
+/// object here, so one writer puts them all there.
+pub(crate) async fn store_object(
     client: &::aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
@@ -346,7 +349,7 @@ async fn store(
 /// Take one file of this store back. An answer saying the bucket or the object is
 /// not there already means nothing is served there, which is why it is not a
 /// warning.
-async fn withdraw(client: &::aws_sdk_s3::Client, bucket: &str, key: &str) {
+pub(crate) async fn withdraw_object(client: &::aws_sdk_s3::Client, bucket: &str, key: &str) {
     if let Err(error) = client
         .delete_object()
         .bucket(bucket)
@@ -367,7 +370,7 @@ async fn withdraw(client: &::aws_sdk_s3::Client, bucket: &str, key: &str) {
 ///
 /// Idempotent in effect: a name the one bucket namespace already holds answers
 /// [`BUCKET_EXISTS_STATUS`], which is this bucket already being there.
-async fn create_terminology_bucket(client: &::aws_sdk_s3::Client, bucket: &str, region: &str) {
+pub(crate) async fn ensure_bucket(client: &::aws_sdk_s3::Client, bucket: &str, region: &str) {
     let configuration = (region != UNCONSTRAINED_BUCKET_REGION).then(|| {
         ::aws_sdk_s3::types::CreateBucketConfiguration::builder()
             .location_constraint(::aws_sdk_s3::types::BucketLocationConstraint::from(region))

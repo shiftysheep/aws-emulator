@@ -115,10 +115,16 @@ pub const DELETED_RECORD_RETENTION: Duration = Duration::from_secs(300);
 /// limit itself is emulator-chosen; what matters is that there IS one, and that
 /// exceeding it is answered with the quota error the service models
 /// (`ServiceQuotaExceededException`) rather than by growing the store for the life
-/// of the process. A quota counts live resources, so a record that has reached the
-/// terminal `deleted` state does not consume it — deleting a connection frees the
-/// budget at once — and such records leave the store entirely after
-/// [`DELETED_RECORD_RETENTION`], which is what bounds the memory.
+/// of the process. What it counts is what the account still HOLDS, which is the one
+/// question the quota and the ARN-addressed tag writers both ask of a stored record
+/// ([`ComAmazonawsInterconnectInterconnectState::held_connection_count`]): a record
+/// consumes a place for as long as it is in any state but the terminal `deleted` one —
+/// the transient state a `DeleteConnection` writes INCLUDED, because a circuit still
+/// being torn down is one the account still holds. So the place a delete frees becomes
+/// free when the clock settles that record into the terminal state, one
+/// [`PROVISIONING_SPAN`] after the delete, and not at the instant the delete is made;
+/// such records then leave the store entirely after [`DELETED_RECORD_RETENTION`], which
+/// is what bounds the memory.
 pub const MAX_CONNECTIONS: usize = 200;
 
 /// The most records the store holds at once, live and terminal together.
@@ -303,15 +309,30 @@ pub struct IdempotentCreate {
     pub tags: StoredTagSet,
 }
 
-/// Whether `stored` is a connection a request signed for `region` can see.
+/// A stored record that belongs to ONE Region: every resource this service's regional
+/// endpoints hold is one, so the Region a record belongs to is read through this and the
+/// scoping predicate below is written once for all of them.
+pub trait RegionScoped {
+    /// The Region this record belongs to: the one whose endpoint allocated it.
+    fn region(&self) -> &str;
+}
+
+impl RegionScoped for StoredConnection {
+    fn region(&self) -> &str {
+        &self.region
+    }
+}
+
+/// Whether `stored` is a record a request signed for `region` can see.
 ///
 /// This service's endpoints are regional (`https://interconnect.{Region}.{dnsSuffix}`),
-/// so a connection belongs to the Region it was created in: every read, update and
+/// so a record belongs to the Region it was created in: every read, update and
 /// delete issued against another Region's endpoint sees nothing, exactly as it sees
 /// nothing for an identifier that was never allocated. ONE predicate, so every
-/// resolution path below scopes the store the same way.
-pub fn visible_in(stored: &StoredConnection, region: &str) -> bool {
-    stored.region == region
+/// resolution path below — of a connection and of a partner availability search alike —
+/// scopes the store the same way.
+pub fn visible_in<T: RegionScoped>(stored: &T, region: &str) -> bool {
+    stored.region() == region
 }
 
 impl IdempotentCreate {
@@ -500,7 +521,7 @@ impl ComAmazonawsInterconnectInterconnectState {
     pub fn connection_in(&self, region: &str, identifier: &str) -> Option<&StoredConnection> {
         self.connections
             .get(identifier)
-            .filter(|stored| visible_in(stored, region))
+            .filter(|stored| visible_in(*stored, region))
     }
 
     /// The proposal the partner-portal `activation_key` names in `region` — the only
@@ -560,7 +581,7 @@ impl ComAmazonawsInterconnectInterconnectState {
     ) -> Option<&mut StoredConnection> {
         self.connections
             .get_mut(identifier)
-            .filter(|stored| visible_in(stored, region))
+            .filter(|stored| visible_in(*stored, region))
     }
 
     /// Every connection a request signed for `region` sees, in `ConnectionId` order
@@ -571,7 +592,7 @@ impl ComAmazonawsInterconnectInterconnectState {
     ) -> impl Iterator<Item = (&'a String, &'a StoredConnection)> {
         self.connections
             .iter()
-            .filter(move |(_, stored)| visible_in(stored, region))
+            .filter(move |(_, stored)| visible_in(*stored, region))
     }
 
     /// The stored connection an `AmazonResourceName` ADDRESSES in `region`, for the
@@ -1479,6 +1500,80 @@ pub fn client_token_reused_message(client_token: &str, connection_id: &str) -> S
     )
 }
 
+/// The refusal an IDEMPOTENT-REPLAY verdict can call for, in the error channel of the
+/// allocating operation that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about a `clientToken` that already allocated a
+/// resource calls for lives once — in [`judge_idempotent_replay`] — and an allocating
+/// operation supplies only this: which variant of its own channel that refusal travels
+/// in, and the sentence its own message builder words it with. An allocating handler
+/// therefore can neither classify this refusal differently from its neighbour nor take
+/// the branch over a resolved token the other way.
+pub trait IdempotentReplayRefusal: Sized {
+    /// The `clientToken` the request carried already allocated a resource for a
+    /// DIFFERENT request, so it names something other than the call it arrived on and
+    /// nothing is allocated for it: the modelled `InterconnectValidationException`
+    /// (HTTP 400), worded by the operation's own sentence for that mistake
+    /// ([`client_token_reused_message`] /
+    /// [`partner_availability::search_token_reused_message`]).
+    fn client_token_reused(message: String) -> Self;
+}
+
+/// What a `clientToken` an allocating request carried RESOLVED to, as the operation's
+/// own store answers it.
+///
+/// The data a replay is COMPARED on legitimately differs per resource — a create keeps
+/// the request-owned members of the create it was carried on ([`IdempotentCreate`]),
+/// while a search's own record is the request that started it — so each operation
+/// resolves and compares its own, and hands [`judge_idempotent_replay`] only the three
+/// things the verdict is taken on.
+pub struct TokenAllocation<R> {
+    /// The identifier of the resource the token allocated, which the refusal names.
+    pub allocated: String,
+    /// Whether the request this token arrived on IS the request it allocated that
+    /// resource for.
+    pub same_request: bool,
+    /// What a repeat of that same request is answered with: the allocated resource, as
+    /// this operation reports it.
+    pub replay: R,
+}
+
+/// Judge the `client_token` an allocating request carried, answering what the call is to
+/// do with it: `Ok(Some(..))` to replay the resource the token already allocated,
+/// `Ok(None)` when the token names nothing — no token at all included — so the call goes
+/// on and allocates, and `Err` when it names a resource allocated for a different
+/// request.
+///
+/// The ONE judgement every `@idempotencyToken` of this service is decided by, so neither
+/// the direction the branch over a resolved token takes nor the class a resolved-but-
+/// different token is refused in depends on which operation the repeat was made on.
+/// `resolve` is the operation's own store lookup, scoped as every resolution here is —
+/// it answers `None` for a token this Region's endpoint has never carried and for one
+/// whose resource the account no longer holds, which is the same thing as never having
+/// seen it. The refusal naming the token and the resource it allocated is worded by
+/// `reused_message`, the operation's own sentence, and travels in whichever variant of
+/// the caller's channel [`IdempotentReplayRefusal`] names.
+pub fn judge_idempotent_replay<E: IdempotentReplayRefusal, R>(
+    client_token: Option<&str>,
+    resolve: impl FnOnce(&str) -> Option<TokenAllocation<R>>,
+    reused_message: fn(&str, &str) -> String,
+) -> Result<Option<R>, E> {
+    let Some(token) = client_token else {
+        return Ok(None);
+    };
+    let Some(allocation) = resolve(token) else {
+        return Ok(None);
+    };
+    if !allocation.same_request {
+        return Err(E::client_token_reused(reused_message(
+            token,
+            &allocation.allocated,
+        )));
+    }
+    Ok(Some(allocation.replay))
+}
+
 /// How `CreateConnection` words the account's connection quota ([`MAX_CONNECTIONS`])
 /// being full.
 ///
@@ -2106,6 +2201,12 @@ pub fn is_deleted_or_deleting(state: &str) -> bool {
 /// connection that has reached the terminal `deleted` state is gone, while the record
 /// itself stays readable by its identifier so a caller polling a delete sees that
 /// terminal state — and so every READER of that record reports what it holds.
+///
+/// The terminal state is the end of the teardown, not its start: [`apply_deletion`]
+/// writes the transient state and hands the terminal one to the clock, so a connection a
+/// `DeleteConnection` has been made on is still a resource of the account — one that
+/// consumes its place on [`MAX_CONNECTIONS`] and takes a tag write — until the clock
+/// settles it one [`PROVISIONING_SPAN`] later.
 fn exists_as_resource(stored: &StoredConnection) -> bool {
     stored.connection.state != DELETED_CONNECTION_STATE
 }
@@ -3030,3 +3131,217 @@ pub const ATTACH_POINT_TYPE_DIRECT_CONNECT_GATEWAY: &str = "DirectConnectGateway
 /// identifier syntax is the full ARN `AttachPoint$arn` "identifies an attach point by"
 /// ([`arn_attach_point_descriptor`]).
 pub const ATTACH_POINT_TYPE_ARN: &str = "ARN";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Every value `ConnectionState` accepts on the wire, as this crate's generated enumeration of
+    // that shape spells them: the whole set the question "is this record still a resource the
+    // account holds?" is asked about, read from the model's own list so the table below cannot
+    // drift from the shape.
+    use crate::ops::types::CONNECTION_STATE_VALUES;
+
+    /// The Region every record below belongs to. One Region on purpose: the quota is the
+    /// ACCOUNT's, so every record it counts is reached through the same endpoint here.
+    const REGION: &str = "us-east-1";
+
+    /// A bandwidth the published catalog offers, so a record here is built the way a
+    /// create builds one.
+    const BANDWIDTH: &str = "1Gbps";
+
+    /// A stored connection of `region` in `state`, owing the clock nothing: each case
+    /// below decides the state its record is in, rather than whatever a progression had
+    /// carried it to by the time the case looked.
+    fn stored_in(region: &str, id: &str, state: &str) -> StoredConnection {
+        let environment = environment_catalog(region)
+            .into_values()
+            .next()
+            .expect("the published catalog of a Region carries an Environment");
+        StoredConnection {
+            connection: Connection {
+                id: id.to_string(),
+                arn: connection_arn(region, id),
+                description: id.to_string(),
+                bandwidth: BANDWIDTH.to_string(),
+                attach_point: AttachPoint::directConnectGateway("dxgw-01234567".to_string()),
+                environment_id: environment.environment_id.clone(),
+                provider: environment.provider.clone(),
+                location: environment.location.clone(),
+                r#type: environment.r#type.clone(),
+                state: state.to_string(),
+                shared_id: new_shared_id(),
+                billing_tier: None,
+                owner_account: ::emulator_server::emulator_account_id().to_string(),
+                activation_key: new_activation_key(),
+                tags: None,
+            },
+            proposal: CapturedProposal {
+                environment_id: environment.environment_id,
+                bandwidth: BANDWIDTH.to_string(),
+            },
+            region: region.to_string(),
+            remote_account: None,
+            pending_transition: None,
+            accepted_proposal: None,
+            evict_due: None,
+        }
+    }
+
+    /// A store holding one connection of [`REGION`] in `state`, under `id`.
+    fn store_holding(id: &str, state: &str) -> ComAmazonawsInterconnectInterconnectState {
+        let mut store = ComAmazonawsInterconnectInterconnectState::default();
+        store
+            .connections
+            .insert(id.to_string(), stored_in(REGION, id, state));
+        store
+    }
+
+    /// A store holding `count` connections of [`REGION`], every one of them provisioned,
+    /// together with their identifiers in store order.
+    fn store_holding_many(
+        count: usize,
+    ) -> (ComAmazonawsInterconnectInterconnectState, Vec<String>) {
+        let mut store = ComAmazonawsInterconnectInterconnectState::default();
+        let ids: Vec<String> = (0..count).map(|index| format!("mcc-{index:08}")).collect();
+        for id in &ids {
+            store
+                .connections
+                .insert(id.clone(), stored_in(REGION, id, CONNECTION_READY_STATE));
+        }
+        (store, ids)
+    }
+
+    /// The account's quota counts every record but one in the terminal state a completed
+    /// delete settles into — the transient state a delete writes included — and the
+    /// ARN-addressed tag writers answer that same question, while a READER reports the
+    /// record whatever state it is in.
+    ///
+    /// One row per value `ConnectionState` models, taken from the model's own enumeration of
+    /// that shape ([`CONNECTION_STATE_VALUES`]), so every state a connection can report is a
+    /// case here and a value added to the shape is one too.
+    #[test]
+    fn every_state_but_the_terminal_one_is_a_resource_the_account_holds() {
+        for state in CONNECTION_STATE_VALUES.iter().copied() {
+            let id = "mcc-0a1b2c3d";
+            let mut store = store_holding(id, state);
+
+            let held = state != DELETED_CONNECTION_STATE;
+            let expected = usize::from(held);
+            let counted = store.held_connection_count();
+            assert_eq!(
+                counted, expected,
+                "case {state:?}: expected {expected} connection(s) to consume the account's \
+                 quota, got {counted}"
+            );
+
+            // The other site that asks it: a tag write is made only onto a record that is
+            // still a resource of the account.
+            let arn = connection_arn(REGION, id);
+            let writable = store.connection_in_for_arn_mut(REGION, &arn).is_some();
+            assert_eq!(
+                writable, held,
+                "case {state:?}: expected the ARN-addressed tag writers to resolve the \
+                 record = {held}, got {writable}"
+            );
+
+            // And the record stays readable by its identifier in every state, including
+            // the terminal one a caller polling a delete is waiting for.
+            let readable = store
+                .connection_in(REGION, id)
+                .map(|stored| stored.connection.state.clone());
+            assert_eq!(
+                readable.as_deref(),
+                Some(state),
+                "case {state:?}: expected the record to stay readable and report that \
+                 state, got {readable:?}"
+            );
+        }
+    }
+
+    /// A delete does not free its place on the account's quota at the instant it is made:
+    /// it writes the transient state and hands the terminal one to the clock, so the place
+    /// is free from the instant the clock settles that record — and from no earlier one.
+    ///
+    /// Driven by handing the store the instant the next call comes at, which is how every
+    /// owed transition of this service is materialised, so nothing here waits for the
+    /// clock or depends on how fast the host runs.
+    #[test]
+    fn a_deletes_quota_place_is_freed_when_the_clock_settles_the_record() {
+        // The case, how long after the delete the next call comes, the state that call
+        // reports for the deleted record (`None` once it has left the store), and how many
+        // of the account's places are taken then.
+        let table: [(&str, Duration, Option<&str>, usize); 6] = [
+            (
+                "the next call comes at the delete itself",
+                Duration::ZERO,
+                Some(DELETING_CONNECTION_STATE),
+                MAX_CONNECTIONS,
+            ),
+            (
+                "half way through the teardown",
+                PROVISIONING_SPAN / 2,
+                Some(DELETING_CONNECTION_STATE),
+                MAX_CONNECTIONS,
+            ),
+            (
+                "a moment before the teardown is due",
+                PROVISIONING_SPAN - Duration::from_nanos(1),
+                Some(DELETING_CONNECTION_STATE),
+                MAX_CONNECTIONS,
+            ),
+            (
+                "the instant the teardown is due",
+                PROVISIONING_SPAN,
+                Some(DELETED_CONNECTION_STATE),
+                MAX_CONNECTIONS - 1,
+            ),
+            (
+                "long after the teardown is due",
+                PROVISIONING_SPAN * 3,
+                Some(DELETED_CONNECTION_STATE),
+                MAX_CONNECTIONS - 1,
+            ),
+            (
+                "once the terminal record's retention has run out",
+                PROVISIONING_SPAN + DELETED_RECORD_RETENTION,
+                None,
+                MAX_CONNECTIONS - 1,
+            ),
+        ];
+
+        for (case, elapsed, reports, taken) in table {
+            let (mut store, ids) = store_holding_many(MAX_CONNECTIONS);
+            let held = store.held_connection_count();
+            assert_eq!(
+                held, MAX_CONNECTIONS,
+                "case {case:?}: expected the account to start at its quota, got {held}"
+            );
+
+            let deleted_at = Instant::now();
+            let stored = store
+                .connection_in_mut(REGION, &ids[0])
+                .expect("the record the delete is made on is in the store");
+            apply_deletion(stored, deleted_at);
+
+            // The next call of this service, at the instant it comes.
+            store.materialise_due_transitions(deleted_at + elapsed);
+
+            let reported = store
+                .connection_in(REGION, &ids[0])
+                .map(|stored| stored.connection.state.clone());
+            assert_eq!(
+                reported.as_deref(),
+                reports,
+                "case {case:?}: expected the deleted record to report {reports:?}, got \
+                 {reported:?}"
+            );
+
+            let counted = store.held_connection_count();
+            assert_eq!(
+                counted, taken,
+                "case {case:?}: expected {taken} of the account's {MAX_CONNECTIONS} places \
+                 to be taken, got {counted}"
+            );
+        }
+    }
+}

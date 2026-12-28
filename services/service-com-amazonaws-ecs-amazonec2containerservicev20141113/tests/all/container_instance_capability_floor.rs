@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ONE attribute a registered revision requires for being run on a CONTAINER INSTANCE at
-//! all, as against the ones its own fields earn it — driven end to end over the shared wire
+//! WHICH container-runtime API versions a registered revision requires, and for WHAT — driven
+//! end to end over the shared wire
 //! harness in [`crate::ecs_wire`] and read back through BOTH projections of the stored
 //! revision (`RegisterTaskDefinition` and `DescribeTaskDefinition`), so a list rendered off
 //! the request rather than off the record shows up as a difference between them.
@@ -9,22 +9,21 @@
 //! The rule under test:
 //!
 //! > `TaskDefinition$requiresAttributes` is "the container instance attributes required by
-//! > your task ... used when determining task placement for tasks hosted on Amazon EC2
-//! > instances", and "isn't supported for tasks run on Fargate". So every revision a container
-//! > instance can run requires the Docker remote-API version that instance's agent makes the
-//! > container-create call for a task's containers at — once, whatever the revision declares
-//! > and whichever network mode its task runs in, reported after the capabilities its
-//! > containers' own features need and before the ones the revision as a whole needs — while a
-//! > revision the registration pinned to capacity Amazon Web Services operates itself, which
-//! > registers no container instance to a cluster, requires only what its features need.
+//! > your task", so every entry stands for something the revision DECLARES: nothing is
+//! > required of it for the CAPACITY it may be placed on. A revision whose fields need no
+//! > capability requires none, whichever launch types it is validated against, and the
+//! > runtime API version `1.21` is required by the fields served at that version — a
+//! > container's own host entries (`ContainerDefinition$extraHosts`, which "maps to
+//! > `ExtraHosts` in the docker container create command") and the fault-injection endpoint a
+//! > revision's containers may be sent requests at — and by nothing else.
 //!
-//! Whether an instance can run the revision is read off `requiresCompatibilities`, "the task
-//! launch type that Amazon ECS validates the task definition against": the rows span pinning
+//! The rows span what the rule generalises over: pinning
 //! nothing, pinning each launch type that places on instances
 //! (`smithy_query(query="shape", shape="com.amazonaws.ecs#Compatibility")` -> `EC2`,
 //! `FARGATE`, `EXTERNAL`, `MANAGED_INSTANCES`), pinning Fargate alone, and pinning Fargate
 //! BESIDE the caller's own capacity — crossed with the network mode the task runs in and with
-//! the features its containers declare, so the POSITION the attribute is reported at is read
+//! the features its containers declare, the two that DO need that version among them, so the
+//! POSITION each attribute is reported at is read
 //! too.
 //!
 //! The capability names are spelled out here rather than imported, so a wrong name in the
@@ -45,6 +44,7 @@ const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
 const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const PRIVILEGED_CONTAINER: &str = "com.amazonaws.ecs.capability.privileged-container";
+const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// A task size Fargate publishes, from `RegisterTaskDefinition$memory`'s documented cpu/memory
@@ -119,7 +119,7 @@ fn pinned_to_nothing() -> Value {
 }
 
 /// The same, with the default mode spelled out and one container declaring a feature of its
-/// own, so the create version's POSITION behind the container's capabilities is read.
+/// own, so each attribute's POSITION behind the container's capabilities is read.
 fn bridge_with_a_feature() -> Value {
     json!({
         "networkMode": "bridge",
@@ -159,8 +159,7 @@ fn pinned_to_managed_instances() -> Value {
     })
 }
 
-/// One pinned to the capacity Amazon Web Services operates itself, which registers no container
-/// instance to the cluster.
+/// One pinned to the capacity Amazon Web Services operates itself.
 fn pinned_to_fargate() -> Value {
     json!({
         "networkMode": "awsvpc",
@@ -194,36 +193,53 @@ fn pinned_to_fargate_with_a_feature() -> Value {
     })
 }
 
+/// A revision whose container is created with HOST ENTRIES of its own, the container field the
+/// runtime's create call carries only from API version 1.21 on.
+fn bridge_with_host_entries() -> Value {
+    json!({
+        "networkMode": "bridge",
+        "containerDefinitions": [container(
+            "app",
+            json!({ "extraHosts": [{ "hostname": "db.internal", "ipAddress": "10.0.0.8" }] }),
+        )],
+    })
+}
+
+/// A revision whose containers accept fault-injection requests, which the same API version
+/// serves, on the instance's own network stack.
+fn host_with_fault_injection() -> Value {
+    json!({
+        "networkMode": "host",
+        "enableFaultInjection": true,
+        "containerDefinitions": [container("app", json!({}))],
+    })
+}
+
 const ROWS: &[Row] = &[
     Row {
         case: "no launch type pinned, in the documented default mode",
         request: pinned_to_nothing,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "no launch type pinned, with one privileged container",
         request: bridge_with_a_feature,
-        expected: &[PRIVILEGED_CONTAINER, DOCKER_1_21],
+        expected: &[PRIVILEGED_CONTAINER],
     },
     Row {
         case: "pinned to the EC2 launch type, with a probed container on the host stack",
         request: pinned_to_ec2,
-        expected: &[
-            CONTAINER_HEALTH_CHECK,
-            DOCKER_1_21,
-            DOCKER_1_18,
-            DOCKER_1_29,
-        ],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_18, DOCKER_1_29],
     },
     Row {
         case: "pinned to the external launch type",
         request: pinned_to_external,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "pinned to the capacity Amazon ECS operates for a cluster",
         request: pinned_to_managed_instances,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone",
@@ -233,20 +249,30 @@ const ROWS: &[Row] = &[
     Row {
         case: "pinned to Fargate beside the caller's own capacity",
         request: pinned_to_fargate_and_ec2,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone, with one privileged container",
         request: pinned_to_fargate_with_a_feature,
         expected: &[PRIVILEGED_CONTAINER, DOCKER_1_18, TASK_ENI],
     },
+    Row {
+        case: "a container created with host entries of its own",
+        request: bridge_with_host_entries,
+        expected: &[DOCKER_1_21],
+    },
+    Row {
+        case: "a revision whose containers accept fault-injection requests",
+        request: host_with_fault_injection,
+        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18],
+    },
 ];
 
-/// RULE: the API version a container instance's agent makes the container-create call at is
-/// required by every revision such an instance can run — once, whatever the revision declares —
-/// and by no revision pinned to capacity that registers no instance.
+/// RULE: every attribute a revision requires stands for a field it DECLARES — so the runtime
+/// API version 1.21 is required by the fields served at that version and by no revision for the
+/// capacity it may be placed on, and it is required once.
 #[tokio::test]
-async fn the_container_create_api_version_follows_the_capacity_the_revision_admits() {
+async fn the_required_api_versions_follow_the_fields_the_revision_declares() {
     let router = service();
 
     for (index, row) in ROWS.iter().enumerate() {

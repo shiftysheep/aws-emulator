@@ -115,10 +115,10 @@ fn source_rows() -> Vec<SourceRow> {
                 "InvestigationLinked",
                 "InvestigationPendingTriage",
             ],
-            // The catalogue publishes the investigation lifecycle for this source and no
-            // CloudTrail-delivered schema: its recorded page opens with
-            // `InvestigationCancelled`. `catalogue_publications.rs` owns that rule.
-            cloud_trail_family: false,
+            // The catalogue publishes the whole CloudTrail-delivered family for this
+            // source BESIDE the investigation lifecycle, so its recorded page opens with
+            // the family. `catalogue_publications.rs` owns that rule.
+            cloud_trail_family: true,
             extra_cloud_trail_spelling: None,
         },
         SourceRow {

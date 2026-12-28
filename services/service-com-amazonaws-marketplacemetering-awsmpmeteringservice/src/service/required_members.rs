@@ -77,11 +77,22 @@ pub fn unnamed_product_clause(member: &str, submitted: Option<&str>) -> Option<S
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use bytes::Bytes;
     use serde_json::{json, Value};
     use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::caller_platform::METER_USAGE_UNSUPPORTED_CALLER_MESSAGE;
+    use crate::state::{
+        invalid_product_code_message,
+        ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, Product,
+    };
+
+    /// The credential the compute platform's own role is served as: a TEMPORARY one, which
+    /// SigV4 presents with a security token beside the key id.
+    const PLATFORM_SECURITY_TOKEN: &str = "IQoJb3JpZ2luX2VjEXAMPLEPLATFORMROLESESSION";
 
     /// A router serving this one service over an empty store: an absent `@required` member is
     /// answered before any handler reads the store, so nothing needs to be in it.
@@ -97,7 +108,18 @@ mod tests {
     /// platform so the two operations a platform binds reach the walk's verdict rather than
     /// their own.
     async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-        let request = ::http::Request::builder()
+        call_presenting(router, operation, body, Some(PLATFORM_SECURITY_TOKEN)).await
+    }
+
+    /// Call one operation over the wire with the credential the caller presents: a temporary
+    /// one carries a security token, a long-term access key carries none.
+    async fn call_presenting(
+        router: &MultiServiceRouter,
+        operation: &str,
+        body: &Value,
+        security_token: Option<&str>,
+    ) -> (u16, Value) {
+        let mut builder = ::http::Request::builder()
             .method("POST")
             .uri("/")
             .header(
@@ -107,8 +129,11 @@ mod tests {
             )
             .header("host", "metering.marketplace.us-east-1.amazonaws.com")
             .header("content-type", "application/x-amz-json-1.1")
-            .header("x-amz-security-token", "IQoJb3JpZ2luX2VjEXAMPLEPLATFORMROLESESSION")
-            .header("x-amz-target", format!("AWSMPMeteringService.{operation}"))
+            .header("x-amz-target", format!("AWSMPMeteringService.{operation}"));
+        if let Some(token) = security_token {
+            builder = builder.header("x-amz-security-token", token);
+        }
+        let request = builder
             .body(Bytes::from(
                 ::serde_json::to_vec(body).expect("the request body serializes"),
             ))
@@ -136,6 +161,13 @@ mod tests {
             .or_else(|| body.get("Message"))
             .and_then(Value::as_str)
             .unwrap_or_default()
+    }
+
+    /// The error code of a refusal, as the awsJson error channel spells it.
+    fn error_code(body: &Value) -> &str {
+        body.get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or("<no __type>")
     }
 
     /// A request that leaves a `@required` member out is refused by the framework's walk
@@ -292,5 +324,157 @@ mod tests {
             "case \"another member of no characters\": expected the clause to name it, got \
              {stated:?}"
         );
+    }
+
+    /// The dimension the product published in the store below was published with.
+    const DIMENSION: &str = "Users";
+
+    /// The code the seller published in that store.
+    const PUBLISHED_PRODUCT: &str = "7xkh1qv0ab2cd3ef4gh5ij6kl";
+
+    /// A code nobody published there, in the usual 25-character form.
+    const UNPUBLISHED_PRODUCT: &str = "2wk6r4xq7mlfeab3cd4ef5gh6";
+
+    /// A router serving this one service over a store holding one published product the
+    /// caller's own account is entitled to, so a request whose product-naming member names a
+    /// product is served rather than refused by the catalog or the entitlement.
+    fn seeded() -> MultiServiceRouter {
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        {
+            let state = engine.state::<MeteringState>();
+            let mut state = state.lock();
+            state.products.insert(
+                PUBLISHED_PRODUCT.to_string(),
+                Product {
+                    dimensions: [DIMENSION.to_string()].into_iter().collect(),
+                    entitled_customers: [::engine::emulator_account_id().to_string()]
+                        .into_iter()
+                        .collect(),
+                    public_key_versions: BTreeMap::new(),
+                },
+            );
+        }
+
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(engine));
+        router
+    }
+
+    /// The request a usage report carries beside its product-naming member, for the operation
+    /// it is sent to: inside both operations' reported-usage windows, reporting a dimension the
+    /// published product accepts for a buyer that product entitles.
+    fn usage_report(operation: &str) -> Value {
+        let timestamp = crate::state::now_epoch_secs() - 60;
+        match operation {
+            "MeterUsage" => json!({
+                "UsageDimension": DIMENSION,
+                "UsageQuantity": 3,
+                "Timestamp": timestamp,
+            }),
+            _ => json!({
+                "UsageRecords": [{
+                    "Timestamp": timestamp,
+                    "CustomerAWSAccountId": ::engine::emulator_account_id().to_string(),
+                    "Dimension": DIMENSION,
+                    "Quantity": 3,
+                }],
+            }),
+        }
+    }
+
+    /// What the request's product-naming member says is answered BEFORE the credential the
+    /// call was signed with and BEFORE the seller's catalog: a member naming no product is
+    /// refused with the clause for the form it arrived in whoever sent the request and
+    /// whatever the catalog holds, while a member that names one is carried into those
+    /// judgements — the caller's platform first ([`super::caller_platform`]), then the catalog.
+    ///
+    /// The rows differ along the operation that reports usage, the FORM the member arrived in
+    /// (left out, sent with no characters, naming the published product, naming one nobody
+    /// published), and the credential the call presents (the compute platform's own temporary
+    /// role, or a long-term access key that carries no security token). Every case runs over
+    /// its own store, so no row is judged against what another row metered.
+    #[tokio::test]
+    async fn the_product_naming_clause_is_answered_before_the_caller_and_the_catalog() {
+        // (the operation, the member as the request carries it — `None` is left out, which
+        // only the batch declares optional)
+        let rows: &[(&str, Option<&str>)] = &[
+            ("BatchMeterUsage", None),
+            ("BatchMeterUsage", Some("")),
+            ("BatchMeterUsage", Some(PUBLISHED_PRODUCT)),
+            ("BatchMeterUsage", Some(UNPUBLISHED_PRODUCT)),
+            ("MeterUsage", Some("")),
+            ("MeterUsage", Some(PUBLISHED_PRODUCT)),
+            ("MeterUsage", Some(UNPUBLISHED_PRODUCT)),
+        ];
+
+        for (operation, submitted) in rows {
+            for platform in [true, false] {
+                let signed = if platform {
+                    "by the platform's own role"
+                } else {
+                    "with a long-term access key"
+                };
+                let case = format!(
+                    "{operation} whose product-naming member is {submitted:?}, signed {signed}"
+                );
+
+                let mut body = usage_report(operation);
+                if let Some(value) = submitted {
+                    body.as_object_mut()
+                        .expect("the request is an object")
+                        .insert("ProductCode".to_string(), json!(value));
+                }
+
+                // The clause a member naming no product is owed, through this module's own
+                // wording so no copy of it can drift; then the caller's judgement, and only
+                // then the catalog's.
+                let expected =
+                    match super::unnamed_product_clause(super::PRODUCT_CODE_MEMBER, *submitted) {
+                        Some(clause) => Some(("ValidationException", clause)),
+                        None if *operation == "MeterUsage" && !platform => Some((
+                            "AccessDeniedException",
+                            METER_USAGE_UNSUPPORTED_CALLER_MESSAGE.to_string(),
+                        )),
+                        None if *submitted == Some(UNPUBLISHED_PRODUCT) => Some((
+                            "InvalidProductCodeException",
+                            invalid_product_code_message(UNPUBLISHED_PRODUCT),
+                        )),
+                        None => None,
+                    };
+
+                let router = seeded();
+                let (status, answered) = call_presenting(
+                    &router,
+                    operation,
+                    &body,
+                    platform.then_some(PLATFORM_SECURITY_TOKEN),
+                )
+                .await;
+
+                let Some((code, message)) = expected else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: expected the report to be served, got {status}: {answered}"
+                    );
+                    continue;
+                };
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status}: {answered}"
+                );
+                assert!(
+                    error_code(&answered).contains(code),
+                    "case {case:?}: expected {code}, got {:?}",
+                    error_code(&answered)
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    message,
+                    "case {case:?}: expected {message:?}, got {:?}",
+                    error_message(&answered)
+                );
+            }
+        }
     }
 }

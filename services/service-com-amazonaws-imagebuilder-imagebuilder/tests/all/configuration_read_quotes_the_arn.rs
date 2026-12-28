@@ -7,16 +7,15 @@
 //! observes.
 //!
 //! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of that
-//! ROUTE: the INFRASTRUCTURE configuration's own read
-//! (`smithy_query(query="operation",operation="GetInfrastructureConfiguration")`, taking one
-//! required `@httpQuery` ARN and resolving nothing else) —
+//! ROUTE: either configuration family's own read
+//! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
+//! each taking one required `@httpQuery` ARN and resolving nothing else) —
 //! reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), quoting the ARN the
 //! request carried and naming no kind — "The resource ARN '<arn>' was not found." — while every
-//! route that resolves a DISTRIBUTION configuration, its own read included, and every route
-//! that resolves either configuration as a REFERENCE held by another subject, a mutation of
-//! one or a tagging write on it among them, reports it as the
+//! route that resolves either configuration as a REFERENCE held by another subject, a mutation
+//! of one or a tagging write on it among them, reports it as the
 //! required resource it is, naming the kind its ARN identifies, "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -209,10 +208,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every route
-/// that resolves one of these configurations does.
+/// The DISTRIBUTION configuration's own read quotes the ARN alone too, as the route whose whole
+/// subject is that one ARN.
 fn distribution_read_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 const DISTRIBUTION: Family = Family {

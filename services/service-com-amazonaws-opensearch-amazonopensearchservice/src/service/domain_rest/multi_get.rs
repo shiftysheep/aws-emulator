@@ -103,17 +103,17 @@ const MAX_MULTI_GET_DOCUMENTS: usize = 10_000;
 /// The most bytes the whole answer may carry, over every entry.
 ///
 /// The emulator's OWN bound, stated for the reason `super::msearch`'s `MAX_ANSWER_BYTES` is:
-/// the addresses are the caller's, each of them is answered with a document of up to
-/// [`ingest::MAX_DOCUMENT_BYTES`], and nothing stops a body naming one such document under
-/// every address it carries — so without this the bytes a small body is answered with would
-/// be that ceiling times a count the body chose, held in this process's heap. The ceiling is
-/// a multiple of what ONE document may run to, so a batch of ordinary documents is answered
-/// and an amplifying one is refused.
+/// the addresses are the caller's, each of them is answered with the whole document it names,
+/// and nothing stops a body naming one large document under every address it carries — so
+/// without this the bytes a small body is answered with would be that document's size times a
+/// count the body chose, held in this process's heap. It bounds what this surface RENDERS at
+/// once, which is why it is its own figure rather than the ceiling a document or a request body
+/// is held to.
 ///
 /// It is charged as each entry is built, before that entry joins the answer, because this
 /// plane serves synchronously while this service's store is held: a request past the ceiling
 /// is refused rather than answered with the entries that fitted.
-const MAX_ANSWER_BYTES: usize = 64 * ingest::MAX_DOCUMENT_BYTES;
+const MAX_ANSWER_BYTES: usize = 64 * 1024 * 1024;
 
 /// The most field patterns ONE address may narrow its source with.
 ///

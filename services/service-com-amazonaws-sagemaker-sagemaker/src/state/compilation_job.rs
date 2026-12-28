@@ -499,18 +499,6 @@ impl ComAmazonawsSagemakerSagemakerState {
     }
 }
 
-/// Why a `CreateCompilationJob` naming a `CompilationJobName` the account already holds is
-/// refused: `EntityName`'s own doc for this member says "the name must be unique within the
-/// Amazon Web Services Region and within your Amazon Web Services account", so the name in use
-/// is refused with the modelled `ResourceInUse` rather than overwritten.
-#[must_use]
-pub fn compilation_job_name_in_use(name: &str) -> String {
-    format!(
-        "Compilation job names must be unique within an Amazon Web Services account and \
-         Region, and \"{name}\" already exists."
-    )
-}
-
 /// Why a `CreateCompilationJob` past the store's bound is refused, naming the bound and what
 /// is in use — the form every other store bound in this crate states.
 #[must_use]

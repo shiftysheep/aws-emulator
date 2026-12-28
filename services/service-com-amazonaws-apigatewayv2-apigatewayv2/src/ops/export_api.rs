@@ -1134,14 +1134,22 @@ fn integration_extension(integration: &crate::state::Integration) -> Map<String,
 /// The api's CORS configuration as the `x-amazon-apigateway-cors` extension: each member
 /// the configuration carries, under the key this service's definition reader reads it
 /// from.
+///
+/// `allowCredentials` is the one key the extension always states. The exported definition
+/// is the policy written out IN FULL, and a configuration that does not allow credentialed
+/// requests allows them not at all — the boolean `false`, which is also what the api's own
+/// data plane stands on for an absent member (`crate::service::invoke`). So the serializer
+/// supplies it where the configuration left the member unsaid, and a reader of the document
+/// (this service's own, among others) rebuilds an api whose policy states it. The
+/// collections and `maxAge` have no such value, and the resource ITSELF carries no
+/// materialised member at all (`crate::state::canonical_cors_configuration`): this is the
+/// rendering of a policy, not what `GetApi` echoes back.
 fn cors_extension(cors: &Cors) -> Map<String, Value> {
     let mut extension = Map::new();
-    if let Some(allow_credentials) = cors.allow_credentials {
-        extension.insert(
-            "allowCredentials".to_string(),
-            Value::Bool(allow_credentials),
-        );
-    }
+    extension.insert(
+        "allowCredentials".to_string(),
+        Value::Bool(cors.allow_credentials.unwrap_or(false)),
+    );
     for (key, values) in [
         ("allowHeaders", &cors.allow_headers),
         ("allowMethods", &cors.allow_methods),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a `DeleteCampaign` this service accepts leaves behind, on BOTH planes.
+//! What a `DeleteCampaign` this service accepts leaves behind, on BOTH planes, and what it
+//! frees underneath the campaign.
 //!
 //! RULE: deleting a campaign removes the deployment it names — the control plane stops
 //! reporting that campaign and the inference plane stops serving it — while the solution
@@ -8,16 +9,24 @@
 //! as they were, so the solution can be redeployed and a solution whose last campaign is
 //! gone becomes deletable.
 //!
+//! THE SAME RULE ONE LEVEL UP, which the delete above is the first step of: every resource
+//! of a pipeline is removable by its own delete once nothing references it any more, so a
+//! caller tears the pipeline down in reverse creation order. That is the last test here,
+//! and it is the only one that reaches no inference plane: the kinds it walks past the
+//! campaign have no deployment to withdraw.
+//!
 //! Every case drives the production `MultiServiceRouter` with the Personalize control
 //! plane, the Personalize Events ingestion plane and the Personalize Runtime inference
 //! plane mounted on ONE shared engine, so what is asserted is what a signing AWS client
 //! would see: routing, deserialization, constraint validation, the handlers and
-//! serialization included — and whether the campaign still EXISTS is read from the plane
+//! serialization included — and whether a resource still EXISTS is read from the plane
 //! that owns each answer rather than from the store directly.
 //!
-//! The table's rows differ along what the rule generalises over: the recipe the deployed
-//! solution version was trained with, and therefore which inference operation served the
-//! campaign and with what input.
+//! Each table's rows differ along what its rule generalises over: for the deletes of a
+//! campaign, the recipe the deployed solution version was trained with, and therefore which
+//! inference operation served the campaign and with what input; for the teardown, the KIND
+//! of resource the step removes, and therefore which delete, which read and which ARN
+//! member serve it.
 
 use std::sync::Arc;
 
@@ -42,8 +51,30 @@ const INTERACTIONS_SCHEMA: &str = r#"{"type":"record","name":"Interactions",
 /// than read from [`super::resource_not_found_message`]: a test that asserted the
 /// handler's own helper would pass whatever that helper said.
 fn campaign_not_found_message(arn: &str) -> String {
-    format!("Resource Arn {arn} does not exist.")
+    absent_message(None, arn)
 }
+
+/// What a lookup that resolves to nothing answers for a resource of `kind`: the sentence
+/// that names the kind of resource, or — for the kinds Personalize words the class
+/// Arn-generically for (`None`) — the one whose single variable part is the ARN. Written
+/// out here rather than read from the handlers' own helpers, for the same reason.
+fn absent_message(kind: Option<&str>, arn: &str) -> String {
+    match kind {
+        Some(kind) => format!("The given {kind} does not exist: {arn}"),
+        None => format!("Resource Arn {arn} does not exist."),
+    }
+}
+
+/// What a solution delete a campaign still holds up answers.
+const SOLUTION_IN_USE_MESSAGE: &str =
+    "The provided solution is being referenced by one or more campaigns";
+
+/// What a schema delete a dataset still holds up answers.
+const SCHEMA_IN_USE_MESSAGE: &str = "The provided schema is being referenced by one or more datasets";
+
+/// What a dataset-group delete a dataset still holds up answers.
+const DATASET_GROUP_IN_USE_MESSAGE: &str =
+    "The provided dataset-group is being referenced by one or more datasets";
 
 /// One emulator: the Personalize control plane, the Personalize Events ingestion plane and
 /// the Personalize Runtime inference plane, all on ONE shared engine — which is what the
@@ -750,4 +781,316 @@ async fn create_group_with_records(emulator: &Emulator, stem: &str, case: &str) 
         );
     }
     group
+}
+
+/// A request body carrying one ARN member, built without a literal member name so a table
+/// row can name the member its kind of resource travels in.
+fn request(member: &str, arn: &str) -> Value {
+    let mut body = ::serde_json::Map::new();
+    body.insert(member.to_string(), Value::String(arn.to_string()));
+    Value::Object(body)
+}
+
+/// The ARN of the only resource `operation` lists, read back from the listing that owns
+/// that kind rather than remembered from the create that made it.
+async fn sole_arn(
+    emulator: &Emulator,
+    operation: &str,
+    list_member: &str,
+    arn_member: &str,
+    body: Value,
+    case: &str,
+) -> String {
+    let answered = ok(emulator, operation, body, case).await;
+    let entries = answered
+        .get(list_member)
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected {operation} to report a {list_member}, got {answered:?}")
+        });
+    assert_eq!(
+        entries.len(),
+        1,
+        "case {case:?}: expected {operation} to report exactly one entry, got {answered:?}"
+    );
+    text(&entries[0], arn_member, case)
+}
+
+/// How many entries the listing `operation` reports.
+async fn listed(emulator: &Emulator, operation: &str, list_member: &str, case: &str) -> usize {
+    let answered = ok(emulator, operation, json!({}), case).await;
+    answered
+        .get(list_member)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
+/// One step of a teardown: the resource it removes, the delete that removes it, the member
+/// that resource's ARN travels in (the delete and the describe take the same one), the
+/// describe that must refuse it as absent once it is gone, how that refusal names the kind
+/// (`None` where the class is worded Arn-generically), and the deletes that stay refused as
+/// in use for as long as this resource is still there.
+struct Step {
+    case: &'static str,
+    delete: &'static str,
+    describe: &'static str,
+    member: &'static str,
+    arn: String,
+    absent_kind: Option<&'static str>,
+    holds_up: &'static [(&'static str, &'static str)],
+}
+
+/// RULE: every resource of a Personalize pipeline is removable by its own delete once
+/// nothing references it any more — the delete answers 200 with an empty body, the read of
+/// that resource is from then on refused as absent in the wording its kind words the class
+/// with, every resource the request did not name survives, and a delete something still
+/// references is refused through the modelled in-use channel instead — so a caller that
+/// cleans up after itself tears the whole pipeline down in reverse creation order, starting
+/// with the campaign that holds the solution up.
+///
+/// The rows are what the rule generalises over: the KIND of resource the step removes, and
+/// therefore which delete, which describe and which ARN member serve it. The campaign the
+/// report was filed about is the first row.
+#[tokio::test]
+async fn every_pipeline_resource_is_removable_once_nothing_references_it() {
+    let case = "the pipeline a campaign was deployed on";
+    let emulator = Emulator::new();
+    let stem = "teardown";
+    let group = create_group_with_records(&emulator, stem, case).await;
+    // What the provisioning created, read back through the listings that own those kinds.
+    let dataset = sole_arn(
+        &emulator,
+        "ListDatasets",
+        "datasets",
+        "datasetArn",
+        request("datasetGroupArn", &group),
+        case,
+    )
+    .await;
+    let schema = sole_arn(
+        &emulator,
+        "ListSchemas",
+        "schemas",
+        "schemaArn",
+        json!({}),
+        case,
+    )
+    .await;
+    let tracker = sole_arn(
+        &emulator,
+        "ListEventTrackers",
+        "eventTrackers",
+        "eventTrackerArn",
+        json!({}),
+        case,
+    )
+    .await;
+    let solution = text(
+        &ok(
+            &emulator,
+            "CreateSolution",
+            json!({
+                "name": format!("{stem}-solution"),
+                "datasetGroupArn": group,
+                "recipeArn": "arn:aws:personalize:::recipe/aws-personalized-ranking",
+            }),
+            case,
+        )
+        .await,
+        "solutionArn",
+        case,
+    );
+    let version = text(
+        &ok(
+            &emulator,
+            "CreateSolutionVersion",
+            json!({"solutionArn": solution}),
+            case,
+        )
+        .await,
+        "solutionVersionArn",
+        case,
+    );
+    let campaign = text(
+        &ok(
+            &emulator,
+            "CreateCampaign",
+            json!({"name": format!("{stem}-campaign"), "solutionVersionArn": version}),
+            case,
+        )
+        .await,
+        "campaignArn",
+        case,
+    );
+
+    // The teardown order a caller must take: each step's resource is referenced by the
+    // resources of the steps before it and by nothing after them.
+    let steps = [
+        Step {
+            case: "the campaign deploying the solution version",
+            delete: "DeleteCampaign",
+            describe: "DescribeCampaign",
+            member: "campaignArn",
+            arn: campaign,
+            absent_kind: None,
+            holds_up: &[("DeleteSolution", SOLUTION_IN_USE_MESSAGE)],
+        },
+        Step {
+            case: "the solution the campaign deployed a version of",
+            delete: "DeleteSolution",
+            describe: "DescribeSolution",
+            member: "solutionArn",
+            arn: solution,
+            absent_kind: Some("solution"),
+            holds_up: &[],
+        },
+        Step {
+            case: "the event tracker the interactions were streamed through",
+            delete: "DeleteEventTracker",
+            describe: "DescribeEventTracker",
+            member: "eventTrackerArn",
+            arn: tracker,
+            absent_kind: None,
+            holds_up: &[],
+        },
+        Step {
+            case: "the dataset the solution was fitted to",
+            delete: "DeleteDataset",
+            describe: "DescribeDataset",
+            member: "datasetArn",
+            arn: dataset,
+            absent_kind: Some("dataset"),
+            holds_up: &[
+                ("DeleteSchema", SCHEMA_IN_USE_MESSAGE),
+                ("DeleteDatasetGroup", DATASET_GROUP_IN_USE_MESSAGE),
+            ],
+        },
+        Step {
+            case: "the schema the dataset was created against",
+            delete: "DeleteSchema",
+            describe: "DescribeSchema",
+            member: "schemaArn",
+            arn: schema,
+            absent_kind: None,
+            holds_up: &[],
+        },
+        Step {
+            case: "the dataset group holding the pipeline",
+            delete: "DeleteDatasetGroup",
+            describe: "DescribeDatasetGroup",
+            member: "datasetGroupArn",
+            arn: group,
+            absent_kind: Some("dataset group"),
+            holds_up: &[],
+        },
+    ];
+
+    for (index, step) in steps.iter().enumerate() {
+        let case = step.case;
+
+        // Everything this resource holds up is still refused as in use, in the wording the
+        // class carries, and the refusal leaves that resource where it was: the later step
+        // below is what removes it.
+        for (blocked, message) in step.holds_up {
+            let held = steps
+                .iter()
+                .find(|candidate| candidate.delete == *blocked)
+                .unwrap_or_else(|| panic!("case {case:?}: {blocked} is a step of this teardown"));
+            let (status, body) = emulator
+                .call(blocked, request(held.member, &held.arn))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {blocked} to be refused while {} is there, got {status} \
+                 {body:?}",
+                step.arn
+            );
+            assert!(
+                error_code(&body).contains("ResourceInUseException"),
+                "case {case:?}: expected {blocked} to answer ResourceInUseException, got {body:?}"
+            );
+            assert_eq!(
+                error_message(&body),
+                *message,
+                "case {case:?}: expected the in-use wording of {blocked}, got {body:?}"
+            );
+            let (status, still_there) = emulator
+                .call(held.describe, request(held.member, &held.arn))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the refused {blocked} to leave {} in place, got {status} \
+                 {still_there:?}",
+                held.arn
+            );
+        }
+
+        // THE DELETE: 200 with an empty body, so a caller's delete-then-wait loop breaks on
+        // its first attempt rather than retrying an unmodelled refusal.
+        let (status, answered) = emulator
+            .call(step.delete, request(step.member, &step.arn))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {} to answer 200, got {status} {answered:?}",
+            step.delete
+        );
+        assert!(
+            answered.is_null() || answered == json!({}),
+            "case {case:?}: expected {} to answer an empty body, got {answered:?}",
+            step.delete
+        );
+
+        // The resource is gone from the plane that owns it, so a describe-until-gone poll
+        // returns on its first look.
+        let (status, body) = emulator
+            .call(step.describe, request(step.member, &step.arn))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {} of the deleted {} to be refused, got {status} {body:?}",
+            step.describe, step.arn
+        );
+        assert!(
+            error_code(&body).contains("ResourceNotFoundException"),
+            "case {case:?}: expected {} to answer ResourceNotFoundException, got {body:?}",
+            step.describe
+        );
+        assert_eq!(
+            error_message(&body),
+            absent_message(step.absent_kind, &step.arn),
+            "case {case:?}: expected the absent-resource wording for {}, got {body:?}",
+            step.arn
+        );
+
+        // And EXACTLY that resource: everything the teardown has not reached yet is still
+        // reported by its own read.
+        for later in &steps[index + 1..] {
+            let (status, still_there) = emulator
+                .call(later.describe, request(later.member, &later.arn))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {} to survive, got {status} {still_there:?}",
+                later.arn
+            );
+        }
+    }
+
+    // Nothing of the pipeline is left anywhere the listings reach, so the account is back
+    // where it started and the names are free again. `ListCampaigns` is not among them: it
+    // is still a scaffold answering 501, so the campaign's disappearance is read through
+    // `DescribeCampaign` in the table above instead.
+    for (operation, list_member) in [
+        ("ListDatasetGroups", "datasetGroups"),
+        ("ListSolutions", "solutions"),
+        ("ListSchemas", "schemas"),
+        ("ListEventTrackers", "eventTrackers"),
+    ] {
+        let count = listed(&emulator, operation, list_member, case).await;
+        assert_eq!(
+            count, 0,
+            "case {case:?}: expected {operation} to report nothing after the teardown, got {count}"
+        );
+    }
 }

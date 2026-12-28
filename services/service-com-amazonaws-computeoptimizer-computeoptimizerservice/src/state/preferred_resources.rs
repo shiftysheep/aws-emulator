@@ -30,9 +30,11 @@
 //!
 //! A whole RECORD is bounded the same way: an entry names a preferred resource list, so one
 //! name holds one list and `PutRecommendationPreferences` refuses a request naming the same
-//! list twice. A record therefore holds at most as many entries as the model declares
-//! `PreferredResourceName` values, and one response resolves at most that many candidate sets
-//! per record — a constant, not a number a request chooses.
+//! list twice, and a list longer than the model's `PreferredResourceName` values
+//! ([`MAX_PREFERRED_RESOURCES`]) before it walks it at all. A record therefore holds at most
+//! as many entries as the model declares `PreferredResourceName` values, and one response
+//! resolves at most that many candidate sets per record — a constant, not a number a request
+//! chooses.
 
 use std::sync::LazyLock;
 
@@ -46,6 +48,17 @@ use ::service_com_amazonaws_ec2_amazonec2 as ec2;
 /// words). The cap a write is admitted against, so the resolution below has a bounded number
 /// of values to resolve however many a request sends.
 pub const MAX_PREFERRED_RESOURCE_VALUES: usize = 1000;
+
+/// How many entries one `preferredResources` list may hold: an entry names a preferred
+/// resource LIST ("The name of the preferred resource list",
+/// `EffectivePreferredResource$name`), so a list that states every preferred resource list
+/// once holds exactly as many entries as the model declares `PreferredResourceName` values
+/// (`crate::ops::types::PREFERRED_RESOURCE_NAME_VALUES`, the enum this count is read from so a
+/// list name the model adds raises the bound with it). The cap a write is admitted against, so
+/// what a stored record holds — and so how many candidate sets a read of it resolves — is a
+/// number this service states rather than one a request sends, exactly as the sibling list
+/// member's cap ([`MAX_UTILIZATION_PREFERENCES`]) is.
+pub const MAX_PREFERRED_RESOURCES: usize = crate::ops::types::PREFERRED_RESOURCE_NAME_VALUES.len();
 
 /// The catalog a preferred-resource value is resolved against, SORTED: every Amazon EC2
 /// instance type, from the Amazon EC2 model's own `InstanceType` value set

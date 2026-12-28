@@ -525,6 +525,7 @@ const ROWS: &[Row] = &[
 const DISPLACED: &[(&str, &str, &str)] = &[
     ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-8D977E7E"),
     ("ebs", "Rate of DescribeSnapshots requests", "L-3A0E616D"),
+    ("ecr", "Layer parts", "L-03A36CE1"),
 ];
 
 /// The planes no source available here can cite a code for at all: published under NO row,
@@ -536,7 +537,7 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 const UNCITED: &[(&str, &str)] = &[
     ("ebs", "Rate of AttachVolume requests"),
     ("ecr", "Maximum image layer size"),
-    ("ecr", "Images per repository"),
+    ("ecr", "Rate of DeleteRepository requests"),
     (
         "elasticfilesystem",
         "Rate of DescribeReplicationConfigurations requests",

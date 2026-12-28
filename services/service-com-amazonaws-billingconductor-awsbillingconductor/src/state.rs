@@ -725,7 +725,8 @@ pub fn custom_line_item_currency_code(arn: &str) -> &'static str {
     partition_currency_code(arn)
 }
 
-/// The product a custom line item's charges are presented under in the bill.
+/// The product a custom line item's charges are presented under in the bill, from the
+/// `PresentationDetails.Service` the item carries.
 ///
 /// `PresentationDetails.Service` is "the service under which the custom line item
 /// charges will be presented", so an item that carries one is presented under it. An
@@ -733,11 +734,34 @@ pub fn custom_line_item_currency_code(arn: &str) -> &'static str {
 /// is this one — the name its own model gives it
 /// (`smithy_query(query="service_info")`: `AWSBillingConductor`) — so the product of a
 /// charge is always known and never invented per request.
-pub fn custom_line_item_product_name(item: &CustomLineItemRecord) -> &str {
-    item.presentation_service
-        .as_deref()
-        .unwrap_or(BILLING_CONDUCTOR_PRODUCT_NAME)
+///
+/// EVERY read that reports an item's product answers from here: the per-product key of a
+/// billing group's pro forma charges and the `ProductCode` of the item's listings
+/// ([`custom_line_item_product_code`]), so no two readers of one stored item can name
+/// different products for its charge.
+pub fn custom_line_item_product_name(presentation_service: Option<&str>) -> &str {
+    presentation_service.unwrap_or(BILLING_CONDUCTOR_PRODUCT_NAME)
 }
+
+/// The `ProductCode` a read of a custom line item reports for it — "the product code
+/// that's associated with the custom line item", which is the product its charges are
+/// presented under ([`custom_line_item_product_name`]).
+///
+/// The member holds a product code of at most
+/// [`MAX_CUSTOM_LINE_ITEM_PRODUCT_CODE_CHARS`] characters while
+/// `PresentationObject.Service` admits a longer service name, so a product whose name is
+/// longer than the member holds has no code the member can carry and the member is
+/// reported absent rather than reported as a value the model excludes or shortened into a
+/// code naming another product.
+pub fn custom_line_item_product_code(presentation_service: Option<&str>) -> Option<String> {
+    let product = custom_line_item_product_name(presentation_service);
+    (product.chars().count() <= MAX_CUSTOM_LINE_ITEM_PRODUCT_CODE_CHARS)
+        .then(|| product.to_string())
+}
+
+/// The longest product code the listings' `ProductCode` member holds
+/// (`smithy_query(query="shape",shape="CustomLineItemProductCode")`: `length` 1..29).
+const MAX_CUSTOM_LINE_ITEM_PRODUCT_CODE_CHARS: usize = 29;
 
 /// The product name of this service's own charges — see
 /// [`custom_line_item_product_name`].

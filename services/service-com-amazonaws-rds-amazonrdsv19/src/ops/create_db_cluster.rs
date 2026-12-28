@@ -741,6 +741,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         .map_err(CreateDBClusterError::invalid_parameter_combination)?;
+        // And the DOMAIN itself: "the Active Directory directory ID to create the DB cluster
+        // in" names a directory the plane that OWNS directories has to hold
+        // ([`crate::state::check_domain_is_held`]), so an id the account holds none for is the
+        // modelled `DomainNotFoundFault` — answered after the role, the half Amazon RDS
+        // resolves first, and before anything is stored, so no cluster comes up reporting a
+        // Kerberos membership that can never be served.
+        if let Err(message) =
+            crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref())
+        {
+            return Err(CreateDBClusterErrorModeled::DomainNotFoundFault(
+                DomainNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the engine
         // version the cluster will RUN, exactly as `AddRoleToDBCluster` holds the one
         // association it makes: the entry is the same association, so a feature name that
@@ -1386,10 +1402,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .network_type
                     .unwrap_or_else(|| crate::state::DEFAULT_NETWORK_TYPE.to_string())
             }),
-            // `MonitoringInterval`: "Default: 0" — Enhanced Monitoring off.
-            monitoring_interval: input
-                .monitoring_interval
-                .unwrap_or(crate::state::DEFAULT_MONITORING_INTERVAL),
+            // `MonitoringInterval` is an `IntegerOptional` with no model default, and the
+            // collection it configures is opt-in: a request that names none leaves the
+            // cluster with no Enhanced Monitoring interval at all rather than a zero.
+            monitoring_interval: input.monitoring_interval,
             monitoring_role_arn: input.monitoring_role_arn,
             database_insights_mode,
             // `EnablePerformanceInsights` is a `BooleanOptional` with no documented
@@ -1428,7 +1444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status: Some(crate::state::DB_CLUSTER_ROLE_STATUS_ACTIVE.to_string()),
                 })
                 .collect(),
-            domain: input.domain,
+            domain: crate::state::DomainJoin::requested(input.domain.as_deref()),
             domain_iam_role_name: input.domain_iam_role_name,
             // The consistent points the cluster can be backtracked to are kept once its
             // storage exists, which is after the endpoint is opened below: a cluster with

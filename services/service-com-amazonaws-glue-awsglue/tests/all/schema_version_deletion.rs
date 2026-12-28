@@ -11,7 +11,11 @@
 //! 2. A value that spells no version number or range of them is refused with the
 //!    operation's OWN modelled `InvalidInputException` (HTTP 400) and a `Message` naming the
 //!    offending parameter — never with the cross-service `ValidationException`, which this
-//!    operation does not model, and never with a body carrying no `Message` at all.
+//!    operation does not model, and never with a body carrying no `Message` at all. Which
+//!    sentence that `Message` carries follows the fault: a value outside the character set the
+//!    member admits is refused for its characters, and one made of the digits that form admits
+//!    naming a number past the highest a schema version is numbered with is refused as that
+//!    number.
 //! 3. The two documented prohibitions refuse the whole request and delete nothing: a span
 //!    containing the schema set's check-pointed version, and one naming its first version.
 //!
@@ -42,12 +46,18 @@ const SCHEMA: &str = "payments";
 /// prohibition is in play for a span inside this history.
 const SEEDED_VERSIONS: &[i64] = &[2, 3, 4, 5, 6];
 
-/// The whole `Message` a `Versions` value the operation cannot act on is refused with,
-/// written out here rather than read from the crate's own constructor so this suite pins
-/// the wording and the member it names: the member carries NUMBERS and the range separator, so
-/// a value outside that set is refused for the characters it carries.
+/// The whole `Message` a `Versions` value outside the character set the member admits is
+/// refused with, written out here rather than read from the crate's own constructor so this
+/// suite pins the wording and the member it names: the member carries NUMBERS and the range
+/// separator, so a value outside that set is refused for the characters it carries.
 const VERSIONS_NOT_VALID: &str = "The parameter value contains one or more characters that are \
                                   not valid. Parameter Name: Versions";
+
+/// The whole `Message` a `Versions` value made of the digits the member's form admits that
+/// names a number past the highest a schema version is numbered with is refused with: the
+/// service words that fault as the NUMBER it is, naming the same member. Written out here so
+/// this suite pins the wording.
+const VERSIONS_INVALID_NUMBER: &str = "Invalid Number. Parameter Name: Versions";
 
 /// The whole `Message` a `SchemaId` resolving to no schema set is refused with: fixed text
 /// naming neither the schema addressed nor the registry it was addressed in. Written out
@@ -235,14 +245,14 @@ async fn a_version_span_deletes_exactly_the_versions_it_names() {
     }
 }
 
-/// A `Versions` value that spells no version number or range of them is refused with the
-/// operation's own `InvalidInputException` stating that the number is invalid and naming the
-/// parameter, and deletes nothing.
+/// A `Versions` value outside the character set the member admits is refused with the
+/// operation's own `InvalidInputException` stating that the value's characters are not valid
+/// and naming the parameter, and deletes nothing.
 ///
-/// The rows span every class of value outside the form: the empty string, a zero and a
+/// The rows span every class of value outside that set: the empty string, a zero and a
 /// leading zero, a negative number, digits with trailing or leading junk, a decimal, a
-/// separator the form does not use, a half-written range, a range of three ends, inner
-/// whitespace, and a run of digits too long to be a version counter.
+/// separator the form does not use, a half-written range, a range of three ends, and inner or
+/// surrounding whitespace.
 #[tokio::test]
 async fn a_versions_value_outside_the_form_is_the_services_own_input_error() {
     let rows: Vec<(&str, String)> = vec![
@@ -260,7 +270,6 @@ async fn a_versions_value_outside_the_form_is_the_services_own_input_error() {
         ("a range of three ends", "3-4-5".to_string()),
         ("inner whitespace", "3 - 4".to_string()),
         ("surrounding whitespace", " 3 ".to_string()),
-        ("a run of digits no counter can hold", "9".repeat(30)),
     ];
 
     for (case, versions) in rows {
@@ -291,6 +300,154 @@ async fn a_versions_value_outside_the_form_is_the_services_own_input_error() {
             "case {case:?}: a refused request must delete nothing, got {held:?}"
         );
     }
+}
+
+/// One row of [`a_versions_number_past_the_highest_version_is_refused_as_an_invalid_number`]:
+/// the case name, the `Versions` value the request carries, and either the version numbers a
+/// served request must report as absent or the `Message` a refused one must carry.
+type NumberRow = (&'static str, String, Result<Vec<i64>, &'static str>);
+
+/// A `Versions` value made of the digits the member's form admits that names a number past the
+/// highest a schema version is numbered with is refused as the NUMBER it spells — a sentence
+/// of its own, naming the same member — while a value outside that character set keeps the
+/// character-set sentence. Either way the operation's own `InvalidInputException` answers and
+/// nothing is deleted.
+///
+/// The rows differ along where the oversized number sits (named alone, at either end of a
+/// range, at both ends, and a run of digits far past any counter) and along the published
+/// bound of a version number itself: the highest number a version carries is served, the first
+/// number past it is refused. The last rows are values outside the character set, which earn
+/// the other sentence.
+#[tokio::test]
+async fn a_versions_number_past_the_highest_version_is_refused_as_an_invalid_number() {
+    // The highest number a schema version is numbered with, and the first number past it: the
+    // `@range` the model declares for a schema version number
+    // (`smithy_query(query="shape",shape="VersionLongNumber")`, range 1..100000), which every
+    // member carrying one targets.
+    const HIGHEST: &str = "100000";
+    const PAST_THE_HIGHEST: &str = "100001";
+
+    // The ends of the span the served range row names, whose high end is that highest number:
+    // the schema set holds none of those versions, so every one of them comes back as an
+    // absent-version entry. The span covers exactly the versions one call may name.
+    const SERVED_LOW: i64 = 99_976;
+    const SERVED_HIGH: i64 = 100_000;
+
+    // One row per class, as [`NumberRow`] spells them.
+    let rows: Vec<NumberRow> = vec![
+        (
+            "the highest version number named alone",
+            HIGHEST.to_string(),
+            Ok(vec![SERVED_HIGH]),
+        ),
+        (
+            "the highest version number at a range's high end",
+            format!("{SERVED_LOW}-{HIGHEST}"),
+            Ok((SERVED_LOW..=SERVED_HIGH).collect()),
+        ),
+        (
+            "one past the highest version number named alone",
+            PAST_THE_HIGHEST.to_string(),
+            Err(VERSIONS_INVALID_NUMBER),
+        ),
+        (
+            "one past the highest version number at a range's high end",
+            format!("3-{PAST_THE_HIGHEST}"),
+            Err(VERSIONS_INVALID_NUMBER),
+        ),
+        (
+            "one past the highest version number at a range's low end",
+            format!("{PAST_THE_HIGHEST}-3"),
+            Err(VERSIONS_INVALID_NUMBER),
+        ),
+        (
+            "both ends past the highest version number",
+            format!("{PAST_THE_HIGHEST}-{PAST_THE_HIGHEST}"),
+            Err(VERSIONS_INVALID_NUMBER),
+        ),
+        (
+            "a run of digits no counter can hold",
+            "9".repeat(30),
+            Err(VERSIONS_INVALID_NUMBER),
+        ),
+        (
+            "a value outside the character set",
+            "3abc".to_string(),
+            Err(VERSIONS_NOT_VALID),
+        ),
+        (
+            "junk before a number no counter can hold",
+            format!("x{}", "9".repeat(30)),
+            Err(VERSIONS_NOT_VALID),
+        ),
+    ];
+
+    for (case, versions, expected) in rows {
+        let (router, engine) = emulator_holding(SEEDED_VERSIONS, NO_SCHEMA_VERSION);
+        let (status, body) = call(&router, "DeleteSchemaVersions", &delete_body(&versions)).await;
+        let message = match expected {
+            // A number the member admits is acted on: the schema set holds no version under it,
+            // so the call is served and reports each version it named as absent.
+            Ok(absent) => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the request to be served, got {status} with {body}"
+                );
+                assert_eq!(
+                    reported_version_numbers(&body),
+                    absent,
+                    "case {case:?}: expected the versions {absent:?} reported absent, got {body}"
+                );
+                let held = held_versions(&engine);
+                assert_eq!(
+                    held,
+                    SEEDED_VERSIONS.to_vec(),
+                    "case {case:?}: a span the set holds none of deletes nothing, got {held:?}"
+                );
+                continue;
+            }
+            Err(message) => message,
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the request to be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            message,
+            "case {case:?}: expected Message {message:?}, got {:?}",
+            error_message(&body)
+        );
+        assert!(
+            !error_message(&body).contains(&versions),
+            "case {case:?}: the sentence withholds the value sent, got {:?}",
+            error_message(&body)
+        );
+        let held = held_versions(&engine);
+        assert_eq!(
+            held,
+            SEEDED_VERSIONS.to_vec(),
+            "case {case:?}: a refused request must delete nothing, got {held:?}"
+        );
+    }
+}
+
+/// The `VersionNumber` of each `SchemaVersionErrors` entry the answer carries, in the order it
+/// carries them.
+fn reported_version_numbers(answered: &Value) -> Vec<i64> {
+    answered["SchemaVersionErrors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|error| error["VersionNumber"].as_i64())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A span that reaches the schema set's check-pointed version refuses the WHOLE request and

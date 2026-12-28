@@ -8,10 +8,11 @@
 //!
 //! * `AssociateWebACL` puts a web ACL in front of a resource the service that owns it
 //!   HOLDS, and an API Gateway stage ARN that names no stage of this account is refused
-//!   with the terminal `WAFNonexistentItemException` — "AWS WAF couldn't perform the
-//!   operation because your resource doesn't exist" — rather than with the transient,
-//!   retryable `WAFUnavailableEntityException`: nothing is bound, the web ACL keeps the
-//!   resources it already protects, and the SAME call is accepted once the stage exists.
+//!   as a target WAF could not RETRIEVE — `WAFUnavailableEntityException`, "AWS WAF couldn't
+//!   retrieve the resource that you requested. Retry your request.", the class an absent
+//!   association target earns whatever kind of resource it is: nothing is bound, the web ACL
+//!   keeps the resources it already protects, and the SAME call is accepted once the stage
+//!   exists.
 //! * A web ACL protects a resource that exists, so deleting the stage releases the binding:
 //!   `ListResourcesForWebACL` stops reporting the stage, WAF resolves no web ACL for its
 //!   ARN, a sibling stage of the same api keeps its own binding, and the web ACL — blocked
@@ -39,6 +40,11 @@ const SCOPE: &str = "REGIONAL";
 /// than imported, so this suite pins the text and not merely its reuse.
 const NONEXISTENT_ITEM: &str =
     "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
+
+/// The sentence `WAFUnavailableEntityException` carries, as recorded — the refusal the
+/// ASSOCIATION answers for a target it could not retrieve. Spelled out for the same reason.
+const UNAVAILABLE_ENTITY: &str =
+    "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
 
 /// One emulator with API Gateway and WAFv2 mounted on a single shared engine.
 struct Edge {
@@ -307,8 +313,8 @@ async fn deployed_api(edge: &Edge, name: &str, stages: &[&str]) -> (String, Stri
     (api, deployment)
 }
 
-/// A stage ARN that names no stage of this account is refused by the ASSOCIATION with the
-/// terminal "your resource doesn't exist" refusal, nothing is bound, and the same call is
+/// A stage ARN that names no stage of this account is refused by the ASSOCIATION as a target
+/// WAF could not retrieve, nothing is bound, and the same call is
 /// accepted once the stage has been created.
 ///
 /// The rows span the ways a stage ARN can name no stage — a stage name no create minted, a
@@ -316,7 +322,7 @@ async fn deployed_api(edge: &Edge, name: &str, stages: &[&str]) -> (String, Stri
 /// nothing minted — against the control that differs from them by that fact alone: the live
 /// sibling stage, which binds.
 #[tokio::test]
-async fn associating_a_stage_that_does_not_exist_is_the_nonexistent_item_refusal() {
+async fn associating_a_stage_that_does_not_exist_is_the_unretrievable_target_refusal() {
     let edge = Edge::new();
     let web_acl = create_web_acl(&edge, "stage-existence-acl").await;
     let (api, deployment) = deployed_api(&edge, "stage-existence", &["prod"]).await;
@@ -366,9 +372,9 @@ async fn associating_a_stage_that_does_not_exist_is_the_nonexistent_item_refusal
             .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            ("WAFNonexistentItemException", NONEXISTENT_ITEM),
+            ("WAFUnavailableEntityException", UNAVAILABLE_ENTITY),
             "case {case:?}: the association of a stage that does not exist must be the \
-             nonexistent-item refusal"
+             refusal of a target WAF could not retrieve"
         );
         let protected = edge.protected(&web_acl.arn).await;
         assert_eq!(

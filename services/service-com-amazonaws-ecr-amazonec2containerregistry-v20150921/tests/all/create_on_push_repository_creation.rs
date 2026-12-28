@@ -291,7 +291,7 @@ async fn the_repository_a_push_created_takes_the_image_that_pushed_it() {
         &json!({"repositoryName": repository}),
     )
     .await;
-    let manifest = r#"{"schemaVersion":2,"image":"created-on-push"}"#;
+    let manifest = r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"created-on-push"}"#;
     let pushed = ok(
         &router,
         "the manifest",
@@ -333,7 +333,7 @@ async fn the_repository_a_push_created_takes_the_image_that_pushed_it() {
         "PutImage",
         &json!({
             "repositoryName": repository,
-            "imageManifest": r#"{"schemaVersion":2,"image":"second"}"#,
+            "imageManifest": r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"second"}"#,
             "imageTag": "v1",
         }),
     )
@@ -678,7 +678,7 @@ async fn the_repository_replication_creates_carries_its_template() {
         "PutImage",
         &json!({
             "repositoryName": repository,
-            "imageManifest": r#"{"schemaVersion":2,"image":"replicated"}"#,
+            "imageManifest": r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"replicated"}"#,
             "imageTag": "v1",
         }),
     )

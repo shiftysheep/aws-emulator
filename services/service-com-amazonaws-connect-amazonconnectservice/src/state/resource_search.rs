@@ -18,6 +18,9 @@
 //!   EXACT) decides how the two are compared, on the value as the resource holds it.
 //! * A DATETIME leaf, where the criteria shape models one, names a date property and the
 //!   bounds it is compared against, read the same way ([`date_time_condition_admits`]).
+//! * A TYPE leaf, where the criteria shape models one (a queue search's `QueueTypeCondition`),
+//!   names the one value of the resource's own type it admits, compared against the type the
+//!   resource holds ([`criteria_admits_typed`]).
 //! * `AndConditions` is "a list of conditions which would be applied together with an AND
 //!   condition" and `OrConditions` the same with OR
 //!   (`smithy_query(query="doc",shape="QuickConnectSearchCriteria",member="AndConditions")`),
@@ -86,6 +89,12 @@ pub trait SearchCriteria: Sized {
     fn date_time_condition(&self) -> Option<&DateTimeCondition> {
         None
     }
+    /// The one value of the resource's own TYPE this node admits, where the criteria shape
+    /// models such a leaf at all and the node carries it. A criteria shape the model gives no
+    /// type leaf carries none, which is what this default says.
+    fn type_condition(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Whether `criteria` admits a resource whose searchable fields are `fields`.
@@ -96,6 +105,21 @@ pub trait SearchCriteria: Sized {
 #[must_use]
 pub fn criteria_admits<C: SearchCriteria>(criteria: &C, fields: SearchableFields<'_>) -> bool {
     criteria_admits_dated(criteria, fields, &[])
+}
+
+/// [`criteria_admits`] for a resource whose criteria shape models a TYPE leaf as well: the same
+/// walk, with every node's type leaf read against `held_type`, the value the resource holds for
+/// its own type.
+///
+/// One walk reads every leaf of a node, so a type leaf under an `AndConditions` or
+/// `OrConditions` entry narrows that entry exactly as the string leaf beside it does.
+#[must_use]
+pub fn criteria_admits_typed<C: SearchCriteria>(
+    criteria: &C,
+    fields: SearchableFields<'_>,
+    held_type: Option<&str>,
+) -> bool {
+    admits(criteria, fields, &[], held_type, SEARCH_CRITERIA_DEPTH)
 }
 
 /// [`criteria_admits`] for a resource that publishes DATETIME properties as well: the same
@@ -109,7 +133,7 @@ pub fn criteria_admits_dated<C: SearchCriteria>(
     fields: SearchableFields<'_>,
     dates: SearchableDates<'_>,
 ) -> bool {
-    admits(criteria, fields, dates, SEARCH_CRITERIA_DEPTH)
+    admits(criteria, fields, dates, None, SEARCH_CRITERIA_DEPTH)
 }
 
 /// [`criteria_admits_dated`] with the depth still left to walk; a node past
@@ -118,6 +142,7 @@ fn admits<C: SearchCriteria>(
     criteria: &C,
     fields: SearchableFields<'_>,
     dates: SearchableDates<'_>,
+    held_type: Option<&str>,
     budget: usize,
 ) -> bool {
     let Some(deeper) = budget.checked_sub(1) else {
@@ -131,15 +156,18 @@ fn admits<C: SearchCriteria>(
         && criteria
             .date_time_condition()
             .is_none_or(|condition| date_time_condition_admits(condition, dates))
+        && criteria
+            .type_condition()
+            .is_none_or(|wanted| held_type == Some(wanted))
         && (and
             .is_empty()
             || and
                 .iter()
-                .all(|child| admits(child, fields, dates, deeper)))
+                .all(|child| admits(child, fields, dates, held_type, deeper)))
         && (or.is_empty()
             || or
                 .iter()
-                .any(|child| admits(child, fields, dates, deeper)))
+                .any(|child| admits(child, fields, dates, held_type, deeper)))
 }
 
 /// Whether the leaf `condition` admits a resource whose searchable fields are `fields`.

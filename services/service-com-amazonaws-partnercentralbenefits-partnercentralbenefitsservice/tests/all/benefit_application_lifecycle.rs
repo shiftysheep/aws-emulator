@@ -25,7 +25,7 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
 };
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
     service_state, APPLICATION_ID_PREFIX, APPLICATION_RESOURCE, BENEFIT_ID_PREFIX,
-    BENEFIT_RESOURCE, ID_BODY_LEN, MAX_PAGE_SIZE, SEEDED_CATALOGS,
+    BENEFIT_RESOURCE, ID_BODY_LEN, MAX_FILE_NAME_LEN, MAX_PAGE_SIZE, SEEDED_CATALOGS,
 };
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -869,6 +869,220 @@ async fn file_details_derive_the_file_name_and_type_from_the_uri() {
             file.get("FileStatus").is_none_or(Value::is_null),
             "case {uri:?}: no file status may be invented, got {file:?}"
         );
+    }
+}
+
+/// A stored `FileDetail` takes its name from the PATH its URI addresses the file by, so a
+/// URI that names no path segment carries no name at all, and the scheme or the authority
+/// the URI opens with is never reported as one.
+///
+/// The rows span what the rule generalises over: how far into the URI the path starts (no
+/// path, an authority with none, a path of separators only, a path of one segment, a
+/// nested path), what follows the path (nothing, a query, a fragment, a trailing
+/// separator), and a segment that repeats the authority's own text — crossed with the two
+/// write paths that store a `FileDetail` (`CreateBenefitApplication` and
+/// `UpdateBenefitApplication`). The last row carries a segment longer than the modelled
+/// `FileDetail$FileName` `@length(min: 1, max: 255)` admits: the name is not reported,
+/// while the file's type still follows that segment's extension.
+#[tokio::test]
+async fn file_details_derive_the_name_from_the_uris_path_and_never_from_its_authority() {
+    let harness = Harness::new();
+    let benefit_id = text("seed", &harness.active_benefit().await, "Id");
+
+    // Longer than the modelled `FileName` maximum, so the derived name is outside the
+    // bound this service applies to it while the extension beside it is unaffected.
+    let long_segment = format!("{}.pdf", "n".repeat(MAX_FILE_NAME_LEN));
+
+    // (case, FileURI, expected FileName, expected FileType)
+    let rows: [(&str, String, Option<&str>, Option<&str>); 13] = [
+        (
+            "an s3 URI that stops at its scheme",
+            "s3://".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an https URI that stops at its scheme",
+            "https://".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an https URI that stops at its host",
+            "https://files.example.com".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an s3 URI that stops at its bucket",
+            "s3://bucket".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an s3 URI whose path is the bucket root",
+            "s3://bucket/".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an https URI whose path is separators only",
+            "https://files.example.com//".to_string(),
+            None,
+            None,
+        ),
+        (
+            "an https URI that stops at its host and carries a query",
+            "https://files.example.com?versionId=3".to_string(),
+            None,
+            None,
+        ),
+        (
+            "one path segment",
+            "s3://bucket/plan.pdf".to_string(),
+            Some("plan.pdf"),
+            Some("application/pdf"),
+        ),
+        (
+            "a nested path",
+            "https://files.example.com/a/b/report.PDF".to_string(),
+            Some("report.PDF"),
+            Some("application/pdf"),
+        ),
+        (
+            "a query and a fragment after the last segment",
+            "s3://bucket/notes.csv?versionId=3#page=2".to_string(),
+            Some("notes.csv"),
+            Some("text/csv"),
+        ),
+        (
+            "a trailing separator after the last segment",
+            "s3://bucket/evidence/".to_string(),
+            Some("evidence"),
+            None,
+        ),
+        (
+            // The name comes from the path even when the path repeats the authority's own
+            // text, so a reported name can never be the authority it happens to match.
+            "a path segment naming what the authority names",
+            "s3://bucket/bucket".to_string(),
+            Some("bucket"),
+            None,
+        ),
+        (
+            "a path segment longer than the modelled FileName",
+            format!("s3://bucket/{long_segment}"),
+            None,
+            Some("application/pdf"),
+        ),
+    ];
+
+    for (index, (case, uri, expected_name, expected_type)) in rows.iter().enumerate() {
+        let created = harness
+            .create(
+                case,
+                &json!({
+                    "Catalog": CATALOG,
+                    "ClientToken": format!("tok-segment-{index}"),
+                    "BenefitIdentifier": benefit_id,
+                    "FileDetails": [{ "FileURI": uri, "BusinessUseCase": "evidence" }],
+                }),
+            )
+            .await;
+        let id = text(case, &created, "Id");
+        let created_case = format!("{case}, created");
+        assert_stored_file(
+            &harness,
+            &created_case,
+            &id,
+            uri,
+            *expected_name,
+            *expected_type,
+        )
+        .await;
+
+        // The update path builds the stored file through the same derivation, so the same
+        // URI answers the same there.
+        let updated_case = format!("{case}, updated");
+        let before = harness.get(&updated_case, &id).await;
+        harness
+            .ok(
+                &updated_case,
+                "UpdateBenefitApplication",
+                &json!({
+                    "Catalog": CATALOG,
+                    "ClientToken": format!("tok-segment-update-{index}"),
+                    "Identifier": id,
+                    "Revision": text(&updated_case, &before, "Revision"),
+                    "FileDetails": [{ "FileURI": uri, "BusinessUseCase": "a corrected use case" }],
+                }),
+            )
+            .await;
+        assert_stored_file(
+            &harness,
+            &updated_case,
+            &id,
+            uri,
+            *expected_name,
+            *expected_type,
+        )
+        .await;
+    }
+}
+
+/// Read the one stored attachment of the application `identifier` back and assert it
+/// reports `uri` with exactly the name and type the rule derives from it.
+async fn assert_stored_file(
+    harness: &Harness,
+    case: &str,
+    identifier: &str,
+    uri: &str,
+    expected_name: Option<&str>,
+    expected_type: Option<&str>,
+) {
+    let got = harness.get(case, identifier).await;
+    let files = got["FileDetails"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected FileDetails, got {got:?}"))
+        .clone();
+    assert_eq!(
+        files.len(),
+        1,
+        "case {case:?}: expected one stored file, got {files:?}"
+    );
+    let file = &files[0];
+    assert_eq!(
+        file["FileURI"],
+        json!(uri),
+        "case {case:?}: the URI must round-trip, got {file:?}"
+    );
+    match expected_name {
+        Some(name) => assert_eq!(
+            file["FileName"],
+            json!(name),
+            "case {case:?}: expected the last path segment as the FileName, got {file:?}"
+        ),
+        None => assert!(
+            file.get("FileName").is_none_or(Value::is_null),
+            "case {case:?}: expected no FileName, got {file:?}"
+        ),
+    }
+    match expected_type {
+        Some(file_type) => {
+            assert!(
+                FILE_TYPE_VALUES.contains(&file_type),
+                "case {case:?}: {file_type:?} is not a modelled FileType, so the expectation is wrong"
+            );
+            assert_eq!(
+                file["FileType"],
+                json!(file_type),
+                "case {case:?}: expected the type of the URI's last segment, got {file:?}"
+            );
+        }
+        None => assert!(
+            file.get("FileType").is_none_or(Value::is_null),
+            "case {case:?}: expected no FileType, got {file:?}"
+        ),
     }
 }
 

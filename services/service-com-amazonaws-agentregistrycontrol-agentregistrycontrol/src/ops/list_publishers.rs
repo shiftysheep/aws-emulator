@@ -161,57 +161,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque on the wire; it carries the collection it was issued for and
         // the last key the previous page returned, so this page resumes at the next one. A
         // token this service did not issue for this collection is refused rather than
-        // silently treated as a first page.
-        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
-            None => None,
-            Some(token) => {
-                let Some(cursor) =
-                    crate::state::decode_page_token(crate::state::PUBLISHERS_PAGE_SCOPE, token)
-                else {
-                    return Err(ListPublishersErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "nextToken is not a pagination token this service issued \
-                                      for this collection"
-                                .to_string(),
-                            reason: "CannotParse".to_string(),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: "not a pagination token this service issued for this \
-                                          collection"
-                                    .to_string(),
-                            }]),
-                        },
-                    )
-                    .into());
-                };
-                Some(cursor)
-            }
-        };
+        // silently treated as a first page — by the one paging rule every list of this
+        // service shares.
+        let resume_after = crate::state::resume_after(
+            crate::state::PUBLISHERS_PAGE_SCOPE,
+            crate::state::COLLECTION_SCOPE_NOUN,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListPublishersErrorModeled::ValidationException)?;
 
-        // Absent `maxResults` pages at the model's own maximum rather than serialising
-        // every publisher of the account into one response.
-        let page_size = input
-            .max_results
-            .map_or(crate::state::DEFAULT_PAGE_SIZE, |requested| {
-                requested.max(1) as usize
-            });
         // `publishers` is keyed by the publisher's domain, so iteration is in domain order
-        // and "after the last key of the previous page" is a well-defined resume point.
-        let mut page: Vec<(&String, &crate::state::Publisher)> = state
-            .publishers
-            .iter()
-            .filter(|(key, _)| resume_after.as_deref().is_none_or(|after| key.as_str() > after))
-            .take(page_size.saturating_add(1))
-            .collect();
-        let next_token = if page.len() > page_size {
-            page.pop();
-            page.last()
-                .map(|(key, _)| {
-                    crate::state::encode_page_token(crate::state::PUBLISHERS_PAGE_SCOPE, key)
-                })
-        } else {
-            None
-        };
+        // and "after the last key of the previous page" is a well-defined resume point. The
+        // page is cut to the `maxResults` the request asked for (the model's own maximum when
+        // it named none) with the token the entries left over owe.
+        let (page, next_token) = crate::state::take_page(
+            crate::state::PUBLISHERS_PAGE_SCOPE,
+            crate::state::page_size(input.max_results),
+            state
+                .publishers
+                .iter()
+                .filter(|(key, _)| resume_after.as_deref().is_none_or(|after| key.as_str() > after)),
+            |(key, _): &(&String, &crate::state::Publisher)| key.as_str(),
+        );
 
         // "The number of registry records associated with the publisher, in any association
         // status", and the number of those "that are in PENDING_APPROVAL" — both counted

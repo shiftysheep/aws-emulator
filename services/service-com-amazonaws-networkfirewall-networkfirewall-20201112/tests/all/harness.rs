@@ -399,6 +399,26 @@ pub fn error_message(body: &Value) -> String {
         .to_string()
 }
 
+/// The fixed text of the refusal that keeps a firewall's last subnet mapping, with the
+/// subnets the request asked to remove filling the parameter brackets, in the order the
+/// request named them.
+///
+/// Declared here so the suites that assert this wording render it one way.
+pub fn last_mapping_message<S: AsRef<str>>(named: &[S]) -> String {
+    let named: Vec<&str> = named.iter().map(AsRef::as_ref).collect();
+    format!(
+        "availability zone subnet(s) cannot be removed as firewall must have at least one \
+         subnet mapping, parameter: [{named}]",
+        named = named.join(", "),
+    )
+}
+
+/// The fixed text a firewall protected against subnet changes answers the call that change
+/// came in on with, naming that call.
+pub fn change_protected_message(operation: &str) -> String {
+    format!("Cannot {operation} because SubnetChangeProtection is on")
+}
+
 /// The text every `ResourceNotFoundException` this service answers carries, as
 /// recorded off the service: byte-identical across operations and resource
 /// kinds, naming neither the resource, nor its type, nor its ARN.

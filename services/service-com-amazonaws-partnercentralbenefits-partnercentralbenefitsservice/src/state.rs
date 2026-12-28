@@ -1261,15 +1261,30 @@ pub struct BenefitApplication {
     pub applied_writes: Vec<AppliedWrite>,
 }
 
+/// The modelled `Revision` string for the revision number `revision`.
+///
+/// This crate's ONE rendering of that wire value, whichever shape carries the number: a
+/// stored application ([`BenefitApplication::revision_text`],
+/// [`BenefitApplication::created_revision_text`]) and a replayed write
+/// ([`ReplayedWrite::revision`]) both report the member through this, and
+/// [`revision_conflict_refusal`] compares the revision a request names against it. So the
+/// revision a write hands back and the revision the optimistic-concurrency gate accepts
+/// when the client echoes it on the next write are produced by one piece of code, and
+/// cannot drift apart.
+pub fn revision_text(revision: u64) -> String {
+    revision.to_string()
+}
+
 impl BenefitApplication {
-    /// The current revision as the modelled `Revision` string.
+    /// The current revision as the modelled `Revision` string, rendered by [`revision_text`].
     pub fn revision_text(&self) -> String {
-        self.revision.to_string()
+        revision_text(self.revision)
     }
 
-    /// The revision the create returned, as the modelled `Revision` string.
+    /// The revision the create returned, as the modelled `Revision` string, rendered by
+    /// [`revision_text`].
     pub fn created_revision_text(&self) -> String {
-        self.created_revision.to_string()
+        revision_text(self.created_revision)
     }
 
     /// Advance `UpdatedAt` past the previous write.
@@ -1476,8 +1491,10 @@ pub struct ReplayedWrite {
     pub id: String,
     /// That application's ARN.
     pub arn: String,
-    /// The revision the write produced — the `Revision` a replay reports.
-    pub revision: u64,
+    /// The revision the write produced, already rendered as the modelled `Revision` the
+    /// replay reports — see [`revision_text`], so a replayed write reports that member
+    /// through the same rendering a read of the stored application does.
+    pub revision: String,
 }
 
 /// One benefit catalog: its seeded benefits and allocations, and the applications created
@@ -1903,7 +1920,7 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
         Ok(Some(ReplayedWrite {
             id: application.id.clone(),
             arn: application.arn.clone(),
-            revision: applied.revision,
+            revision: revision_text(applied.revision),
         }))
     }
 
@@ -3205,22 +3222,51 @@ pub fn merged_file_details(
 /// itself, so a name this crate accepts in a value it refuses is not possible and the
 /// length means here what it means everywhere else in the crate.
 pub fn file_name_of(uri: &str) -> Option<String> {
-    let path = uri
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(uri)
-        .trim_end_matches('/');
-    let name = path.rsplit('/').next()?;
+    let name = file_path_segment(uri)?;
     length_clause(name, MIN_FILE_NAME_LEN, MAX_FILE_NAME_LEN)
         .is_none()
         .then(|| name.to_string())
 }
 
+/// The last non-empty segment of the PATH `uri` names, with any query or fragment removed,
+/// or `None` when the URI names no path segment at all.
+///
+/// A stored name is the file's own name ("The original name of the uploaded file",
+/// `smithy_query(query="shape",shape="FileDetail")`), so it is read from the part of the
+/// URI that addresses the file WITHIN its store: everything after the `<scheme>://` and
+/// the authority (the bucket or host) the URI opens with, which name a store rather than a
+/// file. A URI that stops at its authority, and one whose path is separators only,
+/// therefore names no file — while the scheme and the authority are never a candidate for
+/// a name, whatever the path around them looks like.
+fn file_path_segment(uri: &str) -> Option<&str> {
+    let location = uri.split(['?', '#']).next().unwrap_or(uri);
+    // The first `/` after `<scheme>://` opens the path; everything before it is the
+    // authority. A value with no `://` is a path on its own (the modelled
+    // `FileInput$FileURI` `@pattern("^(s3://|https://).*")` admits no such value, so this
+    // is only the reading of a bare path).
+    let path = match location.split_once("://") {
+        Some((_scheme, authority_and_path)) => authority_and_path
+            .split_once('/')
+            .map_or("", |(_authority, path)| path),
+        None => location,
+    };
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|segment| !segment.is_empty())
+}
+
 /// The `FileType` the extension of `uri` names, or `None` for an extension
 /// [`FILE_TYPES_BY_EXTENSION`] does not list.
+///
+/// The type is the media type the extension of the file's own name states ("The type or
+/// category of the file", `smithy_query(query="shape",shape="FileDetail")`), so it follows
+/// the URI's last path segment ([`file_path_segment`]) and nothing else: a URI naming no
+/// segment names no extension either, while the modelled `FileDetail$FileName` bound
+/// [`file_name_of`] applies decides only whether the NAME is reported, not what the file
+/// is.
 pub fn file_type_of(uri: &str) -> Option<String> {
-    let name = file_name_of(uri)?;
-    let extension = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    let extension = file_path_segment(uri)?.rsplit_once('.')?.1.to_ascii_lowercase();
     FILE_TYPES_BY_EXTENSION
         .iter()
         .find(|(candidate, _)| *candidate == extension)

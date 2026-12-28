@@ -166,11 +166,12 @@ async fn the_fields_a_pipeline_defines_are_reported_in_its_rows() {
             "a glob parse naming three fields, with no projection at all",
             r#"parse @message "svc=* lat=* status=*" as svc, lat, st | sort @timestamp asc"#
                 .to_string(),
-            // A `*` stands in for one RUN of the text, so the field it extracts carries the
-            // value standing at that place and not the words written after it.
+            // A `*` the pattern writes literal text after stands in for one RUN of the text, so
+            // the field it extracts carries the value standing at that place; the LAST `*`, with
+            // nothing written after it, stands in for the rest of the line.
             vec![
-                vec![("svc", "alpha"), ("lat", "100"), ("st", "ok")],
-                vec![("svc", "beta"), ("lat", "200"), ("st", "ok")],
+                vec![("svc", "alpha"), ("lat", "100"), ("st", "ok owner=u1")],
+                vec![("svc", "beta"), ("lat", "200"), ("st", "ok owner=u2")],
             ],
             // The pipeline produced its own columns, so the default projection it never asked
             // for is not reported beside them.
@@ -186,7 +187,7 @@ async fn the_fields_a_pipeline_defines_are_reported_in_its_rows() {
             "a projection BEFORE the defining stage, which the parse adds to",
             r#"fields @timestamp, @message | parse @message "svc=* lat=*" as svc, lat | sort @timestamp asc"#
                 .to_string(),
-            vec![vec![("svc", "alpha"), ("lat", "100")]],
+            vec![vec![("svc", "alpha"), ("lat", "100 status=ok owner=u1")]],
             // The pipeline chose these columns itself, so they are reported.
             Vec::new(),
         ),

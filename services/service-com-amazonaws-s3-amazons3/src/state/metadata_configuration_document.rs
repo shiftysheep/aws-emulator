@@ -168,6 +168,7 @@ pub fn metadata_configuration_document(container: &str) -> Option<DocumentSchema
         required,
         repeatable: &[],
         numeric: &[],
+        repeats_that_agree: false,
     })
 }
 

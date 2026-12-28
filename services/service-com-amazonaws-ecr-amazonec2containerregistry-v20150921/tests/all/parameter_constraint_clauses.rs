@@ -20,8 +20,10 @@
 //!    fact: a listing LOOKS the name up, so a name no repository carries — a registry-
 //!    qualified image reference passed where a name belongs included — is the modelled
 //!    not-found error there and a parameter failure on an operation that does police the
-//!    expression, while the modelled length bounds are stated as a parameter failure by
-//!    both;
+//!    expression, while the modelled length bounds, and the segment boundary that decides
+//!    whether the name is a repository PATH at all
+//!    (`crate::listed_repository_name_is_a_repository_path`), are stated as a parameter
+//!    failure by both;
 //! 4. a value outside an enumerated type states that type's whole value set in the order
 //!    the values' own hash table is walked, not the order the model declares;
 //! 5. whether the expression ECR publishes for a value class is DELIMITED inside the
@@ -491,9 +493,11 @@ fn repository_not_found(name: &str) -> String {
 }
 
 /// Which operations police `RepositoryName`'s `@pattern` is ECR's own per-OPERATION fact,
-/// and `ListImages` is one that does NOT: every name inside the modelled length bounds
-/// reaches its lookup, so a name this registry holds no repository for is the modelled
-/// `RepositoryNotFoundException` naming the name as the request spelled it.
+/// and `ListImages` is one that does NOT: every name inside the modelled length bounds whose
+/// segments are bounded the way a repository path's are reaches its lookup, so a name this
+/// registry holds no repository for is the modelled `RepositoryNotFoundException` naming the
+/// name as the request spelled it. (A name whose segments are NOT bounded is the parameter
+/// failure `crate::listed_repository_name_is_a_repository_path` pins.)
 ///
 /// `RepositoryName` is modelled `@length(min: 2, max: 256)` with the `@pattern`
 /// `^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`
@@ -507,9 +511,10 @@ fn repository_not_found(name: &str) -> String {
 /// name, a namespaced one, registry-qualified references in two Regions and two accounts,
 /// an authority carrying a port (the recorded shape), a reference carrying a tag, an
 /// uppercase letter, a space, and both ends of the admitted length — plus the two length
-/// bounds, which are the one thing this operation still refuses the name against.
+/// bounds, which are not the only thing this operation still refuses the name against: the
+/// segment boundary is the other, and the suite named above pins it.
 #[tokio::test]
-async fn every_length_legal_name_a_listing_names_is_looked_up() {
+async fn every_length_legal_name_a_listing_can_resolve_is_looked_up() {
     /// What the answer to one name is: the lookup's own not-found, or the parameter clause
     /// stating the length bound the name failed.
     enum Answer {

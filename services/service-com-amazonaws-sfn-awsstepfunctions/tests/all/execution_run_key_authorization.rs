@@ -72,18 +72,33 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// and the key is in `PendingDeletion` for all of it.
 const SHORTEST_DELETION_WINDOW_DAYS: u32 = 7;
 
-/// A key policy granting one named principal nothing and the account nothing: the key
-/// still carries a document, and no statement in it covers this account's identities.
+/// A key policy granting one named principal nothing and the account no USE of the key: the
+/// key still carries a document, and no statement in it covers this account's cryptographic
+/// operations.
+///
+/// It keeps the account's own `kms:PutKeyPolicy` — "Required permissions: kms:PutKeyPolicy
+/// (key policy)" — because the legs below put the granting document back, which only the
+/// key's own policy allows; that statement grants no cryptographic action, so what the rows
+/// withhold is unchanged.
 fn policy_granting_nobody() -> Value {
     json!({
         "Version": "2012-10-17",
-        "Statement": [{
-            "Sid": "AnotherAccountOnly",
-            "Effect": "Allow",
-            "Principal": { "AWS": "arn:aws:iam::210987654321:root" },
-            "Action": "kms:*",
-            "Resource": "*",
-        }]
+        "Statement": [
+            {
+                "Sid": "AnotherAccountOnly",
+                "Effect": "Allow",
+                "Principal": { "AWS": "arn:aws:iam::210987654321:root" },
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AccountAdministersTheKeyPolicy",
+                "Effect": "Allow",
+                "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+                "Action": "kms:PutKeyPolicy",
+                "Resource": "*",
+            },
+        ]
     })
 }
 

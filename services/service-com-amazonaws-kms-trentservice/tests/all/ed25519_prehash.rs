@@ -7,14 +7,14 @@
 //! SCHEME that algorithm names, performed by the library that implements it, over the
 //! message the request's `MessageType` says it carries — so for an
 //! `ECC_NIST_EDWARDS25519` key the prehashed algorithm signs under the prehashed scheme
-//! of RFC 8032 Section 5.1, hashing the message itself unless the caller submits that
-//! hash as a `PRE_HASH` message, which is "the 64-byte SHA-512 digest of a message used
-//! in ED25519_PH_SHA_512 (HashEdDSA) signing" KMS "skips the SHA-512 hash of"
-//! (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`). A whole
-//! message and its prehash therefore "produce the same standard HashEdDSA signature",
-//! while a `DIGEST` message is hashed again — "KMS still performs the SHA-512 prehash …
-//! the input is hashed twice" — and the pure Edwards25519 algorithm, which "requires
-//! MessageType:RAW", is a different scheme whose signatures are different bytes.
+//! of RFC 8032 Section 5.1, over the SHA-512 digest the caller submits as a `PRE_HASH`
+//! message, which is "the 64-byte SHA-512 digest of a message used in ED25519_PH_SHA_512
+//! (HashEdDSA) signing" KMS "skips the SHA-512 hash of"
+//! (`smithy_query(query="doc",shape="SignRequest",member="MessageType")`). A `DIGEST`
+//! message is hashed again — "KMS still performs the SHA-512 prehash … the input is
+//! hashed twice" — a WHOLE message is a message type that algorithm does not take at all,
+//! and the pure Edwards25519 algorithm, which "requires MessageType:RAW", is a different
+//! scheme whose signatures are different bytes.
 //!
 //! Four suites assert it over TABLES rather than one call:
 //!
@@ -23,12 +23,12 @@
 //!    is held to, which is the reason the message type exists — each answer checked
 //!    INDEPENDENTLY against the published public key by a library this service does not
 //!    sign with;
-//! 2. the message types the prehashed algorithm takes: a whole message and its prehash
-//!    sign alike, and a digest is hashed once more;
+//! 2. the message types the prehashed algorithm takes: the prehash it signs as it stands,
+//!    and a digest that is hashed once more;
 //! 3. the signatures of the two Edwards25519 schemes over one message, which differ, and
 //!    the cross-scheme and cross-key checks that must fail;
-//! 4. the message types an Edwards25519 algorithm does NOT take, and the wording of the
-//!    refusal, over both operations.
+//! 4. every pairing of an Edwards25519 algorithm with a `MessageType`, which the two
+//!    operations accept or refuse alike, and the wording of the refusal.
 
 use ed25519_dalek::ed25519::signature::digest::Digest;
 use ed25519_dalek::{Sha512, Signature, VerifyingKey};
@@ -53,6 +53,9 @@ const PURE: &str = "ED25519_SHA_512";
 const DIGEST: &str = "DIGEST";
 const RAW: &str = "RAW";
 const PRE_HASH: &str = "PRE_HASH";
+/// The `MessageType` of the 64-byte representative μ of ML-DSA signing, which neither
+/// Edwards25519 algorithm takes (`smithy_query(query="shape",shape="MessageType")`).
+const EXTERNAL_MU: &str = "EXTERNAL_MU";
 
 /// How many bytes an Edwards25519 signature is: the `R` and `S` encoding of RFC 8032
 /// Section 5.1.6, 32 bytes each.
@@ -270,26 +273,6 @@ async fn signs_and_verifies_a_prehashed_digest_of_any_message() {
             "case {case:?}: the verification names the key by its ARN, got {payload}"
         );
 
-        // "Both verify the same standard HashEdDSA signature": a message short enough to
-        // submit whole verifies that same signature under `RAW`.
-        if len <= MESSAGE_BOUND {
-            let (status, payload) = verify(
-                &router,
-                &key_id,
-                PREHASH_ALGORITHM,
-                RAW,
-                &message,
-                &signature,
-            )
-            .await;
-            assert_eq!(
-                (status, payload["SignatureValid"].as_bool()),
-                (200, Some(true)),
-                "case {case:?}: the whole message verifies the prehash's signature, got \
-                 {status} with {payload}"
-            );
-        }
-
         // A digest that differs in ONE BIT is another message, and no signature of this
         // one is a signature of it.
         let mut tampered = digest.clone();
@@ -317,30 +300,18 @@ async fn signs_and_verifies_a_prehashed_digest_of_any_message() {
     }
 }
 
-/// Rule part 2: the prehashed algorithm takes a whole message, its prehash and a digest —
-/// the first two signing alike, and the third hashed once more before it is signed.
+/// Rule part 2: the prehashed algorithm takes the two message types that CARRY a digest —
+/// the prehash, signed as it stands, and a digest, hashed once more before it is signed.
 #[tokio::test]
-async fn a_whole_message_and_its_prehash_sign_alike_and_a_digest_is_hashed_again() {
+async fn a_prehash_is_signed_as_it_stands_and_a_digest_is_hashed_again() {
     let router = router();
     let (key_id, key_arn, verifying_key) = signing_key(&router, "message types").await;
 
-    // Only a message within the `Message` bound can be submitted whole, so the rows stop
-    // at that bound; the row above it is what part 1 covers.
-    for &len in MESSAGE_LENS.iter().filter(|&&len| len <= MESSAGE_BOUND) {
+    for &len in MESSAGE_LENS {
         let case = format!("a {len}-byte message");
         let message = message_of(len);
         let digest = prehash(&message);
 
-        let whole = sign(
-            &router,
-            &case,
-            &key_id,
-            &key_arn,
-            PREHASH_ALGORITHM,
-            RAW,
-            &message,
-        )
-        .await;
         let prehashed = sign(
             &router,
             &case,
@@ -351,20 +322,16 @@ async fn a_whole_message_and_its_prehash_sign_alike_and_a_digest_is_hashed_again
             &digest,
         )
         .await;
-        assert_eq!(
-            whole, prehashed,
-            "case {case:?}: a whole message and its prehash must produce the same \
-             HashEdDSA signature, got {whole:?} beside {prehashed:?}"
-        );
         assert!(
-            verifies_as_prehashed(&verifying_key, &message, &whole),
-            "case {case:?}: the signature over the whole message must verify as a \
-             prehashed signature of it, got {whole:?}"
+            verifies_as_prehashed(&verifying_key, &message, &prehashed),
+            "case {case:?}: the signature over the prehash must verify as a prehashed \
+             signature of the message, got {prehashed:?}"
         );
 
-        // A `DIGEST` message is hashed AGAIN, so what is signed is the digest of the
-        // digest: the same bytes submitted as a whole message sign identically, and the
-        // answer is not the signature over the message the digest came from.
+        // A `DIGEST` message is hashed AGAIN, so what is signed is the prehash OF THOSE
+        // DIGEST BYTES: submitting them under `DIGEST` and submitting their own SHA-512
+        // under `PRE_HASH` produce one signature, and it is not the signature over the
+        // message the digest came from.
         let hashed_twice = sign(
             &router,
             &case,
@@ -375,20 +342,20 @@ async fn a_whole_message_and_its_prehash_sign_alike_and_a_digest_is_hashed_again
             &digest,
         )
         .await;
-        let digest_as_a_message = sign(
+        let prehash_of_the_digest = sign(
             &router,
             &case,
             &key_id,
             &key_arn,
             PREHASH_ALGORITHM,
-            RAW,
-            &digest,
+            PRE_HASH,
+            &prehash(&digest),
         )
         .await;
         assert_eq!(
-            hashed_twice, digest_as_a_message,
-            "case {case:?}: a DIGEST message must be hashed again, as a whole message of \
-             the same bytes is, got {hashed_twice:?} beside {digest_as_a_message:?}"
+            hashed_twice, prehash_of_the_digest,
+            "case {case:?}: a DIGEST message must be hashed again, as the prehash of \
+             those same bytes is, got {hashed_twice:?} beside {prehash_of_the_digest:?}"
         );
         assert_ne!(
             hashed_twice, prehashed,
@@ -497,10 +464,10 @@ async fn the_prehashed_scheme_is_not_the_pure_scheme_and_not_another_key() {
     }
 }
 
-/// Rule part 4: a message type an Edwards25519 algorithm does not take is refused as that
-/// pairing being incompatible, in the same words from either operation — the pure
-/// algorithm taking only a whole message, and the prehash belonging to the HashEdDSA
-/// algorithm alone.
+/// Rule part 4: each Edwards25519 algorithm takes the message types that carry what IT
+/// signs, and a pairing it does not take is refused as incompatible, in the same words
+/// from either operation — the pure algorithm taking only a whole message, and the
+/// prehashed one only a message that already carries the SHA-512 digest it signs.
 #[tokio::test]
 async fn refuses_the_message_type_an_edwards25519_algorithm_does_not_take() {
     let router = router();
@@ -518,9 +485,21 @@ async fn refuses_the_message_type_an_edwards25519_algorithm_does_not_take() {
     )
     .await;
 
-    // Rows: each algorithm with a message type it does NOT take. Every row's message is
-    // 64 bytes long, so no row is refused for its length instead of its message type.
-    for (algorithm, message_type) in [(PURE, DIGEST), (PURE, PRE_HASH)] {
+    // Rows: EVERY pairing of an Edwards25519 algorithm with a `MessageType` the model
+    // gives, and whether the algorithm takes it — the pure scheme taking the whole
+    // message it hashes itself, and the prehashed one the two message types that carry a
+    // digest. Every row's message is 64 bytes long, so no row is answered for its length
+    // instead of its message type.
+    for (algorithm, message_type, taken) in [
+        (PURE, RAW, true),
+        (PURE, DIGEST, false),
+        (PURE, PRE_HASH, false),
+        (PURE, EXTERNAL_MU, false),
+        (PREHASH_ALGORITHM, RAW, false),
+        (PREHASH_ALGORITHM, DIGEST, true),
+        (PREHASH_ALGORITHM, PRE_HASH, true),
+        (PREHASH_ALGORITHM, EXTERNAL_MU, false),
+    ] {
         let case = format!("{algorithm} over {message_type}");
         let expected =
             format!("Message type {message_type} is incompatible with algorithm {algorithm}.");
@@ -537,16 +516,24 @@ async fn refuses_the_message_type_an_edwards25519_algorithm_does_not_take() {
             }),
         )
         .await;
-        assert_eq!(
-            (status, error_code(&payload).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: Sign must refuse the pairing, got {status} with {payload}"
-        );
-        assert_eq!(
-            error_message(&payload),
-            expected,
-            "case {case:?}: Sign must word the refusal as AWS does, got {payload}"
-        );
+        if taken {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the algorithm must take this message type, got {status} \
+                 with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: Sign must refuse the pairing, got {status} with {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                expected,
+                "case {case:?}: Sign must word the refusal as AWS does, got {payload}"
+            );
+        }
 
         let (status, payload) = verify(
             &router,
@@ -557,22 +544,35 @@ async fn refuses_the_message_type_an_edwards25519_algorithm_does_not_take() {
             &signature,
         )
         .await;
-        assert_eq!(
-            (status, error_code(&payload).as_str()),
-            (400, "ValidationException"),
-            "case {case:?}: Verify must refuse the pairing, got {status} with {payload}"
-        );
-        assert_eq!(
-            error_message(&payload),
-            expected,
-            "case {case:?}: Verify must word the refusal as AWS does, got {payload}"
-        );
+        if taken {
+            // What a pairing the algorithm TAKES is answered with is whether the
+            // signature checks out, which the suites above assert; the one thing it is
+            // never answered with is this refusal.
+            assert_ne!(
+                error_message(&payload),
+                expected,
+                "case {case:?}: Verify must not refuse a pairing the algorithm takes, got \
+                 {status} with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&payload).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: Verify must refuse the pairing, got {status} with {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                expected,
+                "case {case:?}: Verify must word the refusal as AWS does, got {payload}"
+            );
+        }
     }
 
-    // The prehashed algorithm, by contrast, takes every message type the model gives it,
-    // so none of them is refused for the pairing.
-    for message_type in [RAW, DIGEST, PRE_HASH] {
-        let case = format!("{PREHASH_ALGORITHM} over {message_type}");
+    // A request that names NO message type signs the message itself, so it is judged as
+    // the whole-message pairing: taken by the pure scheme and refused by the prehashed
+    // one, in the words that name the message type KMS assumed.
+    for (algorithm, taken) in [(PURE, true), (PREHASH_ALGORITHM, false)] {
+        let case = format!("{algorithm} over no message type");
         let (status, payload) = call(
             &router,
             REGION,
@@ -580,15 +580,31 @@ async fn refuses_the_message_type_an_edwards25519_algorithm_does_not_take() {
             &json!({
                 "KeyId": key_id,
                 "Message": b64(&digest),
-                "MessageType": message_type,
-                "SigningAlgorithm": PREHASH_ALGORITHM,
+                "SigningAlgorithm": algorithm,
             }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the prehashed algorithm must take this message type, got \
-             {status} with {payload}"
-        );
+        if taken {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the pure scheme signs the message itself, got {status} \
+                 with {payload}"
+            );
+        } else {
+            assert_eq!(
+                (
+                    status,
+                    error_code(&payload).as_str(),
+                    error_message(&payload)
+                ),
+                (
+                    400,
+                    "ValidationException",
+                    format!("Message type {RAW} is incompatible with algorithm {algorithm}.")
+                ),
+                "case {case:?}: the prehashed algorithm must refuse the assumed message \
+                 type, got {status} with {payload}"
+            );
+        }
     }
 }

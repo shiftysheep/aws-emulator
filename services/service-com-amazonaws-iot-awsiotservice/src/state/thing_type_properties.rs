@@ -74,6 +74,31 @@ pub fn over_long_thing_type_property_list(properties: &ThingTypeProperties) -> O
         })
 }
 
+/// A thing type's searchable attribute names in the CANONICAL order the registry keeps
+/// them in: ascending by name.
+///
+/// `SearchableAttributes` is a plain list of `AttributeName`
+/// (`smithy_query(query="shape",shape="SearchableAttributes")`) carrying neither a
+/// modelled ordering nor `@uniqueItems`, and the service does not report a type's
+/// searchable attributes in the order the write that created the type listed them: it
+/// reports them in name order, so the ORDER a reader answers is the service's own and not
+/// the request's.
+///
+/// Normalizing on the WRITE rather than in a reader is what keeps the readers of a record
+/// from drifting — `DescribeThingType` and `ListThingTypes` both report what the record
+/// holds — and it is what makes a repeat `CreateThingType` carrying the same names in
+/// another order the SAME configuration, since the configuration a repeat create is
+/// compared on is the one the registry stored.
+///
+/// Comparison is on the name itself; every `AttributeName` is ASCII (the member's pattern
+/// `^[a-zA-Z0-9_.,@/:#-]+$`), so ascending by name is ascending by its bytes. Every name
+/// the writer sent is KEPT, a repeated one included: the list carries no `@uniqueItems`,
+/// so a name sent twice is a list of two entries.
+pub fn canonical_searchable_attributes(mut attributes: Vec<String>) -> Vec<String> {
+    attributes.sort();
+    attributes
+}
+
 /// The sentence an update asking to change a member of `thingTypeProperties` other than
 /// `mqtt5Configuration` is refused with: the modelled `InvalidRequestException` ("The
 /// request is not valid", HTTP 400).

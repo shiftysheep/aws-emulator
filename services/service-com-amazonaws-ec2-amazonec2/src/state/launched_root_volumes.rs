@@ -298,6 +298,31 @@ impl ComAmazonawsEc2Amazonec2State {
         self.launch_root_block_device(image_id, &mappings, region)
     }
 
+    /// The Amazon EBS devices BESIDE the root one that the launch of an instance from the
+    /// launch-template version `data` creates, as [`Self::launch_data_block_devices`] resolves
+    /// them from the mappings that version carries.
+    ///
+    /// The sibling of [`Self::launch_template_root_block_device`], for the same reason and
+    /// read the same way: "the block device mapping"
+    /// (`RequestLaunchTemplateData$BlockDeviceMappings`) a version holds applies to EVERY
+    /// launch made from that version, whoever makes it, so the volumes an instance of that
+    /// version holds are the same volumes either way. `image_id` is the AMI the launch SETTLED
+    /// on, because the root device these are told apart from is that image's.
+    pub fn launch_template_data_block_devices(
+        &self,
+        data: &RequestLaunchTemplateData,
+        image_id: Option<&str>,
+        region: &str,
+    ) -> Vec<(String, EbsBlockDevice)> {
+        let mappings: Vec<BlockDeviceMapping> = data
+            .block_device_mappings
+            .iter()
+            .flatten()
+            .map(template_block_device_mapping)
+            .collect();
+        self.launch_data_block_devices(image_id, &mappings, region)
+    }
+
     /// `ebs` as the Region's own EBS encryption setting leaves it: encrypted whenever `region`
     /// has encryption on by default, and otherwise exactly as it came.
     ///

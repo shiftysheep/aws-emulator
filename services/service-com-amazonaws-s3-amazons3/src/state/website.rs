@@ -522,16 +522,19 @@ pub fn validate_website_configuration(
         {
             return Err(WebsiteConfigurationRejection::RedirectAllNotExclusive);
         }
-        // "Name of the host where requests are redirected" (`RedirectAllRequestsTo$HostName`):
-        // a container naming an empty host redirects every request nowhere, which is the one
-        // thing it is for, so it is never recorded — the same rule
-        // [`website_document_rejection`] reads from the document the request carried, in the
-        // same order, kept here because this function, not the wire, is what guards the STORE.
-        if redirect_all.host_name.is_empty() {
-            return Err(WebsiteConfigurationRejection::MissingRedirectAllHostName);
-        }
-        // And the host named has to be one a host can be NAMED by: the same rule the host of a
-        // routing rule's redirect is judged by ([`host_name_holds_a_space`]).
+        // Whether the container PROVIDES a host name is not a question about the value this
+        // function is handed: "name of the host where requests are redirected"
+        // (`RedirectAllRequestsTo$HostName`) reaches here with the whitespace that surrounded
+        // the element's text dropped, as markup around the value rather than part of it
+        // ([`host_name_holds_a_space`] reads the value the same way) — so an element that
+        // STATED only whitespace and one that stated nothing at all arrive here as the same
+        // empty string, and S3 refuses only the second. The question is therefore about the
+        // ELEMENT and is answered where the element still exists
+        // ([`website_document_rejection`] reads it from the document the request carried, and
+        // withholds such a document from the codec in full).
+        //
+        // The host named still has to be one a host can be NAMED by: the same rule the host of
+        // a routing rule's redirect is judged by ([`host_name_holds_a_space`]).
         if host_name_holds_a_space(&redirect_all.host_name) {
             return Err(WebsiteConfigurationRejection::HostNameWithSpace);
         }
@@ -753,8 +756,10 @@ pub const WEBSITE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
 ///   saying the value was wrong rather than the document;
 /// * an `ErrorDocument` whose `Key` is EMPTY, which `ObjectKey`'s `length {min 1}` makes a
 ///   modelled violation;
-/// * a `RedirectAllRequestsTo` whose `HostName` element carries no text, which names no host
-///   to redirect to; and
+/// * a `RedirectAllRequestsTo` whose `HostName` element states NO character data at all, which
+///   names no host to redirect to — the one reading that can answer that question, since the
+///   codec drops the whitespace around an element's data and an element stating only whitespace
+///   STATES a host; and
 /// * a `Protocol` outside the two published schemes, which the modelled `Protocol` enum makes
 ///   one.
 ///
@@ -764,8 +769,9 @@ pub const WEBSITE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
 /// parses to would be refused for.
 ///
 /// Read from the document and not from the input because that is the only place these values
-/// survive: a parsed input carries no element the codec did not know, and carries nothing at
-/// all for a request the boundary refused.
+/// survive: a parsed input carries no element the codec did not know, carries nothing at
+/// all for a request the boundary refused, and carries no element's data as the document spelled
+/// it.
 pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfigurationRejection> {
     if !website_document_validates(document) {
         return Some(WebsiteConfigurationRejection::MalformedDocument);
@@ -785,12 +791,15 @@ pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfiguratio
             key: String::new(),
         });
     }
-    // A redirect-all container whose `HostName` element carries no text names no host to
-    // redirect to, which is the one thing that container is for — so S3 answers the sentence
-    // stating that a host name has to be provided
+    // A redirect-all container whose `HostName` element states NO CHARACTER DATA AT ALL names
+    // no host to redirect to, which is the one thing that container is for — so S3 answers the
+    // sentence stating that a host name has to be provided
     // ([`WebsiteConfigurationRejection::MissingRedirectAllHostName`]) rather than storing a
-    // configuration that cannot redirect.
-    if website_document_names_an_empty_child(document, b"RedirectAllRequestsTo", b"HostName") {
+    // configuration that cannot redirect. An element that states whitespace states a value, and
+    // this is the only reading that can tell the two apart: the codec drops the whitespace
+    // around an element's data as markup, so both reach the operation as the empty string
+    // ([`website_document_names_an_empty_child`] says it in full).
+    if website_document_names_an_empty_child(document, REDIRECT_ALL_ELEMENT, "HostName") {
         return Some(WebsiteConfigurationRejection::MissingRedirectAllHostName);
     }
     website_document_names_unsupported_protocol(document)
@@ -871,57 +880,59 @@ fn stated_root_members<'m>(document: &[u8], members: &[&'m str]) -> Vec<&'m str>
 /// Whether `document` names a `Protocol` — on either member that carries one — outside
 /// [`PROTOCOL_VALUES`].
 ///
-/// ANY one such element is enough, so the walk answers on the first: a document naming a
-/// scheme the service does not make is refused for that element whatever the others carry.
+/// ANY one such element is enough: a document naming a scheme the service does not make is
+/// refused for that element whatever the others carry.
 ///
-/// The text is compared with its surrounding whitespace trimmed, which is how the codec reads
-/// an element's text, so this and the parsed input cannot disagree about which values are the
-/// two published schemes.
+/// Each element's value is the CHARACTER DATA it carries, read through the workspace's one
+/// reading of an XML document ([`documented_elements`]), with the markup's own indentation
+/// around it dropped — which is how the codec reads an element's text, so this and the parsed
+/// input cannot disagree about which values are the two published schemes.
 pub(super) fn website_document_names_unsupported_protocol(document: &[u8]) -> bool {
-    let mut reader = ::quick_xml::Reader::from_reader(document);
-    // Whether the reader is inside a `Protocol` element, and whether that ONE element has
-    // carried a published scheme yet: an element that opens and closes with no text between
-    // carries the empty string, which is no scheme either, so each element starts unsatisfied
-    // and is settled by the text inside it.
-    let mut inside = false;
-    let mut published = false;
-    loop {
-        match reader.read_event() {
-            Ok(::quick_xml::events::Event::Start(start)) => {
-                inside = start.name().as_ref() == PROTOCOL_ELEMENT;
-                published = false;
-            }
-            // A self-closing `<Protocol/>` carries no text at all, so it names no scheme.
-            Ok(::quick_xml::events::Event::Empty(empty)) => {
-                if empty.name().as_ref() == PROTOCOL_ELEMENT {
-                    return true;
-                }
-            }
-            Ok(::quick_xml::events::Event::Text(text)) if inside => {
-                let spelled = text.xml10_content().unwrap_or_default();
-                published = PROTOCOL_VALUES.contains(&spelled.trim());
-            }
-            Ok(::quick_xml::events::Event::End(_)) => {
-                if inside && !published {
-                    return true;
-                }
-                inside = false;
-            }
-            Ok(::quick_xml::events::Event::Eof) | Err(_) => return false,
-            _ => {}
-        }
-    }
+    let Ok(root) = ::service_common::xml_document::read(document) else {
+        // Bytes no XML reader can walk are no document at all, which is the refusal the
+        // schema walk ahead of this one already answered ([`website_document_validates`]).
+        return false;
+    };
+    // An element that carries no character data at all states the empty string, which is no
+    // published scheme either.
+    documented_elements(&root, PROTOCOL_ELEMENT)
+        .iter()
+        .any(|element| !PROTOCOL_VALUES.contains(&element.text.as_str()))
 }
 
 /// The element both members that carry a `Protocol` are spelled with: the member's own
 /// declared name, which restXml writes it under (`smithy_query(query="shape",
 /// shape="RedirectAllRequestsTo,Redirect")` reports no `xmlName` on either).
-pub(super) const PROTOCOL_ELEMENT: &[u8] = b"Protocol";
+pub(super) const PROTOCOL_ELEMENT: &str = "Protocol";
 
-/// Whether `document` names an `ErrorDocument` whose `Key` element carries no text — the
-/// empty object key [`website_document_rejection`] reads from the document.
+/// Every element of `root`, at any depth, whose name is `name`, in document order.
+///
+/// The tree is the workspace's ONE reading of an XML document
+/// (`::service_common::xml_document`), which is what makes an element's value the character
+/// data it carries HOWEVER the document spells it: plain text, a CDATA section, or a character
+/// or entity reference all state the same value, and a walk that notes only plain text reads
+/// the other two as an element carrying nothing — so a document that does state a value would
+/// be refused for stating none.
+fn documented_elements<'a>(
+    root: &'a ::service_common::xml_document::Element,
+    name: &str,
+) -> Vec<&'a ::service_common::xml_document::Element> {
+    let mut found = Vec::new();
+    let mut pending = vec![root];
+    while let Some(element) = pending.pop() {
+        if element.name == name {
+            found.push(element);
+        }
+        // Reversed, so the children are walked in document order.
+        pending.extend(element.children.iter().rev());
+    }
+    found
+}
+
+/// Whether `document` names an `ErrorDocument` whose `Key` element states no character data at
+/// all — the empty object key [`website_document_rejection`] reads from the document.
 pub(super) fn website_document_names_empty_error_document_key(document: &[u8]) -> bool {
-    website_document_names_an_empty_child(document, b"ErrorDocument", b"Key")
+    website_document_names_an_empty_child(document, "ErrorDocument", "Key")
 }
 
 /// Whether `document` names a LIST container that holds no entry.
@@ -993,53 +1004,65 @@ fn website_document_names_a_childless_container(
     }
 }
 
-/// Whether `document` names a `child` element inside `container` that carries no text.
+/// Whether `document` names a `child` element inside `container` that states NO CHARACTER DATA
+/// AT ALL.
 ///
-/// The FIRST such container settles it, the way every other reading of this document answers
-/// on the first element that decides the question. An element that opens and closes with
-/// nothing between them, and a self-closing one, both carry no text at all.
-fn website_document_names_an_empty_child(
-    document: &[u8],
-    container: &[u8],
-    child: &[u8],
-) -> bool {
+/// The FIRST such container settles it, the way every other reading of this document answers on
+/// the first element that decides the question. A container that names no such child at all
+/// states no value for this to be about — what it left out is a child, which is the published
+/// schema's own rule ([`WEBSITE_DOCUMENT_REQUIRED_ELEMENTS`]).
+///
+/// What counts as data is every form XML spells it in ([`character_data`]): an element that
+/// opens and closes with nothing between them, and a self-closing one, state none, while plain
+/// text, a CDATA section and a character or entity reference each state some.
+///
+/// Read with NOTHING TRIMMED, which is what makes this reading the one that can answer the
+/// question at all: the codec drops the whitespace that surrounds an element's text, as markup
+/// around the value rather than part of it, so an element stating only whitespace and one
+/// stating nothing reach a handler as the same empty string — and S3 refuses only the second.
+/// An element that states whitespace STATES something, which is why the member it binds is left
+/// to the rules about the value and this one is about the element.
+fn website_document_names_an_empty_child(document: &[u8], container: &str, child: &str) -> bool {
     let mut reader = ::quick_xml::Reader::from_reader(document);
-    // Where in the container the reader is, and whether the child inside it has carried any
-    // text.
+    // Where in the container the reader is, whether that container has named the child at all,
+    // and whether the child it named has stated any character data.
     let mut inside_container = false;
     let mut inside_child = false;
-    let mut empty = false;
+    let mut named_child = false;
+    let mut stated = false;
     loop {
         match reader.read_event() {
             Ok(::quick_xml::events::Event::Start(start)) => {
                 let name = start.name();
-                if name.as_ref() == container {
+                if name.as_ref() == container.as_bytes() {
                     inside_container = true;
-                } else if inside_container && name.as_ref() == child {
+                } else if inside_container && name.as_ref() == child.as_bytes() {
                     inside_child = true;
-                    // Nothing read yet, so the child is empty until a text event says
-                    // otherwise.
-                    empty = true;
+                    named_child = true;
                 }
             }
-            // A self-closing element carries no text at all.
-            Ok(::quick_xml::events::Event::Empty(start)) => {
-                if inside_container && start.name().as_ref() == child {
-                    empty = true;
+            // A self-closing element states no character data at all.
+            Ok(::quick_xml::events::Event::Empty(empty)) => {
+                if inside_container && empty.name().as_ref() == child.as_bytes() {
+                    named_child = true;
                 }
             }
-            Ok(::quick_xml::events::Event::Text(text)) if inside_child => {
-                empty = text.is_empty();
+            Ok(ref event @ (::quick_xml::events::Event::Text(_)
+            | ::quick_xml::events::Event::CData(_)
+            | ::quick_xml::events::Event::GeneralRef(_)))
+                if inside_child =>
+            {
+                stated = stated || !character_data(event).is_empty();
             }
             Ok(::quick_xml::events::Event::End(end)) => {
                 let name = end.name();
-                if name.as_ref() == child {
+                if name.as_ref() == child.as_bytes() {
                     inside_child = false;
-                } else if name.as_ref() == container {
-                    return empty;
+                } else if name.as_ref() == container.as_bytes() {
+                    return named_child && !stated;
                 }
             }
-            Ok(::quick_xml::events::Event::Eof) | Err(_) => return empty,
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return named_child && !stated,
             _ => {}
         }
     }
@@ -1072,6 +1095,7 @@ const WEBSITE_DOCUMENT: DocumentSchema = DocumentSchema {
     required: WEBSITE_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: WEBSITE_DOCUMENT_NUMERIC_ELEMENTS,
+    repeats_that_agree: false,
 };
 
 /// The elements of [`WEBSITE_DOCUMENT_SCHEMA`] the published schema types as a NUMBER: the two

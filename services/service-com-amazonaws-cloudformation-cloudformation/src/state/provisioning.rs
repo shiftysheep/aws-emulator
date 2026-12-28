@@ -413,6 +413,16 @@ pub(in crate::state) mod efs_resources;
 pub(in crate::state) mod s3files_resources;
 /// The `AWS::S3::AccessPoint` arms: the access point Amazon S3 Control makes on a bucket.
 pub(in crate::state) mod s3_access_point;
+/// The WIRE both Amazon S3 Control provisioners write on — that service's signing name, its path
+/// space, the account header and the XML namespace — and the declared values they read, in one
+/// place so the two cannot drift.
+mod s3control_wire;
+/// The other Amazon S3 Control types a stack declares — the Multi-Region Access Point and the
+/// policy on one, the Storage Lens group and the three S3 Access Grants types — beside the
+/// names of the attributes each of them publishes: visible to the rest of this service's state
+/// for the reason [`s3files_resources`] is, since the return-value catalogue reads those names
+/// from here.
+pub(in crate::state) mod s3control_resources;
 /// The Amazon EC2 VPC-network types a stack declares, created in Amazon EC2 itself, beside
 /// the readers of that service's own answers that their arms are built from: visible to the
 /// rest of this service's state because the reading of a describe's RESULT SET

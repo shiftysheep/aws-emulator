@@ -214,9 +214,9 @@ struct Row {
     error_type: &'static str,
     /// The fixed text the refusing service's own sentence opens with.
     opens_with: &'static str,
-    /// The fixed frame the rest of that sentence carries, or `""` for a sentence that is
-    /// fixed text all through.
-    carries: &'static str,
+    /// The fixed frames the rest of that sentence carries, in no particular order, or empty
+    /// for a sentence that is fixed text all through.
+    carries: &'static [&'static str],
     /// The rows the table must still hold afterwards, `Value::Null` for a key it must hold
     /// nothing under.
     unchanged: Vec<(String, Value)>,
@@ -241,7 +241,7 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // Source: that service's own fixed text for a condition that did not hold
             // (`state::expressions::CONDITION_FAILED_MESSAGE`).
             opens_with: "The conditional request failed",
-            carries: "",
+            carries: &[],
             unchanged: vec![(
                 HELD_ID.to_string(),
                 json!({"id": {"S": HELD_ID}, "owner": {"S": HELD_OWNER}}),
@@ -256,7 +256,7 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // item has none of (`state::expressions::MISSING_OPERAND_ATTRIBUTE_MESSAGE`).
             opens_with: "The provided expression refers to an attribute that does not exist \
                          in the item",
-            carries: "",
+            carries: &[],
             unchanged: vec![(
                 COUNTED_ID.to_string(),
                 json!({"id": {"S": COUNTED_ID}, "title": {"S": "t"}}),
@@ -269,7 +269,7 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             error_type: BASE_TYPE,
             opens_with: "The provided expression refers to an attribute that does not exist \
                          in the item",
-            carries: "",
+            carries: &[],
             unchanged: vec![(ABSENT_ID.to_string(), Value::Null)],
         },
         Row {
@@ -280,15 +280,20 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // The envelope that service states every refusal about a value an input member
             // carried in.
             opens_with: "1 validation error detected: ",
-            // The frame the rest of that sentence is fixed by: the path the request validator
-            // builds down to the list THAT ENTRY was given — the map as the model spells it on
-            // the wire, the key the caller wrote and the segment that path names what a
-            // collection holds with — and the `@length` maximum that list's own shape declares,
-            // echoing nothing of the request (`smithy_query(query="shape",
+            // The frames the rest of that sentence is fixed by. The bound the batch broke is
+            // declared on the VALUE SHAPE of the request map rather than on any member of the
+            // entry that carried it (`smithy_query(query="shape",
             // shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives its value
-            // `WriteRequests`, `@length` 1..25).
-            carries: "Value at 'RequestItems.handler-refusal-orders.member' failed to satisfy \
-                      constraint: Member must have length less than or equal to 25",
+            // `WriteRequests`, `@length` 1..25), so that service states ONE clause about the
+            // map member — the lowerCamel path its request validator builds for it — quoting
+            // the submitted map in the object rendering of its write requests and stating the
+            // value shape's whole declared requirement set.
+            carries: &[
+                "Value '{handler-refusal-orders=[WriteRequest(putRequest=PutRequest(item={id=",
+                "at 'requestItems' failed to satisfy constraint: Map value must satisfy \
+                 constraint: [Member must have length less than or equal to 25, Member must \
+                 have length greater than or equal to 1]",
+            ],
             unchanged: (0..BATCH_SIZE)
                 .map(|at| (format!("{BATCH_PREFIX}{at}"), Value::Null))
                 .collect(),
@@ -337,11 +342,13 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             "case {case:?}: expected the refusal's sentence to carry {RELAY_OPENS:?} and to \
              end with {RELAY_CLOSES:?}, got {message:?}"
         );
-        assert!(
-            carries.is_empty() || message.contains(carries),
-            "case {case:?}: expected the refusal's sentence to carry {carries:?}, got \
-             {message:?}"
-        );
+        for frame in carries {
+            assert!(
+                message.contains(frame),
+                "case {case:?}: expected the refusal's sentence to carry {frame:?}, got \
+                 {message:?}"
+            );
+        }
 
         // Nothing the refused call asked for was written: the service that owns the table
         // reports every addressed row exactly as it stood.

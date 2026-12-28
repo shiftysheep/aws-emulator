@@ -165,10 +165,8 @@ pub(crate) fn seed_studio_owner(
             single_sign_on_user_identifier: None,
             single_sign_on_user_value: None,
             // Seeded with the settings a create leaves a profile that named none of its own:
-            // the one member SageMaker resolves for a profile
-            // (`state::resolved_user_settings`), so a seeded owner reads back like a created
-            // one.
-            user_settings: Some(state::resolved_user_settings(UserSettings::default())),
+            // none at all, so a seeded owner reads back like a created one.
+            user_settings: None,
             // Seeded in a domain with no home volume, so this profile holds no identity in
             // one either.
             home_efs_file_system_uid: None,

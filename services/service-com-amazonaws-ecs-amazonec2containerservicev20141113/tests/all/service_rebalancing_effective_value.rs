@@ -3,7 +3,7 @@
 //! The `availabilityZoneRebalancing` a service CARRIES, across every call that reports it.
 //!
 //! RULE: `Service$availabilityZoneRebalancing` is a per-service property reported by every
-//! view of the service's record, resolved from the value a REQUEST set on it. The member's
+//! view of the service's record, settled by the write that resolved it. The member's
 //! own doc states every half
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
@@ -14,12 +14,11 @@
 //! > service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
 //! > DISABLED."
 //!
-//! So the create answers with the value it resolves, and an update that names none resolves the
-//! member from the value a REQUEST set — whatever else that update changes, the placement it
-//! states included. A create that named none SET nothing: the value it answered with is the
-//! create's own default, so such a service "never had an AvailabilityZoneRebalancing value set"
-//! and the first update that names none settles it at the off position, while a service whose
-//! create named a value keeps that one.
+//! So the create answers with the value it resolves, and an update that names none defaults to
+//! "the existing service's AvailabilityZoneRebalancing value" — the value the stored record
+//! carries, whatever else that update changes, the placement it states included. Every service
+//! a create of this service minted HAS such a value, the create having resolved it, so an
+//! update that names none moves the member nowhere.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -127,7 +126,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -136,7 +135,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -145,7 +144,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",
@@ -221,9 +220,9 @@ async fn describe(router: &MultiServiceRouter, service_name: &str, case: &str) -
 }
 
 /// RULE: the `availabilityZoneRebalancing` every call that reports the service renders is the
-/// one its record holds — an update that names none leaves the value a REQUEST set standing,
-/// whatever else that update changes, settles a service that never had one set at the off
-/// position, and only a request naming a value replaces it.
+/// one its record holds — an update that names none leaves the value the record already
+/// carries standing, whatever else that update changes, and only a request naming a value
+/// replaces it.
 #[tokio::test]
 async fn every_view_of_a_service_reports_the_rebalancing_value_it_carries() {
     let router = service();

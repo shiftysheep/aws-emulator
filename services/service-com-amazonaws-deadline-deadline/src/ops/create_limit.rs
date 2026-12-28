@@ -200,19 +200,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one. What this token
-        // identifies is that limit, so every later call under it is answered with the limit
-        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
-        let token = input
-            .client_token
-            .as_deref()
-            .map(|token| crate::state::idempotency_key(Self::NAME, &input.farm_id, token));
-        if let Some(key) = token.as_deref() {
-            if let Some(limit_id) = store.remembered_resource(key).map(str::to_string) {
-                if store.limit(&input.farm_id, &limit_id).is_some() {
-                    return Ok(CreateLimitOutput { limit_id });
-                }
+        // `clientToken` is `@idempotencyToken`: "the unique token which the server uses to
+        // recognize retries of the same request", so it identifies ONE request. A call
+        // presenting it with exactly these parameters is that retry and is answered with the
+        // limit the first call made; the same token carrying any other parameter is a retry of
+        // nothing and is refused (`crate::state::CreateToken`).
+        let token = crate::state::CreateToken::read(
+            &store,
+            Self::NAME,
+            &input.farm_id,
+            input.client_token.as_deref(),
+            &CreateLimitInput {
+                client_token: None,
+                ..input.clone()
+            },
+        );
+        if token.spent_on_another_request() {
+            return Err(CreateLimitErrorModeled::ValidationException(
+                crate::state::client_token_reused(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ),
+            )
+            .into());
+        }
+        if let Some(limit_id) = token.retried_resource().map(str::to_string) {
+            if store.limit(&input.farm_id, &limit_id).is_some() {
+                return Ok(CreateLimitOutput { limit_id });
             }
         }
 
@@ -259,9 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         farm.limits.insert(limit_id.clone(), limit);
-        if let Some(key) = token {
-            store.remember_resource(key, &limit_id);
-        }
+        token.remember(&mut store, &limit_id);
 
         Ok(CreateLimitOutput { limit_id })
     }

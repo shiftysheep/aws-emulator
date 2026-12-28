@@ -112,18 +112,25 @@ fn stored_template_prefixes(engine: &engine::InMemoryEngine) -> BTreeSet<String>
     prefixes
 }
 
-/// An image manifest a push can store: distinct `salt` gives it a distinct digest.
+/// An image manifest a push can store, with the one layer an image has to have put in
+/// `repository` first: distinct `salt` gives the manifest a distinct digest.
 ///
-/// It references no blob, because a manifest cannot be pushed before every blob it
-/// references is in the repository (`PutImage`'s `LayersNotFoundException`) and these
-/// cases are about resolving a NAME rather than about blobs — the `layer_availability`
-/// suite covers those.
-fn image_manifest(salt: &str) -> String {
+/// A manifest cannot be pushed before every blob it references is in the repository
+/// (`PutImage`'s `LayersNotFoundException`), so the layer is seeded through the documented
+/// upload sequence and then declared.
+async fn image_manifest(
+    router: &MultiServiceRouter,
+    case: &str,
+    repository: &str,
+    salt: &str,
+) -> String {
+    let layer_bytes = format!("layer {salt}").into_bytes();
+    let layer = given_layer(router, case, repository, &layer_bytes).await;
     json!({
         "schemaVersion": 2,
         "mediaType": OCI_MANIFEST_MEDIA_TYPE,
         "annotations": {"salt": salt},
-        "layers": [],
+        "layers": [{"digest": layer, "size": layer_bytes.len()}],
     })
     .to_string()
 }
@@ -146,11 +153,18 @@ async fn image_status_reads_resolve_the_repository_then_the_image() {
         &router,
         "setup",
         "status-reads",
-        &image_manifest("1a"),
+        &image_manifest(&router, "setup", "status-reads", "1a").await,
         Some("v1"),
     )
     .await;
-    let untagged = push(&router, "setup", "status-reads", &image_manifest("2b"), None).await;
+    let untagged = push(
+        &router,
+        "setup",
+        "status-reads",
+        &image_manifest(&router, "setup", "status-reads", "2b").await,
+        None,
+    )
+    .await;
     let absent_digest = format!("sha256:{:0>64}", "dead");
 
     // Every row differs in WHICH name cannot be resolved, or in how the identifier is
@@ -299,6 +313,7 @@ fn artifact_manifest(
     artifact_type: Option<&str>,
     config_media_type: Option<&str>,
     config_digest: &str,
+    layer: &str,
     annotations: &[(&str, &str)],
 ) -> String {
     let mut manifest = json!({
@@ -308,7 +323,9 @@ fn artifact_manifest(
             "digest": subject,
             "size": 11,
         },
-        "layers": [],
+        // An image has to have at least one layer (`PutImage`), and an artifact declares
+        // the blob it is made of as that layer.
+        "layers": [{"digest": layer, "size": 2}],
     });
     if let Some(media_type) = media_type {
         manifest["mediaType"] = json!(media_type);
@@ -356,11 +373,18 @@ async fn list_image_referrers_reports_the_artifacts_that_name_the_subject() {
         &router,
         "setup",
         "referrers",
-        &image_manifest("5c"),
+        &image_manifest(&router, "setup", "referrers", "5c").await,
         Some("v1"),
     )
     .await;
-    let other_subject = push(&router, "setup", "referrers", &image_manifest("6d"), None).await;
+    let other_subject = push(
+        &router,
+        "setup",
+        "referrers",
+        &image_manifest(&router, "setup", "referrers", "6d").await,
+        None,
+    )
+    .await;
 
     // The rows differ along what the rule generalises over: which member declares the
     // artifact type, whether a media type is declared at all, and whether the artifact
@@ -428,6 +452,7 @@ async fn list_image_referrers_reports_the_artifacts_that_name_the_subject() {
             artifact_type,
             config_media_type,
             &config_digest,
+            &config_digest,
             annotations,
         );
         let digest = push(&router, case, "referrers", &manifest, None).await;
@@ -438,6 +463,7 @@ async fn list_image_referrers_reports_the_artifacts_that_name_the_subject() {
         Some(OCI_MANIFEST_MEDIA_TYPE),
         Some("application/vnd.example.sbom.v1+json"),
         None,
+        &config_digest,
         &config_digest,
         &[],
     );
@@ -554,10 +580,12 @@ async fn list_image_referrers_filters_and_paginates_the_computed_set() {
         &router,
         "setup",
         "referrer-filters",
-        &image_manifest("7e"),
+        &image_manifest(&router, "setup", "referrer-filters", "7e").await,
         Some("v1"),
     )
     .await;
+    // The one blob every artifact below declares as its layer, in the repository first.
+    let artifact_layer = given_layer(&router, "setup", "referrer-filters", b"artifact").await;
 
     let artifact_types = [
         "application/vnd.dev.cosign.simplesigning.v1+json",
@@ -571,6 +599,7 @@ async fn list_image_referrers_filters_and_paginates_the_computed_set() {
             Some(artifact_type),
             None,
             "",
+            &artifact_layer,
             &[("type", artifact_type)],
         );
         push(&router, artifact_type, "referrer-filters", &manifest, None).await;
@@ -1012,7 +1041,8 @@ async fn delete_repository_creation_template_removes_one_template() {
     }
     // The stored key is the prefix without the single slash ECR assumes at its end
     // (`Prefix`: "There is always an assumed / applied to the end of the prefix"), which
-    // is how the create stored it.
+    // is how the create stored it — and the spelling the delete addresses the template by
+    // (`crate::repository_creation_template_is_deleted_by_its_stored_prefix`).
     let stored_key = |prefix: &str| prefix.strip_suffix('/').unwrap_or(prefix).to_string();
     let mut remaining: BTreeSet<String> = PREFIXES
         .iter()
@@ -1020,6 +1050,8 @@ async fn delete_repository_creation_template_removes_one_template() {
         .collect();
 
     for (case, prefix) in PREFIXES {
+        let prefix = stored_key(prefix);
+        let prefix = prefix.as_str();
         let body = ok(
             &router,
             case,
@@ -1069,25 +1101,36 @@ async fn delete_repository_creation_template_removes_one_template() {
         .await;
     }
 
-    // The assumed trailing slash is not part of a prefix's identity, so a template
-    // created with one is deleted by the prefix written without it, and the other way
-    // round.
-    for (case, created_as, deleted_as) in [
+    // A template is addressed by the prefix the registry stored it under: a request
+    // spelling that prefix differently removes nothing, and the template is still there to
+    // be deleted by the prefix it carries.
+    for (case, created_as, other_spelling) in [
         ("created with a slash, deleted without", "slashed/", "slashed"),
         ("created without a slash, deleted with", "plain", "plain/"),
     ] {
         create_template(&router, case, created_as, case).await;
+        let stored = stored_key(created_as);
+        if other_spelling != stored {
+            refused(
+                &router,
+                case,
+                "DeleteRepositoryCreationTemplate",
+                &json!({"prefix": other_spelling}),
+                "TemplateNotFoundException",
+            )
+            .await;
+        }
         let body = ok(
             &router,
             case,
             "DeleteRepositoryCreationTemplate",
-            &json!({"prefix": deleted_as}),
+            &json!({"prefix": stored}),
         )
         .await;
         assert_eq!(
             body["repositoryCreationTemplate"]["description"].as_str(),
             Some(case),
-            "case {case:?}: {deleted_as} and {created_as} name one template: {body:?}"
+            "case {case:?}: {stored} names the template created as {created_as}: {body:?}"
         );
     }
 

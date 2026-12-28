@@ -1242,46 +1242,6 @@ async fn an_idempotency_token_is_scoped_to_its_operation_and_dropped_with_its_re
         "case \"replay after deletion\": the new record is readable, got {} {:?}",
         readable.status, readable.body
     );
-
-    // A registry holding a record is not deleted, so the record (and the token that
-    // remembers it) outlives the attempt: the refused delete leaves the registry READY and
-    // the replay still answers the stored record.
-    let registry_delete_refused = call(
-        &router,
-        "DELETE",
-        &format!("/registries/{registry_id}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        registry_delete_refused.status, 409,
-        "case \"delete the parent registry while it holds a record\": got {} {:?}",
-        registry_delete_refused.status,
-        registry_delete_refused.body
-    );
-    let replay_after_refusal = create_record(
-        &router,
-        &registry_id,
-        json!({
-            "name": "scoped-token-record",
-            "recordType": "CUSTOM",
-            "descriptors": descriptors_for("CUSTOM"),
-            "clientToken": token
-        }),
-    )
-    .await;
-    assert_eq!(
-        replay_after_refusal.status, 202,
-        "case \"replay after the registry's delete was refused\": a replay is not refused, got {} {:?}",
-        replay_after_refusal.status,
-        replay_after_refusal.body
-    );
-    assert_eq!(
-        replay_after_refusal.str_field("recordArn"),
-        recreated.str_field("recordArn"),
-        "case \"replay after the registry's delete was refused\": the replay answers the stored record, got {:?}",
-        replay_after_refusal.body
-    );
 }
 
 #[tokio::test]
@@ -1381,9 +1341,9 @@ async fn delete_registry_moves_an_emptied_registry_to_deleting_and_then_removes_
     .await;
     let record_id = id_of(record.str_field("recordArn")).to_string();
 
-    // A registry is deleted only once it is empty, so the record goes first; the refusal a
-    // non-empty registry answers with has its own suite
-    // (`tests/all/registry_delete_precondition.rs`).
+    // The record goes first here, so this test follows the registry's own removal; that a
+    // non-empty registry is deleted all the same, and takes its records with it, has its
+    // own suite (`tests/all/registry_delete_cascade.rs`).
     let removed_record = delete_record(&router, &registry_id, &record_id).await;
     assert_eq!(
         removed_record.status, 200,

@@ -213,7 +213,12 @@ impl AnalysedConfiguration {
             storage_encrypted: record.storage_encrypted,
             deletion_protection: record.deletion_protection,
             auto_minor_version_upgrade: record.auto_minor_version_upgrade,
-            monitoring_interval: record.monitoring_interval,
+            // A cluster no request configured an Enhanced Monitoring interval on is a
+            // cluster the collection is off for, which the check reads as the zero interval
+            // that turns it off.
+            monitoring_interval: record
+                .monitoring_interval
+                .unwrap_or(DEFAULT_MONITORING_INTERVAL),
             // A cluster no request configured Performance Insights on is a cluster
             // Performance Insights is off for, which is what the check reads.
             performance_insights_enabled: record.performance_insights_enabled.unwrap_or(false),

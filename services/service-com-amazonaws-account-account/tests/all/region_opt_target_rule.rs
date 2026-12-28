@@ -4,12 +4,12 @@
 //! Region opt call, driven end to end through both operations that decide by
 //! it: `EnableRegion` and `DisableRegion`.
 //!
-//! The rule: a `RegionName` the service's Region catalog does not hold is not a
-//! Region code at all and is refused 400 `ValidationException` with reason
-//! `fieldValidationFailed` naming the member; a Region the catalog turns on for
-//! every account is not a Region-opt target and is refused 400
-//! `ValidationException` with the same reason, also naming the member, and a
-//! sentence of its own; every other
+//! The rule: a `RegionName` the service's Region catalog does not hold names no
+//! Region of the partition, and a Region the catalog turns on for every account
+//! is no Region-opt target either; neither is something an opt call can act on,
+//! so both are refused 400 `ValidationException` with reason
+//! `fieldValidationFailed` naming the member and the one sentence that states
+//! exactly that; every other
 //! Region of the catalog is an opt target and the call proceeds. Because it is
 //! ONE rule, the two operations cannot answer a given `RegionName` differently —
 //! each refused case below asserts both answers are the same, byte for byte.
@@ -99,6 +99,14 @@ fn not_region_codes() -> Vec<String> {
         "somewhere".to_string(),
         "r".repeat(REGION_NAME_MAX),
     ]
+}
+
+/// The sentence a `RegionName` the opt path cannot act on is refused with: fixed
+/// text, with the Region code the request named in front of it. Spelled out here
+/// rather than imported, so an implementation that renders the wrong one cannot
+/// make this suite pass.
+fn not_an_opt_target(region_name: &str) -> String {
+    format!("{region_name} is not a valid region for opt-in or opt-out.")
 }
 
 /// One emulator: a router carrying only this service, over one shared engine.
@@ -236,10 +244,11 @@ async fn a_value_that_is_not_a_region_code_earns_the_same_refusal_from_both_opt_
                 "case {value:?}/{operation}: fieldList must name RegionName, got {:?}",
                 answer.body
             );
-            assert!(
-                answer.member("message").contains("RegionName"),
-                "case {value:?}/{operation}: the message must say which member was invalid, \
-                 got {:?}",
+            assert_eq!(
+                answer.member("message"),
+                not_an_opt_target(&value),
+                "case {value:?}/{operation}: expected the opt-target sentence {:?}, got {:?}",
+                not_an_opt_target(&value),
                 answer.body
             );
         }
@@ -285,9 +294,11 @@ async fn a_region_enabled_by_default_earns_the_same_refusal_from_both_opt_calls(
                  got {:?}",
                 answer.body
             );
-            assert!(
-                answer.member("message").contains(region),
-                "case {region:?}/{operation}: the message must name the Region, got {:?}",
+            assert_eq!(
+                answer.member("message"),
+                not_an_opt_target(region),
+                "case {region:?}/{operation}: expected the opt-target sentence {:?}, got {:?}",
+                not_an_opt_target(region),
                 answer.body
             );
         }

@@ -164,9 +164,10 @@ use crate::state::vpc_network::{
     subnets_span_two_vpcs, ResolvedSecurityGroups, SubnetPlacement,
 };
 use crate::state::{
-    dry_run_results, stored_advanced_security_options, stored_aiml_options,
+    dry_run_results, replaces_the_nodes, stored_advanced_security_options, stored_aiml_options,
     stored_automated_snapshot_pause_options, stored_identity_center_options,
-    Domain, DEPLOYMENT_BLUE_GREEN, DEPLOYMENT_DYNAMIC_UPDATE, DEPLOYMENT_NONE,
+    Domain, CLUSTER_SHAPING_OPTIONS, DEPLOYMENT_BLUE_GREEN, DEPLOYMENT_DYNAMIC_UPDATE,
+    DEPLOYMENT_NONE,
     DEPLOYMENT_UNDETERMINED, OPT_ACCESS_POLICIES, OPT_ADVANCED_OPTIONS,
     OPT_ADVANCED_SECURITY_OPTIONS,
     OPT_AIML_OPTIONS, OPT_AUTOMATED_SNAPSHOT_PAUSE_OPTIONS, OPT_AUTO_TUNE_OPTIONS,
@@ -182,34 +183,6 @@ use crate::state::{
 /// the changes you're making", as against `Basic`, which "only returns the type of
 /// deployment".
 const DRY_RUN_MODE_VERBOSE: &str = "Verbose";
-
-/// The options whose change re-provisions the cluster, and so needs a blue/green
-/// deployment rather than an in-place one.
-///
-/// `DryRunResults$DeploymentType` documents the four values and what each MEANS, but
-/// not which option falls in which class; this split is the emulator's own, and it is
-/// the one its update path implements: changing the shape of the provisioned cluster
-/// (its nodes, storage, encryption, network or endpoint) replaces it, while the rest
-/// are settings applied to the running cluster.
-///
-/// `OPT_CLUSTER_CONFIG` and `OPT_EBS_OPTIONS` are NOT among them: each of those
-/// containers carries properties of both kinds at once, so a change to one is
-/// classified by the properties it moves ([`cluster_replacement_requested`],
-/// [`storage_replacement_requested`]).
-const CLUSTER_SHAPING_OPTIONS: &[&str] = &[
-    OPT_ENCRYPTION_AT_REST_OPTIONS,
-    OPT_NODE_TO_NODE_ENCRYPTION_OPTIONS,
-    OPT_DOMAIN_ENDPOINT_OPTIONS,
-    OPT_VPC_OPTIONS,
-    OPT_IP_ADDRESS_TYPE,
-    OPT_ADVANCED_SECURITY_OPTIONS,
-    OPT_IDENTITY_CENTER_OPTIONS,
-    OPT_COGNITO_OPTIONS,
-    OPT_AIML_OPTIONS,
-    OPT_DEPLOYMENT_STRATEGY_OPTIONS,
-    OPT_USE_CASE,
-    OPT_ENGINE_MODE,
-];
 
 /// The option containers a change's deployment kind is decided from, each as the
 /// domain HOLDS it and as the request NAMES it.
@@ -369,20 +342,6 @@ fn merge(
         domain.touch(option, now);
     }
     touched
-}
-
-/// Whether a change to `option` gives the domain new NODES, so the network interfaces
-/// its nodes are reached on are replaced rather than reconciled
-/// ([`crate::state::ec2_domain_interfaces`]).
-///
-/// A wider set than the options a blue/green deployment is needed for: the cluster's own
-/// configuration and the storage its data is held on ARE its nodes, so a change to either
-/// gives the domain nodes it did not have — a tier scaled out gets new ones without the
-/// cluster having to be replaced to make them — and so does every option that does
-/// replace the cluster.
-fn replaces_the_nodes(option: &str) -> bool {
-    matches!(option, OPT_CLUSTER_CONFIG | OPT_EBS_OPTIONS)
-        || CLUSTER_SHAPING_OPTIONS.contains(&option)
 }
 
 /// `DryRunResults$DeploymentType` for a change: which of the four documented

@@ -7,9 +7,10 @@
 //! Manager default-administrator association may tear it down — every other
 //! caller, including when no association exists at all, is refused with
 //! `AccessDeniedException` — and a disassociation the holder asks for is not
-//! instantaneous: the role moves to the non-terminal `PENDING_DELETION` and
-//! reaches `DELETED` only once the completion instant has passed, which is when
-//! the administrator slot is free again.
+//! instantaneous: the role moves through EVERY non-terminal `AccountRoleStatus`
+//! the model declares for a deletion in flight, `PENDING_DELETION` and then
+//! `DELETING`, and reaches `DELETED` only once the completion instant has
+//! passed, which is when the administrator slot is free again.
 //!
 //! Every test drives the service the way a client does, through the shared
 //! awsJson1_1 harness in [`crate::policy_lifecycle`] (`POST /` with an
@@ -22,11 +23,13 @@
 //! model's `AWSAccountId` constraint.
 
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use crate::policy_lifecycle::{call, emulator, error_code};
+use crate::administrator_gated_operations::with_store;
+use crate::policy_lifecycle::{call, emulator, emulator_with_engine, error_code};
+use service_com_amazonaws_fms_awsfms_20180101::state;
 
 /// The account every request this emulator serves is signed by, so the only
 /// account that can hold an association it is allowed to disassociate
@@ -62,7 +65,7 @@ fn role_status(name: &str) -> &'static str {
         })
 }
 
-/// How long a requested disassociation stays pending, from the handler's own
+/// How long a requested disassociation takes in whole, from the handler's own
 /// constant, plus a margin so a waiting test is not racing it. `pub(crate)` so
 /// the sibling suites that drive an operation on the far side of a completed
 /// tear-down (`policy_administrator_gate`, `admin_accounts_for_organization`,
@@ -72,7 +75,7 @@ fn role_status(name: &str) -> &'static str {
 /// A blocking `std::thread::sleep` on purpose: this workspace's `tokio` is built
 /// without the `time` feature (root `Cargo.toml` enables only `macros`, `rt` and
 /// `rt-multi-thread`), so `tokio::time::sleep` is not available here, and a test
-/// that waits out one chosen 500 ms span has nothing else to do meanwhile.
+/// that waits out one chosen sub-second span has nothing else to do meanwhile.
 pub(crate) fn wait_out_the_disassociation() {
     sleep(
         service_com_amazonaws_fms_awsfms_20180101::state::DISASSOCIATION_SPAN
@@ -286,6 +289,149 @@ async fn associating_over_a_pending_disassociation_is_refused() {
             (Some(CALLER), Some(role_status("PENDING_DELETION"))),
             "case {candidate:?}: the refused association must not have changed the slot, \
              got {got}"
+        );
+    }
+}
+
+/// One reading of a recorded tear-down: how much of it is still to run when
+/// `GetAdminAccount` is called, and the role the call must report then.
+struct Leg {
+    name: &'static str,
+    /// How far the stored completion instant is from the instant the row places
+    /// it at; `past` says on which side of it.
+    remaining: Duration,
+    past: bool,
+    role_status: &'static str,
+}
+
+/// The legs a recorded tear-down runs through, expressed in the handler's own
+/// spans rather than in numbers written out here: the pending leg, the leg the
+/// role spends being deleted, and the completed tear-down past it. Each leg is
+/// placed with at least the service's own last-leg span of room on either side
+/// of its boundary, so what the row asserts is which leg the reading falls in and
+/// never how fast the host answered it.
+fn legs() -> Vec<Leg> {
+    let hour = Duration::from_secs(3_600);
+    vec![
+        Leg {
+            name: "the tear-down was only just recorded",
+            remaining: state::DISASSOCIATION_SPAN + hour,
+            past: false,
+            role_status: "PENDING_DELETION",
+        },
+        Leg {
+            name: "the last leg of the tear-down is still an hour off",
+            remaining: state::ROLE_DELETING_SPAN + hour,
+            past: false,
+            role_status: "PENDING_DELETION",
+        },
+        Leg {
+            name: "the last leg of the tear-down has just begun",
+            remaining: state::ROLE_DELETING_SPAN,
+            past: false,
+            role_status: "DELETING",
+        },
+        Leg {
+            name: "the last leg of the tear-down is under way",
+            remaining: state::ROLE_DELETING_SPAN - state::ROLE_DELETING_SPAN / 10,
+            past: false,
+            role_status: "DELETING",
+        },
+        Leg {
+            name: "the tear-down completes at this very instant",
+            remaining: Duration::ZERO,
+            past: false,
+            role_status: "DELETED",
+        },
+        Leg {
+            name: "the tear-down completed an hour ago",
+            remaining: hour,
+            past: true,
+            role_status: "DELETED",
+        },
+    ]
+}
+
+/// A tear-down carries the role through EVERY non-terminal `AccountRoleStatus`
+/// the model declares for a deletion in flight before the terminal one, and each
+/// of them is a status a client really reads back: `GetAdminAccount` answers
+/// `PENDING_DELETION` while the deletion has only been recorded, `DELETING` once
+/// the tear-down has reached its last leg, and `DELETED` from its completion
+/// instant onwards — and the status it reports is the one it persists, because
+/// that transition was owed at that instant whether or not anybody called.
+///
+/// Nothing here waits for the clock: the row moves the completion instant the
+/// disassociation recorded and leaves everything else about the record exactly as
+/// the handler wrote it, so each leg is read at a chosen point of the same
+/// recorded tear-down.
+#[tokio::test]
+async fn the_tear_down_reports_each_non_terminal_role_the_model_declares() {
+    for leg in legs() {
+        let case = leg.name;
+        let (router, engine) = emulator_with_engine();
+
+        let (status, body) = call(
+            &router,
+            "AssociateAdminAccount",
+            &json!({ "AdminAccount": CALLER }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected AssociateAdminAccount to answer 200, got {status} with {body}"
+        );
+        let (status, body) = call(&router, "DisassociateAdminAccount", &json!({})).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the holder's disassociation must be accepted, got {status} with {body}"
+        );
+
+        let now = SystemTime::now();
+        let due = if leg.past {
+            now - leg.remaining
+        } else {
+            now + leg.remaining
+        };
+        with_store(&engine, |store| {
+            let record = store
+                .admin_account
+                .as_mut()
+                .unwrap_or_else(|| panic!("case {case:?}: the recorded tear-down"));
+            assert_eq!(
+                record.role_status.as_str(),
+                role_status("PENDING_DELETION"),
+                "case {case:?}: the call that records a tear-down must leave the first \
+                 non-terminal role, got {record:?}"
+            );
+            record.removal_due = Some(due);
+        });
+
+        let (status, got) = admin_account(&router).await;
+        assert_eq!(
+            (
+                status,
+                got["AdminAccount"].as_str(),
+                got["RoleStatus"].as_str()
+            ),
+            (200, Some(CALLER), Some(role_status(leg.role_status))),
+            "case {case:?}: expected the role reported {:?}, got {status} {got}",
+            leg.role_status
+        );
+
+        // The report is backed by the store: a reporting read materialises the
+        // step the clock had already made due, and nothing beyond it.
+        let stored = with_store(&engine, |store| store.admin_account.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: the association must still be held"));
+        assert_eq!(
+            stored.role_status.as_str(),
+            role_status(leg.role_status),
+            "case {case:?}: the role reported must be the role persisted, got {stored:?}"
+        );
+        assert_eq!(
+            stored.removal_due.is_some(),
+            leg.role_status != "DELETED",
+            "case {case:?}: only a completed tear-down owes no completion instant any more, \
+             got {stored:?}"
         );
     }
 }

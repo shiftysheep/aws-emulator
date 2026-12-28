@@ -19,6 +19,10 @@
 //! and `anything-but` rules must share no event and together cover exactly what
 //! the match-everything rule received.
 //!
+//! The bus is named with a DOT, which is both inside the character set an event bus name may
+//! use and the separator of a field PATH in the pattern language, so the `detail.tenant` and
+//! `detail.n` paths above are matched on a bus whose own name carries the same character.
+//!
 //! The harness is the crate's shared one (`tests/all/target_dispatch.rs`): one
 //! engine with EventBridge and the services a target lives in mounted on it, and
 //! one signed-shaped `awsJson` call per request. `tests/all/bulk_profile.rs` is
@@ -173,7 +177,7 @@ pub(crate) async fn handed_over(
 #[tokio::test]
 async fn a_bulk_publication_reaches_every_matching_rules_queue() {
     let emulator = emulator();
-    let bus = "bulk-bus";
+    let bus = "bulk.fan-out.bus";
     let (status, body) = events(&emulator, "CreateEventBus", &json!({ "Name": bus })).await;
     assert_eq!(status, 200, "CreateEventBus answered {status} {body}");
 

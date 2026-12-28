@@ -844,17 +844,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::warm_pools::too_large_warm_pool_message(size),
             ));
         }
-        // And the other side of the same rule `PutWarmPool` is held to: a group whose mixed
-        // instances policy buys Spot capacity or counts its capacity in weights maintains no
-        // warm pool ([`crate::state::warm_pools::excludes_warm_pool`]), so an update that
-        // would give such a policy to a group that HOLDS a pool is refused with that rule's
-        // own sentence rather than leaving the two standing together.
-        if group.warm_pool().is_some()
-            && crate::state::warm_pools::excludes_warm_pool(input.mixed_instances_policy.as_ref())
-        {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
-            ));
+        // And the other side of the same rule `PutWarmPool` is held to: a group that buys Spot
+        // capacity — through the launch template it launches from or through a mixed instances
+        // policy — or counts its capacity in weights maintains no warm pool
+        // ([`crate::state::warm_pools::group_excludes_warm_pool`]), so an update that would
+        // leave a group that HOLDS a pool on such a launch source is refused with that rule's
+        // own sentence rather than leaving the two standing together. Weighed against the
+        // source the update would LEAVE the group on: its own where it states one — a group
+        // launches from exactly one source, so a stated one replaces whatever it had — and the
+        // group's current source where it states none.
+        if group.warm_pool().is_some() {
+            let (launch_template, mixed_instances_policy) = match (
+                input.launch_template.as_ref(),
+                input.mixed_instances_policy.as_ref(),
+            ) {
+                (None, None) => (
+                    group.launch_template.as_ref(),
+                    group.mixed_instances_policy.as_ref(),
+                ),
+                stated => stated,
+            };
+            if crate::state::warm_pools::excludes_warm_pool(mixed_instances_policy)
+                || crate::state::ec2_instances::launch_source_requests_spot(
+                    &*self.engine,
+                    launch_template,
+                    mixed_instances_policy,
+                )
+            {
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
+                ));
+            }
         }
         if let Some(configuration) = input.launch_configuration_name.as_deref() {
             if !state.launch_configurations.contains_key(configuration) {

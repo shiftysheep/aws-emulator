@@ -62,25 +62,24 @@
 //! framework/item pair the catalog never published for a control is invented evidence in
 //! a compliance report. A row is served under the identifier the catalog PUBLISHES for what
 //! it names and under no other: a COMMON_CONTROL row names its target by the identifier the
-//! catalog assigns that common control
-//! ([`every_recorded_common_control_row_names_a_published_entry`]) and a RELATED_CONTROL row
-//! names the related control by the identifier the catalog assigns it, so each joins to the
-//! catalog a client reads rather than to an identifier derived here. An identifier is never
-//! derived for a target: a row whose target this crate holds no published identifier for —
-//! a common control the published ontology does not name — is left out rather than served
-//! under a minted one, which would join to nothing. Holding no DESCRIPTIVE record of the
-//! control a row names is not such a case: the published identifier is what the row
-//! carries, and the catalog publishes it whether or not this crate records the rest.
+//! catalog assigns that common control and a RELATED_CONTROL row names the related control
+//! by the identifier the catalog assigns it, so each joins to the catalog a client reads
+//! rather than to an identifier derived here. An identifier is never DERIVED for a target
+//! ([`super::catalog_id`]), which would name nothing the catalog publishes; but holding no
+//! record of what a row names is not such a case, for either kind of target: a row whose
+//! target this crate holds no record of is recorded by the identifier the catalog publishes
+//! that target under ([`PublishedControlRef::Identifier`],
+//! [`PublishedCommonControlRef::Identifier`]) and served from it, because the published
+//! identifier is what the row carries and the catalog publishes the row whether or not this
+//! crate records the target's own entry. Dropping such a row would report a control as
+//! implementing no common control the catalog publishes it against, which is the same
+//! fabrication the other way round.
 //!
 //! Each row below is one the catalog's own answer for that control carries. Where that
 //! answer also fixes the row's PLACE in the set, the row is recorded in that place, so a
 //! client reading the set in order reads it in the order the catalog publishes it. A row
-//! whose place this crate does not hold takes the first place the publication leaves
-//! free, and a place held by a published row this crate cannot name — one naming a common
-//! control the catalog's published ontology does not name here — counts as free, because
-//! nothing can be served there: so the rows after such a place close up, and the set is the
-//! published sequence with the rows this crate cannot serve removed rather than a
-//! resequencing of it.
+//! whose place this crate does not hold takes the first place the publication leaves free,
+//! after every row whose place it does hold.
 
 use super::published_controls::{
     FrameworkItem, ACSC_ESSENTIAL_EIGHT_NOV_2022, ACSC_ISM_02_MAR_2023, AWS_WAF_V10,
@@ -117,6 +116,30 @@ pub(super) enum PublishedControlRef {
     Identifier(&'static str),
 }
 
+/// How a published mapping names a common control — the entry a COMMON_CONTROL row maps
+/// the control to.
+///
+/// Both forms name the SAME thing, the common control the catalog publishes under one ARN,
+/// exactly as [`PublishedControlRef`]'s two forms do for a control; they differ only in how
+/// far this crate's own tables reach. The identifier is published content either way: it is
+/// read from the published ontology where this crate holds that entry, and otherwise
+/// recorded here exactly as the catalog publishes it. Neither form is derived from a slug by
+/// [`super::catalog_id`], which is what keeps a mapping from naming an ARN the catalog never
+/// assigned.
+///
+/// It is a type of its own rather than one shared with [`PublishedControlRef`] because a
+/// slug resolves against a different table for each: a control slug in a COMMON_CONTROL row
+/// would then compile and serve an ARN of the wrong kind.
+#[derive(Debug)]
+pub(super) enum PublishedCommonControlRef {
+    /// A common control the published ontology names, by its slug in
+    /// [`super::published_ontology`].
+    Slug(&'static str),
+    /// A common control the published ontology does not name, by the opaque identifier the
+    /// catalog publishes its ARN under.
+    Identifier(&'static str),
+}
+
 /// One row of a control's published mapping set.
 ///
 /// The variant names the `Mapping` union member the row carries, which is also what names
@@ -127,9 +150,8 @@ pub(super) enum PublishedMapping {
     /// A published compliance-framework requirement the control satisfies:
     /// `(the framework's designator, that framework's own identifier for it)`.
     Framework(FrameworkItem),
-    /// A common control the control implements, by its slug in
-    /// [`super::published_ontology`].
-    CommonControl(&'static str),
+    /// A common control the control implements, named as the catalog publishes it.
+    CommonControl(PublishedCommonControlRef),
     /// Another control the catalog publishes this control against, with the relation it
     /// publishes between the two.
     RelatedControl {
@@ -156,15 +178,18 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
     // The control over advanced security on an Amazon Cognito user pool: the catalog
     // publishes it against the authentication-strength requirements of the frameworks it
     // cross-walks into, at each edition it publishes those frameworks at — the two
-    // FedRAMP baselines, the two PCI DSS editions, the 2013 Annex A numbering of
+    // FedRAMP baselines, the three PCI DSS editions, the 2013 Annex A numbering of
     // ISO/IEC 27001 and the dated CCCS cloud-control profile.
     PublishedMappingSet {
         control: PublishedControlRef::Slug("cognito-user-pool-advanced-security-enabled"),
         mappings: &[
             // [0] "Access permissions and authorizations are managed".
             PublishedMapping::Framework((NIST_CSF_V1_1, "PR.AC-4")),
-            // [1] "Rely on a centralized identity provider".
-            PublishedMapping::Framework((AWS_WAF_V10, "SEC08-BP04")),
+            // [1] "Strong authentication for users and administrators is established and
+            // managed", as the 4.0.1 edition states it. The catalog cross-walks a control
+            // into each EDITION of a framework it publishes the control at, so an edition
+            // that restates a requirement carries its own row beside the edition before it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "8.2.5")),
             // [2] "Require multi-factor authentication".
             PublishedMapping::Framework((CIS_CONTROLS_V7_1, "16.3")),
             // [3] "Strong authentication for users and administrators is established and
@@ -172,11 +197,11 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((PCI_DSS_V4_0, "8.2.1")),
             // [4] The same requirement at the edition before it, which numbered it 8.6.
             PublishedMapping::Framework((PCI_DSS_V3_2_1, "8.6")),
-            // [5], [6] "Session termination", in the revision-4 baseline and in the
-            // dated CCCS profile — two publications composed of the same control
-            // catalogue, each naming the control by its own identifier for it.
+            // [5] "Session termination", in the revision-4 baseline.
             PublishedMapping::Framework((FEDRAMP_R4, "AC-12")),
-            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "AC-12")),
+            // [6] "Multi-factor authentication is implemented", as the 4.0.1 edition states
+            // it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "8.3.3")),
             // "Access enforcement", in the revision-4 baseline.
             PublishedMapping::Framework((FEDRAMP_R4, "AC-3")),
             // [8] "Information access restriction", in the 2013 Annex A numbering.
@@ -212,13 +237,34 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // The common control this control is published against: advanced security on
             // a user pool IS the authentication-risk evaluation that common control
             // states, and the catalog serves it under the identifier it publishes for it.
-            PublishedMapping::CommonControl("risk-based-authentication"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "risk-based-authentication",
+            )),
+            // [21] "Strong authentication for users and administrators is established and
+            // managed" at the 4.0.1 edition — the third of the three requirements this
+            // control satisfies at that edition.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "8.2.1")),
+            // [22] "Rely on a centralized identity provider".
+            PublishedMapping::Framework((AWS_WAF_V10, "SEC08-BP04")),
+            // [23] "Session termination", in the dated CCCS profile — the publication the
+            // revision-4 baseline at [5] is composed of the same control catalogue as,
+            // each naming the control by its own identifier for it.
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "AC-12")),
+            // [24] "Limit system access to authorized users, processes and devices".
+            PublishedMapping::Framework((CMMC_LEVEL_2, "AC.L2-3.1.2")),
+            // The rows below are further rows of the publication whose place this crate
+            // does not hold: the authentication requirement of the edition that numbers it
+            // 6.5.10, the CRI Profile's statement on authentication, and the common
+            // criterion over logical access in the dated edition of SOC 2.
+            PublishedMapping::Framework((PCI_DSS_V3_2_1, "6.5.10")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.AA-03.01")),
+            PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "CC6.1")),
         ],
     },
     // The Security Hub-implemented control over public access to a Redshift Serverless
     // workgroup: the catalog publishes it against the network-boundary and data-protection
-    // requirements. The COMMON_CONTROL row its publication carries names a common control
-    // this catalog publishes no identifier for, so the set carries none.
+    // requirements, and against the common control over network segmentation it implements,
+    // which it names by the identifier it publishes that common control under.
     PublishedMappingSet {
         control: PublishedControlRef::Slug("securityhub-redshift-serverless-3"),
         mappings: &[
@@ -232,29 +278,31 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((NIST_SP_800_53_R5, "SC-7")),
             // "Configure data access control lists".
             PublishedMapping::Framework((CIS_CONTROLS_V8_0, "3.3")),
-            // [5] of the publication is a COMMON_CONTROL row naming a common control this
-            // catalog publishes no identifier for, so nothing can be served in that place
-            // either, and the rows below it close up.
-            //
-            // [6], [7] "Data at rest is protected" and "Data is protected in transit".
-            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-01.02")),
-            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-01.01")),
-            // [8] "Boundary protection | access points", a control enhancement of the
+            // [5] The common control the control implements, named by the identifier the
+            // catalog publishes it under: this crate holds no entry of the published
+            // ontology for it, which is no part of what the mapping row carries.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
+                "1d01qjgc798y7qvapb22amb3a",
+            )),
+            // [6] "Inbound traffic to the trusted network is restricted", as the 4.0.1
+            // edition states it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "1.3.1")),
+            // [7] "Boundary protection | access points", a control enhancement of the
             // boundary-protection control, numbered as the publication numbers its
             // enhancements.
             PublishedMapping::Framework((NIST_SP_800_53_R5, "SC-7(3)")),
-            // [9] "Control traffic at all network layers".
+            // [8] "Control traffic at all network layers".
             PublishedMapping::Framework((AWS_WAF_V10, "SEC05-BP02")),
-            // [10] "Control the flow of CUI in accordance with approved authorizations".
+            // [9] "Control the flow of CUI in accordance with approved authorizations".
             PublishedMapping::Framework((CMMC_LEVEL_2, "AC.L2-3.1.3")),
-            // [11] "Network segmentation", in the dated ISM profile.
+            // [10] "Network segmentation", in the dated ISM profile.
             PublishedMapping::Framework((ACSC_ISM_02_MAR_2023, "ISM-1182")),
-            // [12] The control the catalog publishes this one as an ALTERNATIVE to.
+            // [11] The control the catalog publishes this one as an ALTERNATIVE to.
             PublishedMapping::RelatedControl {
                 control: PublishedControlRef::Identifier("6a9yf7cegptk35qdpp1a67h8y"),
                 relation_type: ALTERNATIVE,
             },
-            // [13] onwards: the boundary-protection enhancement in the dated CCCS profile
+            // [12] to [16]: the boundary-protection enhancement in the dated CCCS profile
             // and in the revision-5 baseline — each publication writes an enhancement
             // number the way it writes its own, so the item is that publication's spelling
             // of it — the ISM control over network access, the CRI Profile's statement on
@@ -265,39 +313,56 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.AA-01.02")),
             PublishedMapping::Framework((FEDRAMP_R5, "SC-7 (3)")),
             PublishedMapping::Framework((ACSC_ESSENTIAL_EIGHT_NOV_2022, "ACSC-EE-ML3-5.4")),
+            // [17], [18] "Data at rest is protected" and "Data is protected in transit".
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-01.02")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-01.01")),
+            // Further rows of the publication whose place this crate does not hold: the two
+            // controlled-unclassified-information requirements over the flow of CUI and the
+            // monitoring of communications, the boundary-protection control and its
+            // remote-device enhancement in the revision-4 baseline, and the
+            // access-points enhancement in the dated CCCS profile.
+            PublishedMapping::Framework((NIST_SP_800_171_R2, "3.1.3")),
+            PublishedMapping::Framework((NIST_SP_800_171_R2, "3.13.1")),
+            PublishedMapping::Framework((FEDRAMP_R4, "SC-7 (5)")),
+            PublishedMapping::Framework((FEDRAMP_R4, "SC-7 (3)")),
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "SC-7(5)")),
         ],
     },
     // The control over detailed monitoring of an EC2 instance: the catalog publishes it
-    // against the monitoring and event-detection requirements. Its published set also
-    // carries a COMMON_CONTROL row ([1]) naming a common control this catalog publishes no
-    // identifier for, which is left out rather than pointed at nothing — so this control's
-    // set carries no COMMON_CONTROL row at all, the one the catalog publishes for it naming
-    // that unrecorded common control and no other being published for it. The rows whose
-    // place this crate does not hold take that place, so the set runs one place short of
-    // the publication once they are used up.
+    // against the monitoring and event-detection requirements, and against the common
+    // control its publication names it implements, which it names by the identifier it
+    // publishes that common control under.
     PublishedMappingSet {
         control: PublishedControlRef::Slug("ec2-instance-detailed-monitoring-enabled"),
         mappings: &[
-            // [0] "Networks and network services are monitored".
-            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.IR-04.01")),
-            // "Monitoring activities".
+            // [0] "Audit logs are reviewed", as the 4.0.1 edition states it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "10.4.2")),
+            // [1] "Monitoring activities".
             PublishedMapping::Framework((ISO_IEC_27001_2022_ANNEX_A, "8.9")),
-            // [2] "Audit logs are reviewed".
-            PublishedMapping::Framework((PCI_DSS_V4_0, "10.4.2")),
+            // [2] The common control the control implements, named by the identifier the
+            // catalog publishes it under.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
+                "be13otgkbmy60qc52qmdvq7ko",
+            )),
             // [3] The control the catalog publishes this one as a COMPLEMENTARY to: a
             // control that reinforces instance monitoring rather than replacing it.
             PublishedMapping::RelatedControl {
                 control: PublishedControlRef::Identifier("ywt2dac1mdoeffk216hldg2q"),
                 relation_type: COMPLEMENTARY,
             },
-            // "Computing resources are monitored".
+            // [4] "Computing resources are monitored".
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.PS-04.02")),
-            // "Adverse events are analysed".
+            // [5] "Adverse events are analysed".
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "DE.AE-03.01")),
-            // "Logging".
+            // [6] "Logging".
             PublishedMapping::Framework((ISO_IEC_27001_2022_ANNEX_A, "8.15")),
-            // [8] "Monitoring activities", the clause after it.
+            // [7] "Monitoring activities", the clause after it.
             PublishedMapping::Framework((ISO_IEC_27001_2022_ANNEX_A, "8.16")),
+            // The rows below are rows of the publication whose place this crate does not
+            // hold: "Networks and network services are monitored", and the audit-log
+            // requirement at the 4.0 edition the row at [0] restates.
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.IR-04.01")),
+            PublishedMapping::Framework((PCI_DSS_V4_0, "10.4.2")),
         ],
     },
     // The control over the data-record retention an Amazon Kinesis data stream is
@@ -322,10 +387,12 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // confidential and retains, in the dated edition of SOC 2.
             PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "C1.1")),
             // "Keep cardholder data storage to a minimum by implementing data retention
-            // and disposal policies", as the edition that numbers it 3.1 states it.
-            PublishedMapping::Framework((PCI_DSS_V3_2_1, "3.1")),
+            // and disposal policies", as the 4.0.1 edition numbers it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "3.2.1")),
             // The common control the control implements.
-            PublishedMapping::CommonControl("data-retention-and-records-management-policies"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "data-retention-and-records-management-policies",
+            )),
             // [8] The control the catalog publishes this one as an ALTERNATIVE to.
             PublishedMapping::RelatedControl {
                 control: PublishedControlRef::Identifier("bmnq0zblbrnn2ee921xh24pn2"),
@@ -339,14 +406,17 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((NIST_SP_800_53_R5, "SI-12")),
             PublishedMapping::Framework((FEDRAMP_R5, "SI-12")),
             PublishedMapping::Framework((PCI_DSS_V4_0, "3.2.1")),
+            // A row of the publication whose place this crate does not hold: the same
+            // retention requirement as the edition that numbers it 3.1 states it.
+            PublishedMapping::Framework((PCI_DSS_V3_2_1, "3.1")),
         ],
     },
     // The proactive control over a security-group rule that opens a remote administration
     // port to the internet: the catalog publishes it against the boundary-protection,
     // flow-enforcement and network-architecture requirements, at both FedRAMP baselines
     // and at the edition of the CIS Amazon Web Services benchmark it cross-walks the
-    // control at. Its published set also carries a COMMON_CONTROL row naming a common
-    // control this catalog publishes no identifier for, so that row is not served.
+    // control at, against the two controls it publishes the control against, and against
+    // the common control it implements.
     PublishedMappingSet {
         control: PublishedControlRef::Slug("require-ec2-security-group-no-public-admin-ingress"),
         mappings: &[
@@ -366,20 +436,39 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((FEDRAMP_R4, "SC-7 (5)")),
             // [5] "Inbound traffic to the trusted network is restricted".
             PublishedMapping::Framework((PCI_DSS_V4_0, "1.3.1")),
-            // [6] "Establish and maintain a secure network architecture".
-            PublishedMapping::Framework((CIS_CONTROLS_V8_0, "12.2")),
+            // [6] "Outbound traffic from the trusted network is restricted", as the 4.0.1
+            // edition states it.
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "1.3.2")),
             // [7] "Information flow enforcement", in the revision-5 baseline.
             PublishedMapping::Framework((FEDRAMP_R5, "AC-4")),
-            // [9] The sub-control over communication on unauthorized ports, numbered as
+            // [8] The sub-control over communication on unauthorized ports, numbered as
             // the 7.1 edition numbered it.
             PublishedMapping::Framework((CIS_CONTROLS_V7_1, "12.4")),
-            // [10] The control the catalog publishes this one as a COMPLEMENTARY to: the
+            // [9] A control the catalog publishes this one as a COMPLEMENTARY to.
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("df2ta5ytg2zatj1q7y5e09u32"),
+                relation_type: COMPLEMENTARY,
+            },
+            // [10] "Establish and maintain a secure network architecture".
+            PublishedMapping::Framework((CIS_CONTROLS_V8_0, "12.2")),
+            // [11] The control the catalog publishes this one as a COMPLEMENTARY to: the
             // detective control that reports the ingress rule this proactive control
             // rejects at deployment.
             PublishedMapping::RelatedControl {
                 control: PublishedControlRef::Identifier("5z82gribzptw1rdfcau8z9z7w"),
                 relation_type: COMPLEMENTARY,
             },
+            // Further rows of the publication whose place this crate does not hold:
+            // "boundary protection" in the revision-4 baseline and in the control catalogue
+            // the baselines are composed of, the benchmark safeguard over network traffic
+            // filtering between network segments, and the common control the control
+            // implements, named by the identifier the catalog publishes it under.
+            PublishedMapping::Framework((FEDRAMP_R4, "SC-7")),
+            PublishedMapping::Framework((CIS_CONTROLS_V8_0, "4.4")),
+            PublishedMapping::Framework((NIST_SP_800_53_R5, "SC-7")),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
+                "9vdb29o7zzu3aiwpqh5m35gvq",
+            )),
         ],
     },
     // ---------------------------------------------------------------------
@@ -413,39 +502,63 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 relation_type: ALTERNATIVE,
             },
             // [5] The common control the control implements.
-            PublishedMapping::CommonControl("fault-tolerance-and-redundancy"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "fault-tolerance-and-redundancy",
+            )),
         ],
     },
     // The control the catalog publishes against configuration-setting enforcement: the
-    // configuration-settings requirement of each framework edition that states it, and the
-    // common control over asset performance it implements. Its published set also carries a
-    // COMMON_CONTROL row naming a common control this catalog publishes no identifier for,
-    // so that row is not served.
+    // configuration-settings requirement of each framework edition that states it, the
+    // control it is published against, and the two common controls it implements — the one
+    // over asset performance its own entry of the published ontology names, and the one the
+    // catalog names by the identifier it publishes that common control under.
     PublishedMappingSet {
         control: PublishedControlRef::Identifier("5w9ie29h0nydz0kiqjaw8f5wg"),
         mappings: &[
-            // "Track, review, approve or disapprove, and log changes to organizational
-            // systems".
-            PublishedMapping::Framework((CMMC_LEVEL_2, "CM.L2-3.4.2")),
-            // The availability criterion over the capacity an entity maintains, in the
+            // [0] A common control the control implements, named by the identifier the
+            // catalog publishes it under.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
+                "30mf4xxk2johagsi97ynxz8ae",
+            )),
+            // [1] The availability criterion over the capacity an entity maintains, in the
             // dated edition of SOC 2.
             PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "A1.1")),
-            // The same change-control requirement in the controlled-unclassified-information
-            // publication the level above is read from.
+            // [2] The change-control requirement in the
+            // controlled-unclassified-information publication.
             PublishedMapping::Framework((NIST_SP_800_171_R2, "3.4.2")),
-            // "Configuration settings", in the dated CCCS profile and in the revision-5
-            // baseline — two publications composed of one control catalogue.
+            // [3], [5] "Configuration settings", in the dated CCCS profile and in the
+            // revision-5 baseline — two publications composed of one control catalogue.
             PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "CM-6")),
-            // "Configuration change control processes are in place".
+            // [4] "Configuration change control processes are in place".
             PublishedMapping::Framework((NIST_CSF_V1_1, "PR.IP-3")),
             PublishedMapping::Framework((FEDRAMP_R5, "CM-6")),
-            // The common control the control implements.
-            PublishedMapping::CommonControl("asset-performance-management"),
+            // [6] The common control over asset performance the control implements.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "asset-performance-management",
+            )),
+            // [7] "Track, review, approve or disapprove, and log changes to organizational
+            // systems".
+            PublishedMapping::Framework((CMMC_LEVEL_2, "CM.L2-3.4.2")),
+            // Further rows of the publication whose place this crate does not hold:
+            // "configuration settings" in the control catalogue the baselines above are
+            // composed of and in the revision-4 baseline, the CRI Profile's statements on
+            // adverse events and on network monitoring, the 2013 Annex A control over
+            // redundancy, and the control that reinforces this one.
+            PublishedMapping::Framework((NIST_SP_800_53_R5, "CM-6")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "DE.AE-03.01")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.IR-04.01")),
+            PublishedMapping::Framework((ISO_IEC_27001_2013_ANNEX_A, "A.17.2.1")),
+            PublishedMapping::Framework((FEDRAMP_R4, "CM-6")),
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("d5banuw10hyj2nkvb7o95l1br"),
+                relation_type: COMPLEMENTARY,
+            },
         ],
     },
     // The control the catalog publishes against data backup: the backup requirements of the
-    // frameworks it cross-walks into, and the two common controls over backup procedures
-    // and over backup and recovery testing it implements.
+    // frameworks it cross-walks into, the control it is published against, and the two
+    // common controls over backup procedures and over backup and recovery testing it
+    // implements.
     PublishedMappingSet {
         control: PublishedControlRef::Identifier("6m6ffltyr8ddio6ocdabw8xak"),
         mappings: &[
@@ -461,15 +574,37 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // "Recovery plans are executed".
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "RC.RP-01.01")),
             // The two common controls the control implements.
-            PublishedMapping::CommonControl("backup-and-recovery-procedures-and-testing"),
-            PublishedMapping::CommonControl("data-backup-procedures"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "backup-and-recovery-procedures-and-testing",
+            )),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "data-backup-procedures",
+            )),
+            // [8] onwards: the system-recovery enhancement in the two baselines read from
+            // the catalogue above, the 2013 Annex A control over backup, the CRI Profile's
+            // statement on backup protection, "system backup" in the dated CCCS profile,
+            // the ISM control over backup, the reliability best practice over recovery
+            // testing, and the control either of which satisfies what the pair is published
+            // against.
+            PublishedMapping::Framework((FEDRAMP_R4, "CP-10 (2)")),
+            PublishedMapping::Framework((FEDRAMP_R5, "CP-10 (2)")),
+            PublishedMapping::Framework((ISO_IEC_27001_2013_ANNEX_A, "A.12.3.1")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-11.01")),
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "CP-9")),
+            PublishedMapping::Framework((ACSC_ISM_02_MAR_2023, "ISM-1511")),
+            PublishedMapping::Framework((AWS_WAF_V10, "REL09-BP03")),
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("kzgddlkjzudxwosju830z1r3"),
+                relation_type: ALTERNATIVE,
+            },
         ],
     },
     // The control the catalog publishes against failover capability: the CRI Profile's
-    // infrastructure-resilience requirements, the ISM control over availability, the
-    // failover enhancement of the predictable-failure-prevention control, the reliability
-    // best practice over failover testing, the two controls it is published against, and the
-    // common control over fault tolerance and redundancy it implements.
+    // infrastructure-resilience and network-segmentation requirements, the ISM control over
+    // availability, the failover enhancement of the predictable-failure-prevention control,
+    // the reliability and performance best practices over failover, the two controls it is
+    // published against, and the common controls over fault tolerance and over
+    // high-availability architecture it implements.
     PublishedMappingSet {
         control: PublishedControlRef::Identifier("7e2vbhsghm8rh3nveq0kft19u"),
         mappings: &[
@@ -493,13 +628,24 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 control: PublishedControlRef::Identifier("22yu4cabtvco34emorco1lgiu"),
                 relation_type: COMPLEMENTARY,
             },
-            // The common control the control implements.
-            PublishedMapping::CommonControl("fault-tolerance-and-redundancy"),
+            // [7] The common control over fault tolerance the control implements.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "fault-tolerance-and-redundancy",
+            )),
+            // [8] to [10]: the common control over high-availability architecture the
+            // control also implements, the performance best practice over failover
+            // testing, and the CRI Profile's statement on network segmentation.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "high-availability-architecture",
+            )),
+            PublishedMapping::Framework((AWS_WAF_V10, "PERF05-BP04")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.IR-01.03")),
         ],
     },
     // The control the catalog publishes against the inventory an organization keeps of its
     // system components: the asset-inventory requirement of each framework edition that
-    // states it, and the common control over asset labeling it implements.
+    // states it, the control it is published against, and the common control over asset
+    // labeling it implements.
     PublishedMappingSet {
         control: PublishedControlRef::Identifier("8s5b7drmv03d0viy7kzxzzy0y"),
         mappings: &[
@@ -519,7 +665,57 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // The ISM control over an asset register, in the dated profile.
             PublishedMapping::Framework((ACSC_ISM_02_MAR_2023, "ISM-0336")),
             // The common control the control implements.
-            PublishedMapping::CommonControl("asset-labeling"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug("asset-labeling")),
+            // [8] onwards: "system component inventory" in the revision-4 baseline, the
+            // common criterion over logical access in the dated edition of SOC 2, the two
+            // inventory outcomes of the framework core, the CRI Profile's statement on
+            // asset inventories, the cost best practice over resource inventory, the
+            // benchmark safeguard over an inventory of authorized software, and the control
+            // either of which satisfies what the pair is published against.
+            PublishedMapping::Framework((FEDRAMP_R4, "CM-8")),
+            PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "CC6.1")),
+            PublishedMapping::Framework((NIST_CSF_V1_1, "ID.AM-2")),
+            PublishedMapping::Framework((NIST_CSF_V1_1, "ID.AM-1")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "ID.AM-02.01")),
+            PublishedMapping::Framework((AWS_WAF_V10, "COST03-BP02")),
+            PublishedMapping::Framework((CIS_CONTROLS_V8_0, "2.1")),
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("c8bwwjy1hoaj184ewfs89142i"),
+                relation_type: ALTERNATIVE,
+            },
+        ],
+    },
+    // The control the catalog publishes against the recovery of a system from its backups:
+    // the system-recovery enhancement at the publications that state it, the backup
+    // requirements of the frameworks it cross-walks into, the control that reinforces it,
+    // and the common control over backup procedures it implements.
+    PublishedMappingSet {
+        control: PublishedControlRef::Identifier("84nv76hw5unav96w8dhvnx5pw"),
+        mappings: &[
+            // [0] "System recovery and reconstitution | transaction recovery", in the dated
+            // CCCS profile, which writes an enhancement number without a space before the
+            // parenthesis.
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "CP-10(2)")),
+            // [1] The common control over backup procedures the control implements.
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "data-backup-procedures",
+            )),
+            // [2] The control that reinforces this one rather than replacing it.
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("4docid6lj7n5tstdmm7btegt1"),
+                relation_type: COMPLEMENTARY,
+            },
+            // [3] The ISM control the dated profile states on backup restoration.
+            PublishedMapping::Framework((ACSC_ISM_02_MAR_2023, "ISM-1515")),
+            // [4] "Identify and back up all data that needs to be backed up".
+            PublishedMapping::Framework((AWS_WAF_V10, "REL09-BP01")),
+            // [5] The same system-recovery enhancement as [0], in the revision-4 baseline,
+            // which writes an enhancement number with a space before the parenthesis.
+            PublishedMapping::Framework((FEDRAMP_R4, "CP-10 (2)")),
+            // [6] "System backup", in the revision-5 baseline.
+            PublishedMapping::Framework((FEDRAMP_R5, "CP-9")),
+            // [7] "Backups of data are created, protected, maintained and tested".
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-11.01")),
         ],
     },
     // The control the catalog publishes against cryptographic key establishment and
@@ -578,7 +774,9 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 relation_type: COMPLEMENTARY,
             },
             // The common control the control implements.
-            PublishedMapping::CommonControl("backup-and-recovery-procedures-and-testing"),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "backup-and-recovery-procedures-and-testing",
+            )),
         ],
     },
     // The control the catalog publishes against encryption of data at rest: the
@@ -707,25 +905,47 @@ pub(super) fn every_recorded_set_names_a_published_control() -> bool {
         })
 }
 
-/// Does every recorded COMMON_CONTROL row name a common control the catalog publishes its
-/// own identifier for?
+/// Does every recorded COMMON_CONTROL row name a common control by an identifier the
+/// catalog publishes?
 ///
-/// A mapping row names its target by the identifier the CATALOG assigns it, which is what
-/// a client joins the row to the common-control taxonomy by. A target this crate holds no
-/// published identifier for would be served under one derived from its slug
-/// ([`super::catalog_id`]), which names no entry the catalog publishes — so such a row is
-/// left out rather than recorded here, and this is what keeps one from creeping back in.
+/// A mapping row names its target by the identifier the CATALOG assigns it, which is what a
+/// client joins the row to the common-control taxonomy by. A row recorded by slug therefore
+/// has to name an entry the published ontology holds the catalog's own identifier for: were
+/// it served under one derived from its slug ([`super::catalog_id`]), it would name no entry
+/// the catalog publishes at all. A row recorded by identifier carries that identifier
+/// verbatim, so there is no slug to resolve.
 pub(super) fn every_recorded_common_control_row_names_a_published_entry() -> bool {
     PUBLISHED_CONTROL_MAPPINGS.iter().all(|set| {
         set.mappings.iter().all(|mapping| match mapping {
-            PublishedMapping::CommonControl(slug) => {
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(slug)) => {
                 super::published_ontology::published_catalog_identifier(
                     super::published_ontology::COMMON_CONTROL,
                     slug,
                 )
                 .is_some()
             }
-            PublishedMapping::Framework(_) | PublishedMapping::RelatedControl { .. } => true,
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(_))
+            | PublishedMapping::Framework(_)
+            | PublishedMapping::RelatedControl { .. } => true,
+        })
+    })
+}
+
+/// Every opaque common-control identifier this table records as published content: the
+/// identifier each COMMON_CONTROL row recorded under one names its target by.
+///
+/// These are identifiers the CATALOG assigns, recorded verbatim for a common control whose
+/// own published entry this crate does not hold. Reading them out is what lets the seed and
+/// its tests tell such a published identifier from one derived from a slug.
+pub(super) fn recorded_common_control_identifiers() -> impl Iterator<Item = &'static str> {
+    PUBLISHED_CONTROL_MAPPINGS.iter().flat_map(|set| {
+        set.mappings.iter().filter_map(|mapping| match mapping {
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(identifier)) => {
+                Some(*identifier)
+            }
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(_))
+            | PublishedMapping::Framework(_)
+            | PublishedMapping::RelatedControl { .. } => None,
         })
     })
 }

@@ -17,6 +17,7 @@ use serde_json::Value;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 
 use crate::control_catalog::{by_arn, drain, Emulator};
+use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
 
 /// The control domains Amazon Web Services publishes at the top of the Control Catalog
 /// ontology, which `src/state.rs` seeds by name.
@@ -287,8 +288,11 @@ async fn the_walk_from_every_domain_reaches_the_whole_ontology() {
             let common_controls =
                 drain(&emulator, "/common-controls", "CommonControls", Some(2), &body).await;
             assert!(
-                !common_controls.is_empty(),
-                "case objective {objective_arn}: an objective must have common controls under it"
+                common_controls.is_empty() == serves_no_common_control_set(objective_arn),
+                "case objective {objective_arn}: an objective must have common controls \
+                 under it, except the one `controlcatalog_published_asset_library`'s census \
+                 names, got {} rows",
+                common_controls.len()
             );
             reached_common_controls.extend(arns(&common_controls));
         }

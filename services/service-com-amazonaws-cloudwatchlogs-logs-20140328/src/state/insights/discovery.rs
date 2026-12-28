@@ -59,21 +59,27 @@ const MAX_FIELD_NAME_BYTES: usize = 512;
 /// number of them keeps one event's discovery linear in its length.
 const MAX_FRAGMENT_STARTS: usize = 32;
 
-/// The fields `message` names, each with the value it carries, and at most `budget` of them.
+/// The fields `message` names, each with the value it carries, and at most `budget` of them —
+/// beside them, which of those fields the message wrote as a STRING ([`Flattened::strings`]).
 ///
 /// `budget` is what is left of [`MAX_FIELDS_PER_EVENT`] once the fields CloudWatch Logs
 /// generates for the event have been counted, so what one event materialises is bounded
 /// whichever surface reads it.
-pub fn discovered_fields(message: &str, budget: usize) -> BTreeMap<String, String> {
-    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+pub fn discovered_fields(message: &str, budget: usize) -> Flattened {
+    let mut discovered = Flattened::default();
     if budget == 0 {
-        return fields;
+        return discovered;
     }
-    platform_fields(message, budget, &mut fields);
+    platform_fields(message, budget, &mut discovered.fields);
     if let Some(members) = first_json_object(message) {
         let mut walked = Flattened::default();
         for (key, value) in &members {
-            if fields.len().saturating_add(walked.fields.len()) >= budget {
+            if discovered
+                .fields
+                .len()
+                .saturating_add(walked.fields.len())
+                >= budget
+            {
                 break;
             }
             flatten_json(
@@ -85,9 +91,10 @@ pub fn discovered_fields(message: &str, budget: usize) -> BTreeMap<String, Strin
                 &mut walked,
             );
         }
-        fields.append(&mut walked.fields);
+        discovered.fields.append(&mut walked.fields);
+        discovered.strings.append(&mut walked.strings);
     }
-    fields
+    discovered
 }
 
 /// The name a key of the message is DISCOVERED under.
@@ -138,6 +145,16 @@ pub struct Flattened {
     /// ([`crate::state::insights::Record::mark_structure`]); they come from the SAME walk the
     /// fields do, so a container is named by exactly the path its value was stored under.
     pub containers: BTreeSet<String>,
+    /// The paths among them whose JSON value is a STRING: the value under such a path is TEXT,
+    /// whatever it spells — a quoted member holding digits carries the characters of those
+    /// digits and no number.
+    ///
+    /// Held beside the fields for the same reason the containers are: the path still carries
+    /// the text the member wrote, and what this adds is the TYPE the document gave it, which is
+    /// what a function defined over a number reads its operand by
+    /// ([`crate::state::insights::Record::holds_text`]). They come from the SAME walk the
+    /// fields do, so a string is named by exactly the path its value was stored under.
+    pub strings: BTreeSet<String>,
 }
 
 /// The fields the JSON value `value` names under `path`: the dotted paths its members are
@@ -189,6 +206,7 @@ fn flatten_json(
     }
     if containers == Containers::Stored {
         into.fields.insert(path.to_string(), rendered_json(value));
+        note_string(path, value, into);
         // A container is stored under its own path AND noted as one, in the same step, so the
         // two cannot name different paths.
         if matches!(
@@ -232,7 +250,17 @@ fn flatten_json(
         // A scalar, and a container the walk may not descend into, carry their own text.
         other => {
             into.fields.insert(path.to_string(), rendered_json(other));
+            note_string(path, other, into);
         }
+    }
+}
+
+/// Note `path` as a field the document wrote as a STRING, when that is what `value` is
+/// ([`Flattened::strings`]) — noted where the value is stored, so the two cannot name different
+/// paths.
+fn note_string(path: &str, value: &::serde_json::Value, into: &mut Flattened) {
+    if value.is_string() {
+        into.strings.insert(path.to_string());
     }
 }
 
@@ -377,8 +405,63 @@ mod tests {
     /// A field and the value discovered for it, for the assertions below.
     fn discovered(message: &str) -> Vec<(String, String)> {
         discovered_fields(message, MAX_FIELDS_PER_EVENT)
+            .fields
             .into_iter()
             .collect()
+    }
+
+    /// The fields of `message` the document wrote as STRINGS, in path order.
+    fn string_typed(message: &str) -> Vec<String> {
+        discovered_fields(message, MAX_FIELDS_PER_EVENT)
+            .strings
+            .into_iter()
+            .collect()
+    }
+
+    /// A member's TYPE is noted beside its value: a quoted member is a string whatever it
+    /// spells, and a number, a boolean and a null are none.
+    ///
+    /// The rows span what a JSON document writes under a key — text, digits in quotes, a bare
+    /// number, a boolean, a null, and members nested inside an object and a list.
+    #[test]
+    fn a_quoted_member_is_noted_as_a_string_whatever_it_spells() {
+        // (case, the message, the paths written as strings)
+        let cases: [(&str, &str, Vec<&str>); 6] = [
+            (
+                "digits in quotes beside a bare number",
+                r#"{"quoted":"1700000000000","bare":1700000000000}"#,
+                vec!["quoted"],
+            ),
+            ("plain text", r#"{"word":"soon"}"#, vec!["word"]),
+            (
+                "a boolean and a null are no strings",
+                r#"{"flag":true,"nul":null}"#,
+                vec![],
+            ),
+            (
+                "a nested member keeps the type of its own value",
+                r#"{"ctx":{"id":"7","n":7}}"#,
+                vec!["ctx.id"],
+            ),
+            (
+                "an item of a list",
+                r#"{"xs":["1",2]}"#,
+                vec!["xs.0"],
+            ),
+            (
+                "a float in quotes",
+                r#"{"ms":"-1.5"}"#,
+                vec!["ms"],
+            ),
+        ];
+        for (case, message, expected) in cases {
+            let found = string_typed(message);
+            let wanted: Vec<String> = expected.iter().map(|path| (*path).to_string()).collect();
+            assert_eq!(
+                found, wanted,
+                "case {case:?}: expected {wanted:?}, got {found:?}"
+            );
+        }
     }
 
     /// One row of the embedded-object table: the case, the message, and the fields it names.

@@ -455,11 +455,14 @@ fn cases() -> Vec<Case> {
                 ]),
                 ..Properties::default()
             }),
+            // Reported ascending by name, which is the order the registry keeps a
+            // type's searchable attributes in whatever order the create listed them —
+            // see the `thing_type_searchable_attribute_order` suite for that rule.
             properties: Properties {
                 searchable_attributes: Some(vec![
-                    "serial.number".to_string(),
-                    "owner@site".to_string(),
                     "line/1,2#3-4:5_6".to_string(),
+                    "owner@site".to_string(),
+                    "serial.number".to_string(),
                 ]),
                 ..Properties::default()
             },
@@ -489,7 +492,7 @@ fn cases() -> Vec<Case> {
             }),
             properties: Properties {
                 description: Some("Gateways: 2.4 GHz & 5 GHz".to_string()),
-                searchable_attributes: Some(vec!["serial".to_string(), "firmware".to_string()]),
+                searchable_attributes: Some(vec!["firmware".to_string(), "serial".to_string()]),
                 propagating_attributes: Some(vec![
                     propagating_all(),
                     propagating_connection_only(),
@@ -709,13 +712,16 @@ fn conflicting_pairs() -> Vec<(&'static str, Properties, Properties)> {
             },
         ),
         (
-            "the searchable attributes are reordered",
+            // WHICH names the type carries is what the conflict is decided on; the ORDER
+            // they were listed in is not part of the stored configuration, which the
+            // `thing_type_searchable_attribute_order` suite covers.
+            "a searchable attribute is replaced",
             Properties {
-                searchable_attributes: Some(vec!["serial".to_string(), "firmware".to_string()]),
+                searchable_attributes: Some(vec!["firmware".to_string(), "serial".to_string()]),
                 ..Properties::default()
             },
             Properties {
-                searchable_attributes: Some(vec!["firmware".to_string(), "serial".to_string()]),
+                searchable_attributes: Some(vec!["model".to_string(), "serial".to_string()]),
                 ..Properties::default()
             },
         ),

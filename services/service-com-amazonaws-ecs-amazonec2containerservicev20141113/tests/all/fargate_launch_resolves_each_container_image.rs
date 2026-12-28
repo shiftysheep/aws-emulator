@@ -102,11 +102,13 @@ const PROGRAM_THAT_ENDS: [&str; 3] = ["sh", "-c", "exit 0"];
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}],"#,
     r#""annotations":{"org.opencontainers.image.title":"main"}}"#
 );
 const OTHER_MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}],"#,
     r#""annotations":{"org.opencontainers.image.title":"other"}}"#
 );
 

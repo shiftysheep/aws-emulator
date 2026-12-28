@@ -8,7 +8,10 @@
 //! `DisassociateWebACL` takes it away, and a resource carries at most ONE web ACL.
 //! A request naming an ARN of a resource kind a web ACL cannot be put in front of
 //! is refused with `WAFInvalidParameterException`, one naming a web ACL this
-//! account does not hold with `WAFNonexistentItemException`, and one naming a web
+//! account does not hold with `WAFNonexistentItemException`, one naming a protected
+//! resource the service that OWNS it does not hold with
+//! `WAFUnavailableEntityException` — the target could not be RETRIEVED, whatever kind
+//! of resource the ARN names — and one naming a web
 //! ACL whose `Scope` does not serve that resource kind with
 //! `WAFInvalidParameterException` — all HTTP 400.
 //!
@@ -148,20 +151,21 @@ pub(crate) async fn web_acl_for_resource(waf: &Waf, resource_arn: &str) -> Optio
 
 /// WAF puts a web ACL in front of a resource it can RETRIEVE: a protected resource
 /// that the service which owns it does not hold is refused — as a resource WAF could
-/// not retrieve by the association write, which is the class a user pool's kind
-/// carries in the catalogue of protected-resource forms, and as a binding that does
+/// not retrieve by the association write, whatever KIND of resource the ARN names, and
+/// as a binding that does
 /// not exist by the reads addressed by the same ARN — and one it does hold is bound
 /// and read back.
 ///
 /// The rule generalises over which service owns the resource; it is driven here
-/// through an Amazon Cognito user pool, one of the eight forms
+/// through an Amazon Cognito user pool, one of the forms
 /// `AssociateWebACLRequest$ResourceArn` takes, with that service mounted on the same
 /// engine as the assembled emulator mounts it — so what answers about the pool is the
 /// service that owns it, and a pool that was never created cannot pass.
 ///
 /// The rows span the ways a resource can fail to be there — a pool id no create
-/// minted, a pool whose id differs from a real one by a character, and a pool that
-/// existed and was deleted — against the controls that differ from them by that fact
+/// minted, a pool whose id differs from a real one by a character, a pool that
+/// existed and was deleted, and a pool id of the shortest shape
+/// the owning service mints — against the controls that differ from them by that fact
 /// alone: the real pool, which binds, and the real pool before anything was put in
 /// front of it, which reports a null web ACL ("if there is no associated resource, WAF
 /// returns a null web ACL", `GetWebACLForResourceResponse$WebACL`) rather than a
@@ -173,7 +177,7 @@ async fn a_protected_resource_the_owning_service_does_not_hold_is_refused() {
     const NONEXISTENT_ITEM: &str =
         "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
     /// The sentence `WAFUnavailableEntityException` carries, as recorded — the refusal
-    /// the ASSOCIATION answers for an unresolvable ARN of this resource kind.
+    /// the ASSOCIATION answers for an unresolvable `ResourceArn`.
     const UNAVAILABLE_ENTITY: &str =
         "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
 
@@ -229,6 +233,11 @@ async fn a_protected_resource_the_owning_service_does_not_hold_is_refused() {
             format!("{pool}X"),
         ),
         ("a pool that was deleted", deleted.clone()),
+        (
+            // A pool id of the shortest shape the owning service mints, which no create made.
+            "a pool id of the shortest shape",
+            "arn:aws:cognito-idp:us-west-2:000000000000:userpool/us-west-2_a".to_string(),
+        ),
     ];
     for (case, resource_arn) in &absent {
         let refusal = waf

@@ -33,11 +33,21 @@ pub fn amazon_assigned_public_hostname(interface: &NetworkInterface) -> String {
                 .flatten()
                 .filter_map(|held| held.association.as_ref()),
         )
-        .find(|association| {
-            association.ip_owner_id.as_deref() == Some(AMAZON_ASSIGNED_IP_OWNER_ID)
-        })
+        .find(|association| amazon_assigned_address(association))
         .and_then(|association| association.public_dns_name.clone())
         .unwrap_or_default()
+}
+
+/// Whether the public IPv4 address this association reports is one AWS ASSIGNED the interface
+/// rather than an Elastic IP the account allocated.
+///
+/// "The ID of the Elastic IP address owner" (`NetworkInterfaceAssociation$IpOwnerId`) is what
+/// tells the two apart: an address AWS assigned is owned by AWS
+/// ([`AMAZON_ASSIGNED_IP_OWNER_ID`]), and one the account allocated by that account. The ONE
+/// reading of that on an association, so every projection that has to tell the two kinds apart
+/// reads it the same way.
+pub fn amazon_assigned_address(association: &NetworkInterfaceAssociation) -> bool {
+    association.ip_owner_id.as_deref() == Some(AMAZON_ASSIGNED_IP_OWNER_ID)
 }
 
 /// Whether an interface of type `interface_type` has a source/destination check at all.
@@ -1027,9 +1037,14 @@ pub fn reported_network_interface(
 ) -> NetworkInterface {
     let announced_association = |association: &NetworkInterfaceAssociation| {
         NetworkInterfaceAssociation {
-            public_dns_name: announced_public_hostname(
-                association.public_dns_name.as_deref(),
-                announced_host,
+            // The member is reported on EVERY association this shape answers with, empty
+            // rather than absent for an interface that holds no public hostname — exactly as
+            // the interface's own `publicDnsName` is reported either way — so a client reading
+            // the name off an association under `privateIpAddressesSet` and one reading it off
+            // the interface's own association find the same member with the same value.
+            public_dns_name: Some(
+                announced_public_hostname(association.public_dns_name.as_deref(), announced_host)
+                    .unwrap_or_default(),
             ),
             ..association.clone()
         }
@@ -1067,10 +1082,10 @@ pub fn reported_network_interface(
 /// name where it names none — `None` for a record that carries no such member.
 ///
 /// A public hostname is an address of THIS PROCESS rather than a property of the resource
-/// ([`held_public_hostname`] states why), and which address this process answers at is a fact of
+/// ([`public_hostname`] states why), and which address this process answers at is a fact of
 /// the endpoint it is served at. So the STORE says whether the resource has a hostname to
-/// announce at all — the half of it the VPC's `enableDnsHostnames` attribute and the kind of
-/// address decide — and this says what every report of it NAMES, which is why a report answers
+/// announce at all — the half of it the VPC's `enableDnsHostnames` attribute decides — and this
+/// says what every report of it NAMES, which is why a report answers
 /// from the endpoint it was reached at rather than from the one the address was assigned under.
 ///
 /// The ONE filter behind every public-hostname member of an interface's reports — its own
@@ -1169,13 +1184,19 @@ pub(super) fn instance_network_interface_view(
     //
     // Its public hostname follows the one reading of whether the instance has been assigned
     // one: the ADDRESS is reported from the launch's own answer on, and the name of it only
-    // once the launch that assigns it has finished.
-    let interface_association =
-        |association: &NetworkInterfaceAssociation| InstanceNetworkInterfaceAssociation {
+    // once the launch that assigns it has finished. `names_the_hostname` is whether THIS
+    // projection of the association carries the name at all: the instance report carries it
+    // beside a private address only for an address AWS assigned the interface (the
+    // `amazon`-owned one), the Elastic IP the account allocated being named where the address
+    // itself is reported — the interface's own association and the instance's `dnsName`.
+    let interface_association = |association: &NetworkInterfaceAssociation,
+                                 names_the_hostname: bool|
+     -> InstanceNetworkInterfaceAssociation {
+        InstanceNetworkInterfaceAssociation {
             carrier_ip: association.carrier_ip.clone(),
             customer_owned_ip: association.customer_owned_ip.clone(),
             ip_owner_id: association.ip_owner_id.clone(),
-            public_dns_name: holds_public_hostname
+            public_dns_name: (holds_public_hostname && names_the_hostname)
                 .then(|| {
                     announced_public_hostname(
                         association.public_dns_name.as_deref(),
@@ -1184,14 +1205,18 @@ pub(super) fn instance_network_interface_view(
                 })
                 .flatten(),
             public_ip: association.public_ip.clone(),
-        };
+        }
+    };
     // The same association as the INTERFACE reports: a public address is bound to one
     // private address of the interface, and AWS reports it against both — the interface and
     // that private address — with the same addressing members, the public hostname included.
     // So the one stored association is projected once and read the same way wherever a
     // client walks to it.
     InstanceNetworkInterface {
-        association: interface.association.as_ref().map(interface_association),
+        association: interface
+            .association
+            .as_ref()
+            .map(|association| interface_association(association, true)),
         attachment: Some(InstanceNetworkInterfaceAttachment {
             attach_time: attachment.attach_time,
             attachment_id: attachment.attachment_id.clone(),
@@ -1232,7 +1257,9 @@ pub(super) fn instance_network_interface_view(
             addresses
                 .iter()
                 .map(|address| InstancePrivateIpAddress {
-                    association: address.association.as_ref().map(interface_association),
+                    association: address.association.as_ref().map(|association| {
+                        interface_association(association, amazon_assigned_address(association))
+                    }),
                     primary: address.primary,
                     private_dns_name: resolved_private_dns_name(
                         address.private_dns_name.as_deref(),
@@ -1877,8 +1904,10 @@ pub fn multipath_resilience_status(requester_allows: bool, accepter_allows: bool
 /// Three rules, each the member's own: "If you don't specify this parameter, the default is
 /// `false`" (`$AllowMultipathResilience`); "You can specify this parameter ONLY IF
 /// `AllowMultipathResilience` is `true`", which is a pair of parameters that cannot hold
-/// together and so EC2's `InvalidParameterCombination`; and "If `AllowMultipathResilience` is
-/// `true` and you don't specify a mode, the default is `always-on`"
+/// together and so EC2's `InvalidParameterCombination`, in the fixed sentence EC2 words that
+/// dependency with — the two members named bare, whichever structure the request carried them
+/// under; and "If `AllowMultipathResilience` is `true` and you don't specify a mode, the default
+/// is `always-on`"
 /// ([`MULTIPATH_RESILIENCE_MODE_ALWAYS_ON`]). A mode the enum does not publish is refused
 /// with `InvalidParameterValue`, the way every other enum this crate reads by hand is. The
 /// mode comes back only for a side that allows multipath resilience, which is the rule the
@@ -1900,10 +1929,10 @@ pub fn multipath_resilience_choice<E>(
             )));
         }
         if !allows {
-            return Err(invalid_parameter_combination(format!(
-                "{parameter_path}.MultipathResilienceMode can only be specified when \
-                 {parameter_path}.AllowMultipathResilience is true"
-            )));
+            return Err(invalid_parameter_combination(
+                "MultipathResilienceMode may only be specified when AllowMultipathResilience is \
+                 set to true.",
+            ));
         }
     }
     let mode = allows.then(|| {

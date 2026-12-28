@@ -198,10 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance this
-        // account does not hold is refused rather than read as a queue edit. Connect states
-        // ONE not-found sentence for every resource of the queue plane
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so the
-        // refusal is the same words whichever of the three resources resolved to nothing.
+        // account does not hold is refused rather than read as a queue edit. The instance and
+        // the quick connects are the resources this request REFERENCES, so each states this
+        // service's fixed not-found sentence (`crate::state::resource_not_found`), while the
+        // QUEUE is the resource it addressed and the queue plane names it
+        // (`crate::state::queue_not_found`).
         let instance = store
             .instances
             .get_mut(&input.instance_id)
@@ -219,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let queue = instance
             .queues
             .get_mut(&input.queue_id)
-            .ok_or_else(resource_not_found)?;
+            .ok_or_else(|| queue_not_found(&input.queue_id))?;
 
         // The association is a SET: the queue keeps the union of what it already holds and
         // what this call names, so naming an identifier twice — or one an earlier call
@@ -257,11 +258,20 @@ fn invalid_parameter(member: &str) -> AssociateQueueQuickConnectsError {
     .into()
 }
 
-/// This service's one not-found sentence (HTTP 404), stated for the instance, for a quick
-/// connect inside it and for the queue alike ([`crate::state::resource_not_found`]).
+/// This service's one not-found sentence (HTTP 404), stated for the instance and for a quick
+/// connect inside it alike ([`crate::state::resource_not_found`]).
 fn resource_not_found() -> AssociateQueueQuickConnectsError {
     AssociateQueueQuickConnectsErrorModeled::ResourceNotFoundException(
         crate::state::resource_not_found(),
+    )
+    .into()
+}
+
+/// The same modelled 404 for the QUEUE this request addressed, which the queue plane names
+/// ([`crate::state::queue_not_found`]).
+fn queue_not_found(queue_id: &str) -> AssociateQueueQuickConnectsError {
+    AssociateQueueQuickConnectsErrorModeled::ResourceNotFoundException(
+        crate::state::queue_not_found(queue_id),
     )
     .into()
 }

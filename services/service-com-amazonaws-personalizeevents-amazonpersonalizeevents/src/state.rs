@@ -588,18 +588,18 @@ pub fn in_dataset_group(dataset_arn: &str, group_arn: &str) -> bool {
 /// dataset's own ARN names both its group and its type ([`in_dataset_group`]), so the
 /// dataset behind a stream is the group's dataset of that type.
 ///
-/// NO columns — so nothing is constrained — when the tracker records no dataset group,
-/// when the group holds no dataset of that type, and when the dataset it holds was
-/// registered without a schema: this service never mints a schema, so a column it was not
-/// told about constrains nothing.
+/// NO columns — so nothing is constrained — when the tracker records no dataset group and
+/// when the group holds no dataset of that type. A dataset the group DOES hold answers with
+/// its own columns ([`Dataset::columns`]), which is where a dataset registered without a
+/// schema is decided, once for every caller: this function adds only the resolution of the
+/// dataset, never a second reading of its schema.
 pub fn dataset_group_schema_columns(
     datasets: &BTreeMap<String, Dataset>,
     dataset_group_arn: Option<&str>,
     dataset_type: DatasetType,
 ) -> Vec<SchemaColumn> {
     dataset_group_dataset(datasets, dataset_group_arn, dataset_type)
-        .and_then(|dataset| dataset.schema.as_deref())
-        .map(schema::schema_columns)
+        .map(Dataset::columns)
         .unwrap_or_default()
 }
 
@@ -771,6 +771,26 @@ impl Dataset {
             MetadataKind::Actions => &mut self.actions,
         }
     }
+
+    /// This dataset's columns: its [`schema`](Dataset::schema) document parsed
+    /// ([`schema::schema_columns`]) into the columns every record put into it is judged
+    /// against ([`schema::validate_properties`]).
+    ///
+    /// The ONE reading of "this dataset's columns", because the question is the same one
+    /// about the same field however the caller reached the dataset: a metadata put addresses
+    /// it by its own ARN ([`put_metadata_records`]) and an event-stream put reaches it
+    /// through the tracker's dataset group ([`dataset_group_schema_columns`]), and the
+    /// records of one dataset cannot be judged by two column lists.
+    ///
+    /// NO columns — so nothing is constrained — for a dataset registered without a schema:
+    /// this service never mints a schema, so a column it was not told about constrains
+    /// nothing.
+    pub fn columns(&self) -> Vec<SchemaColumn> {
+        self.schema
+            .as_deref()
+            .map(schema::schema_columns)
+            .unwrap_or_default()
+    }
 }
 
 /// What a metadata put answers for a `datasetArn` that resolves to a dataset of the type
@@ -901,15 +921,10 @@ fn ingest_metadata_records(
     let mut parsed = Vec::with_capacity(records.len());
     {
         // The dataset's own columns, as the control plane recorded them with the ARN, read
-        // once for the batch. A record's `properties` ARE those columns in another
-        // spelling, so every record is checked against them before any of the batch is
-        // stored. A dataset registered without a schema has no columns and constrains
-        // nothing.
-        let columns = dataset
-            .schema
-            .as_deref()
-            .map(schema::schema_columns)
-            .unwrap_or_default();
+        // once for the batch through the dataset's own accessor — the same reading the
+        // event streams get. A record's `properties` ARE those columns in another spelling,
+        // so every record is checked against them before any of the batch is stored.
+        let columns = dataset.columns();
         for (id, raw) in records {
             let properties = match raw {
                 Some(raw) => Some(
@@ -1087,3 +1102,9 @@ mod metadata_put_failure_rendering;
 #[cfg(test)]
 #[path = "state/action_interactions_capability.rs"]
 mod action_interactions_capability;
+
+/// Which columns a dataset yields, asked through a metadata put and through an event
+/// stream — the two routes that reach a dataset differently and read its columns alike.
+#[cfg(test)]
+#[path = "state/dataset_columns_read_once.rs"]
+mod dataset_columns_read_once;

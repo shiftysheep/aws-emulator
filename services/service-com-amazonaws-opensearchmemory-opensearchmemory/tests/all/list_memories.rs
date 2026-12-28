@@ -778,9 +778,11 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
         listed.body
     );
 
-    // The same sentence family answers the WRITE side, where the name is read from the
-    // `name` member and the request carries no memory type — "the memory's type comes from
-    // that strategy" — so the same template renders without the type clause.
+    // The WRITE side, where the name is read from the `name` member and the request carries
+    // no memory type — "the memory's type comes from that strategy" — is refused in the
+    // words of ITS class instead: it names the member, the name, the space the request
+    // looked in, and the one remedy a pre-formed memory has. The whole class is
+    // `undeclared_strategy_refusals`'.
     let refused_write = seeded
         .emulator
         .call(
@@ -796,8 +798,12 @@ async fn a_strategy_the_space_does_not_declare_is_refused() {
     refused_write.assert_error("the write side", CLIENT_FAULT_STATUS, "ValidationException");
     assert_eq!(
         refused_write.message(),
-        "No strategy named 'no-such-strategy' exists in this space.",
-        "case {:?}: expected the undeclared-strategy sentence, got {}",
+        format!(
+            "name 'no-such-strategy' does not match any strategy declared on space {}; \
+             declare the strategy before submitting a pre-formed memory to it",
+            seeded.space_id
+        ),
+        "case {:?}: expected the write's undeclared-strategy sentence, got {}",
         "the write side",
         refused_write.body
     );

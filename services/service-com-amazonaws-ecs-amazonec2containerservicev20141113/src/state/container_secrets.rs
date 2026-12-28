@@ -1369,6 +1369,117 @@ mod tests {
         }
     }
 
+    /// One row of
+    /// [`the_stop_of_a_task_whose_secret_could_not_be_retrieved_names_the_retrieval`]: the
+    /// secret a reference names, the value it holds, the key the reference selects, and the
+    /// account the retrieval answers with — `None` where the reference resolves, which earns no
+    /// stop at all.
+    struct RetrievalRow {
+        /// What the row is, named by every assertion it makes.
+        case: &'static str,
+        /// The secret the reference names, which the account names it by.
+        secret_arn: &'static str,
+        /// The string value that secret holds.
+        held: &'static str,
+        /// The JSON key the reference's selector names.
+        json_key: &'static str,
+        /// The failure the retrieval answers with, or `None` where there is none.
+        failure: Option<&'static str>,
+        /// What the reference exposes where it resolves: the value that one key states.
+        exposed: &'static str,
+    }
+
+    /// RULE: a task whose containers could not be created because an execution resource could
+    /// not be retrieved is stopped with the agent's `ResourceInitializationError` for that
+    /// retrieval — the step it failed at, the store it read from and how often the call was
+    /// retried — carrying the account the store that OWNS the resource gave, so every variable
+    /// part of the reason (the secret, the key, the form the retrieved value took) comes from
+    /// the reference and the retrieved value and none of it from the wording; a reference that
+    /// resolves earns no such reason at all.
+    #[test]
+    fn the_stop_of_a_task_whose_secret_could_not_be_retrieved_names_the_retrieval() {
+        // The fixed text the agent words this stop with, written out here rather than read off
+        // the implementation, so a change to either is a failing case.
+        const AGENT_WORDING: &str = "ResourceInitializationError: unable to pull secrets or \
+                                     registry auth: execution resource retrieval failed: unable \
+                                     to retrieve secret from asm: service call has been retried \
+                                     1 time(s): ";
+        // A second secret, of another Region and another account: the reason names whichever
+        // secret the reference does.
+        const OTHER_SECRET: &str =
+            "arn:aws:secretsmanager:eu-west-1:123456789012:secret:other-ZyXwVu";
+        let rows = &[
+            RetrievalRow {
+                case: "a json key the retrieved document does not state",
+                secret_arn: SECRET,
+                held: "{\"USERNAME\":\"admin\"}",
+                json_key: "PASSWORD",
+                failure: Some("json key PASSWORD not found in secret: \
+                               arn:aws:secretsmanager:us-west-2:000000000000:secret:injected-AbCdEf"),
+                exposed: "",
+            },
+            RetrievalRow {
+                case: "another key, absent from another secret's document",
+                secret_arn: OTHER_SECRET,
+                held: "{\"PASSWORD\":\"s3cret\"}",
+                json_key: "API_TOKEN",
+                failure: Some("json key API_TOKEN not found in secret: \
+                               arn:aws:secretsmanager:eu-west-1:123456789012:secret:other-ZyXwVu"),
+                exposed: "",
+            },
+            RetrievalRow {
+                case: "a retrieved value that is no document of keys at all",
+                secret_arn: OTHER_SECRET,
+                held: "a plain pass phrase",
+                json_key: "PASSWORD",
+                failure: Some(
+                    "Invalid JSON format for secret \
+                     arn:aws:secretsmanager:eu-west-1:123456789012:secret:other-ZyXwVu",
+                ),
+                exposed: "",
+            },
+            RetrievalRow {
+                case: "a json key the retrieved document does state",
+                secret_arn: SECRET,
+                held: "{\"PASSWORD\":\"s3cret\"}",
+                json_key: "PASSWORD",
+                failure: None,
+                exposed: "s3cret",
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let exposed = exposed_value(row.held, Some(row.json_key), row.secret_arn);
+            match (exposed, row.failure) {
+                (Ok(value), None) => assert_eq!(
+                    value, row.exposed,
+                    "case {case:?}: expected the selected key's own value {:?}, got {value:?}",
+                    row.exposed
+                ),
+                (Ok(value), Some(failure)) => panic!(
+                    "case {case:?}: expected the retrieval to fail with {failure:?}, it exposed \
+                     {value:?}"
+                ),
+                (Err(failure), None) => panic!(
+                    "case {case:?}: expected the retrieval to resolve, it failed with {failure:?}"
+                ),
+                (Err(failure), Some(expected_failure)) => {
+                    assert_eq!(
+                        failure, expected_failure,
+                        "case {case:?}: expected the store's account {expected_failure:?}, got \
+                         {failure:?}"
+                    );
+                    let reason = unable_to_retrieve_secret_message(&failure);
+                    let expected = format!("{AGENT_WORDING}{expected_failure}");
+                    assert_eq!(
+                        reason, expected,
+                        "case {case:?}: expected the stop to report {expected:?}, got {reason:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The 32-byte seed the drawn half of
     /// [`a_selected_json_key_exposes_only_that_keys_value`] is generated from, written out by
     /// every drawn case so a failing one names the sequence it came from and can be drawn again

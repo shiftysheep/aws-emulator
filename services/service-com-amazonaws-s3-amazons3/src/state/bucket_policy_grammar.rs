@@ -108,7 +108,7 @@ pub enum BucketPolicyDefect {
     /// A statement names no resources for its actions to apply to — S3's own clause, which it
     /// states in a sentence about the STATEMENT rather than about the element, and which
     /// therefore locates the statement it is about in the `<Detail>` of the same document
-    /// ([`Self::detail`]).
+    /// ([`Self::detail`]), naming it and the element it owes.
     StatementMissingResource(super::PolicyStatementLocation),
 }
 
@@ -166,16 +166,17 @@ impl BucketPolicyDefect {
     /// A policy-document refusal of this operation locates itself in the `<Detail>` whenever the
     /// fixed sentence of its class names nothing of the document: the sentence about a statement
     /// that owes an element S3 itself requires says neither which element nor which statement,
-    /// so the statement is named beside it, in the one shape a refusal ABOUT a statement is
-    /// located by here — the action it carries and the `Sid` it is named by
-    /// ([`super::PolicyStatementLocation`], the shape the refusal of an action that applies to
-    /// no resource the statement names is located by). Every other clause states the element it
+    /// so both are named beside it — the statement by the `Sid` it states, or by the placeholder
+    /// S3 mints from its position for a statement stating none
+    /// ([`super::MissingStatementElement`]). Every other clause states the element it
     /// owes, the value it could not read or the name it did not define in the sentence itself,
     /// so there is nothing left to locate.
     #[must_use]
     pub fn detail(&self) -> Option<String> {
         match self {
-            Self::StatementMissingResource(location) => Some(location.detail()),
+            Self::StatementMissingResource(location) => {
+                Some(location.missing_element(RESOURCE_ELEMENTS.0))
+            }
             _ => None,
         }
     }
@@ -235,7 +236,10 @@ pub fn bucket_policy_defect(document: &str) -> Option<BucketPolicyDefect> {
     }) {
         return Some(BucketPolicyDefect::UndefinedVersion);
     }
-    statements.into_iter().find_map(statement_defect)
+    statements
+        .into_iter()
+        .enumerate()
+        .find_map(|(index, statement)| statement_defect(statement, index))
 }
 
 /// The first member name `value` carries that is not one of `defined`, or `None` for a value
@@ -249,7 +253,13 @@ fn undefined_element_of(value: &::serde_json::Value, defined: &[&str]) -> Option
 }
 
 /// The clause ONE statement breaks, or `None` for a statement the language reads.
-fn statement_defect(statement: &::serde_json::Value) -> Option<BucketPolicyDefect> {
+///
+/// `index` is the statement's position in the document, counted from zero, which is how a
+/// refusal about a statement stating no `Sid` names it ([`super::policy_statement_name`]).
+fn statement_defect(
+    statement: &::serde_json::Value,
+    index: usize,
+) -> Option<BucketPolicyDefect> {
     // A statement is an object of policy elements; anything else in the `Statement` element
     // is no statement, so the document is not readable as a policy.
     let Some(statement) = statement.as_object() else {
@@ -291,7 +301,7 @@ fn statement_defect(statement: &::serde_json::Value) -> Option<BucketPolicyDefec
     }
     if !names_a_value_under(statement, RESOURCE_ELEMENTS) {
         return Some(BucketPolicyDefect::StatementMissingResource(
-            super::PolicyStatementLocation::of(statement),
+            super::PolicyStatementLocation::of(statement, index),
         ));
     }
     // Each of those pairs is a CHOICE: the policy language defines a complement spelling beside

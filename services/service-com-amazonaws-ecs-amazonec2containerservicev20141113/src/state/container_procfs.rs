@@ -77,6 +77,15 @@ pub const PROC_PARTITIONS_PATH: &str = "/proc/partitions";
 /// directory".
 pub const PROC_SELF_STATUS_PATH: &str = "/proc/self/status";
 
+/// Where it publishes that same status under the process's OWN directory: "there is a numerical
+/// subdirectory for each running process ... the subdirectory is named by the process ID"
+/// (proc(5)), which is what `/proc/self` resolves to for the process reading it — so a program
+/// that names its own id reads the file it reads through `/proc/self`.
+#[must_use]
+pub fn process_status_path(pid: i64) -> String {
+    format!("{PROC_DIRECTORY}/{pid}/status")
+}
+
 /// The filesystem a container's ROOT is: the union mount the container runtime's storage
 /// driver assembles out of the image's layers and the container's own writable one, which is
 /// what a mount row names in both its device and its type column for `/`.

@@ -1892,9 +1892,20 @@ pub use service_common::rds_cluster_parameters::{
     validate_parameter_name, validate_parameter_setting, ClusterParameterSpec,
     ParameterSourceFilter, APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT,
     APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC, DOCDB_CLUSTER_PARAMETERS,
+    DOCDB_ENGINE_SETTLED_PARAMETERS, DOCDB_GLOBAL_DATABASE_RPO,
     DOCDB_PARAMETER_GROUP_FAMILIES, DOCDB_PUBLISHED_PARAMETER_SOURCE, MAX_PARAMETERS_PER_MODIFY,
     MAX_PARAMETER_GROUP_NAME_LEN, PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM,
     PARAMETER_SOURCE_USER,
+};
+
+/// The parameters one FAMILY of this engine publishes \u2014 the entries of the shared catalog
+/// that family's own release line carries \u2014 and the source each of them is reported under.
+///
+/// Both are the shared statement of the one front door this service is a view of
+/// (`::service_common::rds_cluster_parameters`), so this view and the Amazon RDS view of the
+/// same door cannot publish a different list for a family, or a different source for an entry.
+pub use ::service_common::rds_cluster_parameters::{
+    docdb_family_parameters, docdb_published_parameter_source,
 };
 
 /// One parameter value a caller set on a group.
@@ -1998,11 +2009,11 @@ impl DbClusterParameterGroupRecord {
 /// caller asks for the engine's own parameters rather than the group's.
 ///
 /// The reported `Source` is the published entry's own
-/// ([`DOCDB_PUBLISHED_PARAMETER_SOURCE`], which states why every parameter of this engine's
-/// catalog carries it), not a constant of this projection: the member names where the
-/// reported value comes from, and that is a fact about the parameter rather than about the
-/// call that reports it, so every view of this front door reports one parameter under one
-/// source.
+/// (`::service_common::rds_cluster_parameters::docdb_published_parameter_source`, which states
+/// why each parameter of this engine's catalog carries the source it does), not a constant of
+/// this projection: the member names where the reported value comes from, and that is a fact
+/// about the parameter rather than about the call that reports it, so every view of this front
+/// door reports one parameter under one source.
 ///
 /// `family` is carried because `MinimumEngineVersion` is answered about the family the
 /// group belongs to and not about the engine as a whole; see
@@ -2012,7 +2023,7 @@ pub fn engine_default_parameter_to_shape(family: &str, spec: &ClusterParameterSp
         parameter_name: Some(spec.name.to_string()),
         parameter_value: spec.published_default().map(str::to_string),
         description: Some(spec.description.to_string()),
-        source: Some(DOCDB_PUBLISHED_PARAMETER_SOURCE.to_string()),
+        source: Some(docdb_published_parameter_source(spec.name).to_string()),
         apply_type: Some(spec.apply_type.to_string()),
         data_type: Some(spec.data_type.to_string()),
         allowed_values: Some(spec.allowed_values.to_string()),

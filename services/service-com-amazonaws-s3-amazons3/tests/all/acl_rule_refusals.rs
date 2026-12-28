@@ -31,11 +31,10 @@
 //! handler's internals.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    canonical_user_id, ALL_USERS_GROUP_URI, CANONICAL_USER_ID_ARGUMENT, CANONICAL_USER_ID_DIGITS,
-    GRANTEE_CANONICAL_USER, GRANTEE_GROUP, GROUP_URI_ARGUMENT, INVALID_ARGUMENT_CODE,
-    INVALID_GRANTEE_ID_MESSAGE, INVALID_GROUP_URI_MESSAGE, LOG_DELIVERY_GROUP_URI,
-    MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE, MAX_ACL_GRANTS, PERMISSION_READ,
-    PREDEFINED_GROUP_URIS,
+    canonical_user_id, ALL_USERS_GROUP_URI, CANONICAL_USER_ID_DIGITS, GRANTEE_CANONICAL_USER,
+    GRANTEE_GROUP, INVALID_ARGUMENT_CODE, INVALID_GRANTEE_ID_MESSAGE, INVALID_GROUP_URI_MESSAGE,
+    LOG_DELIVERY_GROUP_URI, MALFORMED_ACL_CODE, MALFORMED_ACL_MESSAGE, MAX_ACL_GRANTS,
+    PERMISSION_READ, PREDEFINED_GROUP_URIS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -170,6 +169,14 @@ fn malformed_acl() -> Expected {
     }
 }
 
+/// The `<ArgumentName>` S3 names a refused GRANTEE by: the `Grantee` MEMBER the value arrived
+/// in, spelled as the sentence beside it names it — `id` for the canonical user id ("Invalid
+/// id") and `uri` for the predefined group's URI ("Invalid group uri"). Written out here as the
+/// wire text a client reads rather than taken from the code under test.
+const GRANTEE_ID_ARGUMENT: &str = "id";
+/// See [`GRANTEE_ID_ARGUMENT`].
+const GRANTEE_URI_ARGUMENT: &str = "uri";
+
 /// The `InvalidArgument` answer for a `Group` grantee naming `uri`, which is no predefined
 /// group: the fixed sentence for that kind of value, with the URI as sent in the argument pair.
 fn invalid_group_uri(uri: &str) -> Expected {
@@ -177,7 +184,7 @@ fn invalid_group_uri(uri: &str) -> Expected {
         status: 400,
         code: INVALID_ARGUMENT_CODE,
         message: INVALID_GROUP_URI_MESSAGE,
-        argument: Some((GROUP_URI_ARGUMENT, uri.to_string())),
+        argument: Some((GRANTEE_URI_ARGUMENT, uri.to_string())),
     }
 }
 
@@ -188,7 +195,7 @@ fn invalid_grantee_id(id: &str) -> Expected {
         status: 400,
         code: INVALID_ARGUMENT_CODE,
         message: INVALID_GRANTEE_ID_MESSAGE,
-        argument: Some((CANONICAL_USER_ID_ARGUMENT, id.to_string())),
+        argument: Some((GRANTEE_ID_ARGUMENT, id.to_string())),
     }
 }
 

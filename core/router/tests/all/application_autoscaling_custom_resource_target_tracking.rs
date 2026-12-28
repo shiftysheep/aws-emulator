@@ -25,10 +25,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aws_credential_types::Credentials;
 use aws_emulator_router::{build_router, InMemoryEngine};
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -139,42 +136,13 @@ fn signed(
     signing_name: &str,
     signer: &Signer,
 ) -> http::Request<Vec<u8>> {
-    let mut request = request;
-    let identity = Credentials::new(&signer.key_id, &signer.secret, None, None, "test").into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let headers: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
+    crate::sigv4_request_signing::signed_request(
+        request,
+        signing_name,
+        REGION,
+        &signer.key_id,
+        &signer.secret,
     )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
-    request
 }
 
 /// The `Authorization` header a call carries while the router authenticates nothing: the

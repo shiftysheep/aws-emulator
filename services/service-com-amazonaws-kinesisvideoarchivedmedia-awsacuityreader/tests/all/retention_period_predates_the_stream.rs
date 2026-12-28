@@ -6,20 +6,18 @@
 //! The rule every read of this plane whose range end carries the documented "If
 //! `FragmentSelectorType` for the request is `SERVER_TIMESTAMP`, this value must
 //! be in the past" sentence follows — the two streaming-session operations and
-//! the clip: the period a server-stamped end must fall inside starts its
-//! `DataRetentionInHours` before the present instant and NO EARLIER than the
-//! stream's own creation, because a stream retains only data that could have
-//! been sent to it and nothing could be sent before it existed (it reaches back
-//! over media the archive still holds all the same). A window ending behind the
-//! stream's creation therefore names a stretch of the timeline no retention of
-//! this stream covers, which is the parameter fault the reads model (HTTP 400
-//! `InvalidArgumentException`) naming that end; a window the period admits is the
-//! archive's to answer, and an archive with nothing stamped in it answers the
+//! the clip: the period a server-stamped end must fall inside is the stream's
+//! `DataRetentionInHours` before the present instant (reaching back over media
+//! the archive still holds all the same), and how long the stream RECORD has
+//! existed does not narrow it. A window ending behind the stream's own creation
+//! but inside that span is therefore a window the stream may be asked about: the
+//! archive answers it, and an archive with nothing stamped there answers the
 //! absence (HTTP 404 `ResourceNotFoundException`,
 //! `smithy_query(query="doc",shape="ResourceNotFoundException")`: the session
 //! operations throw it "for a stream that has no fragments within the requested
 //! time range") — a window ahead of the clock included, since the period is
-//! bounded at its start alone.
+//! bounded at its start alone. Only an end before that span is the parameter
+//! fault the reads model (HTTP 400 `InvalidArgumentException`) naming that end.
 //!
 //! Each stream is registered in the Kinesis Video Streams registry with the
 //! creation instant and the retention its rows need, and every request walks the
@@ -219,8 +217,7 @@ impl Harness {
 enum EndAt {
     /// This many milliseconds BEFORE the instant the stream was created — inside
     /// the retention span all the same, since every stream here was created
-    /// moments ago, and outside the period all the same, because the period
-    /// starts where the stream does.
+    /// moments ago and retains for far longer, so the period admits it.
     BeforeTheStreamExisted(i64),
     /// This many milliseconds AFTER the stream was created (`0` for the very
     /// instant of its creation), which the period admits.
@@ -262,26 +259,26 @@ struct Row {
 /// (`8_760`), each far longer than the minute these streams have existed for.
 const RETENTIONS: [u32; 4] = [1, 2, 24, 8_760];
 
-/// RULE: a stream younger than its `DataRetentionInHours` retains nothing from
-/// before it existed, so its retention period starts at its CREATION rather than
-/// at the far end of that span: a server-stamped range END behind that creation
-/// is the argument refusal (HTTP 400 `InvalidArgumentException`) naming that end
-/// in epoch milliseconds — as is an end before the span itself — while an end the
-/// period admits (at the creation instant, after it, or ahead of the clock) is
-/// the archive's to answer, and an archive with nothing stamped there answers the
-/// absence (HTTP 404 with the read's own fixed no-fragments sentence).
+/// RULE: the period a server-stamped range END must fall inside is the stream's
+/// `DataRetentionInHours` before the present instant, and the stream record's own
+/// age never narrows it: a window ending BEHIND the stream's creation but inside
+/// that span is the archive's to answer, and an archive with nothing stamped there
+/// answers the absence (HTTP 404 with the read's own fixed no-fragments sentence)
+/// — as does a window at the creation instant, after it, or ahead of the clock.
+/// Only an end before the span itself is the argument refusal (HTTP 400
+/// `InvalidArgumentException`) naming that end in epoch milliseconds.
 ///
 /// The rows differ along what the rule generalises over: the retention the
 /// addressed stream carries (an hour, two, a day, a year), how far behind the
 /// stream's creation the end lies (a millisecond, a second, a minute, half an
-/// hour, twelve hours, a day, a hundred days) and whether that still leaves it
-/// inside the retention span, how far ahead of that creation or of the clock an
-/// admitted end lies, and how far before the span an out-of-period end lies
-/// (minutes, a day). Each is driven through every read whose range end
-/// carries the documented clause, in every playback mode that admits a bounded
-/// range, on both timestamps a selector reads.
+/// hour, twelve hours, a day, a hundred days) while still inside the retention
+/// span, how far ahead of that creation or of the clock an admitted end lies, and
+/// how far before the span an out-of-period end lies (minutes, a day). Each is
+/// driven through every read whose range end carries the documented clause, in
+/// every playback mode that admits a bounded range, on both timestamps a selector
+/// reads.
 #[tokio::test]
-async fn a_window_behind_the_streams_creation_is_outside_the_period_however_long_the_retention() {
+async fn a_window_behind_the_streams_creation_is_admitted_by_the_retention_span() {
     let harness = Harness::new();
     // Each stream was created moments ago, on a whole second, so its creation is
     // the fixed instant the rows below are placed behind.
@@ -293,47 +290,48 @@ async fn a_window_behind_the_streams_creation_is_outside_the_period_however_long
     let rows: &[Row] = &[
         Row {
             // The recorded shape of the defect: a session over a window ending a
-            // breath before the stream the control plane just created.
+            // breath before the stream the control plane just created, which the
+            // stream's retention span still covers.
             case: "one millisecond before the stream was created, one hour of retention",
             retention_hours: 1,
             end_at: EndAt::BeforeTheStreamExisted(1),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "a second before the stream was created, one hour of retention",
             retention_hours: 1,
             end_at: EndAt::BeforeTheStreamExisted(1_000),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "half an hour before the stream was created, one hour of retention",
             retention_hours: 1,
             end_at: EndAt::BeforeTheStreamExisted(HOUR_MILLIS / 2),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "a minute before the stream was created, two hours of retention",
             retention_hours: 2,
             end_at: EndAt::BeforeTheStreamExisted(60_000),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "twelve hours before the stream was created, a day of retention",
             retention_hours: 24,
             end_at: EndAt::BeforeTheStreamExisted(12 * HOUR_MILLIS),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "a day before the stream was created, a year of retention",
             retention_hours: 8_760,
             end_at: EndAt::BeforeTheStreamExisted(DAY_MILLIS),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             case: "a hundred days before the stream was created, a year of retention",
             retention_hours: 8_760,
             end_at: EndAt::BeforeTheStreamExisted(100 * DAY_MILLIS),
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
         },
         Row {
             // The first instant the period holds: the creation itself is inside

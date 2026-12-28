@@ -404,6 +404,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // A setting the namespace being created in does not OFFER is answered before the
+        // entries of the settings it does offer are judged: the challenge SDK injection map
+        // belongs to the global namespace alone — "the setting is not available for regional
+        // resources. To configure it, use the CloudFront scope" — so a regional create that
+        // supplies it asks for a field that does not exist there, whichever resource type it
+        // keyed, rather than carrying a bad scope value
+        // (`crate::state::unavailable_field_refusal`). Judged before anything is written, so
+        // a refused create leaves no web ACL behind.
+        if let Some(refusal) = crate::state::unavailable_field_refusal(
+            &input.scope,
+            input.association_config.as_ref(),
+        ) {
+            crate::state::audit(
+                "CreateWebACL",
+                &input.scope,
+                &input.name,
+                "",
+                &format!(
+                    "WAFInvalidOperationException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(CreateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
+        }
+
         // An `AssociationConfig` keys its settings by RESOURCE TYPE, and a web ACL is only
         // ever put in front of the types its own namespace covers, so an entry keyed for a
         // type outside this scope configures a limit that could never apply and is refused

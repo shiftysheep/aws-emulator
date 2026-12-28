@@ -114,6 +114,10 @@ mod license_inventory;
 // Organizations store that records membership.
 mod organization_inventory;
 pub use organization_inventory::*;
+// Which (resourceType, scope, recommendation preference) combinations this service holds a
+// preference for at all — the admission rules every preference writer judges its request by.
+mod preference_admission;
+pub use preference_admission::*;
 // How a preferred-resource preference's include and exclude lists resolve into the effective
 // set of recommendation candidates, and the instance-type catalog they resolve against.
 mod preferred_resources;

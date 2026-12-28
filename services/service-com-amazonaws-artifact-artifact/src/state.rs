@@ -1674,7 +1674,12 @@ pub fn parse_export_document_path(path: &str) -> Option<ExportDocumentTarget> {
 pub struct ComAmazonawsArtifactArtifactState {
     /// The service-owned report catalog, keyed by report id. A `BTreeMap` is what gives
     /// `ListReports` the stable total order its pagination token indexes into.
-    pub reports: BTreeMap<String, Report>,
+    ///
+    /// Shared rather than owned: the catalog is the PUBLISHED inventory, so no operation of
+    /// this service writes it (AWS Artifact declares no `CreateReport`), and every store holds
+    /// the one rendering of it ([`seed_catalog`]) instead of its own copy of several hundred
+    /// reports and the documents they publish.
+    pub reports: ::std::sync::Arc<BTreeMap<String, Report>>,
     /// Every term grant `GetTermForReport` has minted, keyed by the grant's own id.
     ///
     /// Keyed by that id and NOT by the receipt the caller was handed, exactly as
@@ -3426,6 +3431,20 @@ const T2024NOV15: u64 = 1_731_628_800;
 /// Seconds since the Unix epoch at 2027-11-14T00:00:00Z.
 const T2027NOV14: u64 = 1_826_150_400;
 
+// The other certificate letter this catalog holds takes effect on 24 July, which the recorded
+// entry of the service-management certification seeded in [`programme_reports`] reports
+// (`periodStart` 2023-07-24), and is granted for the same three-year term, so that report's
+// versions carry the 24 July boundaries the constants below spell.
+
+/// Seconds since the Unix epoch at 2020-07-24T00:00:00Z.
+const T2020JUL24: u64 = 1_595_548_800;
+/// Seconds since the Unix epoch at 2023-07-23T00:00:00Z.
+const T2023JUL23: u64 = 1_690_070_400;
+/// Seconds since the Unix epoch at 2023-07-24T00:00:00Z.
+const T2023JUL24: u64 = 1_690_156_800;
+/// Seconds since the Unix epoch at 2026-07-23T00:00:00Z.
+const T2026JUL23: u64 = 1_784_764_800;
+
 // A certification runs on the anniversary cycle of the day it was issued: its window opens
 // when the certificate is granted and closes when the next one is. The recorded catalog
 // entry of the health-data certification seeded in [`programme_reports`] opens on 21 April
@@ -3526,7 +3545,17 @@ fn at(seconds: u64) -> SystemTime {
 /// the record for its own key fixes rather than one the file it is seeded in chose.
 /// Deterministic: the same records, keyed by `ReportId`, every time the state is
 /// constructed.
-fn seed_catalog() -> BTreeMap<String, Report> {
+fn seed_catalog() -> ::std::sync::Arc<BTreeMap<String, Report>> {
+    // The inventory is a constant of this service — nothing in a request decides what it
+    // holds, and nothing writes it — so it is rendered ONCE per process and SHARED by every
+    // store rather than rendered, or copied, again for each one.
+    static PUBLISHED: ::std::sync::OnceLock<::std::sync::Arc<BTreeMap<String, Report>>> =
+        ::std::sync::OnceLock::new();
+    ::std::sync::Arc::clone(PUBLISHED.get_or_init(|| ::std::sync::Arc::new(publish_catalog())))
+}
+
+/// Render the published inventory. See [`seed_catalog`], which holds the one rendering.
+fn publish_catalog() -> BTreeMap<String, Report> {
     SEED.iter()
         .chain(accessibility_reports::ACCESSIBILITY_SEED.iter())
         .chain(nda_reports::NDA_SEED.iter())

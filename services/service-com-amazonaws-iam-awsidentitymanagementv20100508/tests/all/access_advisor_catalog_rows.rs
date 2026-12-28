@@ -13,7 +13,10 @@
 //! The suite is a TABLE whose rows differ along what the rule generalises over: whether the data
 //! covers the prefix, whether the prefix is a product's own or one of the several a product
 //! publishes (a machine-learning capability reported in its own right, a data-plane capability
-//! reported nowhere, a facade that acts on another service's resources), how the display name
+//! reported in its own right too, a facade that acts on another service's resources, a prefix a
+//! service was renamed to whose data is reported under the prefix it was published under first,
+//! a shell whose commands are reported under the prefixes of the services they reach),
+//! how the display name
 //! relates to the prefix (a name the prefix spells, a name carrying a second name in
 //! parentheses, a name of the product that owns the capability), and where in the ascending
 //! order the row sits — three neighbourhoods of it, not one.
@@ -65,8 +68,12 @@ const CATALOG_ROWS: &[(&str, &str, bool)] = &[
     ("cloudcontrolapi", "AWS Cloud Control API", false),
     ("cloudformation", "AWS CloudFormation", true),
     ("cloudfront", "Amazon CloudFront", true),
-    ("cloudfront-keyvaluestore", "Amazon CloudFront KeyValueStore", false),
+    ("cloudfront-keyvaluestore", "Amazon CloudFront KeyValueStore", true),
+    ("cloudshell", "AWS CloudShell", false),
     ("cloudtrail", "AWS CloudTrail", true),
+    ("codecatalyst", "Amazon CodeCatalyst", true),
+    ("codecommit", "AWS CodeCommit", true),
+    ("codeconnections", "AWS CodeConnections", false),
     ("codepipeline", "AWS CodePipeline", true),
     ("codestar", "AWS CodeStar", true),
     ("codestar-connections", "AWS CodeStar Connections", true),
@@ -79,9 +86,10 @@ const CATALOG_ROWS: &[(&str, &str, bool)] = &[
 /// Runs of prefixes whose entries are CONSECUTIVE in the report, in this order.
 ///
 /// Each run straddles the place a prefix the data does not cover sits in the published order —
-/// the resource-API facade and the key-value capability in the first, the two capability
-/// prefixes of one development product around its own prefix in the second, and the row between
-/// the big-data and search prefixes in the third — so an entry enumerated for an uncovered
+/// the resource-API facade and the browser shell in the first (beside the key-value capability
+/// the data DOES cover), the prefix one service was renamed to in the second, the two capability
+/// prefixes of one development product around its own prefix in the third, and the row between
+/// the big-data and search prefixes in the fourth — so an entry enumerated for an uncovered
 /// prefix, or one missing for a covered prefix, is caught here as the one-place shift it is
 /// rather than being read as the service at the next position.
 const CONSECUTIVE_RUNS: &[&[&str]] = &[
@@ -93,12 +101,19 @@ const CONSECUTIVE_RUNS: &[&[&str]] = &[
         "clouddirectory",
         "cloudformation",
         "cloudfront",
+        "cloudfront-keyvaluestore",
         "cloudhsm",
         "cloudsearch",
-        "cloudshell",
         "cloudtrail",
         "cloudwatch",
         "codeartifact",
+    ],
+    &[
+        "codebuild",
+        "codecatalyst",
+        "codecommit",
+        "codedeploy",
+        "codeguru-profiler",
     ],
     &[
         "codepipeline",

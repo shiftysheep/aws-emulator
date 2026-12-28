@@ -46,18 +46,25 @@ fn budget() -> Budget {
 /// Run `source` as the module `lambda_function` of a one-file package, on a thread with the
 /// stack a run is given — the same way the service runs one.
 fn ran(source: &str, event: &str) -> Finished {
+    ran_in(&BTreeMap::new(), source, event)
+}
+
+/// [`ran`], for a run whose own environment is `environment` — what the runtime that started the
+/// program stated for it.
+fn ran_in(environment: &BTreeMap<String, String>, source: &str, event: &str) -> Finished {
     let modules = vec![PackageModule {
         path: format!("{MODULE}.py"),
         source: source.to_string(),
     }];
     let event = event.to_string();
+    let environment = environment.clone();
     ::std::thread::Builder::new()
         .stack_size(crate::state::execution::RUN_STACK_BYTES)
         .spawn(move || {
             run(&Run {
                 modules: &modules,
                 handler: HANDLER,
-                environment: &BTreeMap::new(),
+                environment: &environment,
                 architecture: crate::state::DEFAULT_ARCHITECTURE,
                 event: Some(event.as_str()),
                 request_id: "11111111-2222-3333-4444-555555555555",
@@ -480,4 +487,136 @@ fn the_completed_surface_still_reaches_no_host_process_or_file() {
          names is not in this environment, so the program fails, got {performed:?} in \
          {answered}"
     );
+}
+
+/// RULE: the host name a run reads for the machine it is performed on is the name the RUNTIME that
+/// started it stated for that host, and where a runtime stated one every documented reading answers
+/// that one name — the `socket` call, the `nodename` field of `os.uname()` and the `platform.node()`
+/// built on it, which is the case every container, pod, instance guest and command run of this
+/// workspace is in.
+///
+/// `socket.gethostname()` answers "the hostname of the machine where the Python interpreter is
+/// currently executing", `os.uname()` carries the "name of machine on network" in its `nodename`
+/// field, and `platform.node()` is "the computer's network name", which the standard library reads
+/// off that same field — so the three cannot disagree about a run performed on a named host.
+///
+/// A run whose runtime stated NO host name is on no host of its own, and the readings part there,
+/// each answering what its own call is documented to answer rather than inventing a host: the
+/// machine answers to the execution environment the run happens in (a managed runtime's sandbox is
+/// named by its invocation's log stream, and a run that is nobody's invocation names nothing, which
+/// is how `uname` states a field no value is known for), while the socket call answers the only
+/// host such a program can reach at all — this process's own loopback host, the reading
+/// `crate`'s `tests/all/sandbox_host_name.rs` pins, since `gethostname` may not raise.
+///
+/// The rows differ along WHAT the environment states (the host name a container runtime states, the
+/// same name padded with the whitespace an environment carries around a value, only the name of the
+/// execution environment itself, both of them, and neither), because what the rule says is which of
+/// them each reading answers from.
+#[test]
+fn a_run_reads_the_host_name_the_runtime_that_started_it_stated() {
+    /// The handler asks for the host in each documented way and answers what each one said.
+    const SOURCE: &str = "import os\n\
+         import platform\n\
+         import socket\n\
+         def lambda_handler(event, context):\n    \
+             return {'gethostname': socket.gethostname(),\n            \
+                     'nodename': os.uname().nodename,\n            \
+                     'node': platform.node(),\n            \
+                     'uname_node_field': list(os.uname())[1]}\n";
+    /// The readings that answer from the machine's own POSIX identity, which is what `platform` is
+    /// built on.
+    const POSIX_READINGS: &[&str] = &["nodename", "node", "uname_node_field"];
+    // The variables the runtimes of this workspace state those names in, spelled from their own
+    // halves rather than imported, so a wrong name on either side fails this case. The first is
+    // the one every runtime states the host it runs a program on in; the second names a managed
+    // runtime's sandbox, which is the log stream of the invocation it serves.
+    let host_name_variable = format!("{}{}", "HOST", "NAME");
+    let environment_name_variable = format!("AWS_LAMBDA_LOG_{}", "STREAM_NAME");
+    // One row: what the environment states, and what each family of readings then answers.
+    struct Row {
+        case: &'static str,
+        /// What the runtime that started the run stated in the program's environment.
+        stated: &'static [(&'static str, &'static str)],
+        /// What the machine's own POSIX identity answers to.
+        posix: &'static str,
+        /// What the socket call answers for the host the program is on.
+        socket: &'static str,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "an environment stating the host name a container runtime gives a task",
+            stated: &[("HOSTNAME", "ip-10-0-1-7")],
+            posix: "ip-10-0-1-7",
+            socket: "ip-10-0-1-7",
+        },
+        Row {
+            case: "a stated host name padded the way an environment carries a value",
+            stated: &[("HOSTNAME", "  ip-10-0-1-8  ")],
+            posix: "ip-10-0-1-8",
+            socket: "ip-10-0-1-8",
+        },
+        Row {
+            // A managed runtime's sandbox: the runtime states no host name, so what the machine
+            // answers to is the execution environment serving the invocation, and the socket call
+            // answers the only host such a program has.
+            case: "an environment naming only the execution environment itself",
+            stated: &[("AWS_LAMBDA_LOG_STREAM_NAME", "2026/12/23/[$LATEST]abc123")],
+            posix: "2026/12/23/[$LATEST]abc123",
+            socket: "localhost",
+        },
+        Row {
+            case: "an environment stating both, where the runtime's own host name decides",
+            stated: &[
+                ("HOSTNAME", "ip-10-0-1-9"),
+                ("AWS_LAMBDA_LOG_STREAM_NAME", "2026/12/23/[$LATEST]def456"),
+            ],
+            posix: "ip-10-0-1-9",
+            socket: "ip-10-0-1-9",
+        },
+        Row {
+            // Neither: `uname` states every field no value is known for as the empty string.
+            case: "an environment stating no name at all",
+            stated: &[],
+            posix: "",
+            socket: "localhost",
+        },
+    ];
+    for row in rows {
+        let Row {
+            case,
+            stated,
+            posix,
+            socket,
+        } = row;
+        let mut environment: BTreeMap<String, String> = BTreeMap::new();
+        for (name, value) in *stated {
+            assert!(
+                *name == host_name_variable || *name == environment_name_variable,
+                "case {case}: this table states only the two variables it names, got {name}"
+            );
+            environment.insert((*name).to_string(), (*value).to_string());
+        }
+        let finished = ran_in(&environment, SOURCE, "{}");
+        let answered = returned(&finished, case);
+        for reading in POSIX_READINGS {
+            let read = answered
+                .get(*reading)
+                .and_then(::serde_json::Value::as_str)
+                .unwrap_or("<not reported>");
+            assert_eq!(
+                read, *posix,
+                "case {case}: {reading} answers the name the machine this run is performed on \
+                 answers to, got {read:?} against {posix:?} in {answered}"
+            );
+        }
+        let read = answered
+            .get("gethostname")
+            .and_then(::serde_json::Value::as_str)
+            .unwrap_or("<not reported>");
+        assert_eq!(
+            read, *socket,
+            "case {case}: gethostname answers the host this run is performed on, got {read:?} \
+             against {socket:?} in {answered}"
+        );
+    }
 }

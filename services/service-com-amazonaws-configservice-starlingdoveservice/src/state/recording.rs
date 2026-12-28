@@ -111,6 +111,65 @@ impl ObservedResources {
     }
 }
 
+/// How many of the resources the inventory ALREADY holds a configuration item for one
+/// observation re-reads, per resource type.
+///
+/// What a resource's configuration item records is read from the owning service one
+/// resource at a time, so an observation that re-read every resource of a type would cost
+/// as many reads as the account holds resources — and every report whose answer is read
+/// from that observation ([`materialise_recorded_types`]) would cost it again, which is a
+/// Config read whose latency grows without bound with the size of the account it is made
+/// in. A resource the inventory holds no item for is read whatever this says — it is the
+/// resource a client that has just created one is waiting for, and there is no item to
+/// answer from — while the already-recorded ones take turns
+/// ([`ComAmazonawsConfigserviceStarlingdoveserviceState::observation_resumes_after`]).
+///
+/// CHOSEN, and generous against the accounts this emulator's own suites hold: an account
+/// holding no more resources of a type than this is observed in full by every observation,
+/// so nothing about a small account changes. A bigger one records a change to an
+/// already-recorded resource within as many passes as it takes for that resource's turn to
+/// come round, which is Config's own recording latency ("Config typically delivers a
+/// configuration item within minutes of a change") rather than a read nobody can afford.
+pub const RESOURCES_REFRESHED_PER_OBSERVATION: usize = 20;
+
+/// Which of the resources ONE observation of a type finds it READS in full: every resource
+/// the inventory holds no configuration item for, and the turn's worth of already-recorded
+/// ones ([`RESOURCES_REFRESHED_PER_OBSERVATION`]).
+///
+/// A resource the plan does not read is still SPOKEN ABOUT by the observation — the listing
+/// that reported it is read in full, so a resource that went away is still seen to be gone —
+/// it is simply not re-read, which is the same thing to the write behind it as a resource
+/// whose own read could not be answered ([`ObservedResources::unread`]): its held item
+/// stands, and it is reported neither as recorded again nor as gone.
+#[derive(Debug, Default)]
+pub struct ObservationPlan {
+    /// The ids of the resources of this type the inventory already holds an item for.
+    ///
+    /// Owned rather than borrowed from the inventory, because the observation this plan is
+    /// handed to runs with the store's guard RELEASED: it is read while nothing holds the
+    /// lock, so it cannot point into the map. It is bounded by the inventory itself
+    /// ([`super::DISCOVERED_RESOURCES_KEPT`]) and costs no call into another service.
+    held: BTreeSet<String>,
+    /// The ids of the held resources this observation re-reads.
+    refresh: BTreeSet<String>,
+}
+
+impl ObservationPlan {
+    /// The plan that reads every resource of the type in full: nothing is held, so nothing
+    /// is deferred. What an observation about NAMED resources uses — the request is about
+    /// those resources, so they are read whatever the inventory holds for them.
+    #[must_use]
+    pub fn everything() -> Self {
+        Self::default()
+    }
+
+    /// Whether this observation re-reads the resource `resource_id`.
+    #[must_use]
+    pub fn reads(&self, resource_id: &str) -> bool {
+        !self.held.contains(resource_id) || self.refresh.contains(resource_id)
+    }
+}
+
 /// `name` as a configuration item's `resourceName` carries it, or `None` for a member the
 /// owning service did not report or reported empty — which is NO custom name rather than an
 /// empty one.
@@ -874,6 +933,57 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         }
     }
 
+    /// What ONE observation of `resource_type` re-reads: the plan the observation of that
+    /// type is performed under ([`ObservationPlan`]).
+    ///
+    /// The resources the inventory already holds an item for take TURNS: this answers the
+    /// turn's worth of them — at most `refreshed`, starting after the id the last
+    /// observation of this type read last and wrapping round the type's own ordering — and
+    /// notes where the next observation resumes, so every recorded resource is re-read
+    /// within a bounded number of observations however many of them the account holds. An
+    /// account holding no more resources of the type than `refreshed` is read in full by
+    /// every observation, because the window then wraps round the whole of it.
+    ///
+    /// The turn is noted HERE, as the plan is handed out, rather than after the observation
+    /// it is handed to has been recorded: an observation cut short by its own bound has then
+    /// spent that turn, and the resources it did not reach wait for the window to come round
+    /// again. That is what keeps this a single decision taken under one guard — the
+    /// observation itself runs with the guard released — and the wrap is what makes it cost
+    /// a turn rather than a resource's recording.
+    pub fn plan_observation(&mut self, resource_type: &str, refreshed: usize) -> ObservationPlan {
+        let held: BTreeSet<String> = self
+            .discovered_resources
+            .keys()
+            .filter(|(held_type, _)| held_type == resource_type)
+            .map(|(_, resource_id)| resource_id.clone())
+            .collect();
+        let resumes_after = self.observation_resumes_after.get(resource_type).cloned();
+        let mut window: Vec<String> = match resumes_after {
+            Some(last) => held
+                .range((::std::ops::Bound::Excluded(last), ::std::ops::Bound::Unbounded))
+                .take(refreshed)
+                .cloned()
+                .collect(),
+            None => held.iter().take(refreshed).cloned().collect(),
+        };
+        // The window WRAPS: a turn that reached the end of the type's ordering goes on from
+        // its start, so the resources before the resume point are not left for ever.
+        if window.len() < refreshed {
+            window.extend(held.iter().take(refreshed - window.len()).cloned());
+        }
+        match window.last() {
+            Some(last) => {
+                self.observation_resumes_after
+                    .insert(resource_type.to_string(), last.clone());
+            }
+            None => {
+                self.observation_resumes_after.remove(resource_type);
+            }
+        }
+        let refresh: BTreeSet<String> = window.into_iter().collect();
+        ObservationPlan { held, refresh }
+    }
+
     /// Record what a pass OBSERVED for one resource type: a configuration item per
     /// resource the owning service reported, and the DELETION of a resource of that
     /// type the inventory holds and the pass did not see.
@@ -1162,7 +1272,14 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
     // across an await.
     let mut recorded = Vec::new();
     for resource_type in resource_types {
-        let observed = observed_resources(callback, region, now, vec![resource_type], None).await;
+        // What this pass re-reads of the resources already recorded, and what it leaves to
+        // the passes after it ([`ObservationPlan`]): decided under the guard, because it is
+        // read off the inventory and noted onto it.
+        let plan = state
+            .lock()
+            .plan_observation(resource_type, RESOURCES_REFRESHED_PER_OBSERVATION);
+        let observed =
+            observed_resources(callback, region, now, vec![resource_type], None, &plan).await;
         let mut store = state.lock();
         for (observed_type, found) in observed {
             recorded.extend(store.record_observed(observed_type, found, now));
@@ -1254,28 +1371,36 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
 /// alone. What a request about one resource costs, and whether it finishes, is then the
 /// same whatever else the account holds; `None` observes every resource of the type, which
 /// is what a recording pass does.
+///
+/// `plan` is what bounds THAT observation in turn ([`ObservationPlan`]): the resources the
+/// inventory already holds an item for take turns at being re-read, so an observation of a
+/// whole type costs the reads of the resources that are new to the inventory and a bounded
+/// number besides, rather than one read per resource the account holds. It decides nothing
+/// for an observation narrowed by `only`, whose resources are what the request is about.
 async fn observed_resources(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
     resource_types: Vec<&'static str>,
     only: Option<&BTreeSet<String>>,
+    plan: &ObservationPlan,
 ) -> Vec<(&'static str, ObservedResources)> {
     let mut observed: Vec<(&'static str, ObservedResources)> = Vec::new();
     for resource_type in resource_types {
         if resource_type == S3_BUCKET_RESOURCE_TYPE {
-            if let Some(buckets) = observed_s3_buckets(callback, region, now, only).await {
+            if let Some(buckets) = observed_s3_buckets(callback, region, now, only, plan).await {
                 observed.push((resource_type, buckets));
             }
         }
         if resource_type == SQS_QUEUE_RESOURCE_TYPE {
-            if let Some(queues) = observed_sqs_queues(callback, region, now, only).await {
+            if let Some(queues) = observed_sqs_queues(callback, region, now, only, plan).await {
                 observed.push((resource_type, queues));
             }
         }
         if resource_type == super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE {
             if let Some(certificates) =
-                super::observed_acm::observed_acm_certificates(callback, region, now, only).await
+                super::observed_acm::observed_acm_certificates(callback, region, now, only, plan)
+                    .await
             {
                 observed.push((resource_type, certificates));
             }
@@ -1307,14 +1432,14 @@ async fn observed_resources(
         }
         if resource_type == super::observed_iam::IAM_ROLE_RESOURCE_TYPE {
             if let Some(roles) =
-                super::observed_iam::observed_iam_roles(callback, region, now, only).await
+                super::observed_iam::observed_iam_roles(callback, region, now, only, plan).await
             {
                 observed.push((resource_type, roles));
             }
         }
         if resource_type == super::observed_iam::IAM_POLICY_RESOURCE_TYPE {
             if let Some(policies) =
-                super::observed_iam::observed_iam_policies(callback, region, now, only).await
+                super::observed_iam::observed_iam_policies(callback, region, now, only, plan).await
             {
                 observed.push((resource_type, policies));
             }
@@ -1457,8 +1582,17 @@ pub async fn materialise_recorded_resources<Eng: Send + Sync + 'static>(
     let _ = ::tokio::time::timeout(INLINE_PASS_ANSWERS_WITHIN, async {
         let mut recorded = Vec::new();
         for (resource_type, ids) in &observing {
-            let observed =
-                observed_resources(callback, region, now, vec![*resource_type], Some(ids)).await;
+            let observed = observed_resources(
+                callback,
+                region,
+                now,
+                vec![*resource_type],
+                Some(ids),
+                // The request is ABOUT these resources, so they are read whatever the
+                // inventory already holds for them.
+                &ObservationPlan::everything(),
+            )
+            .await;
             // The guard is taken to WRITE what this type's observation found and released
             // before the next type is read, so no lock is held across an await.
             let mut store = state.lock();
@@ -1562,8 +1696,13 @@ async fn observe_inline<Eng: Send + Sync + 'static>(
         // and the items the types it read owe are recorded. The guard is taken to write and
         // released before the next type is read, so no lock is held across an await.
         for resource_type in observing {
+            // The turn's worth of already-recorded resources this observation re-reads,
+            // taken under the guard for the same reason a pass takes it there.
+            let plan = state
+                .lock()
+                .plan_observation(resource_type, RESOURCES_REFRESHED_PER_OBSERVATION);
             let observed =
-                observed_resources(callback, region, now, vec![resource_type], None).await;
+                observed_resources(callback, region, now, vec![resource_type], None, &plan).await;
             let mut store = state.lock();
             for (observed_type, found) in observed {
                 match what_was_observed {
@@ -1715,6 +1854,7 @@ async fn observed_s3_buckets(
     region: &str,
     now: SystemTime,
     only: Option<&BTreeSet<String>>,
+    plan: &ObservationPlan,
 ) -> Option<ObservedResources> {
     let client = s3_client(callback, region);
     let listing_client = s3_client(callback, BUCKET_CREATION_DATE_ENDPOINT_REGION);
@@ -1797,6 +1937,13 @@ async fn observed_s3_buckets(
         // An observation narrowed to named resources reads those alone
         // ([`observed_resources`]).
         if only.is_some_and(|wanted| !wanted.contains(name)) {
+            continue;
+        }
+        // And one about the whole type re-reads the resources it already holds an item for
+        // in TURNS ([`ObservationPlan`]): a bucket whose turn this is not is spoken about
+        // and not read, so its held item stands and it is not reported gone either.
+        if !plan.reads(name) {
+            unread.insert(name.to_string());
             continue;
         }
         // `GetBucketVersioning`'s `Status`, absent for a bucket whose versioning has
@@ -1947,6 +2094,7 @@ async fn observed_sqs_queues(
     region: &str,
     now: SystemTime,
     only: Option<&BTreeSet<String>>,
+    plan: &ObservationPlan,
 ) -> Option<ObservedResources> {
     let client = sqs_client(callback, region);
     // "Returns a list of your queues in the current region" (`ListQueues`): a
@@ -2003,6 +2151,12 @@ async fn observed_sqs_queues(
         // reading them all would make what one resource's configuration item costs depend
         // on how many queues the account holds (`observed_resources`).
         if only.is_some_and(|wanted| !wanted.contains(queue_url)) {
+            continue;
+        }
+        // And one about the whole type re-reads what it already holds an item for in TURNS,
+        // for the same reason ([`ObservationPlan`]).
+        if !plan.reads(queue_url) {
+            unread.insert(queue_url.to_string());
             continue;
         }
         // "The queue name" is the last segment of a queue's url
@@ -2155,14 +2309,23 @@ fn names_no_tag_set<E: ::aws_sdk_s3::error::ProvideErrorMetadata>(error: &E) -> 
     error.code() == Some(NO_TAG_SET_ERROR_CODE)
 }
 
-/// An S3 client over the in-process callback.
+/// An S3 client over the in-process callback, addressed to `region`.
 ///
 /// The callback is the framework's seam for calling another emulated service: it routes
 /// in process and signs with the emulator's own credentials, so no network client is
 /// configured here. Path-style addressing is what the emulated S3 service routes on
 /// (its operations are bound under a `{Bucket}` path label), and the host is built from
-/// the fixed service label and [`super::DEFAULT_REGION`], never from anything a caller
-/// sent.
+/// the fixed service label and the Region this client SIGNS for — never from a host, a
+/// path or any other value a caller sent.
+///
+/// The endpoint and the credential scope name the SAME Region, because a SigV4 credential
+/// scope says which Region's endpoint the request was built for: a call signed for one
+/// Region and addressed at another Region's endpoint presents a scope that endpoint does
+/// not sign under, so Amazon S3 refuses it for its authorization header
+/// (`AuthorizationHeaderMalformed`) instead of serving it — and a bucket is served only at
+/// the endpoint of the Region it was created in. So the observation of a bucket, the read
+/// of a delivery bucket's own authorization and the write a delivery makes are each
+/// addressed where that Region's buckets live.
 pub(crate) fn s3_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -2170,7 +2333,7 @@ pub(crate) fn s3_client(
     let config = ::aws_sdk_s3::Config::builder()
         .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
         .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{}.amazonaws.com", super::DEFAULT_REGION))
+        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
         .force_path_style(true)
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())

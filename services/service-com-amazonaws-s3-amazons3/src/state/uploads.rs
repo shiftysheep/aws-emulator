@@ -1929,6 +1929,54 @@ pub fn checksum_header_name(algorithm: &str) -> String {
     format!("{CHECKSUM_HEADER_PREFIX}{}", algorithm.to_ascii_lowercase())
 }
 
+/// What the three headers of the CHECKSUM family that carry no DIGEST are named by: the
+/// algorithm a write asks S3 to compute one under, the type it is composed as, and the mode a
+/// read asks for one in (`crate::service::wire`'s own header constants spell each of them
+/// out).
+///
+/// Read beside the published algorithms by [`names_no_checksum_algorithm`], so a header of the
+/// family that names one of S3's own controls is not read as a digest under an algorithm
+/// nothing publishes.
+const CHECKSUM_CONTROL_HEADER_SUFFIXES: [&str; 3] = ["algorithm", "type", "mode"];
+
+/// Whether `header` is a header of the CHECKSUM family that names no algorithm at all — an
+/// `x-amz-checksum-<suffix>` whose suffix is neither a `ChecksumAlgorithm` value the model
+/// publishes (`crate::ops::types::CHECKSUM_ALGORITHM_VALUES`) nor one of S3's own controls
+/// ([`CHECKSUM_CONTROL_HEADER_SUFFIXES`]).
+///
+/// Such a header states a digest under an algorithm S3 computes nothing in, so there is no
+/// value for it to be the checksum OF: S3 refuses the call rather than ignoring the header
+/// ([`UNPUBLISHED_CHECKSUM_HEADER_MESSAGE`] is the sentence it states). The CASE is folded —
+/// a field name is case-insensitive (RFC 9110 §5.1) — and the suffix is taken with `get`
+/// rather than by index, the name being caller text.
+pub fn names_no_checksum_algorithm(header: &str) -> bool {
+    let prefixed = header
+        .get(..CHECKSUM_HEADER_PREFIX.len())
+        .is_some_and(|candidate| candidate.eq_ignore_ascii_case(CHECKSUM_HEADER_PREFIX));
+    let Some(suffix) = header.get(CHECKSUM_HEADER_PREFIX.len()..).filter(|_| prefixed) else {
+        return false;
+    };
+    !crate::ops::types::CHECKSUM_ALGORITHM_VALUES
+        .iter()
+        .any(|published| published.eq_ignore_ascii_case(suffix))
+        && !CHECKSUM_CONTROL_HEADER_SUFFIXES
+            .iter()
+            .any(|control| control.eq_ignore_ascii_case(suffix))
+}
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a header of the checksum family
+/// that names no algorithm at all ([`names_no_checksum_algorithm`]).
+///
+/// FIXED text naming the header PREFIX rather than the suffix the request spelled, so nothing
+/// of the request is interpolated into it — the same shape as the sentence a request declaring
+/// several digests earns ([`MULTIPLE_CHECKSUM_TYPES_MESSAGE`]). The SENTENCE is recorded (S3
+/// answers it for a completion whose `x-amz-checksum-*` header states an algorithm type it
+/// cannot use); that an unpublished SUFFIX is a member of that class is this emulator's reading
+/// of it rather than a recorded case, there being no digest to verify under an algorithm nothing
+/// computes.
+pub const UNPUBLISHED_CHECKSUM_HEADER_MESSAGE: &str =
+    "The algorithm type you specified in x-amz-checksum- header is invalid.";
+
 /// The values of the ten `Checksum*` members one write declared — what
 /// [`verify_declared_integrity`] judges.
 ///
@@ -2394,9 +2442,13 @@ pub(super) const MD5_DIGEST_BYTES: usize = 128 / 8;
 /// integrity check to verify that the data received is the same data that was originally
 /// sent" (`CompleteMultipartUploadRequest$ChecksumCRC64NVME` and its siblings), and the
 /// digest the object carries is the one the initiation's algorithm and type settled — so a
-/// declared value that is not that one, and a value declared under any OTHER algorithm, is
-/// a digest the object does not have. Either is [`BAD_DIGEST_CODE`], the code that class
-/// publishes for a digest that does not describe what the service holds.
+/// declared value that is not that one, and a value declared under any OTHER algorithm, is a
+/// digest the object does not have. Either is [`BAD_DIGEST_CODE`], the code that class
+/// publishes for a digest that does not describe what the service holds, reported under the
+/// algorithm the object's checksum is COMPUTED in rather than the one whose member carried the
+/// value: what the completion states is a statement about the object's one checksum, so the
+/// sentence names the algorithm the caller has to produce a digest under (recorded behaviour —
+/// a completion of a CRC32C upload stating a CRC32 value is answered for `crc32c`).
 ///
 /// Declaring several at once is refused before any comparison, exactly as it is on a
 /// one-shot write: one object carries one checksum.
@@ -2414,7 +2466,9 @@ pub fn verify_declared_object_checksum(
         });
         if !describes {
             return Err(ObjectChecksumRejection::Mismatch {
-                algorithm: algorithm.to_string(),
+                algorithm: computed
+                    .map(|checksum| checksum.algorithm.clone())
+                    .unwrap_or_else(|| algorithm.to_string()),
             });
         }
     }

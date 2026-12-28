@@ -39,22 +39,33 @@
 //!
 //! Which SHAPE carries each class is therefore the reporting handler's to pick, out of the
 //! shapes its own model declares, which is why [`classify_unresolved_arn`] answers in a
-//! vocabulary of CAUSES ([`UnresolvedClass`]) and not in any one operation's error enum: the
-//! operations that REPORT an absence read the two-shape [`UnresolvedRefusal`], whose absence
-//! arm is the modelled `BadRequestException` every one of them declares, and a handler whose
-//! model declares a more specific absence shape may read the decision itself
-//! ([`unresolved_arn_decision`]) and report that class through its own shape.
+//! vocabulary of CAUSES ([`UnresolvedClass`]) and not in any one operation's error enum. Two
+//! entry points carry that verdict to a handler, and which one a handler reads follows from
+//! the shapes its own model declares:
+//!
+//! * [`unresolved_arn_refusal`] — and [`unresolved_refusal`], the same answer for a handler
+//!   that has ALREADY read [`super::UnresolvedArn`] off the store — answers in the two-shape
+//!   [`UnresolvedRefusal`], whose absence arm is the modelled `BadRequestException` every
+//!   operation resolved through this rule declares. Every handler addressed by an
+//!   `AppInstance`'s or an `AppInstanceUser`'s ARN reads one of those two, because the one
+//!   absence shape its model declares is the one that refusal already names.
+//! * [`unresolved_bot_decision`] answers in [`UnresolvedDecision`] — the class, the `Code`
+//!   and the sentence, with no shape chosen yet — and is what each of the three handlers
+//!   addressed BY an `AppInstanceBotArn` reads, because those three do NOT agree on the
+//!   absence shape they declare: `DescribeAppInstanceBot`'s model is the only one in this
+//!   service declaring a 404 shape, so the absences it is left to report — the ARNs that
+//!   space's override does not answer, which name no bot — go through the modelled
+//!   `NotFoundException`, while `UpdateAppInstanceBot` and `DeleteAppInstanceBot` convert the
+//!   same verdict into [`UnresolvedRefusal`] and report it through the 400 shape. A handler
+//!   whose model declares a more specific shape for one of the two classes reads a decision
+//!   rather than a refusal for exactly that reason; the class, the code and the sentence are
+//!   this one rule's either way.
 //!
 //! Not every operation reports absence at all, so not every operation resolves an ARN
 //! through this rule. `DescribeAppInstanceAdmin` is addressed by a PAIR of ARNs naming a
 //! promotion rather than by the ARN of a resource of this store, and holding no promotion for
 //! that pair means the caller administers nothing here, so that read answers the permanent
-//! refusal and has no absence arm to decide. `DescribeAppInstanceBot` is the one caller of
-//! [`unresolved_arn_decision`] that reads the decision rather than [`UnresolvedRefusal`]: its
-//! own model is the only one in this service declaring a 404 shape, so the absences it is left
-//! to report — the ARNs [`unresolved_bot_decision`] does not answer, which name no bot — go
-//! through that shape, while the class, the code and the sentence are this one rule's like
-//! every other caller's.
+//! refusal and has no absence arm to decide.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 
@@ -259,15 +270,18 @@ pub fn unresolved_arn_refusal(
 /// The rule's whole verdict for `arn`, which `store` holds no live resource under: the CAUSE
 /// class, the `Code` and the sentence, with no shape chosen yet.
 ///
-/// This is the entry point for a handler whose OWN model declares a more specific shape for
-/// one of the two classes than the two-shape [`UnresolvedRefusal`] names, so that it reports
-/// that class through its own shape while reading the class, the code and the sentence from
-/// the same one rule as every other caller.
+/// Module-internal: it is the step the two entry points a handler reads are built from —
+/// [`unresolved_arn_refusal`] converts it into the two-shape [`UnresolvedRefusal`], and
+/// [`unresolved_bot_decision`] hands it on as the verdict for the ARNs the bot space's
+/// override does not answer. No handler reads it directly, because the bot space is the only
+/// one whose handlers disagree on the absence shape they declare and that space has its own
+/// entry point; a handler that needs the verdict for another space reads it through one of
+/// those two, or this function is published to it then.
 ///
 /// `store` is this service's own state, already locked by the caller; the verdict is read
 /// under that guard, so it belongs to the same snapshot as the lookup that found nothing.
 #[must_use]
-pub fn unresolved_arn_decision(
+fn unresolved_arn_decision(
     store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
     addressed: AddressedResource,
     arn: &str,
@@ -323,4 +337,256 @@ pub fn unresolved_refusal(
     arn: &str,
 ) -> UnresolvedRefusal {
     classify_unresolved_arn(unresolved, || absent_resource_message(addressed, arn)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one verdict the entry points of this module hand a handler.
+    //!
+    //! The RULE pinned here: whichever entry point a handler reads — the two-shape
+    //! [`UnresolvedRefusal`] for the handlers whose model declares one absence shape, the
+    //! [`UnresolvedDecision`] for the bot-addressed handlers, which do not agree on theirs —
+    //! the CLASS, the `Code` and the sentence are the one rule's for that ARN, and the entry
+    //! point adds only the shape (or leaves it unchosen) and the bot space's permanent-refusal
+    //! override.
+    //!
+    //! The rows span what the rule generalises over: WHY the ARN resolves to no live resource
+    //! (nothing here ever carried it, or the `AppInstance` it hangs off has been deleted),
+    //! which SPACE the ARN is spelled in (an app instance's own ARN, its user space, its bot
+    //! space with an id and with none, a path running deeper, a sibling service's child of the
+    //! same instance, another AWS service's resource) and which resource the caller addressed
+    //! it AS.
+
+    use std::collections::BTreeMap;
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::state::AppInstanceRecord;
+
+    /// The `AppInstance` whose children a row names when nothing here ever carried the ARN.
+    const LIVE_INSTANCE: &str =
+        "arn:aws:chime:us-east-1:000000000000:app-instance/11111111-1111-1111-1111-111111111111";
+
+    /// The `AppInstance` this store has DELETED, whose own ARN and whose children earn the
+    /// permanent refusal.
+    const DELETED_INSTANCE: &str =
+        "arn:aws:chime:us-east-1:000000000000:app-instance/22222222-2222-2222-2222-222222222222";
+
+    /// A bare `AppInstance` record, enough for a store to have held the ARN and then deleted
+    /// it: this rule reads nothing off the instance but whether it is gone.
+    fn app_instance_record(arn: &str) -> AppInstanceRecord {
+        AppInstanceRecord {
+            arn: arn.to_string(),
+            name: "pinned".to_string(),
+            metadata: None,
+            created_timestamp: SystemTime::UNIX_EPOCH,
+            last_updated_timestamp: None,
+            users: BTreeMap::new(),
+            bots: BTreeMap::new(),
+            retention_settings: None,
+            retention_deletion_initiated_at: None,
+        }
+    }
+
+    /// A store holding one live `AppInstance` and remembering one it deleted, so a row can
+    /// name an ARN of either reason.
+    fn store() -> ComAmazonawsChimesdkidentityChimeidentityserviceState {
+        let mut store = ComAmazonawsChimesdkidentityChimeidentityserviceState::default();
+        store.app_instances.insert(
+            DELETED_INSTANCE.to_string(),
+            app_instance_record(DELETED_INSTANCE),
+        );
+        assert!(
+            store.remove_app_instance(DELETED_INSTANCE).is_some(),
+            "the store has to have deleted the instance whose ARNs the deleted rows name"
+        );
+        store.app_instances.insert(
+            LIVE_INSTANCE.to_string(),
+            app_instance_record(LIVE_INSTANCE),
+        );
+        store
+    }
+
+    /// One row: an ARN this store holds no live resource under, the resource the caller
+    /// addressed it as, and the class and sentence the rule owes it.
+    struct Row {
+        case: &'static str,
+        arn: String,
+        addressed: AddressedResource,
+        /// How the refusal's sentence names the addressed resource, spelled as the model
+        /// spells the shape (`smithy_query(query="digest")`: `AppInstance`,
+        /// `AppInstanceUser`, `AppInstanceBot`) rather than read back off the code under test.
+        shape_name: &'static str,
+        class: UnresolvedClass,
+    }
+
+    /// The decision the rule owes a row, built from the row's own expectation.
+    fn expected_decision(
+        shape_name: &str,
+        arn: &str,
+        class: UnresolvedClass,
+    ) -> UnresolvedDecision {
+        match class {
+            UnresolvedClass::Absence => UnresolvedDecision {
+                class: UnresolvedClass::Absence,
+                code: NOT_FOUND_CODE,
+                message: format!("{shape_name} {arn} does not exist"),
+            },
+            UnresolvedClass::Forbidden => UnresolvedDecision {
+                class: UnresolvedClass::Forbidden,
+                code: FORBIDDEN_CODE,
+                message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
+            },
+        }
+    }
+
+    /// RULE: every entry point this module hands a handler answers one ARN with one verdict —
+    /// the same class, `Code` and sentence — the two-shape refusal choosing the 400 absence
+    /// shape its readers declare, and the bot entry point leaving the shape to its reader
+    /// while answering the whole bot SPACE with the permanent refusal.
+    #[test]
+    fn every_entry_point_hands_a_handler_the_one_unresolved_arn_verdict() {
+        let store = store();
+        let rows = [
+            Row {
+                case: "an AppInstanceUser the live instance never minted",
+                arn: format!("{LIVE_INSTANCE}/user/never-minted"),
+                addressed: AddressedResource::AppInstanceUser,
+                shape_name: "AppInstanceUser",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "an AppInstanceBot the live instance never minted",
+                arn: format!("{LIVE_INSTANCE}/bot/never-minted"),
+                addressed: AddressedResource::AppInstanceBot,
+                shape_name: "AppInstanceBot",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "the bot segment with no id at all",
+                arn: format!("{LIVE_INSTANCE}/bot"),
+                addressed: AddressedResource::AppInstanceBot,
+                shape_name: "AppInstanceBot",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "an AppInstance that never existed",
+                arn: format!("{LIVE_INSTANCE}-never-existed"),
+                addressed: AddressedResource::AppInstance,
+                shape_name: "AppInstance",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "a sibling service's child of the live instance",
+                arn: format!("{LIVE_INSTANCE}/channel/general"),
+                addressed: AddressedResource::AppInstance,
+                shape_name: "AppInstance",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "another AWS service's resource entirely",
+                arn: "arn:aws:s3:us-west-2:123456789012:not-an-app-instance".to_string(),
+                addressed: AddressedResource::AppInstanceUser,
+                shape_name: "AppInstanceUser",
+                class: UnresolvedClass::Absence,
+            },
+            Row {
+                case: "the deleted AppInstance's own ARN",
+                arn: DELETED_INSTANCE.to_string(),
+                addressed: AddressedResource::AppInstance,
+                shape_name: "AppInstance",
+                class: UnresolvedClass::Forbidden,
+            },
+            Row {
+                case: "an AppInstanceUser the delete cascaded away",
+                arn: format!("{DELETED_INSTANCE}/user/cascaded"),
+                addressed: AddressedResource::AppInstanceUser,
+                shape_name: "AppInstanceUser",
+                class: UnresolvedClass::Forbidden,
+            },
+            Row {
+                case: "an AppInstanceBot the delete cascaded away",
+                arn: format!("{DELETED_INSTANCE}/bot/cascaded"),
+                addressed: AddressedResource::AppInstanceBot,
+                shape_name: "AppInstanceBot",
+                class: UnresolvedClass::Forbidden,
+            },
+            Row {
+                case: "a path running deeper than a bot of the deleted AppInstance",
+                arn: format!("{DELETED_INSTANCE}/bot/cascaded/child"),
+                addressed: AddressedResource::AppInstanceBot,
+                shape_name: "AppInstanceBot",
+                class: UnresolvedClass::Forbidden,
+            },
+        ];
+
+        for row in &rows {
+            let Row {
+                case,
+                arn,
+                addressed,
+                shape_name,
+                class,
+            } = row;
+            let owed = expected_decision(shape_name, arn, *class);
+
+            // The entry point the handlers that declare ONE absence shape read: the same
+            // verdict, with the 400 shape chosen for an absence.
+            let expected_refusal = match class {
+                UnresolvedClass::Absence => UnresolvedRefusal::BadRequest {
+                    code: owed.code,
+                    message: owed.message.clone(),
+                },
+                UnresolvedClass::Forbidden => UnresolvedRefusal::Forbidden {
+                    code: owed.code,
+                    message: owed.message.clone(),
+                },
+            };
+            let refusal = unresolved_arn_refusal(&store, *addressed, arn);
+            assert_eq!(
+                refusal, expected_refusal,
+                "case {case:?}: expected the two-shape refusal {expected_refusal:?} for \
+                 {arn:?}, got {refusal:?}"
+            );
+
+            // The same answer for a handler that has already read the store's verdict before
+            // borrowing it to write.
+            let already_read = unresolved_refusal(store.unresolved_arn(arn), *addressed, arn);
+            assert_eq!(
+                already_read, expected_refusal,
+                "case {case:?}: expected the already-read path to answer {expected_refusal:?} \
+                 for {arn:?}, got {already_read:?}"
+            );
+
+            // The entry point the three bot-addressed handlers read, which leaves the shape to
+            // its reader: the permanent refusal for every ARN spelled in a bot's space,
+            // whatever is or was there, and the shared verdict for an ARN naming no bot.
+            let in_bot_space = crate::state::addresses_app_instance_bot(arn);
+            let expected_bot = if in_bot_space {
+                expected_decision(shape_name, arn, UnresolvedClass::Forbidden)
+            } else {
+                expected_decision("AppInstanceBot", arn, *class)
+            };
+            let bot = unresolved_bot_decision(&store, arn);
+            assert_eq!(
+                bot, expected_bot,
+                "case {case:?}: expected the bot entry point to answer {expected_bot:?} for \
+                 {arn:?}, got {bot:?}"
+            );
+
+            // And outside that space the two entry points are one rule: the decision the bot
+            // handlers read carries the class, the code and the sentence the refusal the other
+            // handlers read carries.
+            if !in_bot_space {
+                let as_refusal = UnresolvedRefusal::from(bot);
+                let shared =
+                    unresolved_arn_refusal(&store, AddressedResource::AppInstanceBot, arn);
+                assert_eq!(
+                    as_refusal, shared,
+                    "case {case:?}: expected both entry points to carry one verdict for \
+                     {arn:?}, got {as_refusal:?} and {shared:?}"
+                );
+            }
+        }
+    }
 }

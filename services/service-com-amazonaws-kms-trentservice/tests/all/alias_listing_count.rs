@@ -16,10 +16,18 @@
 //! that a read associated with an Amazon Web Services managed key.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_kms_trentservice::state::PREDEFINED_AWS_ALIAS_SERVICES;
 
 use super::harness::{
     alias_arn, call, create_alias, create_key, ok, ok_in, refused, router, text, REGION,
 };
+
+/// How many predefined Amazon Web Services aliases every account and Region already holds,
+/// which every unnarrowed listing reports beside the aliases a caller created
+/// (`super::aws_managed_alias_catalogue`).
+fn catalogue() -> u64 {
+    u64::try_from(PREDEFINED_AWS_ALIAS_SERVICES.len()).expect("the catalogue fits in u64")
+}
 
 /// The member a listing reports the size of its page in.
 const ALIAS_COUNT: &str = "AliasCount";
@@ -76,18 +84,19 @@ async fn a_listing_reports_the_count_of_the_page_it_returns() {
     }
 
     // (case, the request, the count the answer must report)
+    let held = catalogue() + 5;
     let rows: Vec<(&str, Value, u64)> = vec![
-        ("every alias of the Region", json!({}), 5),
+        ("every alias of the Region", json!({}), held),
         ("narrowed by key id", json!({"KeyId": first_id.clone()}), 3),
         ("narrowed by key ARN", json!({"KeyId": first_arn.clone()}), 3),
         ("narrowed to the other key", json!({"KeyId": second_id.clone()}), 2),
         ("a page of one", json!({"Limit": 1}), 1),
         ("a page of two", json!({"Limit": 2}), 2),
-        ("a page the whole list fits in", json!({"Limit": 5}), 5),
+        ("a page the whole list fits in", json!({"Limit": held}), held),
         (
             "a page at the published bound",
             json!({"Limit": 100}),
-            5,
+            held,
         ),
         (
             "a narrowed list, shortened by a limit",
@@ -122,15 +131,15 @@ async fn each_page_of_a_walk_reports_its_own_length() {
     let router = router();
     let metadata = create_key(&router, &json!({"Description": "paged"})).await;
     let key_id = text("setup", &metadata, "KeyId");
-    let total: u64 = 5;
-    for index in 1..=total {
+    let total: u64 = catalogue() + 5;
+    for index in 1..=5 {
         let alias = format!("alias/paged-{index}");
         create_alias(&router, &alias, &alias, &key_id).await;
     }
 
     // The page sizes span a walk of one page, several even pages, and pages that leave a
     // short last one.
-    for limit in [1u64, 2, 3, 5] {
+    for limit in [1u64, 2, 3, total] {
         let mut marker: Option<String> = None;
         let mut remaining = total;
         let mut page_number = 1;
@@ -158,14 +167,16 @@ async fn each_page_of_a_walk_reports_its_own_length() {
     }
 }
 
-/// An endpoint holding no aliases reports an empty page and a count of zero — a count is
-/// reported for an empty list too, not only for one with entries.
+/// A listing that selects none of the aliases an endpoint holds reports an empty page and a
+/// count of zero — a count is reported for an empty list too, not only for one with entries.
 #[tokio::test]
 async fn an_endpoint_holding_no_aliases_reports_a_count_of_zero() {
     let router = router();
 
-    // The rows span an endpoint nothing has ever been created at, and a narrowing that
-    // selects none of the aliases a Region does hold.
+    // The rows span a key of a Region that holds aliases of other keys, and a key at an
+    // endpoint nothing has ever been created at. (Every Region reports the predefined
+    // alias catalogue, whose entries name no key, so a narrowing to one key is what leaves
+    // a listing empty — `super::aws_managed_alias_catalogue` owns the catalogue itself.)
     let metadata = create_key(&router, &json!({"Description": "unaliased"})).await;
     let unaliased_id = text("setup", &metadata, "KeyId");
     create_alias(&router, "setup", "alias/held", &{
@@ -173,13 +184,26 @@ async fn an_endpoint_holding_no_aliases_reports_a_count_of_zero() {
         text("setup", &other, "KeyId")
     })
     .await;
+    let elsewhere = ok_in(
+        &router,
+        "eu-west-1",
+        "CreateKey",
+        &json!({"Description": "unaliased elsewhere"}),
+    )
+    .await["KeyMetadata"]
+        .clone();
+    let elsewhere_id = text("setup", &elsewhere, "KeyId");
 
     for (case, region, request) in [
-        ("an endpoint with no aliases at all", "eu-west-1", json!({})),
         (
             "a key of this Region holding no alias",
             REGION,
             json!({"KeyId": unaliased_id.clone()}),
+        ),
+        (
+            "a key of an endpoint where nothing was created",
+            "eu-west-1",
+            json!({"KeyId": elsewhere_id.clone()}),
         ),
     ] {
         let answer = ok_in(&router, region, "ListAliases", &request).await;

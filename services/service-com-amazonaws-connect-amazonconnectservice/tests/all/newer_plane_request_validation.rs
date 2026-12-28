@@ -64,17 +64,18 @@ const DATA_TABLE_ID_MAX_LENGTH: usize = 256;
 /// the bound this plane applies to it ([`TEST_CASE_ID_APPLIED_MAX_LENGTH`]).
 const TEST_CASE_ID_MAX_LENGTH: usize = 500;
 
-/// The type a `StopContactMediaProcessing` 404 names for a value that was LOOKED UP and found
-/// nothing: the kind of resource.
+/// The type a `StopContactMediaProcessing` 404 names for a contact that was LOOKED UP inside an
+/// instance that resolved and found nothing: the kind of resource.
 const CONTACT_RESOURCE_TYPE: &str = "CONTACT";
 
 /// The type that same 404 names for a value this service could never have minted an identifier
 /// of, so no contact could carry it: the input member.
 const CONTACT_ID_MEMBER_TYPE: &str = "ContactId";
 
-/// The type that same 404 names for an `InstanceId` that is no instance identifier at all — one
-/// carrying a resource NAME rather than an identifier, which this operation's member publishes
-/// no form for: that input member.
+/// The type that same 404 names for an `InstanceId` that resolves to no instance this account
+/// holds — a value carrying a resource NAME rather than an identifier, which this operation's
+/// member publishes no form for, as much as one of the minted form naming an instance that is
+/// not there: that input member.
 const INSTANCE_ID_MEMBER_TYPE: &str = "InstanceId";
 
 /// The error type the layer in front of this service's handlers names in `x-amzn-errortype`
@@ -208,10 +209,12 @@ fn media_processing_stopped(connect: &Connect, instance_id: &str, contact_id: &s
 /// RULE (resolution before the edge): `StopContactMediaProcessing` resolves the contact its
 /// members name and reports the TYPE of what it could not resolve, whatever the length or form
 /// of the identifier the request carried — so a `ContactId` past its modelled bound is a 404,
-/// not a 400 quoting the 257 characters back. Which name that type carries follows the
-/// identifier's FORM: the input MEMBER for a value this service could never have minted an
-/// identifier of, and the KIND of resource for a contact of that form the addressed instance
-/// does not hold — an instance the account does not hold included.
+/// not a 400 quoting the 257 characters back. Which name that type carries follows WHICH of the
+/// two resources could not be resolved, judged in the order they NEST: the INSTANCE member for
+/// an instance this account does not hold, whatever the form of the value naming it, and inside
+/// an instance that resolved the contact's own member for a value this service could never have
+/// minted an identifier of and the KIND of resource for a contact of that form the instance
+/// does not hold.
 ///
 /// The rows span what the rule generalises over: the contact that EXISTS, an identifier of the
 /// minted form that names none, both ends of the modelled `@length` bound (1 and 256
@@ -283,13 +286,13 @@ async fn the_contact_lookup_decides_the_refusal_rather_than_the_modelled_bound()
             "a contact of an instance this account does not hold",
             ABSENT_ID.to_string(),
             contact_id.clone(),
-            CONTACT_RESOURCE_TYPE,
+            INSTANCE_ID_MEMBER_TYPE,
         ),
         (
             "a contact of a value naming no instance this service could have minted",
             "not-an-instance".to_string(),
             contact_id.clone(),
-            CONTACT_RESOURCE_TYPE,
+            INSTANCE_ID_MEMBER_TYPE,
         ),
         (
             "a contact of an instance addressed by the ARN of one the account does not hold",

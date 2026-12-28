@@ -277,23 +277,26 @@ const UPDATES: &[UpdateRow] = &[
         unchanged: &[("HealthCheckConfig/IPAddress", "192.0.2.44")],
     },
     UpdateRow {
-        case: "the CloudWatch alarm replaced on an alarm-backed check",
+        case: "the insufficient-data status replaced on an alarm-backed check",
         created: "<Type>CLOUDWATCH_METRIC</Type><AlarmIdentifier><Region>us-east-1</Region>\
                   <Name>endpoint-unhealthy</Name></AlarmIdentifier>\
                   <InsufficientDataHealthStatus>LastKnownStatus\
                   </InsufficientDataHealthStatus>",
-        update: "<AlarmIdentifier><Region>eu-west-1</Region><Name>latency-high</Name>\
-                 </AlarmIdentifier>\
-                 <InsufficientDataHealthStatus>Unhealthy</InsufficientDataHealthStatus>",
-        expected: &[
-            ("HealthCheckConfig/AlarmIdentifier/Region", "eu-west-1"),
-            ("HealthCheckConfig/AlarmIdentifier/Name", "latency-high"),
-            (
-                "HealthCheckConfig/InsufficientDataHealthStatus",
-                "Unhealthy",
-            ),
+        // The ALARM a check monitors is not moved here: naming an alarm resolves it
+        // against CloudWatch, so moving a check from one alarm to another is driven
+        // where both services are mounted (`health_check_monitored_alarm` and
+        // `health_check_alarm_resolution`); this row carries the other editable member
+        // of the same check and asserts the alarm it names is left exactly as it was.
+        update: "<InsufficientDataHealthStatus>Unhealthy</InsufficientDataHealthStatus>",
+        expected: &[(
+            "HealthCheckConfig/InsufficientDataHealthStatus",
+            "Unhealthy",
+        )],
+        unchanged: &[
+            ("HealthCheckConfig/Type", "CLOUDWATCH_METRIC"),
+            ("HealthCheckConfig/AlarmIdentifier/Region", "us-east-1"),
+            ("HealthCheckConfig/AlarmIdentifier/Name", "endpoint-unhealthy"),
         ],
-        unchanged: &[("HealthCheckConfig/Type", "CLOUDWATCH_METRIC")],
     },
 ];
 

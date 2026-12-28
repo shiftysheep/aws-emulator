@@ -1210,6 +1210,10 @@ fn regional_resources(config: &ExecutionBlockConfiguration) -> Vec<RegionalResou
 /// block nests — each nested step is a step of the workflow, evaluated as one and, in an
 /// execution of that workflow, run as one ([`PlannedStep`]).
 ///
+/// This is the one walk every projection of a workflow's steps reads — the evaluation's
+/// warnings, the execution's step list and the Route 53 health checks the plan configures
+/// — so none of them can disagree about which steps belong to a workflow.
+///
 /// The walk keeps its own stack rather than recursing: how deeply `parallelConfig` nests
 /// is chosen by whoever created the plan, so recursion would let one request grow the
 /// call stack.
@@ -1228,49 +1232,45 @@ pub fn flattened_steps(steps: &[Step]) -> Vec<&Step> {
 }
 
 /// Collect the `(hostedZoneId, recordName, region)` triples the `Route53HealthCheck`
-/// blocks reachable from `steps` name, descending into the steps a `Parallel` block
-/// nests.
+/// blocks reachable from `steps` name.
+///
+/// Which steps are reachable is [`flattened_steps`]' rule and only its rule, so the
+/// health-check projection and the plan's evaluation can never disagree about which steps
+/// belong to a workflow. The walk's order is immaterial here: the triples go into a set
+/// the caller reports in ascending order of the triple.
 ///
 /// A block that singles out no record set is taken to configure the record it names in
 /// each of `plan_regions`, the Regions the plan covers: `region` is required on the
 /// reported health check, and a switch moves the record's traffic between exactly those
 /// Regions.
-///
-/// The walk keeps its own stack rather than recursing: how deeply `parallelConfig`
-/// nests is chosen by whoever created the plan, so recursion would let one request
-/// grow the call stack.
 fn collect_route53_health_checks(
     steps: &[Step],
     plan_regions: &[String],
     found: &mut BTreeSet<(String, String, String)>,
 ) {
-    let mut pending: Vec<&Step> = steps.iter().collect();
-    while let Some(step) = pending.pop() {
-        match &step.execution_block_configuration {
-            ExecutionBlockConfiguration::parallelConfig(nested) => {
-                pending.extend(nested.steps.iter());
-            }
-            ExecutionBlockConfiguration::route53HealthCheckConfig(config) => {
-                let named: Vec<&String> = config
-                    .record_sets
-                    .iter()
-                    .flatten()
-                    .filter_map(|record_set| record_set.region.as_ref())
-                    .collect();
-                let regions: Vec<&String> = if named.is_empty() {
-                    plan_regions.iter().collect()
-                } else {
-                    named
-                };
-                for region in regions {
-                    found.insert((
-                        config.hosted_zone_id.clone(),
-                        config.record_name.clone(),
-                        region.clone(),
-                    ));
-                }
-            }
-            _ => {}
+    for step in flattened_steps(steps) {
+        let ExecutionBlockConfiguration::route53HealthCheckConfig(config) =
+            &step.execution_block_configuration
+        else {
+            continue;
+        };
+        let named: Vec<&String> = config
+            .record_sets
+            .iter()
+            .flatten()
+            .filter_map(|record_set| record_set.region.as_ref())
+            .collect();
+        let regions: Vec<&String> = if named.is_empty() {
+            plan_regions.iter().collect()
+        } else {
+            named
+        };
+        for region in regions {
+            found.insert((
+                config.hosted_zone_id.clone(),
+                config.record_name.clone(),
+                region.clone(),
+            ));
         }
     }
 }

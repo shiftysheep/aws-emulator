@@ -19,6 +19,13 @@
 //! * A `RunTask` whose placement FAILED created no task at all, so it has nothing to
 //!   publish: the silence of a rule that is supposed to receive nothing is readable only
 //!   because the same rule keeps receiving the placed task's own moves.
+//! * Because EVERY remaining move is published, a consumer that only watches the bus sees
+//!   the stop as a SEQUENCE of envelopes rather than one: the move the stop itself made and
+//!   the terminal one the clock then owes the task are separate publications, each carrying
+//!   a higher `Task$version` than the last ("every time a task experiences a change that
+//!   starts a CloudWatch event, the version counter is incremented"), and each already
+//!   carrying the `stopCode`/`stoppedReason` the stop recorded — so the consumer learns WHY
+//!   the task is going away from the first envelope after the stop, not only from the last.
 //!
 //! The rows of the first suite span HOW FAR the task had got when the stop arrived — the
 //! whole point of the first rule, since a stop that interrupts a task Amazon ECS is still
@@ -66,7 +73,13 @@ const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 /// The statuses read off the delivered envelopes.
 const PENDING: &str = "PENDING";
 const RUNNING: &str = "RUNNING";
+const DEACTIVATING: &str = "DEACTIVATING";
 const STOPPED: &str = "STOPPED";
+
+/// `Task$stoppedReason` of a stop the caller asked for without supplying one — the wording
+/// Amazon ECS records for an operator-initiated stop, spelled out here rather than imported
+/// so a wrong constant in the implementation cannot make a test pass.
+const DEFAULT_STOPPED_REASON: &str = "Task stopped by user";
 
 /// `Task$stopCode` of a stop the CALLER asked for, and of the stop a failed launch earns
 /// (`smithy_query(query="shape",shape="TaskStopCode")`).
@@ -676,5 +689,184 @@ async fn a_run_task_that_placed_nothing_publishes_no_event() {
                  got {event}"
             );
         }
+    }
+}
+
+/// One row of the live-stream table: the stop the caller asks for, and how far the task is
+/// let get before it arrives.
+struct LiveRow {
+    case: &'static str,
+    /// `StopTaskRequest$reason` the stop supplies, or `None` for a stop that supplies none —
+    /// which is what the task's `stoppedReason` then reads.
+    reason: Option<&'static str>,
+    /// Whether the stop waits for the task to be published RUNNING first.
+    stop_running: bool,
+}
+
+/// The table spans the two halves of the rule: WHICH stop the caller asked for (a message of
+/// its own, or none at all, which is what decides the `stoppedReason` every envelope after
+/// the stop carries) crossed with how far the task had got when it arrived, since a stop that
+/// interrupts a task on its way up and one that interrupts a task that already runs leave the
+/// task in the same place by different routes.
+const LIVE_ROWS: &[LiveRow] = &[
+    LiveRow {
+        case: "a running task stopped with a message of the caller's own",
+        reason: Some("the fleet is being rolled"),
+        stop_running: true,
+    },
+    LiveRow {
+        case: "a running task stopped with no message supplied",
+        reason: None,
+        stop_running: true,
+    },
+    LiveRow {
+        case: "a task stopped on its way up, with a message of the caller's own",
+        reason: Some("the placement is no longer wanted"),
+        stop_running: false,
+    },
+    LiveRow {
+        case: "a task stopped on its way up, with no message supplied",
+        reason: None,
+        stop_running: false,
+    },
+];
+
+/// The `Task$version` an envelope carries.
+fn version_of(event: &Value, case: &str) -> i64 {
+    event["detail"]["version"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("case {case:?}: no detail.version in {event}"))
+}
+
+#[tokio::test]
+async fn the_event_stream_of_a_stopped_task_stays_live_until_it_is_terminal() {
+    for (index, row) in LIVE_ROWS.iter().enumerate() {
+        let case = row.case;
+        let router = emulator();
+        let url = given_wiring(&router, case).await;
+
+        ok(
+            &router,
+            "CreateCluster",
+            json!({ "clusterName": CLUSTER }),
+            case,
+        )
+        .await;
+        let family = format!("liveevents{index}");
+        given_definition(&router, case, &family, "awsvpc", true).await;
+        let task_arn = place(&router, case, &family, "awsvpc", "FARGATE", None).await;
+
+        // The POSITIVE CONTROL, drained off the queue before the stop so that everything
+        // collected below is traffic the STOP earned: the delivery path is known live, and
+        // the row that stops a task that already runs waits for the status it stops it in.
+        let wanted = if row.stop_running {
+            "an event reporting RUNNING"
+        } else {
+            "the placed task's first event"
+        };
+        collect(&router, case, &url, wanted, |seen| {
+            seen.iter()
+                .any(|event| event["detail"]["taskArn"] == json!(task_arn))
+                && (!row.stop_running || reported(seen, &task_arn, RUNNING))
+        })
+        .await;
+
+        let mut request = json!({ "cluster": CLUSTER, "task": task_arn.clone() });
+        if let Some(reason) = row.reason {
+            request["reason"] = json!(reason);
+        }
+        ok(&router, "StopTask", request, case).await;
+        // Whatever the caller supplied, this is the message every envelope after the stop
+        // reports the task going away for.
+        let expected_reason = row.reason.unwrap_or(DEFAULT_STOPPED_REASON);
+
+        // THE RULE: the stop is a SEQUENCE of publications, not one — the move the stop
+        // itself made, then the terminal move the clock owes — collected with no further
+        // Amazon ECS call of any kind.
+        let after = collect(
+            &router,
+            case,
+            &url,
+            "every envelope the stop earned, down to the terminal one",
+            |seen| reported(seen, &task_arn, STOPPED),
+        )
+        .await;
+        let mine: Vec<&Value> = after
+            .iter()
+            .filter(|event| event["detail"]["taskArn"] == json!(task_arn))
+            .collect();
+        assert!(
+            mine.len() >= 2,
+            "case {case:?}: expected the stop to keep the stream live with more than one \
+             envelope, got {mine:?}"
+        );
+        assert!(
+            reported(&after, &task_arn, DEACTIVATING),
+            "case {case:?}: expected the move the stop itself made ({DEACTIVATING}) to be \
+             published, got {after:?}"
+        );
+
+        // Both envelopes already name the stop the caller asked for, so a consumer learns WHY
+        // the task is going away from the first one rather than only from the last — and each
+        // reports the task's own `desiredStatus`, which the stop set at once.
+        for status in [DEACTIVATING, STOPPED] {
+            let event = envelope(&after, &task_arn, status, case);
+            assert_eq!(
+                event["source"],
+                json!(EVENT_SOURCE),
+                "case {case:?}/{status}: expected source {EVENT_SOURCE}, got {event}"
+            );
+            assert_eq!(
+                event["detail-type"],
+                json!(TASK_STATE_CHANGE),
+                "case {case:?}/{status}: expected detail-type {TASK_STATE_CHANGE}, got {event}"
+            );
+            assert_eq!(
+                event["detail"]["desiredStatus"],
+                json!(STOPPED),
+                "case {case:?}/{status}: expected the envelope to report desiredStatus \
+                 {STOPPED}, got {event}"
+            );
+            assert_eq!(
+                event["detail"]["stopCode"],
+                json!(USER_INITIATED),
+                "case {case:?}/{status}: expected stopCode {USER_INITIATED}, got {event}"
+            );
+            assert_eq!(
+                event["detail"]["stoppedReason"],
+                json!(expected_reason),
+                "case {case:?}/{status}: expected stoppedReason {expected_reason:?}, got {event}"
+            );
+        }
+
+        // The version counter advances once per envelope the consumer receives, so the two
+        // are ordered by it however they arrived.
+        let moved = version_of(envelope(&after, &task_arn, DEACTIVATING, case), case);
+        let terminal = envelope(&after, &task_arn, STOPPED, case);
+        assert!(
+            version_of(terminal, case) > moved,
+            "case {case:?}: expected the terminal envelope to carry a version above the {moved} \
+             of the move the stop made, got {terminal}"
+        );
+        // The terminal envelope says the task has stopped, not merely that it was asked to.
+        assert!(
+            terminal["detail"]["stoppedAt"].is_string(),
+            "case {case:?}: expected the terminal envelope to report when the task stopped, \
+             got {terminal}"
+        );
+
+        // And the bus agrees with the API: the task Amazon ECS holds reports the same stop.
+        let task = describe(&router, case, &task_arn).await;
+        assert_eq!(
+            string(&task, "stoppedReason", case),
+            expected_reason,
+            "case {case:?}: expected DescribeTasks to report stoppedReason \
+             {expected_reason:?}, got {task}"
+        );
+        assert_eq!(
+            string(&task, "lastStatus", case),
+            STOPPED,
+            "case {case:?}: expected DescribeTasks to report the task STOPPED, got {task}"
+        );
     }
 }

@@ -161,6 +161,7 @@
 mod access_endpoints;
 mod agent_artifact_bucket;
 mod app_block_builder_updates;
+mod directory_configs;
 mod entitlements;
 mod image_builders;
 mod images;
@@ -175,6 +176,7 @@ mod wire_refusals;
 pub use access_endpoints::*;
 pub use agent_artifact_bucket::*;
 pub use app_block_builder_updates::*;
+pub use directory_configs::*;
 pub use entitlements::*;
 pub use image_builders::*;
 pub use images::*;
@@ -2008,6 +2010,12 @@ pub struct ComAmazonawsAppstreamPhotonadminproxyserviceState {
     /// entitlement can be given applications without limit unless the store is capped, so
     /// an associate past that ceiling is refused as an account limit.
     pub entitled_applications: BTreeSet<EntitledApplicationKey>,
+    /// Directory Config objects by `DirectoryName` — the fully qualified directory name a
+    /// `CreateDirectoryConfig` mints the record under, which is also what every later call
+    /// on one takes. `BTreeMap` so every page of a read walks a stable order.
+    ///
+    /// Bounded by [`MAX_RECORDS_PER_STORE`] like every other store a request can grow.
+    pub directory_configs: BTreeMap<String, DirectoryConfigRecord>,
 }
 
 /// A fresh store holds no caller-created resource and the WHOLE published image catalog:
@@ -2034,6 +2042,7 @@ impl Default for ComAmazonawsAppstreamPhotonadminproxyserviceState {
             user_stack_associations: BTreeMap::new(),
             entitlements: BTreeMap::new(),
             entitled_applications: BTreeSet::new(),
+            directory_configs: BTreeMap::new(),
         }
     }
 }

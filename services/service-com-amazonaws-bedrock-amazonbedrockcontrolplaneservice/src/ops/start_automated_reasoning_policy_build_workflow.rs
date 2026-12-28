@@ -27,7 +27,9 @@
 //! frozen version is not something it can be started on,
 //! [`crate::state::policy_arn_carries_version_message`]), a
 //! `sourceContent` that is not content the requested `buildWorkflowType` can be built from is
-//! refused with `ValidationException` ([`source_builds_the_workflow`]), a
+//! refused with `ValidationException` ([`source_builds_the_workflow`]), a policy already
+//! RUNNING a build workflow is refused with `ResourceInUseException` — one build at a time
+//! per policy ([`crate::state::build_workflow_in_progress_message`]) — a
 //! policy already holding as many build workflows as it may is refused with
 //! `ServiceQuotaExceededException`
 //! ([`crate::state::MAX_BUILD_WORKFLOWS_PER_POLICY`],
@@ -315,6 +317,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Ok(started_workflow(existing));
             }
+        }
+
+        // A policy builds ONE workflow at a time: while a build of this policy is still
+        // working the policy is in use by it, so a FURTHER start is refused rather than
+        // run beside it, and nothing is added to the policy. Read after the workflows
+        // were settled above, so the question is answered as of this instant — a build
+        // the clock has already carried to a terminal status (completed, failed, or
+        // cancelled once a cancel has wound it down) holds the policy no longer and the
+        // identical start is then accepted. A replay of a `clientRequestToken` already
+        // bound to this very request is answered above and never reaches here: it is the
+        // start that is already running, not a second one.
+        if store
+            .automated_reasoning_policy_build_workflows_of(&input.policy_arn)
+            .any(crate::state::AutomatedReasoningPolicyBuildWorkflowRecord::is_active)
+        {
+            return Err(
+                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ResourceInUseException(
+                    ResourceInUseException {
+                        message: Some(crate::state::build_workflow_in_progress_message(
+                            &input.policy_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
         }
 
         // A policy already holding as many build workflows as it may is over the per-policy

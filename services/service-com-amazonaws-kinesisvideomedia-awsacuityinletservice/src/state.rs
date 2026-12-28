@@ -53,10 +53,23 @@ use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state as control
 use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as archive;
 use ::service_common::page_tokens::PageTokenKey;
 
-/// The content type a Kinesis video stream reports when nothing else is known about
-/// its media: Kinesis Video Streams stores producer fragments as Matroska, and
-/// `GetMedia` answers `Content-Type: video/webm` for such a stream.
-pub const DEFAULT_CONTENT_TYPE: &str = "video/webm";
+/// The content type `GetMedia` reports for the media it serves, for EVERY stream.
+///
+/// It describes the container the read hands back, not the media inside it: Kinesis Video
+/// Streams stores producer fragments as Matroska and a read plane serves them as
+/// `video/webm` — the same container type this stream's archive read plane reports for the
+/// payload it assembles ([`archive::ARCHIVE_CONTENT_TYPE`]).
+///
+/// So it is NOT the stream's configured `MediaType`, which the control plane holds and
+/// `DescribeStream` reports: that value names the codecs of the media a producer writes
+/// INSIDE those fragments and may name several of them at once (its documented example
+/// values are "video/h264" and "video/h264,audio/aac",
+/// `smithy_query(query="doc", shape="CreateStreamInput", member="MediaType")` of the
+/// control plane's model), so it is no content type of the chunk stream this operation
+/// returns. A stream's configured `MediaType` is reported where the model binds it, on
+/// the control plane's own read; what the read plane reports is the container it serves,
+/// which is this.
+pub const MEDIA_CONTENT_TYPE: &str = "video/webm";
 
 /// One persisted fragment — what the service documentation calls a "chunk": the media
 /// bytes the producer wrote plus the metadata Kinesis Video Streams records alongside
@@ -100,8 +113,6 @@ pub struct MediaStream {
     /// The `StreamName` that stream is registered under. Carried for attribution only;
     /// a request is resolved through the registry, never through this field.
     pub name: String,
-    /// The content type `GetMedia` reports for this stream's media.
-    pub content_type: String,
     /// The fragments this log still holds, oldest first. `GetMedia` emits a contiguous
     /// run of these, so the index of a fragment in this vector IS the stream cursor —
     /// WHICH chunks a read delivers. The order they are written into that read's payload
@@ -654,7 +665,6 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
             .or_insert_with(|| MediaStream {
                 arn: stream_arn.to_string(),
                 name: stream_name.to_string(),
-                content_type: DEFAULT_CONTENT_TYPE.to_string(),
                 fragments: Vec::new(),
                 next_fragment_number,
                 id: fresh_id,
@@ -957,10 +967,6 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
         let (name, arn) = registered_stream(engine, region, stream_name, stream_arn)?;
         let log = self.streams.get(&arn);
         Some(ResolvedStream {
-            content_type: log.map_or_else(
-                || DEFAULT_CONTENT_TYPE.to_string(),
-                |held| held.content_type.clone(),
-            ),
             id: log.map_or(0, |held| held.id),
             fragments: log.map_or(&[][..], |held| held.fragments.as_slice()),
             next_fragment_number: self.next_fragment_number(&arn),
@@ -1161,8 +1167,6 @@ pub struct ResolvedStream<'a> {
     pub name: String,
     /// The stream's `StreamARN`, which is also the key its media log is held under.
     pub arn: String,
-    /// The content type `GetMedia` reports for this stream's media.
-    pub content_type: String,
     /// The short, stable id this stream's continuation tokens are built from; `0` for a
     /// stream with no log yet, which carries no fragment and so mints no token (a live
     /// log's id is always at least `1`).
@@ -1269,8 +1273,10 @@ pub fn addressed_stream_resource<Eng: Send + Sync + 'static>(
 }
 
 /// What the Kinesis Video Streams control plane holds for one stream: its identity, and
-/// the two configured values a read plane reports about the stream itself rather than
-/// about its media.
+/// the two configured values this service's planes carry about the stream itself rather
+/// than about the media produced to it — the media type a consumer of the stream reads
+/// off the control plane's own report, and the retention that decides whether the media
+/// is archived at all.
 ///
 /// Read on every call, never cached, for the reason [`registered_stream`] gives.
 #[derive(Debug, Clone)]
@@ -1487,7 +1493,6 @@ mod tests {
         MediaStream {
             arn: "arn:aws:kinesisvideo:us-east-1:000000000000:stream/probe/1".to_string(),
             name: "probe".to_string(),
-            content_type: DEFAULT_CONTENT_TYPE.to_string(),
             fragments: Vec::new(),
             next_fragment_number: 1,
             id: 1,

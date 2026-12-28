@@ -18,12 +18,10 @@
 //! a stream or adds a record for a type the configuration leaves off.**
 //!
 //! What this suite adds to the ones beside it, all of which apply ONE configuration per
-//! cluster and read the export after it: `eks_logging_update_reaches_cloudwatch_logs.rs`
-//! (how many types one call enables, and the same call made twice),
+//! cluster and read the export after it:
 //! `eks_disabled_logging_then_enabled_reaches_cloudwatch_logs.rs` (the disabled/enabled
-//! contrast under verified signatures, and who OWES an export whose own call could not
-//! make it), `eks_stack_deployed_cluster_logging_enabled_afterwards.rs` (a cluster
-//! CloudFormation created) and `eks_control_plane_logs.rs` /
+//! contrast under verified signatures, how many types one enabling update turns on, and
+//! who OWES an export whose own call could not make it) and `eks_control_plane_logs.rs` /
 //! `eks_control_plane_log_suppression.rs` (the export read straight after the accepted
 //! call). None of them changes a cluster's configuration to a DIFFERENT one, which is
 //! what a client that enables `api` first and audits later does — and it is the only

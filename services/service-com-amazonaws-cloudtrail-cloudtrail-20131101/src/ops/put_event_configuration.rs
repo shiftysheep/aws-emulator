@@ -490,11 +490,10 @@ fn configure_trail(
         })?;
     let record = match located {
         crate::state::TrailForMutation::Found(record) => record,
-        // A trail not homed here answers the one sentence the service words for this
-        // error class (`crate::state::invalid_home_region_message`): the Region this
-        // call was made in, and the Region the trail lives in — the ARN's own Region
-        // when the identifier pinned one, the Region the registry holds the name in
-        // otherwise.
+        // The shadow copy this Region holds of a trail homed in another answers the one
+        // sentence the service words for this error class
+        // (`crate::state::invalid_home_region_message`): the Region this call was made
+        // in, and the Region the trail lives in.
         crate::state::TrailForMutation::HomedInAnotherRegion { home_region } => {
             return Err(PutEventConfigurationErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {

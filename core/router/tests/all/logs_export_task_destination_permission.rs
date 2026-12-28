@@ -11,14 +11,17 @@
 //! stated, so CloudWatch Logs answers `AccessDeniedException` (HTTP 400), the code a caller
 //! branches on to tell "go and grant the destination's policy" from "a parameter is specified
 //! incorrectly" — which is the code a bucket that is not there still takes (that half is the
-//! sibling suite's subject, and the class distinction is
-//! `logs_export_task_destination_refusal_class.rs`'s).
+//! sibling `logs_export_task_destination_bucket.rs`'s subject).
 //! `CreateExportTask` states the requirement itself — "you must use credentials that have
 //! permission to write to the S3 bucket that you specify as the destination" — and an export
 //! establishes it, as the CloudWatch Logs service principal, by READING the destination
 //! bucket's ACL and then WRITING its own check object under the destination prefix; the
 //! refusal names whichever of those two calls the policy withheld, because that is the grant a
 //! client has to go and write.
+//!
+//! Which CLASS each condition is refused under — the permission class for a grant this policy
+//! withholds, the incorrectly-stated-parameter class for a destination that names no bucket at
+//! all — is stated by this suite and by `logs_export_task_destination_bucket.rs` between them.
 //!
 //! The rows span what the rule generalises over: whether the bucket carries a policy at all,
 //! WHO the policy grants to (this Region's CloudWatch Logs service principal, the

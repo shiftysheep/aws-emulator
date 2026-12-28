@@ -82,19 +82,25 @@ pub fn audience_condition_key(provider: &str) -> String {
 /// The sentence IAM refuses a trust policy that federates `provider` for the web-identity
 /// assume without narrowing it to an audience with.
 ///
-/// The requirement is worded in AWS's own words for it: such a trust policy "must contain the
-/// cognito-identity.amazonaws.com:aud condition key"
-/// (`AssumeRoleWithWebIdentity$RoleArn`, the STS model, which states the rule). Fixed text
-/// apart from the provider — the value the SUBMITTED document named it by — and the condition
-/// key it is named after, so a caller is told which federation was refused and which key would
-/// bind it.
+/// RECORDED wording — neither this service's model nor its documentation states the sentence —
+/// and it carries the rule a caller has to satisfy: the trust the document states has to be
+/// EVALUATED over that provider's audience condition key, under one of the string comparisons
+/// that can bind it — `StringEquals`, `StringLike` or `StringEqualsIgnoreCase` — to something
+/// narrower than every audience. Fixed text apart from its one variable part — the provider as the SUBMITTED
+/// document spelled it, which the condition key is named after — so a caller is told which
+/// federation was refused and which operators would bind it.
 #[must_use]
 pub fn trust_policy_missing_audience_condition(provider: &str) -> String {
     format!(
-        "A trust policy that federates {provider} must contain the {} condition key.",
+        "Trust policy with trusted principal {provider} must evaluate, using \
+         {AUDIENCE_BINDING_OPERATORS}, {} which is not scoped to all.",
         audience_condition_key(provider)
     )
 }
+
+/// The string comparisons the refusal above names as the ones that can bind a web-identity
+/// federation to an audience, in the order it lists them.
+const AUDIENCE_BINDING_OPERATORS: &str = "StringEquals, StringLike or StringEqualsIgnoreCase";
 
 /// The provider a statement of `document` federates for the web-identity assume WITHOUT
 /// narrowing it to an audience, as the document wrote it — and `None` when every such
@@ -458,17 +464,20 @@ mod tests {
     }
 
     /// RULE: the refusal names the provider the document federated and that provider's own
-    /// audience condition key, and nothing else of the request.
+    /// audience condition key, under the comparisons that can bind it, and nothing else of the
+    /// request.
     #[test]
     fn the_refusal_names_the_provider_and_its_audience_key() {
         for provider in [
             COGNITO_IDENTITY_FEDERATED_PRINCIPAL,
             "Cognito-Identity.AmazonAWS.com",
+            "accounts.google.com",
         ] {
             let message = trust_policy_missing_audience_condition(provider);
             let expected = format!(
-                "A trust policy that federates {provider} must contain the {provider}:aud \
-                 condition key."
+                "Trust policy with trusted principal {provider} must evaluate, using \
+                 StringEquals, StringLike or StringEqualsIgnoreCase, {provider}:aud which is \
+                 not scoped to all."
             );
             assert_eq!(
                 message, expected,

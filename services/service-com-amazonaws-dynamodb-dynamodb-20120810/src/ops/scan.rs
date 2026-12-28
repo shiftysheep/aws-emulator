@@ -15,7 +15,8 @@
 //! exactly on the last item is free to report none.
 //!
 //! What ORDER that walk has is the order the key space itself is laid out in: each
-//! partition sits where the hash of its partition key puts it ([`partition_hash`]), and
+//! partition sits where the hash of its partition key puts it
+//! ([`crate::state::partition_hash`]), and
 //! the rows of one partition follow in the order the store holds them. A parallel scan
 //! (`Segment`/`TotalSegments`) divides that same space into one contiguous block of it per
 //! segment ([`Segmentation`]), so every item sharing a partition key is evaluated by one
@@ -50,9 +51,14 @@
 //! `ConsistentRead` needs no handling beyond its effect on `ConsumedCapacity` — this
 //! store holds one copy of each item, so a scan of it always sees every completed write
 //! — except on a global secondary index, which does not support it and refuses the
-//! request. What the scan is CHARGED is a read unit per 4 KB of the items it evaluated,
-//! counted over their summed size and halved by `ConsistentRead`
-//! ([`crate::state::read_capacity_units`]), billed to the index it walked. A
+//! request. What the scan is CHARGED is one rounding per PARTITION of the source it swept:
+//! a scan names no partition, so it reads every partition of that source (the share of them
+//! its segment owns) and each of those reads costs a read unit per 4 KB of the items it
+//! evaluated there, halved by `ConsistentRead` ([`crate::state::Sweep`]), all of it billed
+//! to the index it walked. A page that picks up from an `ExclusiveStartKey` NAMES where in
+//! that space it reads instead, so it is charged one rounding over everything it evaluated,
+//! like every other read that names where it reads
+//! ([`crate::state::Sweep::resumed`]). A
 //! `ProjectionExpression`
 //! path that reaches
 //! INSIDE an attribute (`a.b`, `a[1]`) is served like any other: it reports the value at
@@ -665,11 +671,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(lift)?;
         // Where the token resumes from sits in the same space the walk below is ordered
-        // by, so the place of its partition ([`partition_hash`]) is taken once: the segment
+        // by, so the place of its partition ([`crate::state::partition_hash`]) is taken
+        // once: the segment
         // check here and the forward filter further down both ask about that place.
         let resumed = resumed
             .as_ref()
-            .map(|from| (partition_hash(from.partition(index.as_ref())), from));
+            .map(|from| {
+                (
+                    crate::state::partition_hash(from.partition(index.as_ref())),
+                    from,
+                )
+            });
         // "In a parallel scan, a Scan request that includes ExclusiveStartKey must specify
         // the same segment whose previous Scan returned the corresponding value of
         // LastEvaluatedKey" (`Scan$ExclusiveStartKey`). A segment is a block of the key
@@ -689,7 +701,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // segment sees the same share of what is scanned and a segment's share does not
         // move when another item is written. The walk itself is in the order the KEY SPACE
         // is laid out — each partition where the hash of its key puts it
-        // ([`partition_hash`]), the rows of one partition in the order the store holds them
+        // ([`crate::state::partition_hash`]), the rows of one partition in the order the
+        // store holds them
         // — which is the order a segment's block of that space is contiguous in, so a
         // segment reads a run of this walk and the segments together read all of it.
         //
@@ -704,7 +717,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let partition = position.partition(index.as_ref());
             let hash = match placed {
                 Some((previous, hash)) if previous == partition => hash,
-                _ => partition_hash(partition),
+                _ => crate::state::partition_hash(partition),
             };
             placed = Some((partition, hash));
             ordered.push(WalkRow {
@@ -729,7 +742,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         || (row.hash == from_hash && row.position.past(from, true))
                 })
             })
-            .map(|row| (row.position, row.item));
+            .map(|row| (row.hash, row.position, row.item));
 
         // "A single Scan operation first reads up to the maximum number of items set
         // (if using the Limit parameter) or a maximum of 1 MB of data" (the `Scan`
@@ -740,18 +753,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_or(usize::MAX, |limit| usize::try_from(limit).unwrap_or(0));
         let mut page: Vec<crate::state::Read<'_>> = Vec::new();
         let mut page_size: i64 = 0;
-        // What the page COSTS: one read unit per 4 KB of what the SOURCE it walked held for
-        // the rows it evaluated, counted ONCE over their summed size and halved where the
-        // read is eventually consistent ([`crate::state::read_capacity_units`] over
-        // [`crate::state::Table::metered_item_size`]) — the same rule the `Query` of the same
-        // source is charged by. A scan of a SECONDARY INDEX is charged over what that index
-        // holds for each row it walked, billed on that index's own arm.
-        let mut read_bytes: i64 = 0;
+        // What the page COSTS: a scan NAMES no partition, so it reads every partition of
+        // the source it walks — the share of them its segment owns — and each of those
+        // reads is rounded to the read unit on its own, over what that source held for the
+        // rows the walk evaluated there ([`crate::state::Sweep`] over
+        // [`crate::state::Table::metered_item_size`]). A scan of a SECONDARY INDEX is
+        // charged over what that index held for the rows it walked, billed on that index's
+        // own arm.
+        let mut sweep = crate::state::Sweep::of_segment(
+            table.swept_partitions(index.as_ref()),
+            segmentation.segment,
+            segmentation.total,
+        );
+        // A page that picks up from an `ExclusiveStartKey` NAMES where in the key space it
+        // reads — "the primary key of the first item that this operation will evaluate" — so
+        // it is one read of that place rather than a sweep of every partition of the source,
+        // charged one rounding over everything it evaluated
+        // ([`crate::state::Sweep::resumed`]).
+        if resumed.is_some() {
+            sweep.resumed();
+        }
         // What this scan spends on the TABLE rather than on the index it read: the
         // base-table fetches it made, charged per item.
         let mut fetched_units: f64 = 0.0;
         let mut truncated = false;
-        for (_, item) in evaluated {
+        for (hash, _, item) in evaluated {
             let read = crate::state::Read::new(
                 item,
                 index.as_ref(),
@@ -775,13 +801,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::Table::metered_item_size`]) — a vector at the four bytes
             // per dimension it is held as — while the page's own budget above stays the
             // bytes the response carries.
-            read_bytes =
-                read_bytes.saturating_add(table.metered_item_size(read.projected()));
+            sweep.evaluated(hash, table.metered_item_size(read.projected()));
             // What the scan spends ON THE TABLE: an index read that had to fetch the
             // attributes its index does not project read the table's own copy of this item,
             // which is charged per item ([`crate::state::fetch_capacity_units`]); what it
             // spends on the INDEX is what the index held for the rows it walked, which is
-            // what `read_bytes` above sums.
+            // what the sweep above counts.
             if fetches_from_table {
                 fetched_units += crate::state::fetch_capacity_units(
                     table.metered_item_size(read.seen()),
@@ -827,9 +852,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A scan that evaluated nothing still spends the one unit a read takes at least —
         // the charge the walk itself carries — which is what a read of a key no item
-        // answers to is charged too: the rounding below is never under one unit
-        // ([`crate::state::read_capacity_units`]), index or no index.
-        let units = crate::state::read_capacity_units(read_bytes, consistent_read);
+        // answers to is charged too: every partition the walk read is charged the unit a
+        // read takes at least ([`crate::state::Sweep::capacity_units`]), index or no index.
+        let units = sweep.capacity_units(consistent_read);
         let requested_capacity = input.return_consumed_capacity.as_deref();
         // Projected while the index this scan read is still borrowed from the table, so
         // what the response bills is decided before the table is reached for again.
@@ -957,7 +982,8 @@ const PROJECTION_ASK: usize = 0;
 const FILTER_ASK: usize = 1;
 
 /// One row of the walk a `Scan` reads, as the walk ORDERS it: where the partition it
-/// belongs to sits in the hash space ([`partition_hash`]), the row's own place in what is
+/// belongs to sits in the hash space ([`crate::state::partition_hash`]), the row's own
+/// place in what is
 /// being walked, and the stored item it reads.
 ///
 /// `hash` first because that is what the walk is ordered by and what decides which segment
@@ -1029,53 +1055,11 @@ impl Segmentation {
     ///
     /// The segments divide the hash space the key space is laid out by into as many equal
     /// blocks as there are segments, and a partition sits where the hash of its key puts
-    /// it ([`partition_hash`]) — so the blocks together cover every partition exactly
-    /// once, no partition falls in two of them, and a segment's share is decided by the
-    /// key alone. The sequential scan (one segment) owns the whole space, which is the
+    /// it ([`crate::state::partition_hash`]) — so the blocks together cover every partition
+    /// exactly once, no partition falls in two of them, and a segment's share is decided by
+    /// the key alone. The sequential scan (one segment) owns the whole space, which is the
     /// same answer the division gives.
     fn owns(&self, hash: u64) -> bool {
-        if self.total <= 1 {
-            return true;
-        }
-        let total = u128::try_from(self.total).unwrap_or(1);
-        let block = (u128::from(hash) * total) >> u64::BITS;
-        usize::try_from(block).unwrap_or(0) == self.segment
+        self.total <= 1 || crate::state::hash_block(hash, self.total) == self.segment
     }
-}
-
-/// Where in the hash space one partition of the walked key space sits: the leading 64 bits
-/// of a digest of its key values, as a fraction of that space.
-///
-/// "DynamoDB uses the partition key's value as input to an internal hash function. The
-/// output value from the hash function determines the partition" (the Developer Guide's
-/// "Partitions and data distribution"), so the place a partition occupies is a function of
-/// its KEY and of nothing else — which is what makes a segment's share, and the order a
-/// scan walks the partitions in, stable while the table is written to. THAT is the rule.
-/// WHICH function places a key is internal to the service and published nowhere, so the one
-/// here is internal to this emulator too — the digest this crate already digests with, over
-/// each key component's own text ([`crate::state::AttributeValueKey::key_text`]),
-/// length-prefixed so two components cannot run together into one value a different key
-/// would also produce; an index key may carry several components, and they are all part of
-/// the one partition they address. No caller can rely on WHERE a given key lands, only on
-/// its landing in one place, in one segment, and staying there however the table is
-/// written to.
-///
-/// The digest PLACES a key in that space and does nothing else: it signs nothing, verifies
-/// nothing, protects nothing, and the value it answers is derived from a key the response
-/// already carries, so nothing about it is secret.
-fn partition_hash(partition: &[crate::state::AttributeValueKey]) -> u64 {
-    use ::sha2::Digest;
-
-    let mut digest = ::sha2::Sha256::new();
-    for component in partition {
-        let text = component.key_text();
-        digest.update(u64::try_from(text.len()).unwrap_or(u64::MAX).to_be_bytes());
-        digest.update(text.as_bytes());
-    }
-    let hashed = digest.finalize();
-    let leading: [u8; 8] = hashed
-        .get(..8)
-        .and_then(|bytes| bytes.try_into().ok())
-        .unwrap_or_default();
-    u64::from_be_bytes(leading)
 }

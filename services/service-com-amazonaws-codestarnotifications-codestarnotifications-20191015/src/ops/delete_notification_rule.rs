@@ -91,27 +91,35 @@ impl From<DeleteNotificationRuleErrorModeled> for DeleteNotificationRuleError {
     }
 }
 
-/// The modelled error this operation answers a refused `Arn` with. The CLASS is
-/// [`crate::state::rule_arn_refusal`]'s — an ARN naming a resource type these actions
-/// cannot be granted on is an authorization failure, any other value outside the member's
-/// modelled expression is a malformed parameter — so every operation that names a rule by
-/// ARN answers one submitted value with the same code, status and text. It is the one
-/// refusal this idempotent delete states: a WELL-FORMED ARN no rule is held under is
-/// answered, not refused.
-fn refused_arn(refusal: crate::state::RuleArnRefusal) -> DeleteNotificationRuleError {
-    match refusal {
-        crate::state::RuleArnRefusal::NotAuthorized(message) => {
-            DeleteNotificationRuleErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: Some(message),
-            })
-        }
-        crate::state::RuleArnRefusal::OutsideModelledForm(message) => {
-            DeleteNotificationRuleErrorModeled::ValidationException(ValidationException {
-                message: Some(message),
-            })
-        }
-    }
+/// HTTP 403 `AccessDeniedException`, the modelled shape — the caller may not act on the
+/// resource the request named.
+fn access_denied(message: impl Into<String>) -> DeleteNotificationRuleError {
+    DeleteNotificationRuleErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message.into()),
+    })
     .into()
+}
+
+/// HTTP 400 `ValidationException`, the modelled shape — "One or more parameter values are
+/// not valid."
+fn invalid(message: impl Into<String>) -> DeleteNotificationRuleError {
+    DeleteNotificationRuleErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The modelled error this operation answers a refused `Arn` with: the class comes from the
+/// condition the value broke, as [`crate::state::rule_arn_refusal`] names it, so every
+/// operation that names a rule by ARN answers one submitted value with the same code, status
+/// and text. It is the one refusal this idempotent delete states: a WELL-FORMED ARN no rule
+/// is held under is answered, not refused.
+///
+/// Which class reaches which modelled shape, and the text it is stated with, live once in
+/// [`crate::state::RuleArnRefusal::into_error`]; this operation supplies only its own two
+/// error constructors, because the error enum is per-operation.
+fn refused_arn(refusal: crate::state::RuleArnRefusal) -> DeleteNotificationRuleError {
+    refusal.into_error(access_denied, invalid)
 }
 
 /// The `DeleteNotificationRule` operation.

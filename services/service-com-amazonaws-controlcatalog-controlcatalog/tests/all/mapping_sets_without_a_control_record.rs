@@ -20,17 +20,21 @@
 //! set is never the answer to an unpublished ARN.
 //!
 //! The table below is one row per such control, spanning what the rule generalises over:
-//! set sizes from six rows to nine, every kind of row a set carries (FRAMEWORK,
+//! set sizes from six rows to sixteen, every kind of row a set carries (FRAMEWORK,
 //! COMMON_CONTROL, RELATED_CONTROL) including a set carrying two of one kind and a set
-//! carrying both relation types, a set whose rows are all FRAMEWORK, and the two spellings
-//! two publications write one control enhancement with (`SC-28 (1)` and `SC-28(1)`).
+//! carrying both relation types, a set whose rows are all FRAMEWORK, a COMMON_CONTROL row
+//! naming a common control this emulator holds no entry of the published ontology for, and
+//! the two spellings two publications write one control enhancement with (`SC-28 (1)` and
+//! `SC-28(1)`).
 //!
 //! The harness (`Emulator`, `drain`, `at_path`) is the one `control_catalog.rs` already
 //! drives the service through, and `MAPPINGS_PATH` / `MAPPINGS_KEY` are
 //! `control_mappings.rs`' declarations of the route.
 
 use serde_json::Value;
-use service_com_amazonaws_controlcatalog_controlcatalog::state::mapping_only_control_arns;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::{
+    mapping_only_common_control_arns, mapping_only_control_arns,
+};
 
 use crate::control_catalog::{at_path, catalog_arn, catalog_kind_arn, drain, Emulator};
 use crate::control_mappings::{MAPPINGS_KEY, MAPPINGS_PATH};
@@ -141,13 +145,20 @@ const RECORDED_SETS: &[RecordedSet] = &[
         control: "5w9ie29h0nydz0kiqjaw8f5wg",
         about: "configuration-setting enforcement",
         rows: &[
-            Row::Framework("CMMC-Level2", "CM.L2-3.4.2"),
+            Row::CommonControl("30mf4xxk2johagsi97ynxz8ae"),
             Row::Framework("SSAE-18-SOC-2-Oct-2023", "A1.1"),
             Row::Framework("NIST-SP-800-171-r2", "3.4.2"),
             Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "CM-6"),
             Row::Framework("NIST-CSF-v1.1", "PR.IP-3"),
             Row::Framework("FedRAMP-r5", "CM-6"),
             Row::CommonControl("ez1ccu4xkxrmlekcvjqo3jk59"),
+            Row::Framework("CMMC-Level2", "CM.L2-3.4.2"),
+            Row::Framework("NIST-SP-800-53-r5", "CM-6"),
+            Row::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
+            Row::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
+            Row::Framework("ISO-IEC-27001:2013-Annex-A", "A.17.2.1"),
+            Row::Framework("FedRAMP-r4", "CM-6"),
+            Row::RelatedControl("d5banuw10hyj2nkvb7o95l1br", "COMPLEMENTARY"),
         ],
     },
     RecordedSet {
@@ -162,6 +173,14 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("CRI-Profile-v2.2", "RC.RP-01.01"),
             Row::CommonControl("5nzyjix1vm9734750ghlfxew7"),
             Row::CommonControl("69j1wukdrzz7wubby8863bwed"),
+            Row::Framework("FedRAMP-r4", "CP-10 (2)"),
+            Row::Framework("FedRAMP-r5", "CP-10 (2)"),
+            Row::Framework("ISO-IEC-27001:2013-Annex-A", "A.12.3.1"),
+            Row::Framework("CRI-Profile-v2.2", "PR.DS-11.01"),
+            Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "CP-9"),
+            Row::Framework("ACSC-ISM-02-Mar-2023", "ISM-1511"),
+            Row::Framework("AWS-WAF-v10", "REL09-BP03"),
+            Row::RelatedControl("kzgddlkjzudxwosju830z1r3", "ALTERNATIVE"),
         ],
     },
     RecordedSet {
@@ -176,6 +195,23 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::RelatedControl("dluqcbql2n5lgummqhdfjdntg", "ALTERNATIVE"),
             Row::RelatedControl("22yu4cabtvco34emorco1lgiu", "COMPLEMENTARY"),
             Row::CommonControl("dchokxd0zjgz3nmih9mal12jw"),
+            Row::CommonControl("23cq38u90eg87yoc8ctsc25qv"),
+            Row::Framework("AWS-WAF-v10", "PERF05-BP04"),
+            Row::Framework("CRI-Profile-v2.2", "PR.IR-01.03"),
+        ],
+    },
+    RecordedSet {
+        control: "84nv76hw5unav96w8dhvnx5pw",
+        about: "the recovery of a system from its backups",
+        rows: &[
+            Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "CP-10(2)"),
+            Row::CommonControl("69j1wukdrzz7wubby8863bwed"),
+            Row::RelatedControl("4docid6lj7n5tstdmm7btegt1", "COMPLEMENTARY"),
+            Row::Framework("ACSC-ISM-02-Mar-2023", "ISM-1515"),
+            Row::Framework("AWS-WAF-v10", "REL09-BP01"),
+            Row::Framework("FedRAMP-r4", "CP-10 (2)"),
+            Row::Framework("FedRAMP-r5", "CP-9"),
+            Row::Framework("CRI-Profile-v2.2", "PR.DS-11.01"),
         ],
     },
     RecordedSet {
@@ -190,6 +226,14 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("PCI-DSS-v3.2.1", "12.5.1"),
             Row::Framework("ACSC-ISM-02-Mar-2023", "ISM-0336"),
             Row::CommonControl("gr180qll01cux9k41amnf002"),
+            Row::Framework("FedRAMP-r4", "CM-8"),
+            Row::Framework("SSAE-18-SOC-2-Oct-2023", "CC6.1"),
+            Row::Framework("NIST-CSF-v1.1", "ID.AM-2"),
+            Row::Framework("NIST-CSF-v1.1", "ID.AM-1"),
+            Row::Framework("CRI-Profile-v2.2", "ID.AM-02.01"),
+            Row::Framework("AWS-WAF-v10", "COST03-BP02"),
+            Row::Framework("CIS-v8.0", "2.1"),
+            Row::RelatedControl("c8bwwjy1hoaj184ewfs89142i", "ALTERNATIVE"),
         ],
     },
     RecordedSet {
@@ -393,6 +437,7 @@ async fn a_recorded_row_names_what_the_catalog_serves_for_it() {
         !common_controls.is_empty() && !controls.is_empty(),
         "case catalog: the catalog must publish its controls and common controls"
     );
+    let published_common_controls: Vec<String> = mapping_only_common_control_arns();
 
     let mut common_control_rows = 0usize;
     let mut related_rows = 0usize;
@@ -409,10 +454,17 @@ async fn a_recorded_row_names_what_the_catalog_serves_for_it() {
                 Row::CommonControl(identifier) => {
                     common_control_rows += 1;
                     let target = catalog_kind_arn(COMMON_CONTROL, identifier);
+                    // A target this emulator holds the published ontology entry of reads
+                    // back through `ListCommonControls`; one it does not is named by the
+                    // identifier the catalog publishes that common control under, recorded
+                    // verbatim, exactly as a RELATED_CONTROL row names a control whose
+                    // record this emulator does not hold.
                     assert!(
-                        common_controls.contains(&target),
+                        common_controls.contains(&target)
+                            || published_common_controls.contains(&target),
                         "case {case}: the COMMON_CONTROL target {target} must be one \
-                         ListCommonControls serves, got {common_controls:?}"
+                         ListCommonControls serves or one the catalog publishes this \
+                         identifier for, got {common_controls:?}"
                     );
                 }
                 Row::RelatedControl(identifier, relation) => {

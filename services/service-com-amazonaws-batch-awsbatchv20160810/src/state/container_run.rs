@@ -15,6 +15,13 @@
 //! exited ([`ESSENTIAL_CONTAINER_EXITED_REASON`]). Nothing about the run is authored here:
 //! the status, the output and the instants come from performing the caller's own program.
 //!
+//! The rule is the JOB's rather than that one member's: `SubmitJob` "submits an Batch job from
+//! a job definition", whichever body the stored revision carries, so a job whose definition
+//! declares its work as an Amazon ECS task runs the program that task's containers declare
+//! exactly as one carrying `containerProperties` runs its container's — the task's essential
+//! container being the one whose stop ends the task, and so the one whose program is performed
+//! ([`super::task_run_container`]).
+//!
 //! # How the program is performed — and what \"performed\" excludes
 //!
 //! IN THIS PROCESS, and no process is started for it: there is no `std::process::Command`
@@ -673,7 +680,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// `None` for a job this store holds no container for.
     pub(super) fn job_container_run_request(&self, id: &str) -> Option<JobContainerRun> {
         let job = self.jobs.get(id)?;
-        let container = self.job_run_container(&job.job_id)?;
+        let container = self
+            .job_run_container(&job.job_id)
+            .or_else(|| job.ecs_properties.as_ref().and_then(task_run_container))?;
         let mut environment: Vec<(String, String)> = container
             .environment
             .iter()
@@ -720,11 +729,19 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
 
     /// What `id`'s container program did, or `None` while it has not been performed.
     ///
-    /// A job whose container this store holds none of has no program to perform — nothing of
-    /// a container job is stored for it — so nothing was performed for it either.
+    /// A job whose BODY declares no container at all — nothing of a container job and no Amazon
+    /// ECS task of its own — has no program to perform, so nothing was performed for it either.
+    /// A job whose body IS such a task runs the program that task declares
+    /// ([`task_run_container`]), so it is answered from the same record a container job's run is.
     pub(super) fn container_run_of(&self, id: &str) -> Option<ContainerRun> {
         let job = self.jobs.get(id)?;
-        if job.container.is_none() {
+        if job.container.is_none()
+            && job
+                .ecs_properties
+                .as_ref()
+                .and_then(task_run_container)
+                .is_none()
+        {
             return Some(ContainerRun::NotPerformed {
                 reason: no_declared_program(None),
             });

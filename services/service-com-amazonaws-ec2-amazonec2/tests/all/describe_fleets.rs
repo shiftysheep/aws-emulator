@@ -366,20 +366,144 @@ async fn the_documented_filters_narrow_the_report() {
         );
     }
 
-    let case = "a filter name the operation does not document";
-    let (status, body) = describe(
+    let case = "a filter name the operation answers none of";
+    for name in ["fleet-colour", "tag:", "Tag:Name", "tag-keys", ""] {
+        let (status, body) =
+            describe(&router, &super::ec2_query::filters(&[(name, &["green"])])).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} with {name:?}: expected HTTP 400, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {case:?} with {name:?}: expected InvalidParameterValue, got {body}"
+        );
+    }
+}
+
+/// One row of the tag-filter table: the case, the `Filters` fields the request carries, and the
+/// fleets that must come back.
+type TagFilterCase = (&'static str, Vec<(String, String)>, Vec<String>);
+
+/// THE RULE: a describe narrows on the MEMBERS of the record it reports, so this read answers
+/// the tag family over `FleetData$Tags` ("The tags for an EC2 Fleet resource") whether or not
+/// its own `Filters` documentation enumerates it.
+///
+/// The rows span the three names of that family — `tag:<key>` on one key's value, `tag-key` on
+/// the keys a fleet carries whatever their value, `tag-value` on the values whatever their key —
+/// over a value one fleet carries, a value another carries, two values joined with an OR, a
+/// wildcard, the wrong case, a key no fleet carries, and a tag filter joined with a documented
+/// one.
+#[tokio::test]
+async fn the_tag_filter_family_selects_on_the_tags_a_fleet_carries() {
+    let case = "two tagged fleets and one with no tag";
+    let (router, _engine) = emulator();
+    let template_id = launch_template(&router, case).await;
+    let tagged = |key: &str, value: &str| -> Vec<(String, String)> {
+        vec![
+            p("TagSpecification.1.ResourceType", "fleet"),
+            p("TagSpecification.1.Tag.1.Key", key),
+            p("TagSpecification.1.Tag.1.Value", value),
+        ]
+    };
+    let edge = create_fleet(
         &router,
-        &super::ec2_query::filters(&[("fleet-colour", &["green"])]),
+        case,
+        &template_id,
+        FLEET_TYPE_MAINTAIN,
+        &tagged("Name", "edge"),
     )
     .await;
+    let core = create_fleet(
+        &router,
+        case,
+        &template_id,
+        FLEET_TYPE_REQUEST,
+        &tagged("Name", "core"),
+    )
+    .await;
+    let untagged = create_fleet(&router, case, &template_id, FLEET_TYPE_MAINTAIN, &[]).await;
+
+    // (case, the filters as sent, the fleets that must come back)
+    let rows: Vec<TagFilterCase> = vec![
+        (
+            "tag:Name on the value one fleet carries",
+            super::ec2_query::filters(&[("tag:Name", &["edge"])]),
+            vec![edge.clone()],
+        ),
+        (
+            "tag:Name on the value another carries",
+            super::ec2_query::filters(&[("tag:Name", &["core"])]),
+            vec![core.clone()],
+        ),
+        (
+            "tag:Name with two values, joined with an OR",
+            super::ec2_query::filters(&[("tag:Name", &["edge", "core"])]),
+            vec![core.clone(), edge.clone()],
+        ),
+        (
+            "tag:Name with an EC2 wildcard",
+            super::ec2_query::filters(&[("tag:Name", &["*e"])]),
+            vec![core.clone(), edge.clone()],
+        ),
+        (
+            // "Filter names and values are case-sensitive" (`Filter$Values`).
+            "tag:Name in the wrong case",
+            super::ec2_query::filters(&[("tag:Name", &["EDGE"])]),
+            Vec::new(),
+        ),
+        (
+            "tag:<key> for a key no fleet carries",
+            super::ec2_query::filters(&[("tag:Phase", &["edge"])]),
+            Vec::new(),
+        ),
+        (
+            "tag-key on the key both tagged fleets carry",
+            super::ec2_query::filters(&[("tag-key", &["Name"])]),
+            vec![core.clone(), edge.clone()],
+        ),
+        (
+            "tag-value whatever key it is under",
+            super::ec2_query::filters(&[("tag-value", &["edge"])]),
+            vec![edge.clone()],
+        ),
+        (
+            "a tag filter and a documented filter joined with AND",
+            super::ec2_query::filters(&[
+                ("tag-key", &["Name"]),
+                ("type", &[FLEET_TYPE_MAINTAIN]),
+            ]),
+            vec![edge.clone()],
+        ),
+    ];
+
+    for (row, params, expected) in rows {
+        let (status, body) = describe(&router, &params).await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected HTTP 200, got {status}: {body}"
+        );
+        let mut reported = reported_ids(&body);
+        reported.sort();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(
+            reported, expected,
+            "case {row:?}: expected the fleets {expected:?}, got {reported:?}"
+        );
+    }
+
+    // The fleet carrying no tag at all is reported when nothing narrows the answer, so the rows
+    // above are about the tags rather than about which fleets exist.
+    let (status, body) = describe(&router, &[]).await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400, got {status}: {body}"
+        status, 200,
+        "case \"no filter at all\": expected HTTP 200, got {status}: {body}"
     );
-    assert_eq!(
-        error_code(&body),
-        "InvalidParameterValue",
-        "case {case:?}: expected InvalidParameterValue, got {body}"
+    assert!(
+        reported_ids(&body).contains(&untagged),
+        "case \"no filter at all\": expected the untagged fleet to be reported, got {body}"
     );
 }
 

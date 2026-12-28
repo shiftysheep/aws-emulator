@@ -70,8 +70,6 @@ pub enum QueryRefusal {
 /// same array shape is `GetMetricDataInput$MetricDataQueries` on a read and
 /// `PutMetricAlarmInput$Metrics` on an alarm.
 pub fn query_id_refusal(queries: &[MetricDataQuery], array: &str) -> Option<String> {
-    let mut seen: HashSet<&str> = HashSet::with_capacity(queries.len());
-    let mut unique = true;
     for (index, query) in queries.iter().enumerate() {
         if !super::is_metric_query_id(&query.id) {
             return Some(super::value_pattern_message(
@@ -79,11 +77,26 @@ pub fn query_id_refusal(queries: &[MetricDataQuery], array: &str) -> Option<Stri
                 super::METRIC_QUERY_ID_PATTERN,
             ));
         }
-        unique &= seen.insert(query.id.as_str());
     }
     // The refusal names no position: it is the ARRAY's ids that are not unique, and either of
     // the queries sharing one id may be the one the caller meant to change.
-    (!unique).then(|| super::values_not_unique_message(super::QUERY_ID_MEMBER, array))
+    repeated_query_id(queries)
+        .map(|_| super::values_not_unique_message(super::QUERY_ID_MEMBER, array))
+}
+
+/// The first `Id` the array `queries` carries TWICE, in the order the request stated them, or
+/// `None` when each id identifies one query.
+///
+/// "This name must be unique within a single call" (`MetricDataQuery$Id`) — the one reading of
+/// that relation, so the operations that take such an array cannot come to disagree about which
+/// arrays repeat an id, however each of them WORDS its refusal.
+#[must_use]
+pub fn repeated_query_id(queries: &[MetricDataQuery]) -> Option<&str> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(queries.len());
+    queries
+        .iter()
+        .find(|query| !seen.insert(query.id.as_str()))
+        .map(|query| query.id.as_str())
 }
 
 /// The granularity an expression's constructed series takes when nothing names one: one

@@ -1529,7 +1529,7 @@ async fn deleting_a_rest_api_removes_it_and_its_whole_resource_tree() {
 }
 
 #[tokio::test]
-async fn clone_from_copies_the_source_resource_tree_under_fresh_identifiers() {
+async fn clone_from_copies_the_source_resource_tree_under_the_same_identifiers() {
     let gateway = Gateway::new();
     let (source, source_root) = create_api(&gateway, "source").await;
     let pets = create_resource(&gateway, &source, &source_root, "pets").await;
@@ -1576,10 +1576,11 @@ async fn clone_from_copies_the_source_resource_tree_under_fresh_identifiers() {
         .iter()
         .find(|item| item["path"].as_str() == Some("/pets"))
         .unwrap_or_else(|| panic!("case cloneFrom: /pets must be cloned, got {items:?}"));
-    assert_ne!(
+    assert_eq!(
         clone_pets["id"].as_str(),
         Some(pets_id.as_str()),
-        "case cloneFrom: a cloned resource gets a fresh id, got {:?}",
+        "case cloneFrom: a clone copies the source's resource tree as it stands, identifiers \
+         included, got {:?}",
         clone_pets["id"]
     );
     assert_eq!(

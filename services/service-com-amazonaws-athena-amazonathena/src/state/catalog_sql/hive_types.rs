@@ -236,6 +236,36 @@ pub fn array_type_name(declared: &str) -> Option<&'static str> {
 /// also the Hive name a column of one is declared under ([`ELEMENT_TYPES`]).
 pub const ARRAY_TYPE: &str = "array";
 
+/// The type the FIELD `field` of a column declared as a RECORD type carries, or `None` where
+/// the declaration names no record or holds no field of that name.
+///
+/// A record type is declared as its fields between angle brackets, each written as the field's
+/// name, a colon and the field's own type (`struct<city:string,zip:int>`), so this is where a
+/// reading INTO such a column resolves what the reading answers. The field name is matched
+/// without regard to case, as every other name a statement resolves is.
+#[must_use]
+pub fn field_type(declared: &str, field: &str) -> Option<String> {
+    if !is_nested(declared) {
+        return None;
+    }
+    let text = declared.trim();
+    let (head, rest) = text.split_once('<')?;
+    if !head.trim().eq_ignore_ascii_case(RECORD_TYPE) {
+        return None;
+    }
+    let elements = rest.strip_suffix('>')?;
+    top_level_terms(elements)?.into_iter().find_map(|term| {
+        let (name, data_type) = term.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case(field.trim())
+            .then(|| data_type.trim().to_string())
+    })
+}
+
+/// The Hive name a column whose values are a RECORD — fields of their own, each named and
+/// typed — is declared under ([`ELEMENT_TYPES`]).
+const RECORD_TYPE: &str = "struct";
+
 /// What reading one type text established.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Read<'t> {

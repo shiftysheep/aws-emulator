@@ -194,7 +194,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         }
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // test acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]). Scoped to the policy the test belongs
+        // to, the way this family's own token index is.
+        let bound_members = vec![
+            crate::state::token_member("guardContent", &input.guard_content),
+            crate::state::token_member("queryContent", &input.query_content),
+            crate::state::token_member(
+                "expectedAggregatedFindingsResult",
+                &input.expected_aggregated_findings_result,
+            ),
+            crate::state::token_member("confidenceThreshold", &input.confidence_threshold),
+        ];
+
+        // A token already bound to ANOTHER request asks for a test this token has not been
+        // used for, so it is refused rather than answered with the test the first request
+        // minted; a token whose test is gone names none, so it is bound to nothing and mints
+        // again.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         if let Some(minted) = input
             .client_request_token
             .as_ref()
@@ -209,6 +229,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .automated_reasoning_policy_test_case(&input.policy_arn, &minted)
                 .is_some()
             {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &input.policy_arn,
+                    input.client_request_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(
+                        CreateAutomatedReasoningPolicyTestCaseErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::token_bound_to_another_request_message(
+                                        Self::NAME,
+                                        &changed,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(CreateAutomatedReasoningPolicyTestCaseOutput {
                     policy_arn: input.policy_arn,
                     test_case_id: minted,
@@ -252,7 +292,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .automated_reasoning_policy_test_case_create_tokens
-                .insert((input.policy_arn.clone(), token), id.clone());
+                .insert((input.policy_arn.clone(), token.clone()), id.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store.create_request_bindings.bind(
+                Self::NAME,
+                &input.policy_arn,
+                Some(&token),
+                bound_members,
+            );
         }
         store
             .automated_reasoning_policy_test_cases

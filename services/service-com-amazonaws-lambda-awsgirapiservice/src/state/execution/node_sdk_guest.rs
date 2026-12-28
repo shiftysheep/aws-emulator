@@ -233,12 +233,21 @@ fn name_list(names: &[String]) -> String {
 
 /// The class the `@aws-sdk/client-<token>` package exports its client under.
 ///
-/// The SDK names it after the service's own SDK id with the spaces dropped — `S3Client`,
-/// `DynamoDBClient` — and the package name is that id lower-cased, which loses the casing.
-/// The services whose casing is not the plain one are listed here, by the name their own
-/// package exports; every other token is the name with its first letter upper-cased, which
-/// is what the SDK's own naming gives for a single-word id.
+/// The SDK names it after the service's own SDK ID with the spaces dropped — `S3Client`,
+/// `DynamoDBClient`, `CloudWatchLogsClient` — and the package name is that id lower-cased with
+/// its words hyphenated, which loses both the casing and the word boundaries. So the id is read
+/// from the SERVICE'S OWN MODEL where this emulator holds one ([`exports::ClientExports::
+/// sdk_id`]), which is the statement of that name rather than a reconstruction of it.
+///
+/// For a service whose model is not held here there is no id to read: the names below are the
+/// ones whose own package states a casing the package name cannot be read back into, and every
+/// other token is the name with its first letter upper-cased, which is what the SDK's own naming
+/// gives for a single-word id.
 fn client_name(token: &str) -> String {
+    let modelled = exports::client_exports(token).sdk_id.replace(' ', "");
+    if !modelled.is_empty() {
+        return format!("{modelled}Client");
+    }
     const EXPORTED: &[(&str, &str)] = &[
         ("s3", "S3"),
         ("appconfig", "AppConfig"),
@@ -252,6 +261,9 @@ fn client_name(token: &str) -> String {
         ("kms", "KMS"),
         ("iam", "IAM"),
         ("ec2", "EC2"),
+        // The SDK publishes Amazon EC2 Auto Scaling as `@aws-sdk/client-auto-scaling`, whose
+        // client is `AutoScalingClient`.
+        ("auto-scaling", "AutoScaling"),
         ("ecs", "ECS"),
         ("ecr", "ECR"),
         ("eks", "EKS"),
@@ -1174,6 +1186,30 @@ var ERRORS = __ERRORS__;
     }
 })();
 
+// A name this module holds no value for is answered as the KIND of member it names: a
+// `…Command` is that operation's command class, a `…Client` is this package's client, and a
+// `…ServiceException` is the base exception every error class of the package extends. The
+// package name is the service's id lower-cased with its words hyphenated, so a service whose
+// model this emulator does not hold cannot be read back into the casing its own package
+// states — and a handler naming any of the three under that casing holds the member it
+// named rather than nothing. A name of no such kind is `undefined`, so a typo is a typo.
+var MEMBER_KINDS = [
+    { suffix: 'Command', member: function (name) { return commandClass(name); } },
+    { suffix: 'Client', member: function () { return Client; } },
+    { suffix: 'ServiceException', member: function () { return ServiceException; } }
+];
+
+function kindNamed(name) {
+    for (var index = 0; index < MEMBER_KINDS.length; index += 1) {
+        var kind = MEMBER_KINDS[index];
+        if (name.length > kind.suffix.length
+            && name.slice(name.length - kind.suffix.length) === kind.suffix) {
+            return kind;
+        }
+    }
+    return null;
+}
+
 module.exports = new Proxy(members, {
     get: function (target, name) {
         if (typeof name !== 'string') {
@@ -1182,23 +1218,16 @@ module.exports = new Proxy(members, {
         if (Object.prototype.hasOwnProperty.call(target, name)) {
             return target[name];
         }
-        if (name.length > 'Command'.length
-            && name.slice(name.length - 'Command'.length) === 'Command') {
-            target[name] = commandClass(name);
-            return target[name];
+        var kind = kindNamed(name);
+        if (kind === null) {
+            return undefined;
         }
-        if (name.length > 'Client'.length
-            && name.slice(name.length - 'Client'.length) === 'Client') {
-            target[name] = Client;
-            return target[name];
-        }
-        return undefined;
+        target[name] = kind.member(name);
+        return target[name];
     },
     has: function (target, name) {
         return typeof name === 'string'
-            && (Object.prototype.hasOwnProperty.call(target, name)
-                || name.slice(name.length - 'Command'.length) === 'Command'
-                || name.slice(name.length - 'Client'.length) === 'Client');
+            && (Object.prototype.hasOwnProperty.call(target, name) || kindNamed(name) !== null);
     }
 });
 "##;

@@ -10,7 +10,10 @@
 //! action fails" (Amazon SQS `SendMessage$MessageGroupId`) requires of every delivery to a
 //! FIFO queue. EventBridge sends no
 //! deduplication id with it: "if you specify a fair or FIFO queue as a target, the queue
-//! must have content-based deduplication enabled", so the queue derives one from the body.
+//! must have content-based deduplication enabled", so the queue derives one from the body —
+//! and that derived token IS the delivered message's `MessageDeduplicationId`, which a
+//! consumer of the queue reads back under that name, so two deliveries of the same body are
+//! one send.
 //!
 //! The rows span the class rather than one case: they differ along the KIND of queue the
 //! target names (standard, FIFO), along whether the target carries `SqsParameters` at all
@@ -205,6 +208,132 @@ struct Row {
     markers: &'static [&'static str],
     /// The group every delivered message must carry — empty for a message sent under none.
     delivered_group: &'static str,
+}
+
+/// The system attribute a received message reports the token it is held under.
+const MESSAGE_DEDUPLICATION_ID: &str = "MessageDeduplicationId";
+
+/// What a FIFO queue with `ContentBasedDeduplication` derives a message's deduplication id
+/// from — "Amazon SQS uses a SHA-256 hash to generate the MessageDeduplicationId using the
+/// body of the message (but not the attributes of the message)"
+/// (`smithy_query(query="doc", shape="SendMessageRequest", member="MessageDeduplicationId",
+/// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
+/// — re-derived here from that sentence rather than from either service's own helper.
+fn content_token(body: &str) -> String {
+    hex::encode(<sha2::Sha256 as sha2::Digest>::digest(body.as_bytes()))
+}
+
+/// RULE: a delivery to a FIFO target carries no deduplication id of EventBridge's own, so the
+/// queue derives the message's `MessageDeduplicationId` from the body it was handed — the
+/// whole envelope, or the text the target asked for instead — and a consumer reads that
+/// derived token back under that name. Two deliveries of the SAME body are therefore one
+/// send: the queue collapses the repeat, which is what makes a repeated event with a constant
+/// `Input` arrive once.
+///
+/// The rows span what the body is: the envelope the event renders as, and the constant text a
+/// target's `Input` replaces it with (the one two different events share, so the collapse is
+/// observable).
+#[tokio::test]
+async fn a_fifo_targets_delivery_is_held_under_the_digest_of_the_body_it_carries() {
+    // (case, the constant `Input` the target carries, the markers each of the two
+    // publications names, how many messages the queue must hold)
+    let rows: &[(&str, Option<&str>, [&str; 2], usize)] = &[
+        (
+            "two events whose envelopes differ",
+            None,
+            ["m1", "m2"],
+            2,
+        ),
+        (
+            "two events a constant Input renders identically",
+            Some(r#"{"ledger":"7"}"#),
+            ["m1", "m2"],
+            1,
+        ),
+        (
+            "the same event published twice",
+            None,
+            ["m1", "m1"],
+            // The envelope carries the event's own `id`, which differs per publication, so
+            // two publications of one event are two distinct bodies and two sends.
+            2,
+        ),
+    ];
+
+    for (index, (case, input, markers, held)) in rows.iter().enumerate() {
+        let emulator = emulator();
+        let name = format!("digest-target-{index}{FIFO_SUFFIX}");
+        let (url, arn) = given_queue(&emulator, case, &name, true).await;
+        let pattern = json!({ "source": [SOURCE], "detail-type": [DETAIL_TYPE] }).to_string();
+        let (status, body) = events(
+            &emulator,
+            "PutRule",
+            &json!({ "Name": RULE, "EventPattern": pattern, "State": "ENABLED" }),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: PutRule answered {status} {body}");
+        let mut target = json!({
+            "Id": TARGET_ID,
+            "Arn": arn,
+            "SqsParameters": { "MessageGroupId": GROUP },
+        });
+        if let Some(input) = input {
+            target["Input"] = json!(input);
+        }
+        let (status, body) = events(
+            &emulator,
+            "PutTargets",
+            &json!({ "Rule": RULE, "Targets": [target] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: PutTargets answered {status} {body}"
+        );
+
+        // Two publications, one entry each: the second repeats what the first delivered
+        // whenever the body the target is handed is the same text.
+        for marker in markers {
+            publish(&emulator, case, &[marker]).await;
+        }
+
+        let (status, body) = sqs(
+            &emulator,
+            "ReceiveMessage",
+            &json!({
+                "QueueUrl": &url,
+                "MaxNumberOfMessages": 10,
+                "MessageSystemAttributeNames": [MESSAGE_DEDUPLICATION_ID],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ReceiveMessage answered {status} {body}"
+        );
+        let delivered = body["Messages"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            delivered.len(),
+            *held,
+            "case {case:?}: expected {held} message(s) on the queue, got {delivered:?}"
+        );
+        for message in &delivered {
+            let text = message["Body"].as_str().unwrap_or_default();
+            let expected = content_token(text);
+            // The map is handed over for the one attribute the request selected: a message
+            // carrying a value for it is never answered without it.
+            let reported = message["Attributes"][MESSAGE_DEDUPLICATION_ID]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the delivered message reports no {MESSAGE_DEDUPLICATION_ID}: {message}")
+                });
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the SHA-256 of the delivered body {text:?}, got \
+                 {reported}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

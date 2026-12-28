@@ -4,24 +4,21 @@
 //! and the first instant its `Schedule` names.
 //!
 //! RULE under test: that gap is the provisioning span of the work the window was created for,
-//! so a window whose FIRST occurrence stands inside
-//! (`service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD`) of
-//! its creation opens the run of that occurrence as soon as it has work to run — at the instant
-//! the run really starts, which is the `StartTime` it reports ("the time the execution
-//! started", `MaintenanceWindowExecution$StartTime`) — and the clock then carries that run to a
-//! terminal `MaintenanceWindowExecutionStatus`. A first occurrence standing FURTHER ahead than
-//! the lead opens no run at all, which is what a client reads as the window's upcoming
-//! executions instead. The occurrence a brought-forward run was opened for is still the instant
-//! the schedule named, so it opens exactly ONE run however often the window is read and the
-//! window's reported schedule starts past it — `all/maintenance_window_first_run.rs` and
+//! so a window opens the run of its FIRST occurrence as soon as it has work to run — at the instant
+//! the run really starts, which is the `StartTime` it reports ("the time the execution started",
+//! `MaintenanceWindowExecution$StartTime`) — and the clock then carries that run to a terminal
+//! `MaintenanceWindowExecutionStatus`. The occurrence a brought-forward run was opened for is still
+//! the instant the schedule named, so it opens exactly ONE run however often the window is read and
+//! the window's reported schedule starts past it — `all/maintenance_window_first_run.rs` and
 //! `all/maintenance_window_first_run_lead.rs` pin the other sides of the same rule (an
-//! occurrence the clock has reached, and the next occurrence of a window that has run).
+//! occurrence the clock has reached, and the next occurrence of a window that has run), and
+//! `all/maintenance_window_first_run_of_a_deferred_schedule.rs` pins the first occurrence of a
+//! window whose schedule defers it by hours, days or years.
 //!
 //! The rows span what the rule generalises over: the FORM of the schedule (a one-time `at(...)`
 //! instant, a cron naming every minute, a cron naming every fifth minute phased off the minute the
-//! window is created in, a rate in minutes), how far ahead of the create the
-//! first occurrence stands (a minute, two minutes, four minutes, the lead itself, and a minute
-//! past the lead, an hour, a day, thirty days), and whether the window is active yet.
+//! window is created in, a rate in minutes) and how far ahead of the create the
+//! first occurrence stands (a minute, two minutes, four minutes, five minutes, an hour).
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
@@ -32,7 +29,6 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::maintenance_window_first_run::{at_in, settled_runs};
@@ -69,7 +65,7 @@ fn clock_now() -> f64 {
     ::chrono::Utc::now().timestamp_millis() as f64 / 1_000.0
 }
 
-/// RULE: a window whose first occurrence stands inside the lead opens the run of it as soon as
+/// RULE: a window whose first occurrence stands minutes ahead opens the run of it as soon as
 /// it has work to run, at the instant that run really starts — so the run exists before the
 /// occurrence the schedule named and reports a `StartTime` of its own, not that occurrence.
 #[tokio::test]
@@ -103,10 +99,10 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
             false,
         ),
         (
-            // The bound itself: an occurrence standing exactly the lead ahead of the clock the
-            // row read before it created the window, so the create stands later still.
-            "a one-time instant the whole lead ahead",
-            at_in(FIRST_RUN_LEAD),
+            // Five minutes out: the lead-in a client that schedules a window for "in five
+            // minutes" states.
+            "a one-time instant five minutes ahead",
+            at_in(5 * ONE_MINUTE),
             false,
         ),
         (
@@ -139,13 +135,13 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
             // run of ITS own; what this row is about is that the first occurrence opened one.
             assert!(
                 !listed.is_empty(),
-                "case {case:?}: the first occurrence inside the lead opens a run, got {listed:?}"
+                "case {case:?}: the first occurrence opens a run, got {listed:?}"
             );
         } else {
             assert_eq!(
                 listed.len(),
                 1,
-                "case {case:?}: the first occurrence inside the lead opens one run, got {listed:?}"
+                "case {case:?}: the first occurrence opens one run, got {listed:?}"
             );
         }
         // The run of the FIRST occurrence is the earliest one opened.
@@ -202,67 +198,6 @@ async fn a_first_occurrence_inside_the_lead_opens_its_run() {
             }
             ::tokio::time::sleep(POLL_PAUSE).await;
         }
-    }
-}
-
-/// RULE, the other side: a first occurrence standing FURTHER ahead than the lead is waited out —
-/// however often the window is read it holds no run, and what it is waiting for is reported as
-/// its upcoming executions.
-#[tokio::test]
-async fn a_first_occurrence_past_the_lead_opens_no_run() {
-    // (case, the schedule the window carries)
-    let rows: [(&str, String); 4] = [
-        (
-            // One minute past the bound.
-            "a one-time instant a minute past the lead",
-            at_in(FIRST_RUN_LEAD + ONE_MINUTE),
-        ),
-        (
-            "a one-time instant an hour ahead",
-            at_in(Duration::from_secs(3_600)),
-        ),
-        (
-            "a rate of one day",
-            "rate(1 day)".to_string(),
-        ),
-        (
-            "a rate of thirty days",
-            "rate(30 days)".to_string(),
-        ),
-    ];
-
-    for (ordinal, (case, schedule)) in rows.into_iter().enumerate() {
-        let (router, engine) = router_with_engine();
-        let window_id = window_on(
-            &router,
-            &engine,
-            case,
-            &format!("past-lead-window-{ordinal}"),
-            &schedule,
-            Duration::ZERO,
-            true,
-        )
-        .await;
-
-        for look in 0..LOOKS {
-            let listed = runs(&router, case, &window_id).await;
-            assert!(
-                listed.is_empty(),
-                "case {case:?}: look {look} expected no run of a window whose first occurrence \
-                 is further ahead than the lead, got {listed:?}"
-            );
-            ::tokio::time::sleep(POLL_PAUSE).await;
-        }
-
-        let scheduled = upcoming(&router, case, &window_id).await;
-        assert!(
-            !scheduled.is_empty()
-                && scheduled
-                    .iter()
-                    .all(|at| at["ExecutionTime"].as_str().is_some()),
-            "case {case:?}: what the window is waiting for is reported as its upcoming \
-             executions, got {scheduled:?}"
-        );
     }
 }
 

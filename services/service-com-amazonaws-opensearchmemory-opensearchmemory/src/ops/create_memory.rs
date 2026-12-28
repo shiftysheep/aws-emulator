@@ -308,8 +308,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(CreateMemoryErrorModeled::ValidationException(
                 // `CreateMemory` names the strategy by name alone — "the memory's type comes
-                // from that strategy" — so the refusal reports no type.
-                memories::undeclared_strategy("name", &input.name, None),
+                // from that strategy" — so the refusal reports no type, and states the one
+                // remedy a pre-formed memory has: declare the strategy on the space first.
+                memories::undeclared_strategy_for_write("name", &input.name, &input.space_id),
             )
             .into());
         };

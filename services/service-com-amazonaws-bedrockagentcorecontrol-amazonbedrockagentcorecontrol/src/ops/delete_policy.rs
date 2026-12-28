@@ -189,13 +189,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeletePolicyErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the policy store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
+
+        // A policy of an engine encrypted under a CUSTOMER MANAGED key is held wrapped under
+        // that key, so removing it writes material the key covers: a caller the key no longer
+        // admits is refused before the deletion is accepted, and the engine's and the
+        // policy's summaries — which carry nothing the key wraps — keep being served. Read
+        // under its own guard and judged with none held, because the question reads another
+        // service's store; a path naming no stored policy is refused as the 404 below
+        // instead (`crate::state::customer_managed_key`).
+        let fenced = {
+            let store = state.lock();
+            store
+                .policy_engines
+                .get(&input.policy_engine_id)
+                .filter(|engine| engine.policies.contains_key(&input.policy_id))
+                .and_then(crate::state::policy_engine_key_fence)
+        };
+        if let Some(refused) =
+            crate::state::policy_engine_read_denial(&*self.engine, ctx, fenced).await
+        {
+            return Err(DeletePolicyErrorModeled::AccessDeniedException(refused).into());
+        }
+
         let mut store = state.lock();
         // A policy, or the engine holding it, whose own earlier deletion the
         // clock has already made due is gone before this call looks for it, so a

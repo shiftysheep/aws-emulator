@@ -59,13 +59,20 @@ async fn list_aliases(router: &MultiServiceRouter, request: &Value) -> Value {
     ok(router, "ListAliases", request).await
 }
 
-/// The `AliasName` of every entry of a `ListAliases` answer, in the order reported.
+/// The `AliasName` of every entry of a `ListAliases` answer that names an alias a CALLER
+/// created, in the order reported.
+///
+/// The predefined `alias/aws/<service-name>` catalogue every account and Region holds is
+/// dropped: those names are reference data no call of this suite created, and they are owned
+/// by `super::aws_managed_alias_catalogue`, so a suite about the bindings a caller makes
+/// reads the listing without them.
 fn listed_names(case: &str, answer: &Value) -> Vec<String> {
     answer["Aliases"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: expected an Aliases list in {answer}"))
         .iter()
         .map(|entry| text(case, entry, "AliasName"))
+        .filter(|name| !name.starts_with("alias/aws/"))
         .collect()
 }
 
@@ -729,8 +736,19 @@ async fn list_aliases_reports_every_binding_in_creation_order_and_pages() {
         "case every alias: a complete list carries no NextMarker, got {answer}"
     );
 
-    // Each entry reports the binding it stands for.
-    let entry = answer["Aliases"][0].clone();
+    // Each entry reports the binding it stands for. (The listing also carries the
+    // predefined alias catalogue every account holds, which names no key of this suite, so
+    // the entry under test is found by its name — `super::aws_managed_alias_catalogue` owns
+    // the catalogue's own entries.)
+    let entry = answer["Aliases"]
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry["AliasName"] == json!(all[0]))
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("case first entry: {} must be listed, got {answer}", all[0]));
     assert_eq!(
         entry["AliasArn"],
         json!(alias_arn(REGION, &all[0])),

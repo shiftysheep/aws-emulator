@@ -13,7 +13,10 @@
 //! each `MeetingFeatures` maximum-resolution axis, which may be asked for only beside the
 //! request's own `Attendee.MaxCount` ([`crate::state::attendee_max_count_refusal`]). A
 //! replayed `ClientRequestToken` of THIS operation returns the
-//! meeting the first call created rather than minting a second one.
+//! meeting the first call created rather than minting a second one. The `Tags` a create
+//! carries are a tag WRITE into the directory the tagging routes read, so the namespace the
+//! platform reserves for its own tag keys is closed to them as well
+//! ([`crate::state::system_tag_mutation_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -219,8 +222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything this create reads about its own REQUEST, from the one place that
         // SEQUENCE is stated for both creates (`crate::state::meeting_create_refusal`): the
         // documented rules on `ExternalMeetingId`, the closed list of Regions documented on
-        // `MediaRegion`, and the co-requirement documented on the top value of each
-        // maximum-resolution axis of `MeetingFeatures`, in that order. Which three facts a
+        // `MediaRegion`, the co-requirement documented on the top value of each
+        // maximum-resolution axis of `MeetingFeatures`, and the reserved tag-key namespace
+        // closed to the `Tags` this create would write, in that order. Which facts a
         // create reads and in which order is therefore one statement rather than a promise
         // each create makes about the other, and this handler states only what is ITS own:
         // which of its modelled errors the one returned payload is lifted into. Read before
@@ -230,6 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.external_meeting_id,
             &input.media_region,
             input.meeting_features.as_ref(),
+            input.tags.as_deref(),
         ) {
             return Err(CreateMeetingErrorModeled::BadRequestException(refusal).into());
         }

@@ -6,8 +6,8 @@
 //! The rule under test: **a `NextToken` names a POSITION a walk already reached, and a listing
 //! that serves such a token rather than refusing it resumes AT that position** — so a continuation
 //! carrying a cursor delivers only the items after the ones already delivered,
-//! while a value this service can place NO cursor for names no position of the selection at all,
-//! so the member is read as ABSENT and the FIRST page of the selection is answered
+//! while a value this service can place NO cursor for names no position INSIDE the selection, so
+//! what it asks for is the END of the enumeration: the item lists present and EMPTY with no token
 //! (`DescribeAlarmsInput$NextToken` "The token returned by a previous call to
 //! indicate that there is more data available.", `ListAlarmMuteRulesOutput$NextToken` "If this
 //! field is absent, there are no more results to retrieve."). An EMPTY `NextToken` is no token at
@@ -38,8 +38,8 @@ const PREFIX: &str = "cursor-alarm-";
 ///
 /// The first is no cursor at all; the second reads as a hexadecimal cursor whose bytes are not
 /// text; the third is the padded base64 blob AWS carries its own tokens in. No position of this
-/// enumeration can be read out of any of them, so a listing that serves such a value reads the
-/// member as absent and answers the first page of its selection.
+/// enumeration can be read out of any of them, so a listing that serves such a value answers the
+/// end of its enumeration: the empty page that ends a walk.
 const FOREIGN_TOKENS: [(&str, &str); 3] = [
     ("a value that is no cursor at all", "not-a-cursor"),
     ("a cursor whose bytes are not text", "fffe"),
@@ -128,7 +128,7 @@ async fn a_continued_alarm_listing_delivers_only_the_alarms_after_the_ones_alrea
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_place_asks_for_its_first_page() {
+async fn a_token_the_alarm_listing_cannot_place_ends_its_walk() {
     let router = build_router();
     let names = given_alarms(&router, 2).await;
     let first = ok(
@@ -150,24 +150,25 @@ async fn a_token_the_alarm_listing_cannot_place_asks_for_its_first_page() {
             &json!({"AlarmNamePrefix": PREFIX, "MaxRecords": 2, "NextToken": token}),
         )
         .await;
-        // No position of this enumeration can be placed for that value, so the member is read as
-        // absent: the FIRST page of the selection, which here holds both alarms and owes no token.
+        // No position inside this enumeration can be placed for that value, so it asks for the
+        // END of it: no alarm at all, and no token for a page after this one.
         assert_eq!(
             listed_alarms(&listed),
-            names,
-            "case {case:?}: expected the first page {names:?}, got {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: expected the empty page that ends the walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: a page holding the whole selection owes no token, got {listed}"
+            "case {case:?}: the page that ends a walk owes no token, got {listed}"
         );
-        // All three alarm lists the read reports are PRESENT, which is what makes the page
-        // readable at all.
+        // All three alarm lists the read reports are PRESENT and empty, which is what makes the
+        // page readable at all.
         for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-            assert!(
-                listed.get(member).and_then(Value::as_array).is_some(),
-                "case {case:?}: expected {member} present, got {listed}"
+            assert_eq!(
+                listed.get(member).and_then(Value::as_array),
+                Some(&vec![]),
+                "case {case:?}: expected {member} present and empty, got {listed}"
             );
         }
     }
@@ -194,7 +195,7 @@ async fn a_token_the_alarm_listing_cannot_place_asks_for_its_first_page() {
 }
 
 #[tokio::test]
-async fn a_token_a_relationship_walk_cannot_place_asks_for_its_first_page() {
+async fn a_token_a_relationship_walk_cannot_place_ends_its_walk() {
     let router = build_router();
     let children = given_alarms(&router, 2).await;
     let parent = "cursor-parent";
@@ -229,14 +230,13 @@ async fn a_token_a_relationship_walk_cannot_place_asks_for_its_first_page() {
         .await;
         assert_eq!(
             listed_alarms(&listed),
-            children,
-            "case {case:?}: expected the first page of the children walk {children:?}, got \
-             {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: expected the empty page that ends the children walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: a page holding every child owes no token, got {listed}"
+            "case {case:?}: the page that ends a walk owes no token, got {listed}"
         );
     }
 
@@ -256,7 +256,7 @@ async fn a_token_a_relationship_walk_cannot_place_asks_for_its_first_page() {
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_place_asks_for_its_first_page() {
+async fn a_token_the_mute_rule_listing_cannot_place_ends_its_walk() {
     let router = build_router();
     // The same rule, read through the OTHER listing of this service that serves a token it
     // cannot read: one rule decides what such a token names for both.
@@ -288,13 +288,13 @@ async fn a_token_the_mute_rule_listing_cannot_place_asks_for_its_first_page() {
         .await;
         assert_eq!(
             listed_arns(&listed),
-            both,
-            "case {case:?}: expected the first page of the listing {both:?}, got {listed}"
+            Vec::<String>::new(),
+            "case {case:?}: expected the empty page that ends the walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: a page holding every rule owes no token, got {listed}"
+            "case {case:?}: the page that ends a walk owes no token, got {listed}"
         );
     }
 

@@ -74,6 +74,7 @@ const ENCRYPTION_DOCUMENT: DocumentSchema = DocumentSchema {
     required: ENCRYPTION_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: ENCRYPTION_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the default-encryption `document` for its SHAPE: an element the
@@ -161,6 +162,7 @@ const INVENTORY_DOCUMENT: DocumentSchema = DocumentSchema {
     required: INVENTORY_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: INVENTORY_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the S3 Inventory `document` for its SHAPE — the question
@@ -206,6 +208,7 @@ const TAGGING_DOCUMENT: DocumentSchema = DocumentSchema {
     required: TAGGING_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: TAGGING_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the tag-set `document` for its SHAPE — the question
@@ -247,6 +250,7 @@ const RETENTION_DOCUMENT: DocumentSchema = DocumentSchema {
     required: &[],
     repeatable: &[],
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the `Retention` `document` for its SHAPE — the question

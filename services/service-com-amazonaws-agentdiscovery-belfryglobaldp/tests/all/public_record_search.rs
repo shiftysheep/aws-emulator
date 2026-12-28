@@ -242,7 +242,10 @@ fn public_record(index: usize, seed: &Seed) -> PublicRecord {
 }
 
 /// A router serving this service over a freshly seeded index.
-fn seeded_router() -> MultiServiceRouter {
+///
+/// Shared with the sibling suites of this crate's test binary, so one index is seeded
+/// once.
+pub(crate) fn seeded_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     {
         let state = engine.state::<ComAmazonawsAgentdiscoveryBelfryglobaldpState>();
@@ -303,8 +306,34 @@ pub(crate) async fn search(router: &MultiServiceRouter, body: &Value) -> (u16, V
     (status, parsed)
 }
 
+/// A router serving this service over an engine NOTHING has written: the index it answers
+/// from is the one the service stands up for itself.
+///
+/// Shared with the sibling suites of this crate's test binary, so the standing index is
+/// reached one way.
+pub(crate) fn standing_router() -> MultiServiceRouter {
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::new(engine::InMemoryEngine::new())));
+    router
+}
+
+/// Search with `body`, asserting the search is served, and return the parsed response.
+///
+/// Shared with the sibling suites of this crate's test binary.
+pub(crate) async fn served(case: &str, router: &MultiServiceRouter, body: &Value) -> Value {
+    let (status, response) = search(router, body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status}: {response}"
+    );
+    response
+}
+
 /// The identifier of each record a response reports, in the order it reports them.
-fn reported_identifiers(case: &str, body: &Value) -> Vec<String> {
+///
+/// Shared with the sibling suites of this crate's test binary.
+pub(crate) fn reported_identifiers(case: &str, body: &Value) -> Vec<String> {
     let records = body["records"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: records must be a list, got {body}"));
@@ -324,7 +353,7 @@ fn reported_identifiers(case: &str, body: &Value) -> Vec<String> {
 }
 
 /// The records a whole search answers, keyed by identifier.
-async fn searched(case: &str, router: &MultiServiceRouter, body: &Value) -> Vec<String> {
+pub(crate) async fn searched(case: &str, router: &MultiServiceRouter, body: &Value) -> Vec<String> {
     let (status, response) = search(router, body).await;
     assert_eq!(
         status, 200,

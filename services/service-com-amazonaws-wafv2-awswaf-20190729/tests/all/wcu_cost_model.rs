@@ -63,15 +63,17 @@ const PER_CUSTOM_KEY: i64 = 30;
 /// The WCUs each text transformation a statement applies adds.
 const PER_TRANSFORMATION: i64 = 10;
 
-/// The WCUs inspecting every value of a multi-valued request component adds — all
-/// query arguments, all headers, all cookies
-/// (`smithy_query(query="shape",shape="FieldToMatch")`: "inspect all query
-/// arguments", "inspect the request headers", "inspect the request cookies").
-const MULTI_VALUED_COMPONENT: i64 = 10;
+/// The WCUs inspecting a request component WAF has to parse the raw query string
+/// into adds (`smithy_query(query="shape",shape="FieldToMatch")`: "inspect all query
+/// arguments", "inspect a single query argument").
+///
+/// It is the only component surcharge: WAF publishes a statement's cost as its base
+/// plus this one, the doubled base for a JSON body and ten per text transformation,
+/// and nothing else — so a statement over a multi-valued component (all headers, all
+/// cookies) costs its base alone, however its `MatchPattern` narrows which entries
+/// the match runs over.
+const ALL_QUERY_ARGUMENTS: i64 = 10;
 
-/// The WCUs inspecting all query arguments adds. See
-/// [`MULTI_VALUED_COMPONENT`].
-const ALL_QUERY_ARGUMENTS: i64 = MULTI_VALUED_COMPONENT;
 
 /// `[{ "Priority": i, "Type": t }, …]` for the transformation types named, in the
 /// order named.
@@ -393,7 +395,7 @@ fn modifier_rows() -> Vec<PricedRules> {
         expected: ATTRIBUTE + ALL_QUERY_ARGUMENTS,
     });
     rows.push(PricedRules {
-        case: "a byte match over every header".to_string(),
+        case: "a byte match over every header, which costs its base alone".to_string(),
         rules: json!([rule(
             "a",
             byte_match(
@@ -408,7 +410,7 @@ fn modifier_rows() -> Vec<PricedRules> {
                 &["NONE"]
             )
         )]),
-        expected: BYTE_MATCH_ANCHORED + MULTI_VALUED_COMPONENT,
+        expected: BYTE_MATCH_ANCHORED,
     });
     rows.push(PricedRules {
         case: "a scanning byte match over every cookie, with one transformation"
@@ -427,7 +429,7 @@ fn modifier_rows() -> Vec<PricedRules> {
                 &["LOWERCASE"]
             )
         )]),
-        expected: BYTE_MATCH_SCANNING + MULTI_VALUED_COMPONENT + PER_TRANSFORMATION,
+        expected: BYTE_MATCH_SCANNING + PER_TRANSFORMATION,
     });
     rows.push(PricedRules {
         case: "a byte match over ONE named header, which is not multi-valued".to_string(),

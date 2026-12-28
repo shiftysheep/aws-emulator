@@ -304,20 +304,23 @@ impl SerializableStruct for InvalidParameterCombinationException {
     }
 }
 
-/// An operation's error channel: either the synthetic scaffold signal, or one of the
-/// operation's own modeled errors.
-#[derive(Debug)]
-pub enum Scaffolded<E> {
+/// A fault this service's model declares for NO operation, which every operation's error
+/// channel can still answer.
+///
+/// One type for all four, with one set of answers: how a synthetic fault renders is the same
+/// whichever operation returned it, so it is answered here — without the operation's own
+/// error type, and therefore compiled once — rather than once per operation inside the
+/// generic channel below.
+#[derive(Debug, Clone)]
+pub enum SyntheticFault {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
     NotImplemented(NotImplemented),
-    /// A modeled error the operation declares. Renders with the model's own status.
-    Modeled(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
     /// On the JSON and CBOR protocols that is the same status and code the boundary
     /// validator answers with. Two differences are worth knowing, and neither is
-    /// specific to this variant — every handler-returned error shares them:
+    /// specific to this fault — every handler-returned error shares them:
     /// the awsJson families omit the `x-amzn-errortype` header that the boundary
     /// path sets, and the query protocols render a boundary refusal as
     /// `MalformedQueryString` rather than `ValidationException`, so a client
@@ -334,10 +337,95 @@ pub enum Scaffolded<E> {
     InvalidParameterCombinationException(InvalidParameterCombinationException),
 }
 
+impl SyntheticFault {
+    /// The payload the error envelope is written from.
+    fn as_serializable(&self) -> &dyn SerializableStruct {
+        match self {
+            Self::NotImplemented(e) => e,
+            Self::ValidationException(e) => e,
+            Self::InvalidParameterValueException(e) => e,
+            Self::InvalidParameterCombinationException(e) => e,
+        }
+    }
+
+    /// The schema of the synthetic shape this fault renders as.
+    fn variant_schema(&self) -> &'static Schema {
+        match self {
+            Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
+            Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
+            Self::InvalidParameterValueException(_) => &INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA,
+            Self::InvalidParameterCombinationException(_) => {
+                &INVALID_PARAMETER_COMBINATION_EXCEPTION_SCHEMA
+            }
+        }
+    }
+
+    /// The wire error code (`__type` on JSON/CBOR, `<Code>` on XML).
+    ///
+    /// Keep the literals as they are: changing one changes the wire error code clients
+    /// match on. They are intentionally not tied to the Rust variant names.
+    fn shape_name(&self) -> &'static str {
+        match self {
+            Self::NotImplemented(_) => "NotImplemented",
+            Self::ValidationException(_) => "ValidationException",
+            Self::InvalidParameterValueException(_) => "InvalidParameterValueException",
+            Self::InvalidParameterCombinationException(_) => "InvalidParameterCombinationException",
+        }
+    }
+
+    /// 501 for the scaffold signal, 400 for a refused request.
+    ///
+    /// Keep the scaffold signal 501 and not a 5xx server fault: SDK retry classifiers treat
+    /// those as retryable, so a client would retry an operation that can never succeed.
+    fn http_status(&self) -> u16 {
+        match self {
+            Self::NotImplemented(_) => 501,
+            Self::ValidationException(_) => 400,
+            Self::InvalidParameterValueException(_) => 400,
+            Self::InvalidParameterCombinationException(_) => 400,
+        }
+    }
+}
+
+impl std::fmt::Display for SyntheticFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
+            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
+            Self::InvalidParameterValueException(e) => std::fmt::Display::fmt(e, f),
+            Self::InvalidParameterCombinationException(e) => std::fmt::Display::fmt(e, f),
+        }
+    }
+}
+
+impl std::error::Error for SyntheticFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotImplemented(e) => e.source(),
+            Self::ValidationException(e) => e.source(),
+            Self::InvalidParameterValueException(e) => e.source(),
+            Self::InvalidParameterCombinationException(e) => e.source(),
+        }
+    }
+}
+
+/// An operation's error channel: either a fault no operation models ([`SyntheticFault`] —
+/// the scaffold signal and the refusals), or one of the operation's own modeled errors.
+#[derive(Debug)]
+pub enum Scaffolded<E> {
+    /// A modeled error the operation declares. Renders with the model's own status.
+    Modeled(E),
+    /// A fault the model declares for no operation. Reach it through the constructors
+    /// below rather than by naming it.
+    Synthetic(SyntheticFault),
+}
+
 impl<E> Scaffolded<E> {
     /// The scaffold signal for `operation`.
     pub fn not_implemented(operation: &str) -> Self {
-        Self::NotImplemented(NotImplemented::new(operation))
+        Self::Synthetic(SyntheticFault::NotImplemented(NotImplemented::new(
+            operation,
+        )))
     }
 
     /// Refuse the request as invalid, with HTTP 400 `ValidationException`.
@@ -355,7 +443,9 @@ impl<E> Scaffolded<E> {
     /// `#[operation_error]`'s `extra_errors` is only for widening in a shape the
     /// SERVICE models that this OPERATION does not list.
     pub fn validation(message: impl Into<String>) -> Self {
-        Self::ValidationException(ValidationException::new(message))
+        Self::Synthetic(SyntheticFault::ValidationException(
+            ValidationException::new(message),
+        ))
     }
 
     /// Refuse the request because a parameter's VALUE is not one the service accepts,
@@ -367,7 +457,9 @@ impl<E> Scaffolded<E> {
     /// publishes, or another resource the account holds. `message` must carry the
     /// service's own wording for that refusal.
     pub fn invalid_parameter_value(message: impl Into<String>) -> Self {
-        Self::InvalidParameterValueException(InvalidParameterValueException::new(message))
+        Self::Synthetic(SyntheticFault::InvalidParameterValueException(
+            InvalidParameterValueException::new(message),
+        ))
     }
 
     /// Refuse the request because a parameter's value is not one that can be combined with
@@ -379,8 +471,8 @@ impl<E> Scaffolded<E> {
     /// the value asks the operation for a mode of working it does not have. `message` must
     /// carry the service's own wording for that refusal.
     pub fn invalid_parameter_combination(message: impl Into<String>) -> Self {
-        Self::InvalidParameterCombinationException(InvalidParameterCombinationException::new(
-            message,
+        Self::Synthetic(SyntheticFault::InvalidParameterCombinationException(
+            InvalidParameterCombinationException::new(message),
         ))
     }
 }
@@ -388,11 +480,8 @@ impl<E> Scaffolded<E> {
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
             Self::Modeled(e) => std::fmt::Display::fmt(e, f),
-            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
-            Self::InvalidParameterValueException(e) => std::fmt::Display::fmt(e, f),
-            Self::InvalidParameterCombinationException(e) => std::fmt::Display::fmt(e, f),
+            Self::Synthetic(fault) => std::fmt::Display::fmt(fault, f),
         }
     }
 }
@@ -402,83 +491,56 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
 impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
-            Self::ValidationException(e) => e.source(),
-            Self::InvalidParameterValueException(e) => e.source(),
-            Self::InvalidParameterCombinationException(e) => e.source(),
+            Self::Synthetic(fault) => fault.source(),
         }
     }
 }
 
 /// Every `OperationError` method delegates to the modeled error, so wrapping an
 /// implemented operation's error channel changes NOTHING about how that error is
-/// rendered. Only the synthetic variant behaves differently — and it is the one that
-/// must answer 501.
+/// rendered. Only a synthetic fault behaves differently — and one of those is the scaffold
+/// signal, which must answer 501.
+///
+/// Each method is a two-arm hand-off on purpose: this impl is instantiated once per
+/// operation, while everything a synthetic fault answers is the same for all of them and is
+/// answered by [`SyntheticFault`]'s own methods, which are compiled once.
 impl<E: OperationError> OperationError for Scaffolded<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
-            Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
-            Self::ValidationException(e) => e,
-            Self::InvalidParameterValueException(e) => e,
-            Self::InvalidParameterCombinationException(e) => e,
+            Self::Synthetic(fault) => fault.as_serializable(),
         }
     }
 
     fn variant_schema(&self) -> &'static Schema {
         match self {
-            Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
-            Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
-            Self::InvalidParameterValueException(_) => &INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA,
-            Self::InvalidParameterCombinationException(_) => {
-                &INVALID_PARAMETER_COMBINATION_EXCEPTION_SCHEMA
-            }
+            Self::Synthetic(fault) => fault.variant_schema(),
         }
     }
 
-    /// The wire error code (`__type` on JSON/CBOR, `<Code>` on XML).
-    ///
-    /// Keep the literal as it is: changing it changes the wire error code clients match
-    /// on. It is intentionally not tied to the Rust variant name.
     fn shape_name(&self) -> &'static str {
         match self {
-            Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
-            Self::ValidationException(_) => "ValidationException",
-            Self::InvalidParameterValueException(_) => "InvalidParameterValueException",
-            Self::InvalidParameterCombinationException(_) => "InvalidParameterCombinationException",
+            Self::Synthetic(fault) => fault.shape_name(),
         }
     }
 
-    /// 501 for the scaffold signal.
-    ///
-    /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
-    /// retryable, so a client would retry an operation that can never succeed.
     fn http_status(&self) -> u16 {
         match self {
-            Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
-            Self::ValidationException(_) => 400,
-            Self::InvalidParameterValueException(_) => 400,
-            Self::InvalidParameterCombinationException(_) => 400,
+            Self::Synthetic(fault) => fault.http_status(),
         }
     }
 
     fn query_error_code(&self) -> Option<&'static str> {
         match self {
-            // No awsQuery code: the synthetic shape is not in the model, so there is
-            // no `awsQueryError` trait to honour. The 501 + `<Code>NotImplemented`
-            // envelope carries the signal on the query protocols too.
-            Self::NotImplemented(_) => None,
             Self::Modeled(e) => e.query_error_code(),
-            // Same reason: the synthetic shape carries no `awsQueryError` trait.
-            Self::ValidationException(_) => None,
-            // Same again.
-            Self::InvalidParameterValueException(_) => None,
-            // Same again.
-            Self::InvalidParameterCombinationException(_) => None,
+            // No awsQuery code for a synthetic fault: its shape is not in the model, so
+            // there is no `awsQueryError` trait to honour. The status and the `<Code>` of
+            // the envelope carry the signal on the query protocols too.
+            Self::Synthetic(_) => None,
         }
     }
 }

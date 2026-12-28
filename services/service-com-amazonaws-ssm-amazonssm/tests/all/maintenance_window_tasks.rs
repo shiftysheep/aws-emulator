@@ -832,6 +832,105 @@ async fn an_idempotency_token_makes_a_retried_register_the_same_task() {
     );
 }
 
+/// RULE: an idempotency token is the SERVICE's memory of the CALL it was admitted under, not a
+/// property of the task that call minted — so a register that reuses a token is judged against
+/// the register that token already ran even once the task it minted has been deregistered, and
+/// what it is judged on is the members the REQUEST stated rather than the values the service
+/// supplied for the ones it left out.
+///
+/// The rows differ along what the second register changes and what became of the first task:
+/// a member stated differently, a member stated where the first register stated none, and the
+/// same members again — each read once with the task still registered and once after it was
+/// deregistered.
+#[tokio::test]
+async fn an_idempotency_token_outlives_the_task_it_minted() {
+    // (case, the members the first register states, the members the second one does, whether
+    // the second is another call)
+    let rows: Vec<(&str, Value, Value, bool)> = vec![
+        (
+            "a priority stated differently",
+            json!({"Priority": 1}),
+            json!({"Priority": 5}),
+            true,
+        ),
+        (
+            "a priority stated where the first register stated none",
+            json!({}),
+            // The service supplies the modelled default for a register that states no
+            // priority, so this is the same TASK and a different CALL.
+            json!({"Priority": 0}),
+            true,
+        ),
+        (
+            "a description stated where the first register stated none",
+            json!({}),
+            json!({"Description": "the second call"}),
+            true,
+        ),
+        (
+            "the same members again",
+            json!({"Priority": 1}),
+            json!({"Priority": 1}),
+            false,
+        ),
+    ];
+    for (case, first_members, second_members, another_call) in rows {
+        for deregistered in [false, true] {
+            let router = router();
+            let window_id = window(&router, case, REGION, "token-outlives-window").await;
+            let base = json!({
+                "WindowId": window_id,
+                "TaskType": "RUN_COMMAND",
+                "TaskArn": "AWS-RunShellScript",
+                "ClientToken": "one-task-token",
+                "MaxConcurrency": "1",
+                "MaxErrors": "1",
+                "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
+            });
+            let with = |members: &Value| {
+                let mut body = base.clone();
+                for (member, value) in members.as_object().into_iter().flatten() {
+                    body[member] = value.clone();
+                }
+                body
+            };
+
+            let first = register_ok(&router, case, REGION, &with(&first_members)).await;
+            if deregistered {
+                let (status, response) = call_in_region(
+                    &router,
+                    REGION,
+                    "DeregisterTaskFromMaintenanceWindow",
+                    &json!({"WindowId": window_id, "WindowTaskId": first}),
+                )
+                .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the task has to be deregistered for this row, got {status} \
+                     {response}"
+                );
+            }
+
+            let (status, response) = register(&router, REGION, &with(&second_members)).await;
+            if another_call {
+                assert_eq!(
+                    (status, error_code(&response).as_str()),
+                    (400, "IdempotentParameterMismatch"),
+                    "case {case:?} (deregistered={deregistered}): expected the reuse refused, \
+                     got {status} {response}"
+                );
+            } else {
+                assert_eq!(
+                    (status, response["WindowTaskId"].as_str()),
+                    (200, Some(first.as_str())),
+                    "case {case:?} (deregistered={deregistered}): expected the retry to report \
+                     the task the first register minted, got {status} {response}"
+                );
+            }
+        }
+    }
+}
+
 /// RULE 5: a target a task of the same window still names by id is not removed — the
 /// deregister is refused `TargetInUseException` naming the task that references it, unless the
 /// request explicitly states `Safe=false`.

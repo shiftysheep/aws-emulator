@@ -116,11 +116,11 @@ fn assert_served_change(case: &str, reply: &Reply) {
     });
     assert!(
         bare.starts_with('C')
-            && bare.len() == 15
+            && bare.len() == 14
             && bare[1..]
                 .chars()
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
-        "case {case:?}: a minted change id is C plus 14 uppercase alphanumerics, got {bare:?}"
+        "case {case:?}: a minted change id is C plus 13 uppercase alphanumerics, got {bare:?}"
     );
     let status = reply.first("ChangeInfo/Status").unwrap_or_else(|| {
         panic!(

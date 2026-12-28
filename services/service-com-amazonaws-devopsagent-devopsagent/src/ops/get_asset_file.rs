@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         Ok(GetAssetFileOutput {
-            file: file.to_api(),
+            file: file.to_api(&asset.asset_type),
         })
     }
 }

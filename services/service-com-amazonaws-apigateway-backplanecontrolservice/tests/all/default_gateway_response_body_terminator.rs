@@ -6,9 +6,8 @@
 //! THE RULE UNDER TEST, one level above any one api:
 //!
 //! > The body of a refusal the endpoint rendered ITSELF from a gateway RESPONSE TYPE's own
-//! > default template is that document followed by whatever terminates THAT type's own default
-//! > body — a single line feed for the class a request carrying no placeable credential or
-//! > route is answered through, and no byte at all for every other type — whatever status the
+//! > default template ENDS AT that document — the endpoint appends no byte of its own past it,
+//! > for every response type alike — whatever status the
 //! > api answers that type under; a body a `responseTemplates` entry the api declared
 //! > rendered, and an integration's own answer, are sent exactly as written, with nothing
 //! > appended to either. The `Content-Length` the answer announces is the body's own byte
@@ -62,10 +61,9 @@ const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 /// nothing of any body).
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What TERMINATES that one response type's own default body: the single line feed the
-/// endpoint sends after the document, which the OTHER default bodies below carry none of.
-/// Recorded behaviour of the same plane, per response type.
-const REFUSED_TERMINATOR: &str = "\n";
+/// What the endpoint sends PAST that document: nothing at all, for this response type as for
+/// every other. Recorded behaviour of the same plane, per response type.
+const REFUSED_TERMINATOR: &str = "";
 
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
@@ -131,8 +129,7 @@ impl Declared {
             ),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
-            // A status alone leaves the type's own default body — terminator included — in
-            // force.
+            // A status alone leaves the type's own default body in force.
             Self::StatusOnly => (
                 STATUS_ONLY_STATUS,
                 format!("{REFUSED_DOCUMENT}{REFUSED_TERMINATOR}"),

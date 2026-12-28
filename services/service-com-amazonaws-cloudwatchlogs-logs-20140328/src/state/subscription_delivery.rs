@@ -87,17 +87,17 @@
 //! That test delivery is made under the configured role like every other, so it is the role's
 //! to make: a configuration nothing allows that write to is one whose test message could never
 //! be delivered, and the put is REFUSED rather than stored
-//! ([`undeliverable_under_role_message`]). What that refusal SAYS is what the probe learned,
-//! because the two conditions ask different things of a client: a destination whose own STREAM
-//! could not take the record — one the owning service reports it does not hold, or reports in any
-//! status other than the one a stream takes records in ([`unusable_destination_message`]) — earns
-//! this service's own sentence about the stream ([`not_active_sentence`]), which a look again
-//! resolves, while a write that was ATTEMPTED under the role and refused earns the destination
-//! service's authorization answer, which names the principal, the action and the resource a grant
-//! has to cover. A role that allows the write nowhere earns that authorization answer however its
-//! policy set is spelled, an empty one included: the write was made and judged, and what judged it
-//! is IAM's default deny over the role's identity-based policies, which is exactly the answer a
-//! role holding no such policy gets.
+//! ([`undeliverable_under_role_message`]). What that refusal SAYS is this service's OWN FIXED
+//! SENTENCE for the kind of stream the destination names ([`not_active_sentence`]), whatever the
+//! probe learned: the record the service could not deliver, closed by the stream state to check.
+//! Every test delivery this service could not make carries it — a write the documents in force
+//! withheld from the delivery role, a destination whose own stream the owning service reports in
+//! any status other than the one a stream takes records in ([`unusable_destination_message`]), and
+//! a role this service cannot assume at all — so the refusal reports neither the principal the
+//! write was made as, nor the action a grant would have to cover, nor the destination resource,
+//! nor the account, however the role's policy set is spelled. The ONE answer it passes through is
+//! the owning service's own statement that it holds NO SUCH RESOURCE ([`refused_destination`]),
+//! which is a destination that is not there rather than a delivery a document withheld.
 //!
 //! A log group's filters are its own AND the one an account-level subscription filter policy
 //! configures for it ([`account_level_filter`]): "account-level and log-group-level
@@ -590,13 +590,6 @@ fn destination_region(fallback_region: &str, destination_arn: &str) -> String {
         .to_string()
 }
 
-/// The name of the SESSION this service writes a subscription destination under: a role is never
-/// acted as directly — a service that takes one on makes its calls as a session of it
-/// ([`::service_common::iam_role::assumed_role_session_arn`]) — so that session is the identity an
-/// authorization refusal of the write is about, and the role's own name is the segment of it a
-/// client goes and fixes the grant on.
-const DELIVERY_SESSION_NAME: &str = "CloudWatchLogsSubscriptionDelivery";
-
 /// AWS's refusal for a configuration whose TEST DELIVERY the destination's own service would not
 /// authorize under the role the configuration names, and `None` when nothing grounds one.
 ///
@@ -609,24 +602,15 @@ const DELIVERY_SESSION_NAME: &str = "CloudWatchLogsSubscriptionDelivery";
 /// whose test message could never be delivered, so the put is refused and nothing of the filter
 /// is stored, rather than leaving a configuration whose every delivery is dropped.
 ///
-/// The refusal carries the ANSWER the write was refused with, because that is what a client acts
-/// on: the delivery sentence ([`undeliverable_test_message_sentence`]) followed by the
-/// authorization sentence of the service that owns the destination — the session the write is made
-/// as, the action that service authorizes the write under ([`DELIVERY_ACTIONS`]), the destination
-/// resource, and which of the documents in force withheld it
-/// ([`service_common::iam_authorization::not_authorized_to_perform`] and the reason clauses beside
-/// it). A role whose permissions cover the write nowhere is answered that way whatever its policy
-/// set holds, an EMPTY one included: the write was attempted under the role and refused, and what
-/// refused it is IAM's default deny over the role's identity-based policies, which names the action
-/// nothing granted — the answer a role carrying no such policy at all gets, since there is no
-/// identity-based policy allowing it.
-///
-/// The stream sentence ([`not_active_sentence`]) is what the conditions NO WRITE WAS JUDGED FOR
-/// earn, and only those: a destination whose own stream cannot take the record, as the service that
-/// owns it reports the stream ([`unusable_destination_message`]), and a role this service cannot
-/// assume at all, no write having been attempted under it ([`super::delivery_role`]). Those are the
-/// refusals a look again resolves — wait for the destination, or write the trust document, and put
-/// again — rather than ones a grant has to change.
+/// The refusal carries this service's OWN FIXED SENTENCE for the kind of stream the destination
+/// names ([`not_active_sentence`]): the test record it could not deliver, closed by the stream
+/// state to check. That is the sentence EVERY test delivery this service could not make carries —
+/// a destination whose own stream the service that owns it reports in a status other than the one a
+/// stream takes records in ([`unusable_destination_message`]), and a role this service cannot
+/// assume at all ([`super::delivery_role`]) — because the service does not report WHICH document
+/// withheld the record or WHOSE write it was. So the refusal names no session, no action, no
+/// destination resource and no account, however the role's policy set is spelled: nothing of the
+/// request and nothing of state is interpolated into it.
 ///
 /// The refusal rests on what the two holders of those documents ANSWERED. IAM is asked about the
 /// role's own permissions over the in-process hop
@@ -645,20 +629,10 @@ pub async fn undeliverable_under_role_message(
     role_arn: &str,
 ) -> Option<String> {
     let label = destination_type(destination_arn)?;
-    let withheld = withheld_write(ctx, region, destination_arn, role_arn).await?;
-    let reason = withheld.reason;
-    Some(format!(
-        "{} {} {reason}",
-        undeliverable_test_message_sentence(label),
-        ::service_common::iam_authorization::not_authorized_to_perform(
-            &::service_common::iam_role::assumed_role_session_arn(
-                role_arn,
-                DELIVERY_SESSION_NAME
-            ),
-            withheld.action,
-            destination_arn,
-        ),
-    ))
+    withheld_write(ctx, region, destination_arn, role_arn)
+        .await
+        .unwrap_or(false)
+        .then(|| not_active_sentence(label))
 }
 
 /// Whether that test delivery could not be made under `role_arn`, for a caller whose refusal
@@ -679,32 +653,22 @@ pub async fn write_withheld_under_role(
 ) -> bool {
     withheld_write(ctx, region, destination_arn, role_arn)
         .await
-        .is_some()
+        .unwrap_or(false)
 }
 
-/// The write of one test record the documents in force WITHHELD from the delivery role, as the
-/// service that owns the destination answers it.
-struct WithheldWrite {
-    /// The fully qualified IAM action that service authorizes the write under
-    /// ([`DELIVERY_ACTIONS`]), which is the grant a client adds to the role.
-    action: &'static str,
-    /// Which of the documents in force withheld it, as the reason clause an authorization
-    /// sentence closes with ([`service_common::iam_authorization`]): the statement that denied it
-    /// where one did, and otherwise IAM's default deny, which names the action nothing granted —
-    /// the answer every role whose identity-based policies cover the write nowhere gets, a role
-    /// carrying no such policy at all included.
-    reason: String,
-}
-
-/// What the documents in force answered about the write of one test record to `destination_arn`
-/// under `role_arn`, and `None` where they leave the write to the role — which is also every case
-/// nothing was learned about, the cases the two readings above refuse nothing for.
+/// Whether the documents in force WITHHELD the write of one test record to `destination_arn` from
+/// the delivery role `role_arn` — `Some(false)` where they leave the write to the role, and `None`
+/// where nothing was learned about it at all, the cases the two readings above refuse nothing for.
+///
+/// WHICH of them withheld it is not part of the answer: both refusals above are one fixed sentence
+/// of this service's, which reports nothing of the decision, so whether the test record could be
+/// written at all is everything a caller here needs.
 async fn withheld_write(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     destination_arn: &str,
     role_arn: &str,
-) -> Option<WithheldWrite> {
+) -> Option<bool> {
     let destination_type = destination_type(destination_arn)?;
     // Only a destination a test message is WRITTEN to is validated by one.
     CONTROL_MESSAGE_DESTINATIONS
@@ -725,40 +689,29 @@ async fn withheld_write(
         &[],
     )
     .await?;
-    let reason = match identity {
+    let withheld = match identity {
         // The role's own permissions allow the write, so the test message is delivered.
-        ::service_common::iam_authorization::Decision::Allowed => return None,
-        // A statement that says no refuses the write whatever any other document says, and the
-        // refusal names the document that carried it.
-        ::service_common::iam_authorization::Decision::Denied => {
-            ::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
-        }
+        ::service_common::iam_authorization::Decision::Allowed => false,
+        // A statement that says no refuses the write whatever any other document says.
+        ::service_common::iam_authorization::Decision::Denied => true,
         // The role's permissions state nothing about the write, so what the DESTINATION's own
         // policy states decides it: within one account an allow from either side grants.
         ::service_common::iam_authorization::Decision::NotStated => {
             match destination_policy_decision(ctx, &region, destination_arn, action, role_arn).await
             {
-                Some(::service_common::iam_authorization::Decision::Allowed) | None => {
-                    return None
-                }
-                // The destination's own document carried the deny, so that is the document the
-                // refusal names.
-                Some(::service_common::iam_authorization::Decision::Denied) => {
-                    ::service_common::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string()
-                }
+                Some(::service_common::iam_authorization::Decision::Allowed) | None => false,
+                // The destination's own document carried the deny.
+                Some(::service_common::iam_authorization::Decision::Denied) => true,
                 // Neither side states anything about the write, so nothing allows it and the write
-                // is withheld by IAM's default deny over the role's own identity-based policies,
-                // which is what the refusal names: the action nothing granted. How the role's
-                // policy set is spelled does not change that answer, and an EMPTY set is the
-                // plainest case of it — a role carrying no identity-based policy has none allowing
-                // the write.
-                Some(::service_common::iam_authorization::Decision::NotStated) => {
-                    ::service_common::iam_authorization::no_identity_policy_allows(action)
-                }
+                // is withheld by IAM's default deny over the role's own identity-based policies.
+                // How the role's policy set is spelled does not change that, and an EMPTY set is
+                // the plainest case of it — a role carrying no identity-based policy has none
+                // allowing the write.
+                Some(::service_common::iam_authorization::Decision::NotStated) => true,
             }
         }
     };
-    Some(WithheldWrite { action, reason })
+    Some(withheld)
 }
 
 /// What the policy the destination resource ITSELF carries says about `action` on it, made under
@@ -939,20 +892,19 @@ pub async fn unusable_destination_message(
     }
 }
 
-/// AWS's refusal for a configuration whose TEST MESSAGE could not be delivered and that no
-/// authorization answer stands behind: the delivery sentence above closed by the stream state to
-/// check — fixed text whose one variable part is the KIND of stream the configuration names
-/// ([`destination_type`]), and nothing of the request's own values.
+/// AWS's refusal for a configuration whose TEST MESSAGE this service could not deliver to the
+/// stream it names: the delivery sentence above closed by the stream state to check — fixed text
+/// whose one variable part is the KIND of stream the configuration names ([`destination_type`]),
+/// and nothing of the request's own values.
 ///
-/// This is the wording of a delivery NO WRITE WAS EVER JUDGED FOR: a stream the service that owns
-/// it reports in any status other than the one it takes records in
-/// ([`unusable_destination_message`]), which a look again once it is ACTIVE resolves, and a role
-/// this service cannot assume at all ([`super::delivery_role`]), where no write was attempted and
-/// so no destination service answered anything about one. A write that WAS attempted under the role
-/// and refused is answered with the destination service's authorization answer instead — a statement
-/// that denied it, or the default deny over the role's identity-based policies — because there the
-/// client is sent to the grant the answer names rather than to the stream
-/// ([`undeliverable_under_role_message`]).
+/// This is the wording of EVERY delivery the probe could not make, whatever stopped it: a stream the
+/// service that owns it reports in any status other than the one it takes records in
+/// ([`unusable_destination_message`]), which a look again once it is ACTIVE resolves; a role this
+/// service cannot assume at all ([`super::delivery_role`]); and a write the documents in force
+/// withheld from that role ([`undeliverable_under_role_message`]). The service reports the stream
+/// state to check and nothing else — not the principal the write was made as, not the action a grant
+/// would have to cover, not the destination resource and not the account — so this same sentence
+/// stands for a configuration whose GRANT is what a client goes and fixes.
 pub fn not_active_sentence(label: &str) -> String {
     format!(
         "{} Check if the given {label} stream is in ACTIVE state.",
@@ -964,10 +916,11 @@ pub fn not_active_sentence(label: &str) -> String {
 /// stream it names OPENS with: the delivery this service could not make, whose one variable part
 /// is the KIND of stream the configuration names.
 ///
-/// What FOLLOWS it is what the delivery failed on, because that is what a client acts on: the
-/// stream's own state where the stream was not one a record could be put on
-/// ([`not_active_sentence`]), and the authorization answer where the destination's service judged
-/// the write ([`undeliverable_under_role_message`]).
+/// What FOLLOWS it is the stream state to check ([`not_active_sentence`]) for every delivery this
+/// service could not make, the writes a document in force withheld included
+/// ([`undeliverable_under_role_message`]) — and, for a destination the owning service reports it
+/// holds nothing under, that service's own statement about the resource
+/// ([`refused_destination`]).
 fn undeliverable_test_message_sentence(label: &str) -> String {
     format!("Could not deliver test message to specified {label} stream.")
 }
@@ -981,10 +934,10 @@ fn undeliverable_test_message_sentence(label: &str) -> String {
 /// The validating call is made to the service that OWNS the destination, so the second sentence is
 /// that service's own statement about what is not there: it names the stream the `destinationArn`
 /// addressed and the account it was looked for under, in the words the owning service states a
-/// resource it holds nothing under in. That is what tells one destination fault from another — a
-/// stream that is not there, a stream not in a state to take the record
-/// ([`not_active_sentence`]), a write the grant withheld ([`undeliverable_under_role_message`]) —
-/// so the sentence is the ANSWER rather than a fixed statement of this service's. An owning
+/// resource it holds nothing under in. That is what tells a destination that is NOT THERE from one
+/// the probe merely could not deliver to — a stream not in a state to take the record, a write a
+/// document in force withheld — which this service answers with its own fixed sentence instead
+/// ([`not_active_sentence`]). An owning
 /// service that reports the resource missing without a sentence of its own leaves this service's
 /// own fixed text for the class ([`TEST_MESSAGE_UNDELIVERABLE`]).
 ///

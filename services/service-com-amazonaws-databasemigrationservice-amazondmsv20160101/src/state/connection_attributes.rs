@@ -119,7 +119,9 @@ mod tests {
     fn refusal(engine_name: &str, attributes: &str) -> Option<String> {
         match check_connection_attributes::<()>(engine_name, Some(attributes)) {
             Ok(()) => None,
-            Err(Refusal::InvalidParameterValueException(error)) => Some(error.message),
+            Err(Refusal::Synthetic(
+                crate::scaffolded::SyntheticFault::InvalidParameterValueException(error),
+            )) => Some(error.message),
             Err(other) => panic!("expected a parameter-value refusal, got {other:?}"),
         }
     }

@@ -61,15 +61,28 @@ pub fn store_unavailable() -> InternalServerException {
 /// more input fields failed validation."
 pub const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
 
-/// How `resourceType` names a profile — the model's own name for the resource
-/// (`com.amazonaws.cloudextensions#Profile`).
+// How `resourceType` names each resource class of this service: "The type of resource that
+// was not found", named as this API ADDRESSES that resource — the singular of the path
+// segment its own collection is served under (`/profiles`, `/profiles/{id}/entries`,
+// `/extensions`), which is also the segment of its ARN template. A resource nested under
+// another is therefore named by its own segment alone, not by the compound name of the
+// shape that declares it.
+
+/// How `resourceType` names a profile, served under `/profiles`.
 pub const PROFILE_RESOURCE_TYPE: &str = "Profile";
 
-/// How `resourceType` names a profile entry.
-pub const PROFILE_ENTRY_RESOURCE_TYPE: &str = "ProfileEntry";
+/// How `resourceType` names a profile entry, served under its profile's `/entries`.
+pub const ENTRY_RESOURCE_TYPE: &str = "Entry";
 
-/// How `resourceType` names an extension.
+/// How `resourceType` names an extension, served under `/extensions`.
 pub const EXTENSION_RESOURCE_TYPE: &str = "Extension";
+
+/// How a conflict names a profile entry as the DEPENDENCY it is about ("The dependency
+/// causing the conflict"): the resource as the model declares it
+/// (`com.amazonaws.cloudextensions#ProfileEntry`), which is what a caller reconciling a
+/// profile's entries matches on. It is not [`ENTRY_RESOURCE_TYPE`]: that member answers
+/// which resource a LOOKUP did not find, and names it as the API addresses it.
+pub const PROFILE_ENTRY_DEPENDENCY: &str = "ProfileEntry";
 
 /// How `resourceType` names the account a quota is measured over: "such as the account
 /// that holds a set of profiles" (`ServiceQuotaExceededException$resourceType`).

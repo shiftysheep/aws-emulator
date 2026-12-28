@@ -308,9 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .position(|(_, execution)| execution.arn == arn)
                     })
                     .ok_or_else(|| {
-                        // The crate's one wording for a token it cannot resolve, so every
-                        // paginated listing of this service refuses alike.
-                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                        // The PIPELINE surface's wording for a token it cannot resolve,
+                        // which is not the template the job and catalog listings state
+                        // ([`crate::state::PIPELINE_STALE_PAGE_TOKEN`]).
+                        crate::scaffolded::Scaffolded::validation(
+                            crate::state::PIPELINE_STALE_PAGE_TOKEN,
+                        )
                     })?;
                 resumed_after + 1
             }

@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProvisioningTemplates
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProvisioningTemplates`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProvisioningTemplates::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every FLEET PROVISIONING TEMPLATE the account holds, a page at a time.
+//!
+//! "Lists the provisioning templates in your Amazon Web Services account"
+//! (`smithy_query(query="operation",operation="ListProvisioningTemplates")`), so each row is
+//! a template the account's creates persisted, summarised from that same record — the
+//! listing is a pure READ and changes nothing a later caller sees.
+//!
+//! The listing is `@paginated` over `maxResults`/`nextToken`, so it is ONE total order —
+//! the template NAME, which is the template's identity and its key in the store — cut into
+//! pages of at most the size the request asked for, with a `nextToken` issued only while
+//! there is a next set of results to retrieve. A token names a POSITION in that order, so a
+//! page resumes where the last one ended even if the template it named has since been
+//! deleted, and a token THIS listing never issued is the modelled
+//! `InvalidRequestException` (HTTP 400) rather than a page of something else.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +150,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProvisioningTemplates` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProvisioningTemplatesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProvisioningTemplates"))
+        // Every member a row reports was recorded when its template was created or last
+        // updated, so the listing needs no request metadata of its own.
+        let _ = ctx;
+
+        // WHERE the page starts is resolved BEFORE the store is reached: a `nextToken` this
+        // listing never issued is refused whatever the account holds.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_next_token(token)?),
+            None => None,
+        };
+
+        // `maxResults` is "The maximum number of results to return at one time", modelled
+        // `range 1..250` and refused outside it before this handler runs, so a request that
+        // names it asks for at least one template and one that does not asks for the largest
+        // page this service's listings answer with. The clamp is defensive rather than
+        // load-bearing.
+        let page_size = input.max_results.map_or(LARGEST_PAGE, |max| {
+            max.clamp(1, crate::state::MAX_LIST_PAGE_SIZE) as usize
+        });
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListProvisioningTemplatesErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the IoT emulator has no state store attached".to_string()),
+                },
+            )
+        })?;
+
+        // A pure read of the account's templates: nothing here writes, so a later caller
+        // sees exactly what this one did.
+        let store = state.lock();
+
+        // The listing's order is the template NAME — the template's identity, the
+        // `@httpLabel` every single-template operation addresses it by — as the rows the
+        // shared pager walks, so a page boundary names a position in ONE total order.
+        let rows: Vec<String> = store.provisioning_templates.keys().cloned().collect();
+
+        // One page of that order, resumed after the position the caller's own token names
+        // ([`crate::state::page_of`]) — the same paging every other listing of this service
+        // uses, so a token is issued and read one way.
+        let (page, next_token) =
+            crate::state::page_of(rows, TOKEN_SCOPE, resume_after.as_deref(), page_size);
+
+        // Each row is projected from the stored record, so what this listing reports and
+        // what `DescribeProvisioningTemplate` reports cannot drift.
+        Ok(ListProvisioningTemplatesOutput {
+            // `ProvisioningTemplateListing` carries no length constraint, so an account
+            // holding no template answers with an EMPTY list rather than an absent member:
+            // "the account holds none" is an answer, not a missing one.
+            templates: Some(
+                page.iter()
+                    .filter_map(|name| store.provisioning_templates.get(name))
+                    .map(crate::state::RegisteredProvisioningTemplate::summary)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// The page a request that names no `maxResults` gets: the largest this service's listings
+/// answer with ([`crate::state::MAX_LIST_PAGE_SIZE`]), which is also the largest
+/// `maxResults` this operation admits (`range 1..250`,
+/// `smithy_query(query="operation",operation="ListProvisioningTemplates")`).
+const LARGEST_PAGE: usize = crate::state::MAX_LIST_PAGE_SIZE as usize;
+
+/// The LISTING a continuation token belongs to. This operation takes no filter, so an
+/// account has exactly one listing of its provisioning templates to page through and the
+/// scope is constant — it is what keeps a token of another listing of this service from
+/// being read as a resume point here.
+const TOKEN_SCOPE: &str = "provisioningTemplates";
+
+/// The sentence THIS listing refuses a `nextToken` it did not issue with: the whole
+/// sentence, with no variable part at all — it says the token is not one this listing
+/// issued, and never echoes the value the caller sent or names where it came from.
+///
+/// The refusal text of an unreadable or never-issued page token is FIXED text belonging to
+/// the OPERATION rather than to the token or to the store: AWS IoT words it per listing —
+/// `ListThings` answers `Invalid NextToken`, `ListJobTemplates` `Next token is invalid.`,
+/// `ListTopicRules` `Error decoding page token` — so it is held beside the listing it
+/// belongs to. This one is the sentence AWS answers `ListProvisioningTemplates` with.
+const UNISSUED_NEXT_TOKEN_MESSAGE: &str = "Invalid Token";
+
+/// The template name a `nextToken` resumes after, or `InvalidRequestException` (HTTP 400,
+/// "The request is not valid") when the token is not one this listing issued.
+///
+/// The decoding is the one every listing of this service shares
+/// ([`crate::state::decode_page_marker`]) and every step of it is fallible on purpose: the
+/// token is caller-supplied, so nothing read out of it may panic the handler.
+fn decode_next_token(token: &str) -> Result<String, ListProvisioningTemplatesError> {
+    crate::state::decode_page_marker(token, TOKEN_SCOPE).ok_or_else(|| {
+        ListProvisioningTemplatesErrorModeled::InvalidRequestException(InvalidRequestException {
+            message: Some(UNISSUED_NEXT_TOKEN_MESSAGE.to_string()),
+        })
+        .into()
+    })
 }

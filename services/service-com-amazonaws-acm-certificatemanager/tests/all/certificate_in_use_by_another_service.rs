@@ -210,7 +210,7 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 
 /// Send one API Gateway V2 request, signed for [`REGION`] so the ARNs it reports carry
 /// the Region the certificate ARNs do, and return `(status, parsed body)`.
-async fn api_gateway(
+pub(crate) async fn api_gateway(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,

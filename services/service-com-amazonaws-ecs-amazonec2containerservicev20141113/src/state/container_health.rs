@@ -803,6 +803,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // it there, so a revision that sets that name itself is what every session
                 // inside the container sees.
                 let mut environment: BTreeMap<String, String> = BTreeMap::new();
+                // The probe runs inside the container, so it starts from the environment the
+                // container's IMAGE declares, under everything stated for the container itself
+                // — the same order the container's own run composes
+                // ([`super::container_runtime`]).
+                environment.extend(container.image_declared_environment.iter().cloned());
                 environment.insert(
                     TASK_METADATA_URI_VARIABLE.to_string(),
                     container_metadata_uri(container),

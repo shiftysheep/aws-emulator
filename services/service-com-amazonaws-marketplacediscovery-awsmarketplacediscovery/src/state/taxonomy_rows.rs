@@ -433,6 +433,12 @@ struct BuiltRow {
     /// How its offer is priced and what that pricing is metered in, read off the kind of
     /// product it is ([`pricing_for_kind`]).
     pricing: (&'static str, &'static str),
+    /// The date this row's record states it became available for fulfillment, stated per
+    /// SUBJECT — the subcategory the record is classified at, of which this tier seeds exactly
+    /// one record ([`super::availability::available_from_of_subject`]) — the way its key
+    /// features are: when a product became fulfillable is a fact about that product, so the
+    /// date follows what the record IS rather than where it sits in this tier.
+    available_from: ::time::Date,
     support_phone: String,
 }
 
@@ -460,6 +466,7 @@ impl BuiltRow {
             content: kind_content(kind),
             highlights: super::taxonomy_features::features_of_subject(category).to_vec(),
             pricing: pricing_for_kind(kind),
+            available_from: super::availability::available_from_of_subject(category),
             support_phone: format!(
                 "+1-{}-555-{:04}",
                 PHONE_AREA_CODES[(index / PHONE_LINES) % PHONE_AREA_CODES.len()],
@@ -483,6 +490,11 @@ impl BuiltRow {
             // The options the record offers, which this tier reads off the kind of product
             // the row is rather than from the row's position in the model's enum.
             fulfillment: &self.fulfillment,
+            // The date the record states it became available for fulfillment, stated per
+            // subject the way its key features are, for the same reason its fulfillment is
+            // read off the kind of product it is: all of them are properties of the record
+            // rather than of where it sits in this tier.
+            available_from: self.available_from,
             highlights: &self.highlights,
             seller: BREADTH_SELLERS[index % BREADTH_SELLERS.len()],
             // The pricing the record is sold under, read off the kind of product the row is

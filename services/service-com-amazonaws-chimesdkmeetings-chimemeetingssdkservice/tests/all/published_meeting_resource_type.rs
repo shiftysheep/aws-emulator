@@ -3,10 +3,11 @@
 //! What this service PUBLISHES about the resource type it owns, as a sibling family member
 //! serving a tagging call reads it.
 //!
-//! The RULE pinned here: the member that owns a resource type publishes, from the create that
-//! mints one, that resource's ARN as a LIVE resource of that type in the family's shared
-//! ARN-keyed directory, together with the refusal it itself serves for an ARN of that type
-//! naming none of the resources it holds. The family's three generic tagging routes
+//! The RULE pinned here: the member that owns a resource type publishes that type in the
+//! family's shared ARN-keyed directory AS IT IS MOUNTED, together with the refusal it itself
+//! serves for an ARN of that type naming none of the resources it holds, and publishes from
+//! each create that mints one that resource's ARN as a LIVE resource of the type. The family's
+//! three generic tagging routes
 //! (`GET /tags?arn=…`, `POST /tags?operation=tag-resource`,
 //! `POST /tags?operation=untag-resource`) are bound by five of its members and served by
 //! whichever member a request reached, and that member cannot read this service's store: the
@@ -21,9 +22,11 @@
 //!
 //! The table spans what the rule generalises over: how an ARN of the meeting type fails to
 //! name a live meeting (an id nothing ever minted, a live meeting's id under another Region,
-//! under another account, after the other id separator, and a meeting that existed and was
-//! deleted), and which create minted the meeting the live ARN belongs to
-//! (`CreateMeeting` and `CreateMeetingWithAttendees`).
+//! under another account, under another partition, after the other id separator, with no id at
+//! all, and a meeting that existed and was deleted), which create minted the meeting the live
+//! ARN belongs to (`CreateMeeting` and `CreateMeetingWithAttendees`), and whether this service
+//! has ever held a meeting at all — a service freshly mounted, which has minted nothing, owns
+//! the resource type exactly as one that has.
 
 use std::sync::Arc;
 
@@ -254,5 +257,73 @@ async fn an_arn_naming_no_live_meeting_earns_this_services_refusal_from_the_shar
             deleted.status, deleted.body
         );
         assert_refused_everywhere(&emulator, "a meeting that was deleted", &arn).await;
+    }
+}
+
+/// An id in the modelled `GuidString` form (`smithy_query(query="shape",shape="GuidString")` —
+/// `@pattern("^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$")`) that this service never
+/// minted: the form a client's own absent `MeetingId` arrives in.
+const UNMINTED_GUID: &str = "7b1f2e4a-3c5d-4e6f-8a90-1b2c3d4e5f60";
+
+#[tokio::test]
+async fn an_arn_of_the_meeting_type_earns_this_services_refusal_before_any_meeting_exists() {
+    // A service freshly mounted, with NO meeting ever created: which resource type this service
+    // mints is a fact about the service, so an ARN of that type naming no meeting has to earn
+    // this service's refusal from the first call onwards rather than from the first create
+    // onwards.
+    let emulator = Emulator::new();
+
+    // The forms an ARN of this service's resource type takes while naming no meeting it holds.
+    // Every field an ARN carries beside the type is varied, because an id that is not this
+    // emulator's, a Region, an account or a partition that is not its own and either spelling of
+    // the resource field all name no meeting of this store.
+    for (case, absent) in [
+        (
+            "an id nothing ever minted",
+            format!("arn:aws:chime:us-east-1:000000000000:meeting/{UNMINTED_GUID}"),
+        ),
+        (
+            "that id under another Region",
+            format!("arn:aws:chime:eu-central-1:000000000000:meeting/{UNMINTED_GUID}"),
+        ),
+        (
+            "that id under another account",
+            format!("arn:aws:chime:us-east-1:111122223333:meeting/{UNMINTED_GUID}"),
+        ),
+        (
+            "that id under another partition",
+            format!("arn:aws-cn:chime:cn-north-1:000000000000:meeting/{UNMINTED_GUID}"),
+        ),
+        (
+            "that id after the colon separator",
+            format!("arn:aws:chime:us-east-1:000000000000:meeting:{UNMINTED_GUID}"),
+        ),
+        (
+            "an id in no modelled form",
+            "arn:aws:chime:us-east-1:000000000000:meeting/not-a-guid".to_string(),
+        ),
+        (
+            "the resource type with no id at all",
+            "arn:aws:chime:us-east-1:000000000000:meeting".to_string(),
+        ),
+    ] {
+        assert_refused_everywhere(&emulator, case, &absent).await;
+    }
+
+    // And a meeting created AFTERWARDS is served, so the publication made at mount refuses an
+    // absent ARN of the type rather than the type itself.
+    let (_, arn) = emulator.meeting("after-the-probes", false).await;
+    assert_eq!(
+        emulator.published_refusal(&arn),
+        None,
+        "({arn}): expected a meeting created after the absent ARNs were probed to carry no \
+         refusal, got {:?}",
+        emulator.published_refusal(&arn)
+    );
+    for (route, status, body) in emulator.tagging_routes(&arn).await {
+        assert!(
+            status < 300,
+            "({route} on the live meeting's ARN): expected it served, got {status} {body:?}"
+        );
     }
 }

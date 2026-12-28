@@ -76,8 +76,9 @@ const POOL_ID_PATTERN: &str = r"[\w-]+_[0-9a-zA-Z]+";
 /// The same for an app client id (`ClientIdType`, `^[\w+]+$`).
 const CLIENT_ID_PATTERN: &str = r"[\w+]+";
 
-/// And the hyphen-admitting class this API PUBLISHES for that member on the operations that
-/// resolve an app client, the self-service password reset among them.
+/// And the hyphen-admitting class this API ADVERTISES for that member on the operations that
+/// resolve an app client, the self-service password reset among them — which the reset
+/// advertises without holding the member to it.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// The one sentence the self-service password reset words for a `Username`/`ClientId` pair
@@ -104,9 +105,10 @@ fn pool_ids_out_of_bounds() -> Vec<String> {
     ]
 }
 
-/// `ClientId` values the class this API PUBLISHES for that member admits and the modelled
-/// `^[\w+]+$` refuses, so a lookup is what each of them fails: one hyphen, several, and a
-/// hyphen at the published length maximum of 128.
+/// `ClientId` values the class this API ADVERTISES for that member admits and the modelled
+/// `^[\w+]+$` refuses, so a lookup is what each of them fails on the operations that resolve
+/// an app client, and the modelled class is what refuses them on the self-service reset: one
+/// hyphen, several, and a hyphen at the declared length maximum of 128.
 fn client_ids_the_published_class_admits() -> Vec<String> {
     vec![
         "1h57kf5cpq17m0-EXAMPLE".to_string(),
@@ -334,32 +336,34 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
-            // The self-service reset publishes the same hyphen-admitting class, and that
-            // publication decides its requests too: each of these values reaches the lookup of
-            // the username and the client id together, which no stored pair resolves, so the
-            // reset answers its one fixed sentence rather than refusing the value's form.
+            // The self-service reset ADVERTISES the same hyphen-admitting class, but holds its
+            // own `ClientId` to the modelled one: each of these values carries a hyphen, so the
+            // reset refuses it for its form, ahead of the lookup, with the clause quoting the
+            // modelled class.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: NOT_FOUND,
-            expected: PAIR_NOT_FOUND.to_string(),
+            class: INVALID_PARAMETER,
+            expected: format!(
+                "1 validation error detected: Value '{asked_client}' at 'clientId' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: \
+                 {CLIENT_ID_PATTERN}"
+            ),
         });
     }
-    // The reset's other side: a client id the published class refuses for its FORM is refused
-    // with the clause quoting THAT class, and one it admits reaches the lookup of the username
-    // and the client id together, so the rows above are about the characters of the value.
+    // The reset's other side: a client id BOTH classes admit reaches the lookup of the
+    // username and the client id together, and one outside even the ADVERTISED class is
+    // refused with the clause quoting that class — so the rows above are about the characters
+    // of the value rather than about the route.
     rows.push(Row {
-        case: "ForgotPassword on a client id the published class admits".to_string(),
+        case: "ForgotPassword on a client id both classes admit".to_string(),
         operation: "ForgotPassword",
         body: json!({ "ClientId": "1h57kf5cpq17m0eml12EXAMPLE", "Username": "alice" }),
         class: NOT_FOUND,
         expected: PAIR_NOT_FOUND.to_string(),
     });
-    // The reset's other side: a client id the published class refuses for its FORM is refused
-    // with the clause quoting that class, so the rows above are about the two classes rather
-    // than about the route.
     rows.push(Row {
-        case: "ForgotPassword on a client id outside the published class".to_string(),
+        case: "ForgotPassword on a client id outside the advertised class".to_string(),
         operation: "ForgotPassword",
         body: json!({ "ClientId": "client id", "Username": "alice" }),
         class: INVALID_PARAMETER,
@@ -453,8 +457,8 @@ async fn the_members_these_rules_do_not_name_keep_the_constraint_report() {
             ),
         },
         Row {
-            // The self-service reset publishes the hyphen-admitting class, so a value outside
-            // THAT class — a full stop takes it outside — is refused quoting the published one.
+            // The self-service reset advertises the hyphen-admitting class, so a value outside
+            // THAT class — a full stop takes it outside — is refused quoting the advertised one.
             case: "a client id carrying a full stop on the self-service reset".to_string(),
             operation: "ForgotPassword",
             body: json!({ "ClientId": "4fj2n8.p0xw6t3c", "Username": "alice" }),

@@ -374,11 +374,12 @@ async fn a_created_subnet_group_is_reported_exactly_as_stored() {
             "max-subnet-group",
         ),
         (
-            // "Amazon Redshift stores the value as a lowercase string."
-            "mixed case is folded",
+            // A group keeps the spelling its create carried; what is case-blind
+            // is the RESOLUTION of its name.
+            "mixed case is kept, and resolved without regard to case",
             "Mixed-Case-Group",
             1,
-            "mixed-case-group",
+            "Mixed-Case-Group",
         ),
     ];
 

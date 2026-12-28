@@ -7,7 +7,9 @@
 //! A mutation: "KMS deletes the KMS key" only after the waiting period, and until then
 //! the key is unusable in cryptographic operations and reports the `DeletionDate` this
 //! call set. Scheduling a key that is already pending deletion is refused with
-//! `KMSInvalidStateException`.
+//! `KMSInvalidStateException`. A waiting period outside the window the member documents is
+//! refused as the malformed request it is, in a sentence naming the member and the window's
+//! two bounds, and the key is left exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -224,11 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The modelled range on `PendingWindowInDaysType` is wider (1..365) because the
         // shape is shared, so the documented window is enforced here.
         //
-        // The refusal carries NO message: the member's own documentation is the whole of
-        // what is wrong with the value, and KMS does not restate it on the wire.
+        // The refusal names the member and the window it is bounded by
+        // ([`out_of_window_message`]), which is the only thing that tells a caller WHICH
+        // parameter it got wrong and what the bounds are.
         let pending_window_in_days = input.pending_window_in_days.unwrap_or(DEFAULT_PENDING_WINDOW);
         if !(MIN_PENDING_WINDOW..=MAX_PENDING_WINDOW).contains(&pending_window_in_days) {
-            return Err(crate::scaffolded::Scaffolded::validation(String::new()));
+            return Err(crate::scaffolded::Scaffolded::validation(out_of_window_message()));
         }
 
         // Who the request speaks for, read BEFORE this service's store is locked: the
@@ -326,3 +329,16 @@ const MAX_PENDING_WINDOW: i32 = 30;
 
 /// The waiting period is counted in days.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// How KMS refuses a waiting period outside the documented window: the member's name and
+/// the two bounds it enforces, which are the sentence's only variable parts — the same text
+/// whichever side of the window the value fell on, because what is wrong with it is that it
+/// is not in the window.
+fn out_of_window_message() -> String {
+    format!(
+        "{PENDING_WINDOW_MEMBER} must be between {MIN_PENDING_WINDOW} and {MAX_PENDING_WINDOW}"
+    )
+}
+
+/// The member the refusal above names, as the model spells it.
+const PENDING_WINDOW_MEMBER: &str = "PendingWindowInDays";

@@ -11,13 +11,14 @@
 //! ([`crate::state::administrator_association_not_found`]).
 //!
 //! A REPORTING operation: the only write it makes is the one the CLOCK already
-//! made due — a disassociation `DisassociateAdminAccount` recorded, whose
-//! completion instant has passed, moves the role to `DELETED`
+//! made due — a disassociation `DisassociateAdminAccount` recorded moves the role
+//! on to `DELETING` once the tear-down has reached its last leg and to `DELETED`
+//! once its completion instant has passed
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::settle_admin_account`]).
-//! That transition was owed at this instant whether or not anybody called, so
-//! this read reports it rather than causing it; a disassociated account keeps
-//! being reported, with the `DELETED` role status, rather than disappearing from
-//! the answer.
+//! Each of those transitions was owed at this instant whether or not anybody
+//! called, so this read reports them rather than causing them; a disassociated
+//! account keeps being reported, with the `DELETED` role status, rather than
+//! disappearing from the answer.
 //!
 //! ## Shape of an operation
 //!
@@ -164,8 +165,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
-        // Materialise a disassociation the clock has already completed, so the role
-        // status reported here is the one that holds at this instant.
+        // Materialise whichever step of a disassociation the clock has already
+        // made due, so the role status reported here is the one that holds at
+        // this instant.
         store.settle_admin_account();
         let Some(admin) = store.admin_account.as_ref() else {
             // The administrator SLOT is empty, and nothing in the request named

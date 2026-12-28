@@ -47,6 +47,44 @@ use crate::ops::types::Tag;
 
 use super::ComAmazonawsSsmAmazonssmState;
 
+/// The tag-key prefix Amazon Web Services reserves for the tags IT sets on a resource.
+///
+/// "Each tag consists of a key and an optional value, both of which you define"
+/// (`CreateAssociationRequest$Tags`): what a caller defines is the tag set beside the system's
+/// own, and a key in this namespace belongs to the system. Compared without regard to case,
+/// because the namespace is the prefix rather than one spelling of it.
+pub const SYSTEM_TAG_KEY_PREFIX: &str = "aws:";
+
+/// How this service states that a write asked to set a tag whose key is the SYSTEM's.
+///
+/// `InvalidTag` is "the specified tag key or value isn't valid", and the sentence this service
+/// answers a reserved key with is entirely fixed text: it names neither the key that was sent
+/// nor the resource it was sent for, because the refusal is about WHO may write that
+/// namespace rather than about which key in it was named.
+pub const SYSTEM_TAG_NOT_CALLER_WRITABLE: &str =
+    "Caller is an end user and not allowed to mutate system tags";
+
+/// Whether a key the caller asked to write is one of the system's ([`SYSTEM_TAG_KEY_PREFIX`]).
+#[must_use]
+pub fn is_system_tag_key(key: &str) -> bool {
+    // `get` rather than a slice expression: the key is the CALLER's, so a value whose first
+    // bytes are part of one multi-byte character has no prefix of that length to compare.
+    key.get(..SYSTEM_TAG_KEY_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(SYSTEM_TAG_KEY_PREFIX))
+}
+
+/// Why the tag keys `keys` names may not be written by the caller, or `None` when every one of
+/// them is a key a caller defines.
+///
+/// The one statement of that rule, so every write held to it refuses a reserved key in the
+/// same words ([`SYSTEM_TAG_NOT_CALLER_WRITABLE`]).
+#[must_use]
+pub fn system_tag_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
+    keys.into_iter()
+        .any(is_system_tag_key)
+        .then_some(SYSTEM_TAG_NOT_CALLER_WRITABLE)
+}
+
 /// The `ResourceTypeForTagging` value whose id is a Parameter Store parameter's name
 /// (from the modelled enum, `crate::ops::types::RESOURCE_TYPE_FOR_TAGGING_VALUES`).
 pub const TAGGING_TYPE_PARAMETER: &str = "Parameter";

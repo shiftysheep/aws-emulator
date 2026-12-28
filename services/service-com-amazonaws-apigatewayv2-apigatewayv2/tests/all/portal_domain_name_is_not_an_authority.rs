@@ -1,82 +1,61 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The FORM of the default domain a portal publishes, on every operation that reports a
-//! portal.
+//! One portal, one published address: the default domain a portal publishes names THAT portal
+//! and serves THAT portal's site alone.
 //!
-//! (What is asserted HERE is that every reader reports the one value the create settled, that
-//! the value is a NAME rather than an authority, and that this service answers for it — both by
-//! recording it engine-wide as an address this emulator answers at and by serving the portal's
-//! site to a request that states it; what that
-//! name is composed of is `portal_read_and_update_publish_a_domain_name`'s subject, and that a
-//! consumer reaches the site through it is
-//! `portal_default_domain_is_dialable`'s.)
+//! (The FORM of the member — the address this emulator serves the portal's site at, settled by
+//! the create and reported by every reader — is
+//! `portal_domain_name_is_the_served_address`'s subject, and the site a consumer fetches over a
+//! real connection is `portal_published_address`'s. What is asserted HERE is what neither can
+//! see: that an account holding several portals is handed a DIFFERENT address for each, and
+//! that a request to one portal's published address is never answered with another's page,
+//! including once one of them is deleted.)
 //!
-//! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
-//! `GetPortal` and an `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was
-//! asserted by shape rather than by value):
+//! The rule, one level above the recorded cases that filed the issue (portals created one at a
+//! time, each reading `endpointConfiguration.portalDefaultDomainName` out of its own create):
 //!
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
-//! > domain a consumer of the portal addresses its site by, so this emulator fills it with the
-//! > NAME it generated for that portal — a portless, multi-label DNS name carrying the portal's
-//! > own id, and never the `<address>:<port>` of the listener it opened for the portal. It
-//! > carries no
-//! > scheme, no path and no port, because a client resolves it, writes it in a `Host` header
-//! > and points a `CNAME` or an alias at it.
-//! > The value is settled ONCE, by the create, so every
-//! > operation that reports the portal reports that one value and no later caller's endpoint
-//! > moves it; and this service ANSWERS for it, so a request addressed there is refused while
-//! > the portal has nothing live and is served the portal's page once a publish has settled.
-//! > The URL-typed members that send a client to the site (`Preview$PreviewUrl`, asserted by
-//! > `announced_addresses_are_dialable` and `portal_published_address`) carry the ADDRESS that
-//! > name stands for, with the scheme, port and path a URL needs.
+//! > domain a consumer of the portal addresses its site by. The service mints it PER PORTAL, so
+//! > no two portals of an account publish one value, and what that value answers is the portal
+//! > it was minted for: the build of that portal's last settled publish, never another
+//! > portal's, and nothing at all once `DeletePortal` has taken that portal away — while every
+//! > other portal keeps serving its own.
 //!
-//! The rows span what the rule generalises over: the endpoint the create was addressed at
-//! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without
-//! a port, a loopback name with a port), the Region the calls are signed for, the
-//! `EndpointConfigurationRequest` alternative the portal is created with (API Gateway's
-//! default domain and a domain the account brought with its certificate), and the patch an
-//! `UpdatePortal` carries (content only, an endpoint configuration rewritten to the default
-//! domain, and one that brings a domain of the account's own) — the patches being the paths
-//! that rebuild the member.
+//! The rows span what the rule generalises over: how many portals the account holds (two,
+//! three), which of them is published when the addresses are probed (one, all of them), and the
+//! `EndpointConfigurationRequest` alternative each portal is created with (API Gateway's
+//! default domain, and a domain the account brought with the certificate covering it).
 //!
-//! Nothing here depends on what the HOST grants this process at that instant. The socket the
-//! core holds for the portal is read back from the service's OWN store only to state that the
-//! published value is NOT that authority — so the suite asserts neither the port number the
-//! operating system happened to assign nor that a socket could be opened at all: a portal this
-//! emulator could open no socket for publishes the same generated name, which the second test
-//! drives deliberately, on a runtime that can bind
-//! nothing. Nothing is timed, and nothing reads the clock.
-
-use std::sync::Arc;
+//! Nothing here is timed: a publish only STARTS the build the service then carries out, so every
+//! wait is for the CONDITION the address answers, bounded only so a case that will never hold
+//! cannot hang the suite.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::api_lifecycle::{as_str, call_at_host, emulator_with_engine};
+use crate::api_lifecycle::{as_str, call_at_host, emulator};
 use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
-use crate::portal_lifecycle::{
-    assert_announced_default_domain, assert_generated_domain_name, portal_content,
-};
+use crate::portal_lifecycle::{assert_announced_default_domain, portal_content};
 
-/// The service recorded as answering at an address this emulator published: this service's own
-/// signing name, the key this emulator's front door routes a request to such an address by —
-/// the crate's own constant, so the expectation reads the spelling the handlers record.
-const SERVED_BY: &str = service_com_amazonaws_apigatewayv2_apigatewayv2::state::ARN_SERVICE;
+/// The `Host` every control-plane call of this suite carries — the endpoint the client reached
+/// this emulator at. It decides nothing about the addresses asserted here, which are the
+/// portals' own ([`crate::portal_domain_name_is_the_served_address`] spans the endpoint).
+const ENDPOINT_HOST: &str = "127.0.0.1:9297";
 
-/// One row: where the calls are addressed, the Region they are signed for, and the domain
-/// configuration the portal is created with.
+/// One row: the Region the calls are signed for, how many portals the account holds, how many
+/// of them are published, and the endpoint configuration each is created with.
 struct Row {
     case: &'static str,
-    /// The `Host` every control-plane call of the row carries — the endpoint this client
-    /// reached the emulator at.
-    host: &'static str,
     region: &'static str,
-    /// The request's `endpointConfiguration`.
+    portals: usize,
+    /// How many of those portals are PUBLISHED before the addresses are probed; the rest hold
+    /// nothing live.
+    published: usize,
     endpoint_configuration: fn(&str) -> Value,
 }
 
@@ -102,351 +81,165 @@ fn brought_domain(region: &str) -> Value {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a client configured with the emulator's loopback endpoint, default domain",
-            host: "127.0.0.1:43511",
+            case: "two portals on API Gateway's default domain, one of them published",
             region: "us-west-2",
+            portals: 2,
+            published: 1,
             endpoint_configuration: default_domain,
         },
         Row {
-            case: "the same endpoint named by its loopback NAME, and a brought domain",
-            host: "localhost:9297",
+            case: "three portals on domains the account brought, every one published",
             region: "eu-west-1",
-            endpoint_configuration: brought_domain,
-        },
-        Row {
-            case: "the emulator's own endpoint as an IP literal with no port",
-            host: "127.0.0.1",
-            region: "ap-southeast-2",
-            endpoint_configuration: default_domain,
-        },
-        Row {
-            case: "a client that resolves AWS's own hosts: this service's endpoint host",
-            host: "apigateway.eu-north-1.amazonaws.com",
-            region: "eu-north-1",
+            portals: 3,
+            published: 3,
             endpoint_configuration: brought_domain,
         },
     ]
 }
 
 /// The `portalDefaultDomainName` a body reporting a portal carries.
-fn published_name(case: &str, source: &str, body: &Value) -> String {
+fn published_address(case: &str, source: &str, body: &Value) -> String {
     let endpoint = body
         .get("endpointConfiguration")
         .cloned()
         .unwrap_or(Value::Null);
-    let name = as_str(&endpoint, "portalDefaultDomainName");
+    let value = as_str(&endpoint, "portalDefaultDomainName");
     assert!(
-        !name.is_empty(),
+        !value.is_empty(),
         "case {case:?}: {source} must report a portalDefaultDomainName, got {body}"
     );
-    name
+    value
 }
 
-/// The `host:port` of the socket this emulator opened for the portal `portal_id`, read out of
-/// the SHARED ENGINE's own store — where the handle that keeps that socket open is held — and
-/// `None` for a portal this emulator could open NO socket for.
-///
-/// It is the ADDRESS the settled value STANDS FOR, read here so the suite can state that the
-/// member carries the NAME and never that address: a name carries no port, so the port the
-/// site is really reached at stays on the socket and on the URL-typed members built over it
-/// (`crate::portal_published_address` reads it the same way, for a case that dials it).
-fn served_portal_authority(
-    engine: &Arc<engine::InMemoryEngine>,
-    portal_id: &str,
-) -> Option<String> {
-    let state = service_com_amazonaws_apigatewayv2_apigatewayv2::state::service_state(&**engine)
-        .expect("the engine carries this service's store");
-    let store = state.lock();
-    store.portal_transport.authority(portal_id)
+/// One portal of a row: its id, and the address it publishes.
+struct Published {
+    portal_id: String,
+    address: String,
 }
 
-/// Assert `published` is the NAME this service generated for the portal `portal_id`, WHOLE, and
-/// never an authority — neither the address this emulator serves that portal's site at nor the
-/// endpoint the call reached.
-///
-/// This is the precise defect the suite exists for, stated as an equality against the name's own
-/// form and as an inequality against the service's own state: the value names the portal's own
-/// endpoint, so one endpoint serving two portals publishes two names, the control-plane endpoint
-/// a client is configured with is no portal's domain, and the `host:port` the socket landed on
-/// is the address that name stands for rather than the value of the member.
-fn assert_published_is_the_generated_name(
-    case: &str,
-    engine: &Arc<engine::InMemoryEngine>,
-    portal_id: &str,
-    region: &str,
-    published: &str,
-) {
-    assert_announced_default_domain(case, published, portal_id);
-    assert_generated_domain_name(case, published, portal_id, region);
-    if let Some(authority) = served_portal_authority(engine, portal_id) {
-        assert_ne!(
-            published, authority,
-            "case {case:?}: expected the NAME generated for portal {portal_id} rather than the \
-             address this emulator serves its site at, got {published:?}"
+/// Create `row.portals` portals and answer each one's id and published address.
+async fn portals_of_row(emulator: &MultiServiceRouter, row: &Row) -> Vec<Published> {
+    let case = row.case;
+    let mut held: Vec<Published> = Vec::with_capacity(row.portals);
+    for index in 0..row.portals {
+        let (status, created) = call_at_host(
+            emulator,
+            ENDPOINT_HOST,
+            row.region,
+            "POST",
+            "/v2/portals",
+            Some(json!({
+                "authorization": { "none": {} },
+                "endpointConfiguration": (row.endpoint_configuration)(row.region),
+                "portalContent": portal_content(&format!("Portal Of Its Own {index}"))
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreatePortal, got {status} {created}"
         );
+        let portal_id = as_str(&created, "portalId");
+        let address = published_address(case, "CreatePortal", &created);
+        assert_announced_default_domain(&format!("{case}: portal {index}"), &address, &portal_id);
+        assert!(
+            !held.iter().any(|held| held.address == address),
+            "case {case:?}: expected portal {portal_id} its own published address, got \
+             {address:?} which {held:?} already publishes",
+            held = held
+                .iter()
+                .map(|held| held.portal_id.as_str())
+                .collect::<Vec<&str>>()
+        );
+        held.push(Published { portal_id, address });
     }
+    held
 }
 
-/// Create one portal for `row` and answer `(portal id, the created body)`.
-async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row) -> (String, Value) {
-    let (status, created) = call_at_host(
+/// Publish the portal `portal_id` and wait for its own address to serve its page: a publish
+/// only STARTS the build, so the wait is for the CONDITION the address answers.
+async fn publish(emulator: &MultiServiceRouter, row: &Row, portal: &Published) {
+    let case = row.case;
+    let (status, body) = call_at_host(
         emulator,
-        row.host,
+        ENDPOINT_HOST,
         row.region,
         "POST",
-        "/v2/portals",
-        Some(json!({
-            "authorization": { "none": {} },
-            "endpointConfiguration": (row.endpoint_configuration)(row.region),
-            "portalContent": portal_content("Domain Form Portal")
-        })),
+        &format!("/v2/portals/{}/publish", portal.portal_id),
+        Some(json!({})),
     )
     .await;
     assert_eq!(
-        status, 201,
-        "case {:?}: expected 201 from CreatePortal, got {status} {created}",
-        row.case
+        status, 202,
+        "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
     );
-    (as_str(&created, "portalId"), created)
+    let page = fetch_path_until_served(emulator, case, &portal.address, "/").await;
+    served(case, &page, &portal.portal_id);
 }
 
-/// The patches an `UpdatePortal` of a row carries, each named for the failure message: the
-/// member is the service's, so none of them moves it.
-fn patches(region: &str) -> Vec<(&'static str, Value)> {
-    vec![
-        (
-            "a patch that touches only the portal's content",
-            json!({ "portalContent": portal_content("Renamed Domain Form Portal") }),
-        ),
-        (
-            "a patch that rewrites the endpoint configuration to the default domain",
-            json!({
-                "endpointConfiguration": { "none": {} },
-                "portalContent": portal_content("Default Domain Again")
-            }),
-        ),
-        (
-            "a patch that brings a domain of the account's own",
-            json!({ "endpointConfiguration": brought_domain(region) }),
-        ),
-    ]
-}
-
-/// RULE: every reader of a portal reports the one default domain this service settled for it,
-/// whatever endpoint the calls are addressed at and whatever a patch rewrites around it.
+/// RULE: each portal publishes its own address, and that address serves that portal's site and
+/// no other portal's — before and after another portal of the account is deleted.
 #[tokio::test]
-async fn every_portal_reader_reports_the_announced_default_domain() {
-    for row in rows() {
-        let (emulator, engine) = emulator_with_engine();
-        every_reader_reports_the_settled_address(&emulator, &engine, &row).await;
-    }
-}
-
-/// The same RULE on an emulator that can open NO socket for a portal — the runtime driven here
-/// has no IO driver, which is what a host that embeds this emulator may hand a request, so
-/// nothing can be bound at all: every reader still reports the ONE value the create settled,
-/// which is then the name generated for that portal.
-///
-/// It is what makes the equality above independent of the host: the branch a loaded host can
-/// force is driven deliberately here rather than observed by accident there. Nothing is timed —
-/// the runtime only decides whether a socket can exist.
-#[test]
-fn every_portal_reader_reports_the_settled_name_without_a_socket() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("a runtime with no IO driver");
-    runtime.block_on(async {
-        for row in rows() {
-            let (emulator, engine) = emulator_with_engine();
-            every_reader_reports_the_settled_address(&emulator, &engine, &row).await;
-        }
-    });
-}
-
-/// Drive every reader of one row's portal and assert each reports the one value the create
-/// settled — the body both tests above share, so the rule is asserted the same way whether or
-/// not this emulator could open a socket for the portal.
-async fn every_reader_reports_the_settled_address(
-    emulator: &MultiServiceRouter,
-    engine: &Arc<engine::InMemoryEngine>,
-    row: &Row,
-) {
-    let case = row.case;
-    {
-        let (portal_id, created) = portal_of_row(emulator, row).await;
-        let published = published_name(case, "CreatePortal", &created);
-        // The precise defect this suite pins: the value is the NAME generated for the portal,
-        // never an authority — not the one the CALL happened to reach this emulator at, and not
-        // the `host:port` of the socket the site is served on.
-        assert_published_is_the_generated_name(
-            &format!("{case}: CreatePortal"),
-            engine,
-            &portal_id,
-            row.region,
-            &published,
-        );
-        let (other_id, other_created) = portal_of_row(emulator, row).await;
-        let other_published = published_name(case, "CreatePortal", &other_created);
-        assert_ne!(
-            published, other_published,
-            "case {case:?}: expected each portal its own published name, got \
-             {published:?} for {portal_id} and {other_id}"
-        );
-
-        // The reader a client that did not make the create uses reports the same value.
-        let (status, read) = call_at_host(
-            emulator,
-            row.host,
-            row.region,
-            "GET",
-            &format!("/v2/portals/{portal_id}"),
-            None,
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from GetPortal, got {status} {read}"
-        );
-        assert_eq!(
-            published_name(case, "GetPortal", &read),
-            published,
-            "case {case:?}: expected GetPortal to report the settled value, got {read}"
-        );
-
-        // So does the mutation response of every patch, which is what a client that updates
-        // and re-reads in one round trip stores.
-        for (what, patch) in patches(row.region) {
-            let (status, patched) = call_at_host(
-                emulator,
-                row.host,
-                row.region,
-                "PATCH",
-                &format!("/v2/portals/{portal_id}"),
-                Some(patch),
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected 200 from UpdatePortal with {what}, got {status} \
-                 {patched}"
-            );
-            let patched_name = published_name(case, "UpdatePortal", &patched);
-            assert_eq!(
-                patched_name, published,
-                "case {case:?}: {what} must carry the published name over, got {patched}"
-            );
-            assert_published_is_the_generated_name(
-                &format!("{case}: UpdatePortal with {what}"),
-                engine,
-                &portal_id,
-                row.region,
-                &patched_name,
-            );
-        }
-
-        // And the summary the collection reports, read after those patches.
-        let (status, listed) =
-            call_at_host(emulator, row.host, row.region, "GET", "/v2/portals", None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from ListPortals, got {status} {listed}"
-        );
-        let summary = listed
-            .get("items")
-            .and_then(Value::as_array)
-            .and_then(|items| {
-                items
-                    .iter()
-                    .find(|item| as_str(item, "portalId") == portal_id)
-                    .cloned()
-            })
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: ListPortals must report the portal, got {listed}")
-            });
-        assert_eq!(
-            published_name(case, "ListPortals", &summary),
-            published,
-            "case {case:?}: expected the settled value in the portal's summary, got {listed}"
-        );
-
-        // A read addressed at ANOTHER endpoint reports it too: the value was settled by the
-        // create and is not the reading request's to move.
-        let (status, elsewhere) = call_at_host(
-            emulator,
-            "127.0.0.1:34257",
-            row.region,
-            "GET",
-            &format!("/v2/portals/{portal_id}"),
-            None,
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from GetPortal elsewhere, got {status} {elsewhere}"
-        );
-        assert_eq!(
-            published_name(case, "GetPortal elsewhere", &elsewhere),
-            published,
-            "case {case:?}: the endpoint a later caller reaches this emulator at must not \
-             move the value, got {elsewhere}"
-        );
-    }
-}
-
-/// RULE's other half: the value the portal publishes is one THIS service answers for — it is
-/// recorded engine-wide as an address this emulator answers at, which is where a resolver of
-/// this emulator reads what an alias or a `CNAME` pointed at the name resolves to, and a
-/// client that addresses it is refused while the portal has nothing live and is served the
-/// portal's page once a publish has settled.
-#[tokio::test]
-async fn the_published_name_is_recorded_and_answered_for_by_this_service() {
+async fn each_published_address_serves_only_its_own_portal() {
     for row in rows() {
         let case = row.case;
-        let (emulator, engine) = emulator_with_engine();
-        let (portal_id, created) = portal_of_row(&emulator, &row).await;
-        let published = published_name(case, "CreatePortal", &created);
+        let emulator = emulator();
+        let portals = portals_of_row(&emulator, &row).await;
+        for portal in portals.iter().take(row.published) {
+            publish(&emulator, &row, portal).await;
+        }
 
-        // The published NAME is recorded as an address this emulator answers at, which is what
-        // routes a client in this process — or a record a caller pointed at it — to this
-        // service rather than nowhere.
-        let answering = ::service_common::published_data_planes::PublishedPlanes::of(&*engine)
-            .expect("the engine vends the register of announced addresses")
-            .answering_service(&published);
-        assert_eq!(
-            answering.as_deref(),
-            Some(SERVED_BY),
-            "case {case:?}: expected {published:?} to be recorded as an address this emulator \
-             answers at, got {answering:?}"
-        );
+        // Every published address answers for the portal it was minted for: its own page where
+        // that portal has a publication live, and the refusal a site with nothing live earns
+        // where it has none.
+        for (index, portal) in portals.iter().enumerate() {
+            let page = fetch(&emulator, &portal.address, "/").await;
+            let labelled = format!("{case}: portal {index} at {}", portal.address);
+            match index < row.published {
+                true => served(&labelled, &page, &portal.portal_id),
+                false => refused(&labelled, &page, FORBIDDEN, FORBIDDEN_MESSAGE),
+            }
+        }
 
-        // Nothing is published yet: the name is claimed by this service and answers the
-        // refusal a site with nothing live earns, rather than a routing failure.
-        let page = fetch(&emulator, &published, "/").await;
-        refused(
-            &format!("{case}: {published} before the publish"),
-            &page,
-            FORBIDDEN,
-            FORBIDDEN_MESSAGE,
-        );
-
+        // The first portal goes: its address serves nothing from the instant the delete is
+        // accepted, while every other portal keeps serving its own.
+        let (gone, rest) = portals
+            .split_first()
+            .expect("every row holds at least two portals");
         let (status, body) = call_at_host(
             &emulator,
-            row.host,
+            ENDPOINT_HOST,
             row.region,
-            "POST",
-            &format!("/v2/portals/{portal_id}/publish"),
-            Some(json!({})),
+            "DELETE",
+            &format!("/v2/portals/{}", gone.portal_id),
+            None,
         )
         .await;
         assert_eq!(
-            status, 202,
-            "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
+            status, 204,
+            "case {case:?}: expected 204 from DeletePortal, got {status} {body}"
         );
-
-        // A publish only STARTS the build, so the wait is for the CONDITION: the page being
-        // served at the address the service published.
-        let page = fetch_path_until_served(&emulator, case, &published, "/").await;
-        served(case, &page, &portal_id);
+        let page = fetch(&emulator, &gone.address, "/").await;
+        assert_ne!(
+            page.status,
+            200,
+            "case {case:?}: the deleted portal's address {} must serve nothing, got {}",
+            gone.address,
+            page.summary()
+        );
+        assert!(
+            !page.text.contains("data-portal-id="),
+            "case {case:?}: the deleted portal's address {} must serve no portal's page, got {}",
+            gone.address,
+            page.summary()
+        );
+        for (index, portal) in rest.iter().enumerate() {
+            let page = fetch(&emulator, &portal.address, "/").await;
+            let labelled = format!("{case}: portal {} after the delete", index + 1);
+            match index + 1 < row.published {
+                true => served(&labelled, &page, &portal.portal_id),
+                false => refused(&labelled, &page, FORBIDDEN, FORBIDDEN_MESSAGE),
+            }
+        }
     }
 }

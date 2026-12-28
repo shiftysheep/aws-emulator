@@ -64,8 +64,9 @@ pub use branches::{
 pub use git_connections::{
     branch_not_found_message, file_not_found_message, file_too_large_message,
     git_blob_object_id, git_connection_disconnected_message, git_connection_key,
-    git_provider_display_name, repository_not_found_message, GitBranch, GitConnection,
-    GitRepository, MAX_FILE_BYTES,
+    git_provider_display_name, repository_clone_url, repository_name, repository_not_found_message,
+    repository_order_key, GitBranch, GitConnection, GitRepository, DEFAULT_BRANCH_NAME,
+    MAX_FILE_BYTES,
 };
 pub use identity_provider::{
     discovered_oidc_endpoints, identity_provider_not_found_message, issuer_not_discoverable_message,
@@ -74,10 +75,11 @@ pub use identity_provider::{
     DEFAULT_REFRESH_TOKEN_STRATEGY, IDENTITY_PROVIDER_STATUS_ACTIVE,
 };
 pub use network_connectors::{
-    network_connector_arn, network_connector_exists_message,
+    network_connector_arn, network_connector_deleting_message, network_connector_exists_message,
     network_connector_not_found_message, too_many_network_connectors_message, NetworkConnector,
-    MAX_NETWORK_CONNECTORS, NETWORK_CONNECTOR_SETTLE_SPAN, NETWORK_CONNECTOR_STATUS_ACTIVE,
-    NETWORK_CONNECTOR_STATUS_CREATING,
+    NetworkConnectorTransition, MAX_NETWORK_CONNECTORS, NETWORK_CONNECTOR_SETTLE_SPAN,
+    NETWORK_CONNECTOR_STATUS_ACTIVE, NETWORK_CONNECTOR_STATUS_CREATING,
+    NETWORK_CONNECTOR_STATUS_DELETING, NETWORK_CONNECTOR_STATUS_UPDATING,
 };
 pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
@@ -309,8 +311,44 @@ impl ComAmazonawsAmplifygen3OmegaState {
 
     /// The network connector `network_connector_name` addresses, or `None` when this
     /// account holds none under that name.
-    pub fn network_connector(&self, network_connector_name: &str) -> Option<&NetworkConnector> {
-        self.network_connectors.get(network_connector_name)
+    ///
+    /// A connector whose delete has settled is one this account no longer holds
+    /// ([`NetworkConnector::exists`]), so a caller passes the instant it is reading at and
+    /// gets nothing back for it, whether or not the record it left behind has been
+    /// reclaimed yet.
+    pub fn network_connector(
+        &self,
+        network_connector_name: &str,
+        now: SystemTime,
+    ) -> Option<&NetworkConnector> {
+        self.network_connectors
+            .get(network_connector_name)
+            .filter(|connector| connector.exists(now))
+    }
+
+    /// The network connector `network_connector_name` addresses, for a caller about to
+    /// write to it, or `None` when this account holds none under that name at `now`.
+    pub fn network_connector_mut(
+        &mut self,
+        network_connector_name: &str,
+        now: SystemTime,
+    ) -> Option<&mut NetworkConnector> {
+        self.network_connectors
+            .get_mut(network_connector_name)
+            .filter(|connector| connector.exists(now))
+    }
+
+    /// Drop every network connector whose delete the clock has already settled: the
+    /// deletion was owed at that instant whether or not anybody called, and the record is
+    /// only kept until then so a read inside the span still reports `DELETING`.
+    ///
+    /// Called by the WRITES that walk the connectors, which is what keeps
+    /// [`MAX_NETWORK_CONNECTORS`] a bound on what is stored rather than on what is held;
+    /// a read needs no such pass, because it addresses a connector only while
+    /// [`NetworkConnector::exists`] holds.
+    pub fn reclaim_deleted_network_connectors(&mut self, now: SystemTime) {
+        self.network_connectors
+            .retain(|_, connector| connector.exists(now));
     }
 
     /// The tags carried by the resource `resource_arn` addresses, or `None` when this
@@ -324,11 +362,16 @@ impl ComAmazonawsAmplifygen3OmegaState {
     /// stores tags on — rather than taking a name apart from the ARN's text. An ARN of another service, another region or another account therefore
     /// resolves to nothing, exactly as one naming a resource that was never created or
     /// has been deleted does.
-    pub fn resource_tags(&self, resource_arn: &str) -> Option<&BTreeMap<String, String>> {
+    pub fn resource_tags(
+        &self,
+        resource_arn: &str,
+        now: SystemTime,
+    ) -> Option<&BTreeMap<String, String>> {
         if let Some(connector) = self
             .network_connectors
             .values()
             .find(|connector| connector.network_connector_arn == resource_arn)
+            .filter(|connector| connector.exists(now))
         {
             return Some(&connector.tags);
         }
@@ -718,6 +761,17 @@ pub fn access_controls_sequence(app_name: &str) -> String {
 /// over a different collection.
 pub fn environments_sequence(app_name: &str) -> String {
     format!("apps/{app_name}/environments")
+}
+
+/// The sequence `ListRepositories` pages over: the repositories ONE connected Git provider
+/// account exposes.
+///
+/// The provider and the owner are part of the sequence, for the same reason an app's name is
+/// part of [`environments_sequence`]: the repositories of one connected account are a
+/// different listing from those of another, so a token issued while walking one account
+/// names no position in the other and is refused there.
+pub fn repositories_sequence(provider: &str, owner: &str) -> String {
+    format!("git-connections/{provider}/{owner}/repositories")
 }
 
 /// The sequence `ListPlanViolations` pages over: the violations the account's resources

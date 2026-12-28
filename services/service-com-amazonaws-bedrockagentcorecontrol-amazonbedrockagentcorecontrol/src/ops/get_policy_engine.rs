@@ -173,33 +173,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetPolicyEngineErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the policy store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // An engine whose deletion the clock has already made due is gone before
-        // this read looks for it: the removal was owed at this instant whether or
-        // not anybody called, so the read materialises it rather than reporting
-        // an engine that no longer exists.
-        store.expire_deleted_policy_engines_and_policies(now);
+        let (output, fenced) = {
+            let mut store = state.lock();
+            // An engine whose deletion the clock has already made due is gone before
+            // this read looks for it: the removal was owed at this instant whether or
+            // not anybody called, so the read materialises it rather than reporting
+            // an engine that no longer exists.
+            store.expire_deleted_policy_engines_and_policies(now);
 
-        // The id the path carries is the one the create minted, which is how the
-        // store is keyed; an id naming no stored engine is the modelled 404 in
-        // the sentence this plane words a missing engine with, rather than an
-        // empty envelope.
-        let record = store
-            .policy_engines
-            .get(&input.policy_engine_id)
-            .ok_or_else(|| {
-                GetPolicyEngineErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
-                )
-            })?;
+            // The id the path carries is the one the create minted, which is how the
+            // store is keyed; an id naming no stored engine is the modelled 404 in
+            // the sentence this plane words a missing engine with, rather than an
+            // empty envelope.
+            let record = store
+                .policy_engines
+                .get(&input.policy_engine_id)
+                .ok_or_else(|| {
+                    GetPolicyEngineErrorModeled::ResourceNotFoundException(
+                        crate::state::policy_engine_not_found(&input.policy_engine_id),
+                    )
+                })?;
+            (
+                record.get_output(now, ctx.parts(), ctx.endpoint().as_str()),
+                crate::state::policy_engine_key_fence(record),
+            )
+        };
 
-        Ok(record.get_output(now, ctx.parts(), ctx.endpoint().as_str()))
+        // The FULL read of an engine encrypted under a CUSTOMER MANAGED key reports what that
+        // key wraps, so it decrypts that material for the caller making the read: a caller
+        // the key no longer admits is refused here, while `GetPolicyEngineSummary` — which
+        // carries nothing the key wraps — keeps being served
+        // (`crate::state::customer_managed_key`).
+        if let Some(refused) =
+            crate::state::policy_engine_read_denial(&*self.engine, ctx, fenced).await
+        {
+            return Err(GetPolicyEngineErrorModeled::AccessDeniedException(refused).into());
+        }
+
+        Ok(output)
     }
 }

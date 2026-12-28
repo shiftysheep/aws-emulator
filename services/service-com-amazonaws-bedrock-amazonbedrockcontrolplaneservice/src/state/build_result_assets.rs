@@ -209,12 +209,11 @@ fn asset_entry(asset_type: &str) -> AutomatedReasoningPolicyBuildResultAssetMani
 ///
 /// `alternateExpression` is "the human-readable form of the rule expression"
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionRule")`), which a rule
-/// a writer spelled may carry or leave out while a build PUBLISHES one for each of its rules —
-/// the same member the scenarios of that same build state for the same conditions, where a rule
-/// carrying no human-readable form of its own states its own expression as one
-/// ([`super::generated_policy_scenarios`]). So the definition a build publishes and the scenarios
-/// it generated state one rule's condition the same way, and a rule that spelled a
-/// human-readable form keeps the one it spelled.
+/// a writer spelled may carry or leave out while a build PUBLISHES one for each of its rules, so
+/// a rule carrying none states its own expression as its human-readable form. What the SCENARIOS
+/// of that same build state is a different thing — one world each rule admits, rendered in
+/// formal logic and in words ([`super::generated_policy_scenarios`]) — so neither reading is
+/// taken from the other.
 ///
 /// This is the published ASSET rather than the stored definition: the definition a read of the
 /// policy's own revision exports is the one it was written with, since that document is what its

@@ -59,9 +59,9 @@ fn id_pattern_requirement() -> String {
 /// targets it, and `GetDataQualityRulesetEvaluationRunRequest$RunId`).
 const MAX_RUN_ID_LENGTH: usize = 255;
 
-/// How wide the token of a minted run id is: 32 lowercase hexadecimal characters, i.e. the
-/// 128 bits this store mints every data quality id with.
-const MINTED_TOKEN_WIDTH: usize = 32;
+/// How wide the token of a minted run id is: 40 lowercase hexadecimal characters, the width
+/// this store mints every data quality RUN id with.
+const MINTED_TOKEN_WIDTH: usize = 40;
 
 /// The sentence a single read states for a run this account holds none of: the resource class,
 /// the account whose namespace was searched and the id the request sent.

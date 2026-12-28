@@ -6,15 +6,15 @@
 //! The rule: `Parameter$Source` is "the source of the parameter value", so a report carries
 //! the source the value it reports comes from — the managed service for a parameter bounding a
 //! facility that service runs AROUND the engine, the engine's own build for a setting the
-//! build settles, and the caller for a value a caller set. Every cluster parameter this engine
-//! publishes bounds a facility of the managed service (the audit log, the change-stream log,
-//! the profiler, TLS termination, the monitor that expires documents), so every published row
-//! of every family of this engine is reported under the service's source. The RECORD of an
-//! entry — its columns and that source — is the one published record in both views of this
-//! door; what each view decides for itself is which entries a family LISTS (this view publishes
-//! the engine's catalogue per family, `state::published_parameters`, and the Amazon RDS view
-//! narrows the same records to the entries a release line carries,
-//! `services/service-com-amazonaws-rds-amazonrdsv19/tests/all/document_engine_cluster_parameter_records.rs`).
+//! build settles, and the caller for a value a caller set. Nearly every cluster parameter this
+//! engine publishes bounds a facility of the managed service (the audit log, the change-stream
+//! log, the compression new collections are created with, the profiler, TLS termination, the
+//! monitor that expires documents), and the recovery point objective of a global database is
+//! the setting the engine's own build settles. The RECORD of an entry — its columns and that
+//! source — and WHICH entries a family lists are the one published answer in both views of this
+//! door: a family lists the entries its own release LINE carries, which is what the Amazon RDS
+//! view of the same door lists for it
+//! (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/document_engine_cluster_parameter_records.rs`).
 //!
 //! The second rule is the one the published domain states: a row's `DataType` and
 //! `AllowedValues` are the domain the service publishes for that parameter, and that domain is
@@ -38,68 +38,140 @@ const MODIFY: &str = "ModifyDBClusterParameterGroup";
 /// The code this front door refuses a parameter value outside the published domain with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The word a report carries as the `Source` of every entry of this catalogue, as the
-/// published report words it — stated here as that literal, independently of the constant the
-/// handlers read it from (which the first test holds to it).
+/// The word a report carries as the `Source` of an entry of this catalogue whose value the
+/// managed service supplies, as the published report words it — stated here as that literal,
+/// independently of the constant the handlers read it from (which the first test holds to it).
 const PUBLISHED_SOURCE: &str = "system";
 
+/// The word a report carries as the `Source` of an entry whose value the engine's own build
+/// settles.
+const ENGINE_SOURCE: &str = "engine-default";
+
+/// One row of [`PUBLISHED`]: `(parameter, the release it was introduced in, data type, allowed
+/// values, description, source)`.
+type PublishedRecord = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
 /// The published record of each cluster parameter of this engine, in the order the report
-/// publishes them: `(parameter, data type, allowed values, description)`.
+/// publishes them; see [`PublishedRecord`] for the columns.
 ///
 /// Source: the published cluster-parameter record of a `docdb` family. A parameter whose value
 /// is a SELECTION of words publishes those words as its domain and `list` as its data type; a
 /// numeric one publishes `<low>-<high>`.
-const PUBLISHED: [(&str, &str, &str, &str); 7] = [
+const PUBLISHED: [PublishedRecord; 9] = [
     (
         "audit_logs",
+        "4.0.0",
         "list",
         "enabled,disabled,ddl,dml_read,dml_write,all,none",
         "Enables auditing on cluster.",
+        PUBLISHED_SOURCE,
     ),
     (
         "change_stream_log_retention_duration",
+        "4.0.0",
         "integer",
         "3600-604800",
         "Duration of time in seconds that the change stream log is retained and can be \
          consumed.",
+        PUBLISHED_SOURCE,
+    ),
+    (
+        "default_collection_compression",
+        "8.0.0",
+        "string",
+        "disabled,lz4,zstd",
+        "Default document compression setting for new collections in cluster",
+        PUBLISHED_SOURCE,
+    ),
+    (
+        "global_db_rpo",
+        "8.0.1",
+        "integer",
+        "20-2147483647",
+        "(s) Recovery point objective threshold, in seconds, that blocks user commits when it \
+         is violated.",
+        ENGINE_SOURCE,
     ),
     (
         "profiler",
+        "4.0.0",
         "string",
         "enabled,disabled",
         "Enables database profiler.",
+        PUBLISHED_SOURCE,
     ),
     (
         "profiler_sampling_rate",
+        "4.0.0",
         "float",
         "0.0-1.0",
         "Fraction of slow operations that should be profiled or logged.",
+        PUBLISHED_SOURCE,
     ),
     (
         "profiler_threshold_ms",
+        "4.0.0",
         "integer",
         "50-2147483646",
         "Operations taking longer than profiler_threshold_ms are logged or profiled.",
+        PUBLISHED_SOURCE,
     ),
     (
         "tls",
+        "3.6.0",
         "string",
         "disabled,enabled,fips-140-3,tls1.2+,tls1.3+",
         "TLS Settings",
+        PUBLISHED_SOURCE,
     ),
     (
         "ttl_monitor",
+        "3.6.0",
         "string",
         "enabled,disabled",
         "Enables TTL Monitoring",
+        PUBLISHED_SOURCE,
     ),
 ];
 
-/// The columns of [`PUBLISHED`] under `element`, in report order.
-fn published_column(element: &str) -> Vec<String> {
+/// The dotted components of a release or of a family's line, read as numbers so `3.6` precedes
+/// `4.0` and `10.0` does not precede `9.0`.
+fn components(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or_default())
+        .collect()
+}
+
+/// Whether the release line `family` names carries a parameter introduced at `introduced`:
+/// compared over the components the LINE itself carries, so the 4.0 line carries a parameter
+/// introduced at 4.0.0 and the 3.6 line does not.
+fn family_carries(family: &str, introduced: &str) -> bool {
+    let line = components(family.trim_start_matches("docdb"));
+    let release: Vec<u64> = components(introduced).into_iter().take(line.len()).collect();
+    line >= release
+}
+
+/// The rows of [`PUBLISHED`] the family `family` publishes, in report order.
+fn published_rows(family: &str) -> Vec<PublishedRecord> {
     PUBLISHED
-        .iter()
-        .map(|(name, data_type, allowed_values, description)| {
+        .into_iter()
+        .filter(|(_, introduced, ..)| family_carries(family, introduced))
+        .collect()
+}
+
+/// The columns of [`published_rows`] under `element`, in report order.
+fn published_column(family: &str, element: &str) -> Vec<String> {
+    published_rows(family)
+        .into_iter()
+        .map(|(name, _, data_type, allowed_values, description, _)| {
             match element {
                 "ParameterName" => name,
                 "DataType" => data_type,
@@ -116,8 +188,12 @@ async fn a_published_parameter_is_reported_under_the_source_its_value_comes_from
     let docdb = Docdb::new();
 
     assert_eq!(
-        state::DOCDB_PUBLISHED_PARAMETER_SOURCE, PUBLISHED_SOURCE,
-        "the source this catalogue publishes its entries under is the word the report carries"
+        (
+            state::DOCDB_PUBLISHED_PARAMETER_SOURCE,
+            state::PARAMETER_SOURCE_ENGINE_DEFAULT
+        ),
+        (PUBLISHED_SOURCE, ENGINE_SOURCE),
+        "the sources this catalogue publishes its entries under are the words the report carries"
     );
 
     for family in state::DOCDB_PARAMETER_GROUP_FAMILIES {
@@ -141,7 +217,7 @@ async fn a_published_parameter_is_reported_under_the_source_its_value_comes_from
 
             for element in ["ParameterName", "DataType", "AllowedValues", "Description"] {
                 let got = texts(&reported, element);
-                let want = published_column(element);
+                let want = published_column(family, element);
                 assert_eq!(
                     got, want,
                     "case {case:?}: expected <{element}> {want:?} over the family's published \
@@ -149,11 +225,14 @@ async fn a_published_parameter_is_reported_under_the_source_its_value_comes_from
                 );
             }
             let sources = texts(&reported, "Source");
+            let want: Vec<String> = published_rows(family)
+                .into_iter()
+                .map(|(.., source)| source.to_string())
+                .collect();
             assert_eq!(
-                sources,
-                vec![PUBLISHED_SOURCE.to_string(); PUBLISHED.len()],
-                "case {case:?}: every published parameter of this engine is one the managed \
-                 service supplies the value of, got {sources:?}"
+                sources, want,
+                "case {case:?}: every published parameter is reported under the source its \
+                 value comes from, got {sources:?}"
             );
         }
     }

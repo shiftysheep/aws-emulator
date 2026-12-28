@@ -442,8 +442,8 @@ async fn an_association_refusal_names_the_whole_triple() {
         assert_eq!(
             message(&refused),
             format!(
-                "Service action {action} is not associated with Product {product} and \
-                 ProvisioningArtifact {artifact}"
+                "Service action {action} is not associated with product {product} and \
+                 provisioningArtifact {artifact}"
             ),
             "case {case:?}: unexpected refusal sentence in {refused}"
         );
@@ -474,8 +474,8 @@ async fn an_association_refusal_names_the_whole_triple() {
     assert_eq!(
         message(&duplicate),
         format!(
-            "Service action {action_id} is already associated with Product {product_id} and \
-             ProvisioningArtifact {artifact_id}"
+            "Service action {action_id} is already associated with product {product_id} and \
+             provisioningArtifact {artifact_id}"
         ),
         "case \"the pair already stored\": unexpected refusal sentence in {duplicate}"
     );

@@ -1804,21 +1804,6 @@ pub fn cannot_change_immutable_public_key_fields()
     }
 }
 
-/// Whether two field-level encryption configurations ask for the same thing, which is what
-/// decides whether a repeated `CallerReference` is the same create again or a second
-/// configuration under a reference that is already taken.
-///
-/// The same comparison [`same_origin_access_identity_config`] makes, for the same
-/// reasons: every member a caller can submit takes part — down to the members a request left
-/// out — and comparing the DESERIALIZED configurations is what makes it insensitive to the
-/// request document's whitespace and member order.
-pub fn same_field_level_encryption_config(
-    left: &FieldLevelEncryptionConfig,
-    right: &FieldLevelEncryptionConfig,
-) -> bool {
-    format!("{left:?}") == format!("{right:?}")
-}
-
 /// Whether two `Paths` name the same objects, in the same order.
 pub(super) fn same_paths(left: &Paths, right: &Paths) -> bool {
     left.quantity == right.quantity

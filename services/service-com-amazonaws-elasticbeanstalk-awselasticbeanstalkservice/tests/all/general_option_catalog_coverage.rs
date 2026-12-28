@@ -143,6 +143,11 @@ const GENERAL_OPTIONS: &[Option3] = &[
     // aws:ec2:instances — the instance types the group may launch.
     ("aws:ec2:instances", "EnableSpot", "false"),
     ("aws:ec2:instances", "InstanceTypes", "t3.micro,t3.small"),
+    (
+        "aws:ec2:instances",
+        "SpotAllocationStrategy",
+        "capacity-optimized",
+    ),
     ("aws:ec2:instances", "SpotFleetOnDemandBase", "0"),
     (
         "aws:ec2:instances",

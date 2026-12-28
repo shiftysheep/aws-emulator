@@ -30,10 +30,13 @@
 //! own lowercase `message` — is its own answer and is left exactly as it was written, which
 //! is also why this layer never overwrites a `message` a body already carries.
 //!
-//! RECORDED, per operation ([`FRONT_DOOR_OPERATIONS`]), for the reason every other
-//! per-operation table of this service is: WHICH front end answers for an operation is a
-//! property of the surface and not of the error set the model declares for it — every
-//! operation of this API models the same error shapes — so it cannot be read off the model.
+//! RECORDED, per SURFACE ([`FRONT_DOOR_OPERATIONS`]), for the reason every other table of
+//! this service's surfaces is: WHICH front end answers for an operation is a property of the
+//! surface and not of the error set the model declares for it — every operation of this API
+//! models the same error shapes — so it cannot be read off the model. It is the WHOLE catalog
+//! surface rather than the operations one recording happens to cover: an asset, an asset type
+//! and a glossary are served by the one catalog behind the one front end, so a refusal of any
+//! of them is carried out the same way.
 //!
 //! # What it leaves alone
 //!
@@ -44,33 +47,20 @@
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
 /// The operations whose refusals the front end serving the business-metadata surface reports
-/// the sentence of: the business glossary, its terms, the metadata form types and the
-/// attachments of an asset.
+/// the sentence of: the assets with their attachments and iterable forms, the asset types,
+/// the metadata form types, the business glossaries and their terms — the ONE list this
+/// service keeps of that surface's operations ([`super::METADATA_CATALOG_OPERATIONS`]), so
+/// the front end a refusal of the catalog travels out through and the dialect that refusal is
+/// worded in cannot disagree about which operations the catalog serves.
 ///
-/// RECORDED, per operation — see this module's documentation. The recordings behind it are
-/// the glossary, glossary-term and form-type refusals (an identifier that resolves to
-/// nothing, a name already taken, a name outside what the form type surface admits) and the
-/// attachment delete that resolves to nothing, which states no sentence at all; the
-/// remaining calls on those same four resources are listed with them, because what a refusal
-/// of one of them travels through is the resource's own front end rather than one call's.
-pub(super) const FRONT_DOOR_OPERATIONS: [&str; 16] = [
-    "CreateGlossary",
-    "CreateGlossaryTerm",
-    "DeleteAttachment",
-    "DeleteFormType",
-    "DeleteGlossary",
-    "DeleteGlossaryTerm",
-    "GetFormType",
-    "GetGlossary",
-    "GetGlossaryTerm",
-    "ListFormTypes",
-    "ListGlossaries",
-    "ListGlossaryTerms",
-    "PutAttachment",
-    "PutFormType",
-    "UpdateGlossary",
-    "UpdateGlossaryTerm",
-];
+/// RECORDED, per SURFACE — see this module's documentation. The recordings behind it are the
+/// glossary, glossary-term, form-type, asset and asset-type refusals (an identifier that
+/// resolves to nothing, a name already taken, a name outside what the form type surface
+/// admits) and the attachment delete that resolves to nothing, which states no sentence at
+/// all; the remaining calls on those same resources are listed with them, because what a
+/// refusal of one of them travels through is the resource's own front end rather than one
+/// call's.
+pub(super) const FRONT_DOOR_OPERATIONS: &[&str] = &super::METADATA_CATALOG_OPERATIONS;
 
 /// Every error shape the operations above model, by the wire code (`__type`) it renders
 /// under (`smithy_query(query="operation", operation="GetGlossary,CreateGlossaryTerm,
@@ -344,22 +334,41 @@ mod tests {
         }
     }
 
-    /// RULE: the front end reports the sentence for the operations of the business-metadata
-    /// surface and for no other operation of this service.
+    /// RULE: the front end reports the sentence for every operation of the business-metadata
+    /// catalog — its assets and asset types among them — and for no other operation of this
+    /// service.
     #[test]
     fn the_front_door_serves_the_business_metadata_surface_alone() {
-        for operation in FRONT_DOOR_OPERATIONS {
+        for &operation in FRONT_DOOR_OPERATIONS {
             assert!(
                 serves(operation),
                 "case {operation:?}: the surface's own operation must be served by it"
             );
         }
+        // The catalog's ASSET and ASSET TYPE operations are that surface's too, named here as
+        // well as in the list above: a refusal about one of them is the same catalog's answer
+        // as a refusal about a glossary.
+        for operation in [
+            "GetAsset",
+            "GetAssetType",
+            "PutAsset",
+            "UpdateAsset",
+            "DeleteAsset",
+            "ListAssetTypes",
+            "BatchGetIterableForms",
+            "AssociateGlossaryTerms",
+        ] {
+            assert!(
+                serves(operation),
+                "case {operation:?}: the catalog's asset surface is served by the same front end"
+            );
+        }
         // One operation per OTHER surface of this service, each answering its own refusals.
+        // `SearchAssets` is the catalog's own operation that is NOT among them: it is served
+        // by the front end that answers in its own media type.
         for operation in [
             "GetDatabase",
             "GetTable",
-            "GetAssetType",
-            "GetAsset",
             "SearchAssets",
             "GetJob",
             "ListRegistries",

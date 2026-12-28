@@ -6,15 +6,17 @@
 //! ([`crate::state::associated_health_checks`]), honouring `MaxResults` and round-tripping
 //! `NextToken`. A routing control nothing follows is answered with an empty list, an ARN no
 //! routing control is stored under is `ResourceNotFoundException` (404), and a `NextToken`
-//! that names no id of this page set is `ValidationException` (400).
+//! this service did not issue for this page set is `ValidationException` (400).
 //!
 //! A health check is a RESOURCE OF ROUTE 53, not of this service: a client creates one with
 //! `CreateHealthCheck` and makes it follow a routing control by naming that control in
 //! `HealthCheckConfig$RoutingControlArn`. This operation therefore reports what that
 //! service holds at the moment of the call rather than a list of its own, so a health check
-//! deleted there stops being reported here.
+//! deleted there stops being reported here — including one a page's `NextToken` stopped at,
+//! which the continuation simply no longer reports while it goes on with the checks Route 53
+//! still holds after it ([`crate::state::page_cursor`]).
 //!
-//! A pure read: the cursor is the id of the next page's first item, so paging needs no
+//! A pure read: the position the cursor names travels inside the token, so paging needs no
 //! server-side bookkeeping and this call writes nothing.
 //!
 //! ## Shape of an operation
@@ -199,13 +201,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The routing control is this service's own resource, so whether it exists is
-        // answered from this store — and the guard is released before the health checks are
+        // answered from this store — together with the key its page tokens are
+        // authenticated under — and the guard is released before the health checks are
         // read, because those live in another service's store and the two are never locked
         // at once.
-        let stored = state
-            .lock()
-            .routing_controls
-            .contains_key(&input.routing_control_arn);
+        let (stored, page_token_key) = {
+            let guard = state.lock();
+            (
+                guard
+                    .routing_controls
+                    .contains_key(&input.routing_control_arn),
+                guard.page_token_key(),
+            )
+        };
         if !stored {
             return Err(
                 ListAssociatedRoute53HealthChecksErrorModeled::ResourceNotFoundException(
@@ -227,9 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.routing_control_arn,
         );
         let ordered: Vec<&String> = ids.iter().collect();
+        // The routing control addressed scopes the sequence a cursor names a position in,
+        // and the position is the health check's own id: the value Route 53's store orders
+        // the checks by, so a cursor keeps its place however the set changes around it.
+        let scope = crate::state::page_scope(Self::NAME, Some(&input.routing_control_arn));
         let Some(page) = crate::state::paginate(
+            &page_token_key,
+            &scope,
             &ordered,
-            |id: &String| id.as_str(),
+            |id: &String| id.clone(),
             input.next_token.as_deref(),
             input.max_results,
         ) else {

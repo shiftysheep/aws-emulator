@@ -95,6 +95,15 @@ pub mod tool_invocation_size;
 /// `authorizationUrl`.
 pub(crate) mod resource_token_auth_consent;
 
+/// The other address no modelled operation describes: the LIVE VIEW of a browser session, which
+/// `StartBrowserSession` announces in `streams.liveViewStream.streamEndpoint` and every later
+/// read of the session reports.
+pub(crate) mod browser_live_view;
+
+/// The one answer composer both of those surfaces serve a document with, since neither is
+/// serialized by this service's wire protocol.
+pub(crate) mod served_document;
+
 /// The one decision the identities CREDENTIAL surface takes ahead of the request walk: a call
 /// that names no credential provider to speak for is refused as unauthorized, which no handler
 /// of that surface could answer because the walk judges the member first.
@@ -241,6 +250,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The address a user authorizes a resource-token flow at, which no modelled operation
     /// describes; see [`resource_token_auth_consent`].
     resource_token_auth_consent: resource_token_auth_consent::ResourceTokenAuthConsent<Eng>,
+    /// The address a browser session's live view is received at, which no modelled operation
+    /// describes either; see [`browser_live_view`].
+    browser_live_view: browser_live_view::BrowserLiveView<Eng>,
     /// The refusal the identities credential surface answers a call that names no credential
     /// provider with; see [`resource_credential_provider_name`].
     credential_provider_name_required:
@@ -289,6 +301,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             get_code_interpreter_session: GetCodeInterpreterSession::new(Arc::clone(&engine)),
             resource_token_auth_consent:
                 resource_token_auth_consent::ResourceTokenAuthConsent::new(Arc::clone(&engine)),
+            browser_live_view: browser_live_view::BrowserLiveView::new(Arc::clone(&engine)),
             credential_provider_name_required:
                 resource_credential_provider_name::CredentialProviderNameRequired,
             create_event: front_door::ContentLengthCapped::stating_nothing(
@@ -379,6 +392,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         ) {
             return true;
         }
+        // And the address a started session's LIVE VIEW is received at, which this service
+        // announced in that session's `streams` and which neither model binds a route for
+        // either. Claimed here for the same reason: a client that dials an address this service
+        // handed out must reach this service — refused by the router's authentication when it
+        // carries no credential — rather than be answered as an unknown service. See
+        // [`browser_live_view`].
+        if browser_live_view::claimed(
+            parts,
+            &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
+        ) {
+            return true;
+        }
         service_common::claims_modeled_route(
             parts,
             &[self.entry.identity().signing_name(), ENDPOINT_PREFIX],
@@ -421,6 +446,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // signature in the published address satisfies.
             if resource_token_auth_consent::ResourceTokenAuthConsent::<Eng>::serves(req) {
                 return Some(&self.resource_token_auth_consent as &dyn ErasedOperation);
+            }
+            // The address a browser session's live view is received at, read with the same two
+            // methods and named here for the same reason: naming the route is what puts it
+            // behind the emulator's own authentication.
+            if browser_live_view::BrowserLiveView::<Eng>::serves(req) {
+                return Some(&self.browser_live_view as &dyn ErasedOperation);
             }
             // The two session reads, which the route matcher cannot name for a request
             // carrying no `sessionId`: named here from the method and the URI, so the

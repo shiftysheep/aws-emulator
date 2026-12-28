@@ -51,10 +51,15 @@ const INFERENCE_PROFILE: &str = "INFERENCE_PROFILE";
 ///
 /// The rows span what the model answers with (an embedding vector, a multimodal embedding, a
 /// turn of text), who publishes it (Amazon, Cohere, Meta), the point of its lifecycle
-/// (available and deprecated), whether a customization job accepts it, and which offering the
-/// BASE id carries (on demand, and a cross-region profile) — the attributes the rule
-/// generalises over. `amazon.titan-embed-text-v2:0`, the id the issue this rule was written
-/// for cites, is covered by the catalogue-wide assertions below rather than by a row here.
+/// (available and deprecated), whether a customization job accepts it, and the shape of the
+/// BASE id the on-demand offering is published under (a bare id and one that already carries
+/// a version qualifier) — the attributes the rule generalises over. No row's base id is
+/// published under a cross-region profile, because the catalogue publishes no profile-only
+/// base id that also carries a qualified row: that offering is read by the
+/// `batch_capable_model_discovery` suite's contrast rows and by
+/// `foundation_model_deprecation_window` instead. `amazon.titan-embed-text-v2:0`, the id the
+/// issue this rule was written for cites, is covered by the catalogue-wide assertion below
+/// rather than by a row here.
 struct Pair {
     /// The base id, in "base model IDs (on-demand throughput)".
     base: &'static str,
@@ -102,9 +107,9 @@ const PAIRS: &[Pair] = &[
     Pair {
         base: "meta.llama3-1-8b-instruct-v1:0",
         qualified: "meta.llama3-1-8b-instruct-v1:0:128k",
-        note: "a model INVOKED through a cross-region inference profile whose reserved \
-               capacity is still bought over its qualified id",
-        base_offering: INFERENCE_PROFILE,
+        note: "the next size down of the same generation, served on demand under its own base \
+               id while its reserved capacity is bought over the qualified one",
+        base_offering: ON_DEMAND,
     },
 ];
 
@@ -211,6 +216,12 @@ async fn every_published_row_names_one_offering_and_publishes_the_feature_to_mat
             1,
             "case {model_id:?}: a row names the one offering its own id is published under, \
              expected 1 inference type, got {published:?}"
+        );
+        assert!(
+            [ON_DEMAND, PROVISIONED, INFERENCE_PROFILE].contains(&published[0].as_str()),
+            "case {model_id:?}: the one offering a row names is one of the offerings a model \
+             id is published under, got {:?}",
+            published[0]
         );
         // And the feature follows the offering rather than being published beside it.
         assert_eq!(

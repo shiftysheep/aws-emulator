@@ -72,8 +72,8 @@ pub mod alarm_actions;
 /// writer judges those same lists by, so the set reads alike wherever it is applied.
 pub use alarm_actions::{
     conflicting_tag_propagation_error, malformed_action_arn_error,
-    unknown_action_relative_id_error, unsupported_composite_action_error,
-    ConfiguredActionSettings, ConfiguredActions,
+    unknown_action_relative_id_error, unsupported_action_vendor_error,
+    unsupported_composite_action_error, ConfiguredActionSettings, ConfiguredActions,
 };
 
 /// The event a change to an ALARM's CONFIGURATION publishes onto the account's default event
@@ -117,6 +117,13 @@ pub use alarm_reads::*;
 pub mod anomaly_detector_reads;
 
 pub use anomaly_detector_reads::*;
+
+/// Deleting an anomaly detection model, and the window that delete opens before an alarm whose
+/// threshold is drawn from the model's band creates one again. Re-exported below, so a handler
+/// reaches them as `crate::state::…` like every other part of this store.
+pub mod anomaly_detector_deletions;
+
+pub use anomaly_detector_deletions::*;
 
 /// The Contributor Insights rule syntax a `RuleDefinition` carries, evaluated over the log
 /// events ingested into the log groups a rule names, and the report `GetInsightRuleReport`
@@ -2523,6 +2530,15 @@ pub struct ComAmazonawsCloudwatchGraniteserviceversion20100801State {
     /// than adding a second one. The identifier a read reports is the model's own, minted for it
     /// by the write that created it ([`minted_anomaly_detector_id`]).
     pub anomaly_detectors: HashMap<String, StoredAnomalyDetector>,
+    /// The windows the deletes of this store have opened, by the key the deleted model was held
+    /// under ([`AnomalyDetectorForm::detector_key`]) and the instant an alarm whose threshold is
+    /// drawn from that metric's band may create a model for it again
+    /// ([`anomaly_detector_deletions::BAND_MODEL_RECREATION_DELAY_SECS`]).
+    ///
+    /// One entry per delete of the last span, dropped as the next delete opens its own window:
+    /// what it holds is why a delete is observable at all, and nothing reads it once the window
+    /// it records has passed.
+    pub band_model_recreations_due: HashMap<String, f64>,
     /// Dashboards by dashboard name.
     ///
     /// Not keyed by Region: "All dashboards in your account are global, not region-specific."
@@ -2709,6 +2725,29 @@ pub fn dimension_set(dimensions: Option<&[Dimension]>) -> DimensionSet {
         .flatten()
         .map(|dimension| (dimension.name.clone(), dimension.value.clone()))
         .collect()
+}
+
+/// The first dimension name `dimensions` carries TWICE, in the order the request stated them,
+/// or `None` when each name appears once.
+///
+/// A dimension "is a name/value pair that is part of the identity of a metric. Because
+/// dimensions are part of the unique identifier for a metric, whenever you add a unique
+/// name/value pair to one of your metrics, you are creating a new variation of that metric."
+/// (`smithy_query(query="doc",shape="Dimension")`) — a dimension NAME is one coordinate of that
+/// identity and carries ONE value, so a list repeating a name states two values for one
+/// coordinate and identifies no single metric. The normalisation into the key form keeps the LAST
+/// value of a repeated name ([`dimension_set`]), which is why the repeat is read off the list the
+/// request carried and refused before anything is stored: a caller that named one dimension twice
+/// never has one of its two values silently chosen for it.
+///
+/// Stated once, for every operation whose request carries a dimension list — a publish and the
+/// alarm writers — so none of them can come to hold a metric identity another would refuse.
+pub fn repeated_dimension_name(dimensions: &[Dimension]) -> Option<&str> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(dimensions.len());
+    dimensions
+        .iter()
+        .find(|dimension| !seen.insert(dimension.name.as_str()))
+        .map(|dimension| dimension.name.as_str())
 }
 
 /// Render a stored dimension set back as the modelled list, ordered by dimension name.

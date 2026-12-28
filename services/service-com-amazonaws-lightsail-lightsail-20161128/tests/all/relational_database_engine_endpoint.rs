@@ -4,21 +4,23 @@
 //! database publishes, and the MySQL and PostgreSQL sessions a client opens on
 //! it.
 //!
-//! The rule under test: the `masterEndpoint` a database publishes is an address
-//! this emulator answers on and a port where the blueprint's own engine is
-//! served — a client resolves and dials that address, completes the engine's
-//! own handshake as the database's master user, and round-trips SQL whose
-//! answers come from that database's own storage. A login that is not the
-//! master user's, a database the engine does not hold, and a database whose
-//! engine is not running are each refused with that protocol's own error; and
-//! deleting the database closes the endpoint it published.
+//! The rule under test: the `masterEndpoint` a database publishes is the port
+//! the blueprint's own engine listens on and a DNS name this emulator announces
+//! the database at — and the engine behind that endpoint is SERVED, on the
+//! socket the core bound for the database: a client completes the engine's own
+//! handshake as the database's master user and round-trips SQL whose answers
+//! come from that database's own storage. A login that is not the master user's,
+//! a database the engine does not hold, and a database whose engine is not
+//! running are each refused with that protocol's own error; and deleting the
+//! database closes the endpoint it published.
 //!
 //! Every client here is written against the wire itself (the MySQL greeting and
 //! command phase, the PostgreSQL startup and simple query protocol), so what
 //! these tests drive is the protocol a stock driver speaks rather than an
 //! in-process shortcut — and everything runs in ONE process: the listeners are
 //! opened by the control-plane calls below, on the core's own loopback
-//! interface.
+//! interface, which is the socket these clients dial
+//! ([`served_socket`]).
 //!
 //! The rows span what the rule generalises over: both engines the blueprint
 //! catalog publishes, more than one major version of one of them, a session in
@@ -29,6 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lightsail_lightsail_20161128::state;
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -132,7 +135,7 @@ async fn the_published_endpoint_serves_the_blueprints_engine() {
     for row in rows() {
         let case = row.case;
         let database = available_database(&emulator, row.database_name, row.blueprint_id).await;
-        let (address, port) = endpoint_of(case, &database);
+        let (address, port) = endpoint_of(&emulator, case, &database);
         let engine_version = database["engineVersion"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected an engineVersion, got {database:?}"))
@@ -279,8 +282,8 @@ async fn a_session_is_admitted_only_with_the_databases_own_credentials() {
     // error the protocol refuses it with)
     let mysql = available_database(&emulator, "login-mysql", "mysql_8_4").await;
     let postgres = available_database(&emulator, "login-postgres", "postgres_18").await;
-    let (mysql_address, mysql_port) = endpoint_of("login-mysql", &mysql);
-    let (postgres_address, postgres_port) = endpoint_of("login-postgres", &postgres);
+    let (mysql_address, mysql_port) = endpoint_of(&emulator, "login-mysql", &mysql);
+    let (postgres_address, postgres_port) = endpoint_of(&emulator, "login-postgres", &postgres);
 
     let mysql_cases: &[(&str, &str, &str, Option<&str>, &str)] = &[
         (
@@ -410,7 +413,7 @@ async fn a_database_that_is_not_available_refuses_a_session() {
     let emulator = Emulator::new();
     let case = "a stopped database";
     let database = available_database(&emulator, "stopped-mysql", "mysql_8_4").await;
-    let (address, port) = endpoint_of(case, &database);
+    let (address, port) = endpoint_of(&emulator, case, &database);
     emulator
         .ok(
             "StopRelationalDatabase",
@@ -444,7 +447,7 @@ async fn a_database_that_is_not_available_refuses_a_session() {
         .await;
     let started = wait_for_state(&emulator, "stopped-mysql", "available").await;
     assert_eq!(
-        endpoint_of(case, &started),
+        endpoint_of(&emulator, case, &started),
         (address.clone(), port),
         "case {case}: a database keeps the endpoint it published across a stop"
     );
@@ -471,8 +474,8 @@ async fn each_database_serves_its_own_storage_and_a_delete_closes_its_endpoint()
     let case = "two databases of one account";
     let first = available_database(&emulator, "own-storage-one", "mysql_8_4").await;
     let second = available_database(&emulator, "own-storage-two", "mysql_8_4").await;
-    let (first_address, first_port) = endpoint_of(case, &first);
-    let (second_address, second_port) = endpoint_of(case, &second);
+    let (first_address, first_port) = endpoint_of(&emulator, case, &first);
+    let (second_address, second_port) = endpoint_of(&emulator, case, &second);
     assert_ne!(
         (first_address.clone(), first_port),
         (second_address.clone(), second_port),
@@ -583,7 +586,14 @@ async fn each_database_serves_its_own_storage_and_a_delete_closes_its_endpoint()
 
 /// Create the database `name` from `blueprint_id`, wait for it to report
 /// `available`, and answer the record a client reads.
-async fn available_database(emulator: &Emulator, name: &str, blueprint_id: &str) -> Value {
+///
+/// Shared with the sibling suite that states what a database PUBLISHES as its
+/// endpoint, so neither stands a second control-plane fixture up.
+pub(crate) async fn available_database(
+    emulator: &Emulator,
+    name: &str,
+    blueprint_id: &str,
+) -> Value {
     emulator
         .ok(
             "CreateRelationalDatabase",
@@ -627,9 +637,14 @@ async fn wait_for_state(emulator: &Emulator, name: &str, state: &str) -> Value {
     }
 }
 
-/// The endpoint a database published, as a client reads it: an address this
-/// emulator answers on and the port its engine listens on there.
-fn endpoint_of(case: &str, database: &Value) -> (String, u16) {
+/// The endpoint a database PUBLISHES, asserted to be the pair AWS publishes:
+/// the port the blueprint's engine listens on, and a DNS name this emulator
+/// announces the database at (never a bare address literal, and never a host off
+/// this emulator).
+///
+/// Shared with the sibling suites that read a database back, so the rule is
+/// stated once.
+pub(crate) fn published_endpoint(case: &str, database: &Value) -> (String, u16) {
     let endpoint = &database["masterEndpoint"];
     let address = endpoint["address"]
         .as_str()
@@ -638,19 +653,74 @@ fn endpoint_of(case: &str, database: &Value) -> (String, u16) {
     let port = endpoint["port"]
         .as_u64()
         .unwrap_or_else(|| panic!("case {case}: expected a masterEndpoint port, got {database:?}"));
-    // The address has to be one this emulator is REACHED on: the core binds its
-    // listeners on the operator-chosen interface, loopback by default, so a
-    // published address that is not an address of this machine is one no client
-    // of the emulator can connect to.
+    let engine = database["engine"].as_str().unwrap_or_default();
     assert_eq!(
-        address, LOOPBACK,
-        "case {case}: expected an address this emulator answers on, got {address:?}"
+        i32::try_from(port).unwrap_or_default(),
+        state::relational_database_engine_port(engine),
+        "case {case}: expected the port the {engine} engine listens on, got {port}"
+    );
+    // "The DNS address of the database": a NAME a client resolves, carrying more
+    // than one label and no address literal — and a name under the zone this
+    // emulator may announce in, so a client that resolves it reaches the
+    // interface the core bound this database's listener on.
+    assert!(
+        address.parse::<std::net::IpAddr>().is_err() && address.matches('.').count() >= 2,
+        "case {case}: expected the DNS address of the database, got {address:?}"
+    );
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(&address),
+        "case {case}: expected a name that leads back to this emulator, got {address:?}"
+    );
+    // The announced address must never send the next client out of the
+    // emulator: no AWS (or Lightsail) hostname, ever.
+    assert!(
+        !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&address),
+        "case {case}: the announced address must not name a host off this emulator, got \
+         {address:?}"
     );
     (
         address,
         u16::try_from(port)
             .unwrap_or_else(|_| panic!("case {case}: expected a port, got {port}")),
     )
+}
+
+/// Where the core BOUND the listener that serves the database `name`: the socket
+/// an out-of-process client of this suite opens its connection to.
+///
+/// The control plane publishes the engine's own port on a name of the database's
+/// ([`published_endpoint`]) and the plane records that pair as one it answers at
+/// for a client of this emulator; the core owns the port range it binds in, so a
+/// client that dials a socket rather than resolving a name reads it off the plane
+/// the store holds beside the database's record. The HOST it bound is asserted to
+/// name the loopback interface, which is the interface the core binds on and the
+/// one every client of this suite dials.
+pub(crate) fn served_socket(emulator: &Emulator, case: &str, name: &str) -> (String, u16) {
+    let (address, port) = state::with_state(emulator.engine(), |store| {
+        let plane = store.relational_database_plane(name)?;
+        let served = plane.endpoint();
+        let port = u16::try_from(served.port).ok()?;
+        Some((served.address.clone(), port))
+    })
+    .flatten()
+    .unwrap_or_else(|| panic!("case {case}: expected an open data plane for the database {name}"));
+    assert_eq!(
+        address, LOOPBACK,
+        "case {case}: expected the core to have bound this database's listener on the loopback \
+         interface, got {address:?}"
+    );
+    (address, port)
+}
+
+/// The endpoint a database published, as a client of this suite dials it: the
+/// published pair is asserted to be the one AWS publishes, and the socket the
+/// core bound for that database is what the connection is opened to.
+fn endpoint_of(emulator: &Emulator, case: &str, database: &Value) -> (String, u16) {
+    published_endpoint(case, database);
+    let name = database["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: expected the database's name, got {database:?}"));
+    served_socket(emulator, case, name)
 }
 
 // ---------------------------------------------------------------------------

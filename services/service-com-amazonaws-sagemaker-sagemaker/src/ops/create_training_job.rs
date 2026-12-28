@@ -437,6 +437,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // BEFORE this service's store is reached: those are other services' stores on the
         // same engine, and no store guard of this service is held while one is asked.
         let created_by = crate::state::caller_user_context(&*self.engine, ctx);
+        // The same identity, kept for the lineage this job auto-tracks below: the component's
+        // writer takes the reading by value, and both record the identity behind THIS call.
+        let lineage_created_by = created_by.clone();
         // The store guard lives in a BLOCK of its own: the job's run is awaited below, and
         // no state guard is ever held across an await.
         {
@@ -513,13 +516,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // caller reads a 200 for a job it did not create and loses the one it did.
             // Checked before the store's bound, so the per-name rule answers the same
             // whatever the store holds.
-            if store.training_jobs.contains_key(&input.training_job_name) {
+            if let Some(existing) = store.training_jobs.get(&input.training_job_name) {
                 return Err(CreateTrainingJobErrorModeled::ResourceInUse(ResourceInUse {
-                    message: Some(format!(
-                        "Training job names must be unique within an Amazon Web Services \
-                         account and Region, and \"{}\" already exists.",
-                        input.training_job_name
-                    )),
+                    // The one sentence every job family answers a held name with, over the
+                    // ARN of the job already holding it (`crate::state::job_name`).
+                    message: Some(crate::state::job_name_in_use(&existing.arn)),
                 })
                 .into());
             }
@@ -651,6 +652,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         recorder.report(outcome);
         drop(recorder);
+
+        // SageMaker tracks the lineage of a job it RUNS: the run's trial component is joined to
+        // the artifacts of the data it read and the image that ran it, and to the model the run
+        // wrote, so the lineage queries report this run's graph from here on. Recorded once the
+        // run has REPORTED, so the model artifact stands for an object the run produced rather
+        // than for a location a failed run never wrote to.
+        let tracked_lineage = {
+            let mut store = state.lock();
+            store.track_training_job_lineage(
+                &region,
+                &input.training_job_name,
+                &lineage_created_by,
+                now,
+            )
+        };
+        for created_arn in &tracked_lineage.created_arns {
+            crate::state::record_state_change(Self::NAME, created_arn, ctx);
+        }
 
         // What the run produced appears in Amazon S3 at the stage of the work that uploads it
         // ("Uploading - Training is complete and the model artifacts are being uploaded to the

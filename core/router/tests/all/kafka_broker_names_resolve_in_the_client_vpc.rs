@@ -40,20 +40,16 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::execution::vpc_network;
 use smithy_server_runtime::MultiServiceRouter;
 
+// The wire calls every Amazon MSK placement suite of this directory shares, in one copy;
+// this suite also reads the account's own network off the engine, so it takes the form of
+// the constructor that hands the engine back.
+use crate::kafka_ec2_placement_calls::{ec2, emulator_with_engine as emulator, kafka, REGION};
 use crate::query_wire::{blocks_of, element, elements, form_encode};
-
-/// The region every request below is signed for.
-const REGION: &str = "us-west-2";
-
-/// The EC2 API version a client sends in an ec2Query body.
-const EC2_API_VERSION: &str = "2016-11-15";
 
 /// The Apache Kafka version every create below asks for: one Amazon MSK still takes for a NEW
 /// cluster, since each create has to be admitted.
@@ -71,84 +67,6 @@ const POLLS: usize = 600;
 
 /// The DNS port a resolver of a VPC answers on.
 const DNS_PORT: u16 = 53;
-
-/// One emulator carrying Amazon EC2 and Amazon MSK over ONE shared engine, as the production
-/// router mounts them, with the engine itself in hand: the resolver a function attached to a VPC
-/// is served by reads the account's network and the names their owners registered off that same
-/// engine.
-fn emulator() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(service_com_amazonaws_kafka_kafka::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    (engine, router)
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is what
-/// routes the request here; the signature is never checked.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}\
-         /aws4_request, SignedHeaders=host, Signature=0000"
-    )
-}
-
-/// One answer: its HTTP status and its body as JSON (`Value::Null` when it is not JSON).
-struct Reply {
-    status: u16,
-    body: Value,
-}
-
-/// Call one Amazon MSK operation over its restJson1 wire.
-async fn kafka(router: &MultiServiceRouter, method: &str, uri: &str, body: Option<Value>) -> Reply {
-    let payload = body
-        .map(|value| serde_json::to_vec(&value).expect("serialize the request body"))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", format!("kafka.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("kafka"))
-        .body(Bytes::from(payload))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    Reply { status, body }
-}
-
-/// One ec2Query action that must succeed, answered with its XML body.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
-    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(&form_encode(name));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("ec2.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("ec2"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "setup: EC2 {action} must succeed, got {status} with {text}"
-    );
-    text
-}
 
 /// One row of the table: the cluster's name, how many broker nodes it holds, the client subnet
 /// blocks they are spread over, and the bootstrap member the cluster publishes them in.

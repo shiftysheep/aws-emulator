@@ -125,18 +125,6 @@ impl From<CreateWorkspaceApiKeyErrorModeled> for CreateWorkspaceApiKeyError {
     }
 }
 
-/// The modelled server fault for a request this emulator could not serve from its own
-/// state: the service's store was not mounted, or the credential store minted no secret
-/// to answer with. Neither is something the caller can fix, and neither leaves this
-/// operation free to invent a key.
-fn server_unavailable() -> CreateWorkspaceApiKeyError {
-    CreateWorkspaceApiKeyErrorModeled::InternalServerException(InternalServerException {
-        message: "the grafana workspace store is unavailable".to_string(),
-        retry_after_seconds: None,
-    })
-    .into()
-}
-
 /// The `CreateWorkspaceApiKey` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -188,8 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CreateWorkspaceApiKeyErrorModeled::AccessDeniedException)?;
 
+        // The store not being mounted is not something the caller can fix, and it does not
+        // leave this operation free to invent a key: it is the modelled server fault, worded
+        // as that cause ([`crate::state::ServerFault`]) rather than as any other.
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(server_unavailable());
+            return Err(CreateWorkspaceApiKeyErrorModeled::InternalServerException(
+                crate::state::ServerFault::StoreUnavailable.payload(),
+            )
+            .into());
         };
 
         // `keyRole` is modelled as a bare `String`, so the boundary validator admits
@@ -276,9 +270,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential store, never constructed here. Only a one-way digest of it is
         // persisted — enough for the workspace's own Grafana HTTP API to recognise the
         // token a bearer presents, and not enough to report the token again.
-        let Some(key) = crate::state::mint_grafana_bearer_token(ctx.credential_store()) else {
-            return Err(server_unavailable());
-        };
+        let key = crate::state::mint_grafana_bearer_token(ctx.credential_store())
+            .map_err(CreateWorkspaceApiKeyErrorModeled::InternalServerException)?;
         let token_digest = crate::state::bearer_token_digest(&key);
 
         // `secondsToLive` is "the time in seconds until the key expires"; the model

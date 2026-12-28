@@ -276,6 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         batch::described_ecs_properties(
                             properties,
                             job.platform_capabilities.as_deref(),
+                            job.attempts.last(),
                         )
                     }),
                     is_cancelled: Some(job.is_cancelled),

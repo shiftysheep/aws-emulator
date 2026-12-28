@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateChangeSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateChangeSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateChangeSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -108,12 +99,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `CreateChangeSetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#CreateChangeSet")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#CreateChangeSet",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum CreateChangeSetErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -169,18 +164,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateChangeSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateChangeSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateChangeSet"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // `operations`' own doc: "from 1 to 1,000. If the list is empty or names the
+        // same entity twice, the request fails with ValidationException" — the
+        // emptiness the member's `@length(min: 0)` admits and every rule the
+        // operation shapes themselves state, read before the store is touched so a
+        // refused request writes nothing.
+        if let Some(refusal) = crate::state::change_set_operations_rejection(&input.operations) {
+            return Err(CreateChangeSetErrorModeled::ValidationException(refusal).into());
+        }
+        // `accessControlConfig`: "AWS Context refuses it on a change set that only
+        // deletes."
+        if let Some(refusal) = crate::state::change_set_access_control_rejection(
+            input.access_control_config.as_ref(),
+            &input.operations,
+        ) {
+            return Err(CreateChangeSetErrorModeled::ValidationException(refusal).into());
+        }
+
+        let access_control =
+            crate::state::change_set_access_control(input.access_control_config.as_ref());
+        let fingerprint = request_fingerprint(&input, &access_control);
+        let mut store = state.lock();
+
+        // `clientToken`'s doc: "A unique, case-sensitive identifier that you provide
+        // to make the request idempotent. A retry with the same token returns the
+        // same change set." A token this service remembers against OTHER parameters
+        // is one request changed under a single token, which every create of this
+        // service refuses by naming `clientToken`.
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.change_sets.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(CreateChangeSetErrorModeled::ValidationException(
+                    crate::state::token_reused_with_other_request("create a different change set"),
+                )
+                .into());
+            }
+            if let Some(stored) = store.settled_change_set(
+                &input.agent_context_id,
+                &remembered.resource_id,
+                now,
+            ) {
+                // The lookup materialises every transition the clock already owes,
+                // so a replay reports "the change set's current one", as `status`
+                // requires.
+                return Ok(output_of(&stored));
+            }
+        }
+
+        // The change set writes to an agent context, so the request addresses one:
+        // a reference this account does not hold is the modelled 404.
+        let Some(agent_context) = store.settled_agent_context(&input.agent_context_id, now) else {
+            return Err(CreateChangeSetErrorModeled::ResourceNotFoundException(
+                crate::state::agent_context_not_found(&region, &input.agent_context_id),
+            )
+            .into());
+        };
+        // The stored id, whichever of the two forms `agentContextId` carried.
+        let agent_context_id = agent_context.id.clone();
+
+        if store.change_set_count_of(&agent_context_id)
+            >= crate::state::MAX_CHANGE_SETS_PER_AGENT_CONTEXT
+        {
+            return Err(CreateChangeSetErrorModeled::ServiceQuotaExceededException(
+                crate::state::change_sets_quota_exceeded(&agent_context_id),
+            )
+            .into());
+        }
+
+        // The change is held for review when the agent context enforces a curation
+        // policy, and applied when it enforces none — the two outcomes this
+        // operation's own `status` reports.
+        let held_for_review = store.change_is_held_for_review(&agent_context_id);
+        let id = store.mint_change_set_id();
+        let seq = store.next_seq();
+        let record = crate::state::StoredChangeSet::proposed(
+            &id,
+            &agent_context_id,
+            input.operations,
+            access_control,
+            held_for_review,
+            now,
+            seq,
+        );
+        let output = output_of(&record);
+        store.change_sets.insert(id.clone(), record);
+        store.remember(Self::NAME, input.client_token.as_deref(), &id, fingerprint);
+
+        Ok(output)
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The change set store is unavailable.";
+
+/// The stored change set as this operation reports it, which is the same projection
+/// for a fresh create and for a `clientToken` replay — so the two can never disagree
+/// about the change set they name.
+fn output_of(record: &crate::state::StoredChangeSet) -> CreateChangeSetOutput {
+    CreateChangeSetOutput {
+        id: record.id.clone(),
+        status: record.status.clone(),
+        // "See AccessControl. The service returns it on every response."
+        access_control: Some(record.access_control.clone()),
+    }
+}
+
+/// The fingerprint a `clientToken` retry is compared against: the agent context the
+/// change set writes to, the items it writes, and the access control they are
+/// written under — so the same token carrying a different request can be told from a
+/// true retry.
+///
+/// The items are rendered by [`crate::state::operations_fingerprint`] rather than
+/// through their own `Debug`, because each carries a property MAP whose iteration
+/// order says nothing about the request that carried it; the rendering never leaves
+/// the store.
+fn request_fingerprint(input: &CreateChangeSetInput, access_control: &str) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "agentContextId",
+        &crate::state::agent_context_id_of(&input.agent_context_id),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "operations",
+        &crate::state::operations_fingerprint(&input.operations),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "accessControl",
+        &access_control,
+    ));
+    fingerprint
 }

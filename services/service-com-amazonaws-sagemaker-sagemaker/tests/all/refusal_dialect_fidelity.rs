@@ -30,12 +30,17 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 /// built here.
 const REGION: &str = "us-east-1";
 
-/// The sentence the lookup for the cluster RESOURCE states when it is handed a cluster ARN
-/// this account holds no cluster for: that lookup's own class in front of the condition — the
-/// ARN is not echoed back, and the account's inventory is no part of it. (That an account
-/// holding no cluster at all is answered the same is the `cluster_directory_refusal_class`
-/// suite's table.)
-const ARN_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
+/// The sentence the operations that state the CONDITION alone answer a cluster ARN this
+/// account holds no cluster for with: no raising class in front of
+/// it — the ARN is not echoed back, and the account's inventory is no part of it. (That an
+/// account holding no cluster at all is answered the same is the
+/// `cluster_directory_refusal_class` suite's table.)
+const ARN_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+
+/// And the sentence the cluster's own REPORT and the node-volume attachment answer the same
+/// ARN with: the class that answers for the fact, then that condition.
+const CLASS_PREFIXED_CLUSTER_NOT_FOUND: &str =
+    "ClusterNotExistsException: Specified cluster not found";
 
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.
 const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
@@ -320,7 +325,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            ARN_CLUSTER_NOT_FOUND,
+            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
         ),
         (
             "a cluster of another Region",
@@ -330,7 +335,7 @@ async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_t
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            ARN_CLUSTER_NOT_FOUND,
+            CLASS_PREFIXED_CLUSTER_NOT_FOUND,
         ),
         (
             "a short node id the cluster does not own",
@@ -548,14 +553,10 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
     ];
 
     for (case, identifier) in rows {
-        let expected = if identifier.starts_with("arn:") {
-            ARN_CLUSTER_NOT_FOUND.to_string()
-        } else {
-            format!("Cluster with name {identifier} not found")
-        };
-        // Every implemented operation that resolves the identifier reaches the same lookup,
-        // so each states the same fact the same way, whether the cluster is its own subject or
-        // merely how it reaches the cluster's nodes.
+        // Every implemented operation that resolves the identifier reaches the same directory
+        // for a NAME, so each states that fact the same way; for an ARN the cluster's own
+        // REPORT names the class that answers for the fact while the delete and the node
+        // operations state the condition alone.
         let operations: Vec<(&str, Value)> = vec![
             ("DescribeCluster", json!({"ClusterName": identifier})),
             ("DeleteCluster", json!({"ClusterName": identifier})),
@@ -569,6 +570,13 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
             ),
         ];
         for (operation, body) in operations {
+            let expected = if !identifier.starts_with("arn:") {
+                format!("Cluster with name {identifier} not found")
+            } else if operation == "DescribeCluster" {
+                CLASS_PREFIXED_CLUSTER_NOT_FOUND.to_string()
+            } else {
+                ARN_CLUSTER_NOT_FOUND.to_string()
+            };
             let case = format!("{case}/{operation}");
             let (status, refused) = emulator.call(operation, &body).await;
             assert_eq!(

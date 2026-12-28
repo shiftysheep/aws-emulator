@@ -174,9 +174,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            cannot_update_message, caller_user_id, now_ms, subscription_request_view, ResourceKind,
+            acting_identity_arn, cannot_update_message, now_ms, subscription_request_view,
+            ResourceKind,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateSubscriptionRequestErrorModeled::InternalServerException(
@@ -238,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Derived from the caller's own credential scope, never from the request body:
         // whoever revised the ask is who last updated it.
-        let revised_by = caller_user_id();
+        let revised_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The request was found under this same lock just above, so it is still there; an
         // impossible disappearance is reported as a server fault rather than answered as
         // though the revision had been recorded.

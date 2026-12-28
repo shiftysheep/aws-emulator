@@ -107,7 +107,7 @@ pub(crate) async fn create(router: &MultiServiceRouter, name: &str, extra: Value
 
 /// Update the image `identifier` with whatever `extra` adds, asserting the 200, and hand
 /// back the response.
-async fn update(
+pub(crate) async fn update(
     router: &MultiServiceRouter,
     identifier: &str,
     name: &str,
@@ -125,7 +125,7 @@ async fn update(
 
 /// Publish `status` for one version of one image, asserting the 200, and hand back the
 /// response.
-async fn publish_status(
+pub(crate) async fn publish_status(
     router: &MultiServiceRouter,
     identifier: &str,
     image_version: &str,
@@ -176,7 +176,7 @@ pub(crate) async fn version_row(
 ///
 /// The build is owed by the clock, so this waits for the CONDITION — a terminal state —
 /// by looking again until a generous deadline passes, rather than for any span of time.
-async fn settled_version(
+pub(crate) async fn settled_version(
     router: &MultiServiceRouter,
     identifier: &str,
     image_version: &str,

@@ -65,9 +65,19 @@ const INVENTORY: &str = "inventory";
 const ARCHIVE: &str = "archive";
 
 /// The exception class the connector's handler raises for a request it cannot answer, which is
-/// the `errorType` of the error document the run produces — and so the class the relayed
-/// failure names.
+/// what the run itself fails with — and which stays INSIDE the run: the relayed failure names
+/// the invoker's own class instead ([`LAMBDA_FUNCTION_EXCEPTION`]).
 const RAISED_TYPE: &str = "TableNotFound";
+
+/// The fixed text a refused metadata read states the exception its connector invocation ended
+/// in after, and the classes the two ways such a hop can end are stated as: the invoker's
+/// exception for a run that RAISED, and the Lambda client's own exception for an invocation AWS
+/// Lambda refused because it holds no such function.
+const RELAY_PREFIX: &str = "Failed to invoke lambda function due to ";
+const LAMBDA_FUNCTION_EXCEPTION: &str =
+    "com.amazonaws.services.lambda.invoke.LambdaFunctionException";
+const RESOURCE_NOT_FOUND_EXCEPTION: &str =
+    "com.amazonaws.services.lambda.model.ResourceNotFoundException";
 
 /// Athena and AWS Lambda on ONE shared engine, the way the router mounts every service.
 fn emulator() -> MultiServiceRouter {
@@ -681,49 +691,70 @@ fn listed_names(page: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// RULE: a step the connector cannot answer is reported as the exception it ended in, naming
-/// the function it came from — never as a refusal of the catalog itself.
+/// RULE: a metadata read of a connector-served catalog whose invocation of that connector ended
+/// in an exception reports THAT EXCEPTION and nothing else — the fixed relay text, the
+/// exception's fully qualified class and its own message — never a sentence about the function
+/// the invocation was made to, and never a refusal of the catalog itself.
 #[tokio::test]
-async fn a_table_the_connector_does_not_describe_is_refused_with_its_own_failure() {
+async fn a_step_the_connector_cannot_answer_is_refused_with_the_exception_it_ended_in() {
     let router = emulator();
     let function = given_connector(&router, "raising-connector").await;
     given_catalog(&router, "raising_catalog", json!({ "function": function.clone() })).await;
     // A catalog naming a function AWS Lambda does not hold is the other way a read reaches no
-    // connector, and it is reported the same way: the answer the invocation got back.
+    // connector, and it is reported the same way: as the exception the invocation ended in —
+    // here AWS Lambda's own refusal of it rather than a run that raised.
     let absent = format!("arn:aws:lambda:{SIGNING_REGION}:000000000000:function:no-such-connector");
     given_catalog(&router, "absent_catalog", json!({ "function": absent.clone() })).await;
 
-    let rows: [(&str, &str, &str, &str); 3] = [
+    // The rows differ along the read made, the step of it the connector could not answer, and
+    // the exception the hop ended in: a run that raised — for a table and for a database the
+    // connector does not hold — and an invocation AWS Lambda refused.
+    let rows: [(&str, &str, Value, String); 4] = [
         (
             "a table the connector does not describe",
-            "raising_catalog",
-            "ghosts",
-            "Table not found: ghosts",
+            "GetTableMetadata",
+            json!({
+                "CatalogName": "raising_catalog",
+                "DatabaseName": INVENTORY,
+                "TableName": "ghosts",
+            }),
+            format!("{RELAY_PREFIX}{LAMBDA_FUNCTION_EXCEPTION}: Table not found: ghosts"),
         ),
         (
             "a table whose name differs by one character",
-            "raising_catalog",
-            "part",
-            "Table not found: part",
+            "GetTableMetadata",
+            json!({
+                "CatalogName": "raising_catalog",
+                "DatabaseName": INVENTORY,
+                "TableName": "part",
+            }),
+            format!("{RELAY_PREFIX}{LAMBDA_FUNCTION_EXCEPTION}: Table not found: part"),
+        ),
+        (
+            "a listing of a database the connector does not hold",
+            "ListTableMetadata",
+            json!({ "CatalogName": "raising_catalog", "DatabaseName": "nowhere" }),
+            format!("{RELAY_PREFIX}{LAMBDA_FUNCTION_EXCEPTION}: Schema not found: nowhere"),
         ),
         (
             "a catalog naming a function Lambda does not hold",
-            "absent_catalog",
-            "parts",
-            "",
+            "GetTableMetadata",
+            json!({
+                "CatalogName": "absent_catalog",
+                "DatabaseName": INVENTORY,
+                "TableName": "parts",
+            }),
+            // AWS Lambda states the function it holds none of by the qualified ARN the
+            // invocation addressed, which is the unpublished version every unqualified
+            // invocation resolves to.
+            format!(
+                "{RELAY_PREFIX}{RESOURCE_NOT_FOUND_EXCEPTION}: Function not found: \
+                 {absent}:$LATEST"
+            ),
         ),
     ];
-    for (case, catalog, table, carried) in rows {
-        let (status, refused) = call(
-            &router,
-            "GetTableMetadata",
-            &json!({
-                "CatalogName": catalog,
-                "DatabaseName": INVENTORY,
-                "TableName": table,
-            }),
-        )
-        .await;
+    for (case, operation, request, expected) in rows {
+        let (status, refused) = call(&router, operation, &request).await;
         assert_eq!(
             status, 400,
             "case {case:?}: the read must be refused, got {status} with {refused}"
@@ -734,48 +765,34 @@ async fn a_table_the_connector_does_not_describe_is_refused_with_its_own_failure
             "case {case:?}: expected MetadataException, got {refused}"
         );
         let reported = message(&refused);
-        let named = if catalog == "absent_catalog" {
-            &absent
-        } else {
-            &function
-        };
-        assert!(
-            reported.contains(&format!("LambdaFunction[{named}]")),
-            "case {case:?}: the refusal must name the function it came from, got {reported:?}"
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
         );
+        // Nothing about the invoked function belongs in the sentence, and neither does the
+        // class the handler raised INSIDE the run: that one stays in the function.
         assert!(
-            reported.contains("executed in context[retrieving meta-data]"),
-            "case {case:?}: the refusal must name the step it happened in, got {reported:?}"
+            !reported.contains(&function)
+                && !reported.contains("raising-connector")
+                && !reported.contains(RAISED_TYPE),
+            "case {case:?}: the refusal must state only the exception, got {reported:?}"
         );
-        assert!(
-            reported.contains(carried),
-            "case {case:?}: the refusal must carry the connector's own message {carried:?}, got \
-             {reported:?}"
-        );
-        if !carried.is_empty() {
-            assert!(
-                reported.contains(RAISED_TYPE),
-                "case {case:?}: the refusal must name the exception class, got {reported:?}"
-            );
-        }
-        // The catalog is not refused as a whole: the table the connector DOES describe is
-        // still served through the same catalog.
-        if catalog == "raising_catalog" {
-            let (status, served) = call(
-                &router,
-                "GetTableMetadata",
-                &json!({
-                    "CatalogName": catalog,
-                    "DatabaseName": INVENTORY,
-                    "TableName": "parts",
-                }),
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the described table must still be served, got {status} with \
-                 {served}"
-            );
-        }
     }
+
+    // The catalog is not refused as a whole: the table the connector DOES describe is still
+    // served through the same catalog.
+    let (status, served) = call(
+        &router,
+        "GetTableMetadata",
+        &json!({
+            "CatalogName": "raising_catalog",
+            "DatabaseName": INVENTORY,
+            "TableName": "parts",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the described table must still be served, got {status} with {served}"
+    );
 }

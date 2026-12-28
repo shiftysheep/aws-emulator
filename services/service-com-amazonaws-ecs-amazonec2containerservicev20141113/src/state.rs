@@ -359,6 +359,11 @@ pub use deployment_bounds::*;
 mod task_overrides;
 pub use task_overrides::*;
 
+/// How much that structure may WEIGH: the bound both placements publish on the JSON their
+/// `overrides` travels as.
+mod task_override_size;
+pub use task_override_size::*;
+
 /// WHICH revision of a task definition a placement is authorized over, for a caller that
 /// has to name that resource before it makes the call.
 pub mod task_definition_authorization;
@@ -1788,14 +1793,7 @@ pub fn page_size_span_violation(max_results: i32, min: i32, max: i32) -> Option<
 /// either end instead, so they reach for [`page_size_range_violation`], and the
 /// service-deployment surface states its own span ([`page_size_span_violation`]).
 pub fn page_size_bound_violation(max_results: i32, min: i32, max: i32) -> Option<String> {
-    let subject = member_subject("maxResults");
-    if max_results < min {
-        Some(below_minimum_message(&subject, min))
-    } else if max_results > max {
-        Some(above_maximum_message(&subject, max))
-    } else {
-        None
-    }
+    subject_page_size_bound_violation(&member_subject("maxResults"), max_results, min, max)
 }
 
 /// The launch type a task takes when the request names neither a `launchType` nor a
@@ -3109,28 +3107,19 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value a REQUEST already set on the service, else the off position.
+/// named, else the value the service already carries.
 ///
 /// The member's own doc: "For update service requests, when no value is specified for
 /// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
 /// AvailabilityZoneRebalancing value. If the service never had an AvailabilityZoneRebalancing
-/// value set, Amazon ECS treats this as DISABLED." The existing service's value is the one a
-/// request put there: the create's own default ([`created_az_rebalancing`]) is what a service
-/// whose create named none is REPORTED with, not a value anybody set on it, so such a service
-/// never had one set and an update that names none settles the member at
-/// [`AZ_REBALANCING_DISABLED`] — which every later read of the record then reports. A service
-/// whose create or an earlier update DID name a value keeps it: an update never moves the member
-/// on its own.
-pub fn az_rebalancing_after_update(
-    requested: Option<&str>,
-    carried: &str,
-    carried_was_set: bool,
-) -> String {
-    match requested {
-        Some(named) => named.to_string(),
-        None if carried_was_set => carried.to_string(),
-        None => AZ_REBALANCING_DISABLED.to_string(),
-    }
+/// value set, Amazon ECS treats this as DISABLED." The existing service's value is the value
+/// the stored record carries, which every service this emulator holds has: the create resolved
+/// it, from the request or from the member's own create default
+/// ([`created_az_rebalancing`]). So an update that names none moves the member NOWHERE — the
+/// value the create settled is the value every later read keeps reporting — and the
+/// never-set clause reaches no service a create of this emulator minted.
+pub fn az_rebalancing_after_update(requested: Option<&str>, carried: &str) -> String {
+    requested.unwrap_or(carried).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

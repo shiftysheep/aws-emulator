@@ -24,6 +24,10 @@
 //!   is a conflict; and
 //! * a message no flow is processing — settled, denied, or sent to a channel with no flow —
 //!   has nothing for a callback to answer, which is the modelled `ConflictException`; and
+//! * a redaction DESTROYS a message's `Content`, `Metadata` and `MessageAttributes`, so an
+//!   answer carrying any of the three for a message already redacted is the modelled
+//!   `ConflictException` and changes nothing, while one carrying none of them still settles
+//!   the processing; and
 //! * what a message no processor answered for settles as is the declaration the flow
 //!   processing it holds when that processing settles, so an `UpdateChannelFlow` accepted
 //!   inside that processing settles the message by the `FallbackAction`s it wrote, while a
@@ -1119,5 +1123,272 @@ async fn a_callback_cannot_put_metadata_on_a_control_message() {
                 read.body
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RedactChannelMessage -> ChannelFlowCallback
+// ---------------------------------------------------------------------------
+
+/// The `Message` a write that would put back on a REDACTED message a member the redaction
+/// dropped is refused with.
+///
+/// Stated here independently of the service's own constant, for the reason
+/// [`NOT_IN_FLOW_PROCESSING`] is: the sentence is what the service owes its callers.
+const REDACTED_MESSAGE_PAYLOAD: &str =
+    "The specified channel message was redacted and its content cannot be restored.";
+
+/// `RedactChannelMessage`: `POST /channels/{ChannelArn}/messages/{MessageId}` with the
+/// literal `operation=redact` the model pins on it. The one bearer this binary calls as is
+/// the channel's creator and the message's sender, so it may redact it.
+async fn redact(emulator: &Emulator, channel: &str, message_id: &str) -> Reply {
+    emulator
+        .call(
+            "POST",
+            &format!(
+                "/channels/{}/messages/{}?operation=redact",
+                encode(channel),
+                encode(message_id)
+            ),
+            Some(&json!({})),
+        )
+        .await
+}
+
+/// RULE: a redaction DESTROYS a message's `Content`, `Metadata` and `MessageAttributes`, so
+/// no later write puts any of the three back — a `ChannelFlowCallback` that carries one of
+/// them for a message already redacted is refused with the modelled `ConflictException` and
+/// changes nothing, the way the sender's own edit of a redacted message is, while an answer
+/// carrying none of them (the "make no changes to the message" response, or one that replaces
+/// only the `ContentType` a redaction does not drop) and a denial that removes the message
+/// both still settle the processing.
+///
+/// The rows span what the rule generalises over: each of the three destroyed members on its
+/// own, all three together, a member a redaction does NOT drop, an answer carrying no member
+/// at all, and a denial carrying every member — so the verdict follows from whether the
+/// answer would restore a destroyed member rather than from the answer being a rewrite.
+#[tokio::test]
+async fn a_callback_cannot_restore_what_a_redaction_destroyed() {
+    let emulator = Emulator::new();
+    let rows = [
+        (
+            AnswerCase {
+                case: "Content restored",
+                deny: false,
+                content: Some("secret"),
+                metadata: None,
+                content_type: None,
+                attributes: false,
+            },
+            true,
+        ),
+        (
+            AnswerCase {
+                case: "Metadata restored",
+                deny: false,
+                content: None,
+                metadata: Some("metadata as sent"),
+                content_type: None,
+                attributes: false,
+            },
+            true,
+        ),
+        (
+            AnswerCase {
+                case: "MessageAttributes restored",
+                deny: false,
+                content: None,
+                metadata: None,
+                content_type: None,
+                attributes: true,
+            },
+            true,
+        ),
+        (
+            AnswerCase {
+                case: "every destroyed member restored at once",
+                deny: false,
+                content: Some("secret"),
+                metadata: Some("metadata as sent"),
+                content_type: Some("application/json"),
+                attributes: true,
+            },
+            true,
+        ),
+        (
+            AnswerCase {
+                case: "only the ContentType a redaction does not drop",
+                deny: false,
+                content: None,
+                metadata: None,
+                content_type: Some("application/json"),
+                attributes: false,
+            },
+            false,
+        ),
+        (
+            AnswerCase {
+                case: "no changes to the message",
+                deny: false,
+                content: None,
+                metadata: None,
+                content_type: None,
+                attributes: false,
+            },
+            false,
+        ),
+        (
+            AnswerCase {
+                case: "denied, carrying every member",
+                deny: true,
+                content: Some("secret"),
+                metadata: Some("metadata as sent"),
+                content_type: Some("application/json"),
+                attributes: true,
+            },
+            false,
+        ),
+    ];
+
+    for (index, (row, refused)) in rows.iter().enumerate() {
+        let case = row.case;
+        let token = format!("redacted{index}");
+        let channel = channel_with_flow(&emulator, &token, &["CONTINUE"]).await;
+        let (message_id, sent_status) = send_message(&emulator, &channel, &token).await;
+        assert_eq!(
+            sent_status, "PENDING",
+            "case {case:?}: a send to a channel with an associated channel flow must report \
+             PENDING, got {sent_status:?}"
+        );
+        // The message is redacted while its channel flow is still processing it, so the
+        // callback below answers for a message whose payload is already gone.
+        let redacted = redact(&emulator, &channel, &message_id).await;
+        assert_eq!(
+            redacted.status, 200,
+            "case {case:?}: RedactChannelMessage must answer 200, got {} {:?}",
+            redacted.status, redacted.body
+        );
+        let read = emulator.get_message(&channel, &message_id).await;
+        assert_eq!(
+            (
+                read.body["ChannelMessage"]["Redacted"].as_bool(),
+                read.body["ChannelMessage"].get("Content"),
+                read.body["ChannelMessage"].get("MessageAttributes"),
+            ),
+            (Some(true), None, None),
+            "case {case:?}: the redaction must leave the message with none of what it \
+             carried, got {:?}",
+            read.body
+        );
+
+        let reply = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": callback_id(&token),
+                "DeleteResource": row.deny,
+                "ChannelMessage": row.channel_message(&message_id),
+            }),
+        )
+        .await;
+
+        if *refused {
+            assert_eq!(
+                reply.status, 409,
+                "case {case:?}: a callback restoring what the redaction destroyed must answer \
+                 409, got {} {:?}",
+                reply.status, reply.body
+            );
+            assert_eq!(
+                message_of(&reply),
+                REDACTED_MESSAGE_PAYLOAD,
+                "case {case:?}: expected the redacted-message conflict sentence, got {:?}",
+                reply.body
+            );
+            // Nothing of the refused answer reached the store: the message is still the
+            // redacted record every reader reports with none of what it carried.
+            let after = emulator.get_message(&channel, &message_id).await;
+            assert_eq!(
+                after.status, 200,
+                "case {case:?}: GetChannelMessage must still answer 200, got {} {:?}",
+                after.status, after.body
+            );
+            let stored = &after.body["ChannelMessage"];
+            assert_eq!(
+                (
+                    stored["Redacted"].as_bool(),
+                    stored.get("Content"),
+                    stored.get("Metadata"),
+                    stored.get("MessageAttributes"),
+                ),
+                (Some(true), None, None, None),
+                "case {case:?}: the refused answer must leave the redacted message as it was, \
+                 got {:?}",
+                after.body
+            );
+            // The sender's own edit of the same message answers the same way, so no write
+            // path of this service undoes a redaction the others refuse to undo.
+            let edited = emulator
+                .call(
+                    "PUT",
+                    &format!(
+                        "/channels/{}/messages/{}",
+                        encode(&channel),
+                        encode(&message_id)
+                    ),
+                    Some(&json!({ "Content": "secret", "Metadata": "metadata as sent" })),
+                )
+                .await;
+            assert_eq!(
+                edited.status, 409,
+                "case {case:?}: UpdateChannelMessage on a redacted message must answer 409, \
+                 got {} {:?}",
+                edited.status, edited.body
+            );
+            continue;
+        }
+
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: an answer that restores nothing the redaction destroyed must be \
+             applied, got {} {:?}",
+            reply.status, reply.body
+        );
+        let after = emulator.get_message(&channel, &message_id).await;
+        if row.deny {
+            assert_eq!(
+                after.status, 403,
+                "case {case:?}: a DENIED message must not be stored, got {} {:?}",
+                after.status, after.body
+            );
+            continue;
+        }
+        assert_eq!(
+            after.status, 200,
+            "case {case:?}: GetChannelMessage must answer 200 after the callback, got {} {:?}",
+            after.status, after.body
+        );
+        let stored = &after.body["ChannelMessage"];
+        assert_eq!(
+            (
+                stored["Redacted"].as_bool(),
+                stored.get("Content"),
+                stored.get("Metadata"),
+                stored.get("MessageAttributes"),
+                stored["ContentType"].as_str(),
+                stored["Status"]["Value"].as_str(),
+            ),
+            (
+                Some(true),
+                None,
+                None,
+                None,
+                Some(row.content_type.unwrap_or(SENT_CONTENT_TYPE)),
+                Some("SENT"),
+            ),
+            "case {case:?}: the settled message must stay redacted and carry the ContentType \
+             the answer settled on, got {:?}",
+            after.body
+        );
     }
 }

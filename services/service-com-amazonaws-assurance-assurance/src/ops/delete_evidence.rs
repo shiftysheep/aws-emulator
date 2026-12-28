@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteEvidence
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteEvidence`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteEvidence::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes one evidence item of a project — the document and EVERY version of
+//! it — from the store [`crate::ops::get_evidence`] and [`crate::ops::put_evidence`] consult,
+//! so a read after it reports the modelled `ResourceNotFoundException` and a later add under
+//! the same id creates the evidence afresh at its first version. The environment, the project
+//! and the `evidenceId` together ADDRESS that evidence, so an address no evidence resolves
+//! under is the modelled `ResourceNotFoundException` about the evidence itself: a delete
+//! reports on the resource it was addressed at.
 //!
 //! ## Shape of an operation
 //!
@@ -143,20 +141,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteEvidence` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteEvidenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteEvidenceErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let mut store = state.lock();
+        // Evidence is addressed by an environment, a PROJECT and an id, and this delete is
+        // addressed at the evidence that whole address names — so the address is resolved as
+        // one and every part of it that holds no such evidence is reported the same way: an
+        // environment or a project no create minted holds nothing to remove, and no call this
+        // one makes can make it hold any.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteEvidence"))
+        // The evidence item itself is REMOVED, which takes every version of it with it: the
+        // versions are what the item holds, so nothing of the document survives the delete —
+        // not its content, and not the version numbers it had reached, so a later add under
+        // this id starts from the first version again.
+        //
+        // A delete reports on the resource it was addressed at, so evidence that is not there
+        // is the modelled not-found rather than a confirmation of a removal that never
+        // happened. `@idempotent` describes the STATE a repeat leaves behind — still no
+        // evidence under that id — not an answer that hides evidence nobody added from the
+        // caller.
+        let removed = store
+            .environment_mut(&input.environment_arn)
+            .and_then(|environment| environment.projects.get_mut(&input.project))
+            .and_then(|project| project.evidence.remove(&input.evidence_id));
+        if removed.is_none() {
+            return Err(DeleteEvidenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::evidence::evidence_not_found_message(),
+                },
+            )
+            .into());
+        }
+
+        Ok(DeleteEvidenceOutput {})
     }
 }

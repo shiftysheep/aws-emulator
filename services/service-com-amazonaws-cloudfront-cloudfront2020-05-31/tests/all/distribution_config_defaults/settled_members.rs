@@ -39,12 +39,13 @@ struct CustomCertificateRow {
     /// The `CertificateSource` the stored configuration reports.
     certificate_source: &'static str,
     /// The deprecated `Certificate` member, which names the certificate in use.
-    reported_certificate: &'static str,
+    reported_certificate: String,
 }
 
 /// The rows: one per store a custom certificate is kept in, each declaring a different pair
-/// of enum members.
-fn custom_certificate_rows() -> Vec<CustomCertificateRow> {
+/// of enum members. `iam_id` is the id Identity and Access Management minted for the server
+/// certificate the IAM row names.
+fn custom_certificate_rows(iam_id: &str) -> Vec<CustomCertificateRow> {
     vec![
         CustomCertificateRow {
             case: "an ACM certificate, SNI-only over TLSv1.2_2021",
@@ -58,7 +59,7 @@ fn custom_certificate_rows() -> Vec<CustomCertificateRow> {
             ssl_support_method: "sni-only",
             minimum_protocol_version: "TLSv1.2_2021",
             certificate_source: CERTIFICATE_SOURCE_ACM,
-            reported_certificate: ACM_ARN,
+            reported_certificate: ACM_ARN.to_string(),
         },
         CustomCertificateRow {
             case: "an ACM certificate, dedicated-IP over TLSv1.3_2025",
@@ -67,21 +68,21 @@ fn custom_certificate_rows() -> Vec<CustomCertificateRow> {
             ssl_support_method: "vip",
             minimum_protocol_version: "TLSv1.3_2025",
             certificate_source: CERTIFICATE_SOURCE_ACM,
-            reported_certificate: ACM_ARN,
+            reported_certificate: ACM_ARN.to_string(),
         },
         CustomCertificateRow {
             case: "an IAM server certificate, SNI-only over TLSv1.2_2018",
             alias: "iam.example.com",
             certificate: own_certificate(
                 "IAMCertificateId",
-                IAM_ID,
+                iam_id,
                 "sni-only",
                 "TLSv1.2_2018",
             ),
             ssl_support_method: "sni-only",
             minimum_protocol_version: "TLSv1.2_2018",
             certificate_source: CERTIFICATE_SOURCE_IAM,
-            reported_certificate: IAM_ID,
+            reported_certificate: iam_id.to_string(),
         },
     ]
 }
@@ -93,8 +94,9 @@ fn custom_certificate_rows() -> Vec<CustomCertificateRow> {
 #[tokio::test]
 async fn a_custom_certificate_keeps_the_settings_the_configuration_declared() {
     let router = emulator();
+    let iam_id = uploaded_certificate(&router, "custom-certificate").await;
 
-    for (index, row) in custom_certificate_rows().into_iter().enumerate() {
+    for (index, row) in custom_certificate_rows(&iam_id).into_iter().enumerate() {
         let case = row.case;
         let document = config_xml(
             &format!("custom-certificate-{index}"),
@@ -138,7 +140,7 @@ async fn a_custom_certificate_keeps_the_settings_the_configuration_declared() {
                 ("SSLSupportMethod", row.ssl_support_method),
                 ("MinimumProtocolVersion", row.minimum_protocol_version),
                 ("CertificateSource", row.certificate_source),
-                ("Certificate", row.reported_certificate),
+                ("Certificate", row.reported_certificate.as_str()),
             ] {
                 let actual = config.text_at(&format!("ViewerCertificate/{member}"));
                 assert_eq!(

@@ -113,8 +113,10 @@ struct PlacementCase {
     directory_name: &'static str,
     vpc: &'static str,
     subnets: &'static [&'static str],
-    /// One subnet per controller, in placement order: a controller is placed in each of
-    /// the subnets the create named, taken in that order.
+    /// One subnet per controller, in the order the LISTING reports them: a controller is
+    /// placed in each of the subnets the create named, taken in that order, and
+    /// `DescribeDomainControllers` hands them back newest-placed first — so this is the
+    /// reverse of the subnets above.
     expect_subnets: &'static [&'static str],
 }
 
@@ -131,14 +133,14 @@ async fn the_controllers_a_create_placed_are_reported_from_persisted_state() {
             directory_name: "corp.example.com",
             vpc: "vpc-0a1b2c3d",
             subnets: &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
-            expect_subnets: &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+            expect_subnets: &["subnet-1a2b3c4d", "subnet-0a1b2c3d"],
         },
         PlacementCase {
             name: "two subnets, reversed",
             directory_name: "sales.example.org",
             vpc: "vpc-11223344",
             subnets: &["subnet-1a2b3c4d", "subnet-0a1b2c3d"],
-            expect_subnets: &["subnet-1a2b3c4d", "subnet-0a1b2c3d"],
+            expect_subnets: &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
         },
         PlacementCase {
             name: "three subnets",
@@ -146,8 +148,8 @@ async fn the_controllers_a_create_placed_are_reported_from_persisted_state() {
             vpc: "vpc-abcdef01",
             subnets: &["subnet-aaaaaaaa", "subnet-bbbbbbbb", "subnet-cccccccc"],
             // A fresh directory has two controllers, so the first two named subnets are
-            // the ones they reside in.
-            expect_subnets: &["subnet-aaaaaaaa", "subnet-bbbbbbbb"],
+            // the ones they reside in — reported newest-placed first.
+            expect_subnets: &["subnet-bbbbbbbb", "subnet-aaaaaaaa"],
         },
     ];
 
@@ -351,7 +353,8 @@ async fn the_domain_controller_ids_filter_narrows_the_listing() {
         let reported = controller_ids(&controllers(&answer, name), name);
         assert_eq!(
             reported, expected,
-            "case {name:?}: expected {expected:?} in placement order, got {reported:?}"
+            "case {name:?}: expected {expected:?} in the order the listing reports them, got \
+             {reported:?}"
         );
     }
 

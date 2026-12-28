@@ -92,10 +92,10 @@ const SUFFIX_PATH_TIME_FIELDS: [&str; 4] = ["yyyy", "MM", "dd", "HH"];
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
 
 /// The same statement for a delivery to the TRACE destination, which carries the trace rather
-/// than the sender's record: the two fields the trace is attributed by are allowed without being
+/// than the sender's record: the one field the trace is attributed by is allowed without being
 /// delivered when the delivery names none, so such a delivery carries the trace alone.
-const TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resourceArn"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 4] = [
+const TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 1] = ["resource_arn"];
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 5] = [
     (
         "codewhisperer",
         "EVENT_LOGS",
@@ -117,6 +117,13 @@ const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 4] = [
         "elemental-inference",
         "APPLICATION_LOGS",
         &["timestamp", "resource_id", "resource_type"],
+    ),
+    // The Config sender leaves out EVERY part of the envelope it attributes its records with, so
+    // a delivery that names no record fields carries the configuration item alone.
+    (
+        "config",
+        "AWS_CONFIG_CONFIGURATION_ITEM_LOGS",
+        &["timestamp", "resourceArn", "resource_id", "event_timestamp"],
     ),
 ];
 
@@ -142,7 +149,7 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// to a LOG GROUP from each of the two hub resources that send one, the only kind of destination
 /// that sender delivers to, an Amazon Q Business event log delivered to a log group, and the
 /// TRACES of a resource whose sender delivers them to the X-Ray trace destination alone.
-const CATALOGUE_TEMPLATES: usize = 200;
+const CATALOGUE_TEMPLATES: usize = 211;
 const PINNED_TEMPLATES: [&str; 13] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",

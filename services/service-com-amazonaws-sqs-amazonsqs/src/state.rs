@@ -58,7 +58,8 @@
 //!
 //! Which of those messages a receive may hand over is [`Queue::delivery_order`]: on a
 //! standard queue whatever is visible, and on a FIFO queue each message group in strict
-//! send order, one group member in flight at a time. A FIFO send also remembers the
+//! send order, with a group held while any of its messages is in flight. A FIFO send also
+//! remembers the
 //! deduplication token it accepted a message under, in [`Queue::deduplication`], so a
 //! resend inside the interval is accepted without delivering a second copy, and
 //! sequences the message from [`Queue::sequenced`].
@@ -1073,21 +1074,19 @@ pub struct StoredMessage {
     /// queue hands over "one at a time, in strict order". A standard queue stores it
     /// too — the send may carry it there — but does not order by it.
     pub message_group_id: Option<String>,
-    /// The `MessageDeduplicationId` the PRODUCER of this message provided, which is what a
-    /// receive reports under that name: it "[r]eturns the value provided by the producer
-    /// that calls the SendMessage action"
-    /// (`ReceiveMessageRequest$MessageSystemAttributeNames`), so it "is available to the
-    /// consumer of the message" unchanged for as long as the message exists, whichever queue
-    /// holds it.
+    /// The `MessageDeduplicationId` this message is HELD under — the token its send resolved
+    /// to — which is what a receive reports under that name: the value the producer provided,
+    /// or, where the producer provided none and the queue has `ContentBasedDeduplication`
+    /// enabled, the token the queue DERIVED from the body
+    /// ([`content_deduplication_token`]). Either way it "is available to the consumer of the
+    /// message" unchanged for as long as the message exists, whichever queue holds it, because
+    /// it is the identity the send was deduplicated under.
     ///
-    /// `None` for a message whose producer provided none: a standard queue's message, which
-    /// takes no such parameter at all, and a FIFO message whose queue DERIVED a token for it
-    /// from the body under `ContentBasedDeduplication`. That derived token deduplicates the
-    /// send — it is remembered in [`Queue::deduplication`] like every other token — but it is
-    /// nothing a producer provided, so it is not reported as one. A FIFO queue that ENQUEUES
-    /// such a message — a dead-letter target taking in a message whose sender named no id —
-    /// records the identity it took the message in under instead, since no message of a FIFO
-    /// queue is held without a deduplication id
+    /// `None` only for a message that was never deduplicated under a token at all: a standard
+    /// queue's message, which takes no such parameter and derives none. A FIFO queue that
+    /// ENQUEUES such a message — a dead-letter target taking in a message whose sender named no
+    /// id — records the identity it took the message in under instead, since no message of a
+    /// FIFO queue is held without a deduplication id
     /// ([`ComAmazonawsSqsAmazonsqsState::dead_letter_due`]).
     pub message_deduplication_id: Option<String>,
     /// The sequence number a FIFO queue assigned this message; `None` on a standard
@@ -1803,22 +1802,27 @@ impl Queue {
     /// hands over each message group's messages "one at a time, in strict order,
     /// ensuring that no two messages from the same group are processed simultaneously":
     /// a group holding a message in flight with a consumer hands over nothing more until
-    /// that message is deleted or comes back, so one group member is in flight at a time.
+    /// that message is deleted or comes back, so one group is worked on at a time.
     /// Other groups are unaffected, which is what lets several ordered streams share
     /// one queue.
     ///
-    /// Inside a group and across the groups alike, the order is the order the messages became
-    /// AVAILABLE for delivery ([`StoredMessage::available_since`]): for a message nothing has
-    /// delivered that is the order it was sent in, so a group being drained is handed over in
-    /// send order, and for a message a delivery hid and that came BACK — its visibility window
-    /// lapsed, or a consumer handed it back by changing that window to zero — it is the instant
-    /// it came back. So a consumer that releases a message is handed the group's CURRENT head
-    /// next, the member that has been waiting longest, rather than the message it just handed
-    /// back; the released one is handed over again once nothing that became available before it
-    /// is left. Order is defined WITHIN a message group only, so which group a receive serves
-    /// first follows from the same comparison — and every eligible group stays reachable,
-    /// because a message handed back is a message that became available now and so goes behind
-    /// the groups waiting in front of it, instead of being served for ever.
+    /// INSIDE a group the order is the SEND order, always: a group is handed over "in strict
+    /// order", so a message a delivery hid and that came BACK — its visibility window lapsed,
+    /// or a consumer handed it back by changing that window to zero, or the receive took it
+    /// under a zero-length window — is handed over again at the position it was sent in, ahead
+    /// of every member of its group sent after it, and not behind them. A consumer that lets a
+    /// delivery lapse therefore retries the SAME message, with one more delivery counted
+    /// against it, rather than seeing the group move on past a message it has not finished.
+    ///
+    /// A batch is filled group by group: the whole run one group has available goes in before
+    /// the next group is reached, so one receive spanning several groups carries each of them
+    /// as one contiguous run in send order rather than alternating between them.
+    ///
+    /// Order is defined WITHIN a message group only, so which group a receive reaches first is
+    /// the queue's to choose: the groups are taken in the order their own heads became
+    /// available ([`StoredMessage::available_since`]), which keeps every eligible group
+    /// reachable — a group whose head a consumer just handed back became available now and so
+    /// goes behind the groups that have been waiting, instead of being served for ever.
     pub fn delivery_order(&self, now: SystemTime, max: usize) -> Vec<usize> {
         if !self.is_fifo() {
             let visible: Vec<usize> = self
@@ -1870,37 +1874,48 @@ impl Queue {
             .filter(|message| message.visibility(now) == Visibility::InFlight)
             .map(StoredMessage::group)
             .collect();
-        // What is left is deliverable, in the order its messages became available — which
-        // inside one group is the send order of the members nothing has delivered, so a group
-        // being drained keeps its order, and for members that became available at the same
-        // instant is the order they arrived in.
-        let mut deliverable: Vec<usize> = self
-            .messages
-            .iter()
-            .enumerate()
-            .filter(|(_, message)| {
-                message.visibility(now) == Visibility::Visible
-                    && !blocked.contains(message.group())
-            })
-            .map(|(index, _)| index)
-            .collect();
-        deliverable.sort_by_key(|index| {
+        // What is left is deliverable, collected per message group: a group's run is read off
+        // the queue in arrival order, which is the SEND order of that group's members — the
+        // order "in strict order" names, whether a member is waiting for its first delivery or
+        // came back from one, so a released message is handed over at the position it was sent
+        // in rather than behind the members sent after it.
+        let mut runs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (index, message) in self.messages.iter().enumerate() {
+            if message.visibility(now) != Visibility::Visible || blocked.contains(message.group()) {
+                continue;
+            }
+            runs.entry(message.group()).or_default().push(index);
+        }
+        // Which group this receive reaches first: the one whose own head has been available
+        // longest, so a group whose head a consumer handed back goes behind the groups still
+        // waiting and every eligible group is reached.
+        let mut groups: Vec<Vec<usize>> = runs.into_values().collect();
+        groups.sort_by_key(|run| {
+            let head = run.first().copied();
             (
-                self.messages.get(*index).map(StoredMessage::available_since),
-                *index,
+                head.and_then(|index| self.messages.get(index))
+                    .map(StoredMessage::available_since),
+                head,
             )
         });
-        deliverable.truncate(max);
-        deliverable
+        // Filled group by group, so each group this batch carries is one contiguous run.
+        let mut taking: Vec<usize> = Vec::with_capacity(max.min(self.messages.len()));
+        for run in groups {
+            let Some(room) = max.checked_sub(taking.len()).filter(|room| *room > 0) else {
+                break;
+            };
+            taking.extend(run.into_iter().take(room));
+        }
+        taking
     }
 
     /// Remember which message the delivery this receive is making came from, so the next
     /// one samples the visible messages that arrived after it
     /// ([`delivery_order`](Self::delivery_order)).
     ///
-    /// Only a standard queue samples over messages: a FIFO queue hands its groups over in the
-    /// order their messages became available, which is read off the messages themselves, so
-    /// there is no cursor of its own to keep.
+    /// Only a standard queue samples over messages: a FIFO queue hands each group over in send
+    /// order and reaches the groups in the order their own heads became available, both read
+    /// off the messages themselves, so there is no cursor of its own to keep.
     pub fn record_delivered_message(&mut self, message_id: &str) {
         if !self.is_fifo() {
             self.delivery_cursor = Some(message_id.to_string());
@@ -3090,11 +3105,12 @@ impl ComAmazonawsSqsAmazonsqsState {
             for message in moved {
             // What the copy is deduplicated under, on a FIFO target: a FIFO queue ENQUEUES
             // the message it is handed, and no message of such a queue is held without a
-            // deduplication id, so a message whose SENDER provided none — one its own queue
-            // derived a token for from the body — is taken in under the identity of the
-            // message the copy was made from. A sender's own value is what the copy keeps
-            // whenever there is one, whatever the target's type: it "is available to the
-            // consumer of the message", and a dead-letter move does not re-write it.
+            // deduplication id, so a message that was held under none at all — one a
+            // standard queue took in, which deduplicates nothing — is taken in under the
+            // identity of the message the copy was made from. The token the message is held
+            // under is what the copy keeps whenever there is one, whatever the target's
+            // type: it "is available to the consumer of the message", and a dead-letter
+            // move does not re-write it.
             let deduplication_id = message.message_deduplication_id.clone().or_else(|| {
                 target
                     .is_fifo()

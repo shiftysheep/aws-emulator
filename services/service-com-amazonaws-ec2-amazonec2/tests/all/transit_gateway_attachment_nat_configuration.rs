@@ -19,6 +19,14 @@
 //! The tables below span those classes rather than one recorded request: the prefix lengths
 //! differ, each refused NAT range is drawn from a different public block, and the overlap rows
 //! differ in whether the two ranges are identical, nested or merely adjacent-and-overlapping.
+//!
+//! The rest of what the modify publishes is covered the same way: a rule number inside the
+//! published range and unique within the request ("valid values are 1 to 32766",
+//! `TransitGatewayNatRuleRequest$RuleNumber`), the members a rule cannot do without, the
+//! parameters a modification has to carry at least one of, the pair it cannot carry together
+//! ("you can't specify this parameter together with NatGatewayRules"), the members it leaves out
+//! keeping the values they held, and a change the transit gateway is still applying admitting no
+//! second one.
 
 use std::time::{Duration, Instant};
 
@@ -51,6 +59,33 @@ const MALFORMED_ATTACHMENT_ID_MESSAGE: &str = "Invalid Transit Gateway Attachmen
 /// The code EC2 answers a well-formed attachment id this account holds no attachment for with.
 const ATTACHMENT_ID_NOT_FOUND: &str = "InvalidTransitGatewayAttachmentID.NotFound";
 
+/// The code EC2 answers a request that left out a parameter the action cannot act without.
+const MISSING_PARAMETER: &str = "MissingParameter";
+
+/// The code EC2 answers two parameters that are each valid but cannot be carried together.
+const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
+
+/// The code EC2 answers a call that came at a time the resource's own state does not admit.
+const INCORRECT_STATE: &str = "IncorrectState";
+
+/// The sentence a modification that asks for nothing earns: every member beside the id and the
+/// dry-run flag IS the modification, so the refusal names them.
+const NO_MODIFICATION_AT_ALL_MESSAGE: &str =
+    "The request must contain at least one of the parameters NatGatewaySupport, \
+     NatSystemRouteSupport, NatGatewayRules and ResetNatGatewayRules";
+
+/// The sentence a request that both replaces and removes the rule set earns — "you can't specify
+/// this parameter together with NatGatewayRules"
+/// (`ModifyTransitGatewayAttachmentNatConfigurationRequest$ResetNatGatewayRules`).
+const RESET_WITH_RULES_MESSAGE: &str =
+    "ResetNatGatewayRules cannot be specified together with NatGatewayRules";
+
+/// The lowest rule number a NAT gateway rule may carry and the highest one: "valid values are 1
+/// to 32766" (`TransitGatewayNatRuleRequest$RuleNumber`), spelled out here rather than read off
+/// the service so the suite pins the PUBLISHED bounds.
+const LOWEST_RULE_NUMBER: i32 = 1;
+const HIGHEST_RULE_NUMBER: i32 = 32766;
+
 /// The code EC2 answers a `DryRun` request whose permissions are in order with, and the status
 /// it carries: a precondition of the request itself rather than a bad parameter.
 const DRY_RUN_OPERATION: &str = "DryRunOperation";
@@ -76,6 +111,17 @@ fn rule(index: usize, number: i32, match_source_cidr: &str, nat_cidr: &str) -> V
         ),
         param(&format!("NatGatewayRule.{at}.NatCidr"), nat_cidr),
     ]
+}
+
+/// One rule the request carries only SOME members of, at `index` of the `NatGatewayRule` list:
+/// each `(member, value)` written under that entry and nothing else, so a case can leave out a
+/// member a rule cannot do without.
+fn partial_rule(index: usize, members: &[(&str, &str)]) -> Vec<Param> {
+    let at = index + 1;
+    members
+        .iter()
+        .map(|(member, value)| param(&format!("NatGatewayRule.{at}.{member}"), value))
+        .collect()
 }
 
 /// A VPC with one subnet in it, as `(vpc id, subnet id)`: one VPC attaches to one transit
@@ -718,4 +764,423 @@ async fn dry_run_is_answered_on_the_requests_form_and_before_the_attachment_is_r
             "case {case:?}: a request that is not served must report no configuration, got {body}"
         );
     }
+}
+
+/// RULE: a rule number is held to the values the model publishes for one — "valid values are 1
+/// to 32766. Each rule number must be unique within the request"
+/// (`TransitGatewayNatRuleRequest$RuleNumber`) — and a rule that leaves out a member it cannot
+/// do without, or that carries a range that is no CIDR block at all, is refused naming that
+/// member, each before any rule is stored.
+///
+/// The rows span both published bounds, one value past each of them, a rule number far below the
+/// floor, the duplicate the uniqueness sentence forbids, each member a rule cannot do without,
+/// and an unreadable range — so a rule set a modification stores is one every published rule
+/// admits, and a refused one leaves the rules the attachment already carried exactly as they
+/// were.
+#[tokio::test]
+async fn a_rule_number_is_held_to_the_range_and_the_uniqueness_the_model_publishes() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let attachment_id = an_available_attachment(&router, "the rule number table", 15).await;
+
+    // Each published bound in turn: a rule set carrying it is STORED, replacing the one before
+    // it, so the last of these is what the refusals below must leave untouched.
+    for (case, number, nat_cidr) in [
+        ("the lowest published rule number", LOWEST_RULE_NUMBER, "172.16.30.0/24"),
+        ("the highest published rule number", HIGHEST_RULE_NUMBER, "172.16.31.0/24"),
+    ] {
+        let (status, body) = modify(
+            &router,
+            &attachment_id,
+            &rule(0, number, "10.30.0.0/24", nat_cidr),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body}"
+        );
+        assert_eq!(
+            elements(&body, "ruleNumber"),
+            vec![number.to_string()],
+            "case {case:?}: the modify must answer the rule number it was given, got {body}"
+        );
+        assert_eq!(
+            elements(&body, "natCidr"),
+            vec![nat_cidr.to_string()],
+            "case {case:?}: the modify must answer the NAT range it was given, got {body}"
+        );
+    }
+
+    // (case, the rules the request carries, the code, the sentence AWS words for that class)
+    let rows: Vec<(&str, Vec<Param>, &str, String)> = vec![
+        (
+            "a rule number one below the published floor",
+            rule(0, LOWEST_RULE_NUMBER - 1, "10.32.0.0/24", "172.16.32.0/24"),
+            INVALID_PARAMETER_VALUE,
+            format!(
+                "Value (0) for parameter RuleNumber is invalid. Valid values are \
+                 {LOWEST_RULE_NUMBER} to {HIGHEST_RULE_NUMBER}."
+            ),
+        ),
+        (
+            "a negative rule number",
+            rule(0, -7, "10.33.0.0/24", "172.16.33.0/24"),
+            INVALID_PARAMETER_VALUE,
+            format!(
+                "Value (-7) for parameter RuleNumber is invalid. Valid values are \
+                 {LOWEST_RULE_NUMBER} to {HIGHEST_RULE_NUMBER}."
+            ),
+        ),
+        (
+            "a rule number one past the published ceiling",
+            rule(0, HIGHEST_RULE_NUMBER + 1, "10.34.0.0/24", "172.16.34.0/24"),
+            INVALID_PARAMETER_VALUE,
+            format!(
+                "Value (32767) for parameter RuleNumber is invalid. Valid values are \
+                 {LOWEST_RULE_NUMBER} to {HIGHEST_RULE_NUMBER}."
+            ),
+        ),
+        (
+            "two rules carrying one rule number",
+            [
+                rule(0, 9, "10.35.0.0/24", "172.16.35.0/24"),
+                rule(1, 9, "10.36.0.0/24", "172.16.36.0/24"),
+            ]
+            .concat(),
+            INVALID_PARAMETER_VALUE,
+            "Value (9) for parameter RuleNumber is invalid. Each rule number must be unique \
+             within the request."
+                .to_string(),
+        ),
+        (
+            "a rule carrying no rule number at all",
+            partial_rule(
+                0,
+                &[
+                    ("MatchSourceCidr", "10.37.0.0/24"),
+                    ("NatCidr", "172.16.37.0/24"),
+                ],
+            ),
+            MISSING_PARAMETER,
+            "Each NAT gateway rule must have a rule number".to_string(),
+        ),
+        (
+            "a rule carrying no source range",
+            partial_rule(0, &[("RuleNumber", "11"), ("NatCidr", "172.16.38.0/24")]),
+            MISSING_PARAMETER,
+            "Each NAT gateway rule must have a MatchSourceCidr".to_string(),
+        ),
+        (
+            "a rule carrying no translated range",
+            partial_rule(0, &[("RuleNumber", "12"), ("MatchSourceCidr", "10.39.0.0/24")]),
+            MISSING_PARAMETER,
+            "Each NAT gateway rule must have a NatCidr".to_string(),
+        ),
+        (
+            "a source range with no prefix length at all",
+            rule(0, 13, "10.40.0.0", "172.16.40.0/24"),
+            INVALID_PARAMETER_VALUE,
+            "Value (10.40.0.0) for parameter MatchSourceCidr is invalid. This is not a valid \
+             CIDR block."
+                .to_string(),
+        ),
+    ];
+
+    for (case, rules, expected_code, expected_message) in rows {
+        let (status, body) = modify(&router, &attachment_id, &rules).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {:?}",
+            error_message(&body)
+        );
+    }
+
+    // Every refusal above wrote nothing: the attachment still carries the rule set the last
+    // modification it ADMITTED left on it.
+    let (status, body) = read_configuration(&router, &attachment_id).await;
+    assert_eq!(
+        status, 200,
+        "case \"after the refusals\": the get must be served, got {status}: {body}"
+    );
+    assert_eq!(
+        elements(&body, "ruleNumber"),
+        vec![HIGHEST_RULE_NUMBER.to_string()],
+        "case \"after the refusals\": the stored rule set must be the one that was admitted, got \
+         {body}"
+    );
+    assert_eq!(
+        elements(&body, "natCidr"),
+        vec!["172.16.31.0/24".to_string()],
+        "case \"after the refusals\": the stored NAT range must be the one that was admitted, got \
+         {body}"
+    );
+}
+
+/// RULE: the members a modification carries beside the attachment id and the dry-run flag ARE
+/// the modification, so a request that asks for nothing is refused for the parameters it left
+/// out, and one that asks both to replace the rule set and to remove it is refused for the pair
+/// it cannot carry together ("you can't specify this parameter together with NatGatewayRules") —
+/// both read off the request's own form, before anything is written.
+#[tokio::test]
+async fn a_modification_must_ask_for_something_the_request_can_coherently_ask_for() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let attachment_id = an_available_attachment(&router, "the request form table", 16).await;
+
+    // (case, the fields the request carries beside the id, the code, the sentence)
+    let rows: Vec<(&str, Vec<Param>, &str, &str)> = vec![
+        (
+            "a request carrying the attachment id alone",
+            Vec::new(),
+            MISSING_PARAMETER,
+            NO_MODIFICATION_AT_ALL_MESSAGE,
+        ),
+        (
+            "a request carrying nothing but the dry-run flag",
+            vec![param("DryRun", "true")],
+            MISSING_PARAMETER,
+            NO_MODIFICATION_AT_ALL_MESSAGE,
+        ),
+        (
+            "a request that asks for no removal and for nothing else",
+            vec![param("ResetNatGatewayRules", "false")],
+            MISSING_PARAMETER,
+            NO_MODIFICATION_AT_ALL_MESSAGE,
+        ),
+        (
+            "a request that both removes the rule set and replaces it with one rule",
+            [
+                vec![param("ResetNatGatewayRules", "true")],
+                rule(0, 1, "10.41.0.0/24", "172.16.41.0/24"),
+            ]
+            .concat(),
+            INVALID_PARAMETER_COMBINATION,
+            RESET_WITH_RULES_MESSAGE,
+        ),
+        (
+            "a request that both removes the rule set and replaces it with several rules",
+            [
+                vec![
+                    param("ResetNatGatewayRules", "true"),
+                    param("NatGatewaySupport", "enable"),
+                ],
+                rule(0, 2, "10.42.0.0/24", "172.16.42.0/24"),
+                rule(1, 3, "10.43.0.0/25", "172.16.43.0/25"),
+            ]
+            .concat(),
+            INVALID_PARAMETER_COMBINATION,
+            RESET_WITH_RULES_MESSAGE,
+        ),
+    ];
+
+    for (case, params, expected_code, expected_message) in rows {
+        let (status, body) = modify(&router, &attachment_id, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {:?}",
+            error_message(&body)
+        );
+    }
+
+    let (status, body) = read_configuration(&router, &attachment_id).await;
+    assert_eq!(
+        status, 200,
+        "case \"after the refusals\": the get must be served, got {status}: {body}"
+    );
+    assert_eq!(
+        element(&body, "natGatewaySupport").as_deref(),
+        Some(NAT_GATEWAY_SUPPORT_STATE_DISABLED),
+        "case \"after the refusals\": NAT gateway support must still be disabled, got {body}"
+    );
+    assert!(
+        elements(&body, "natCidr").is_empty(),
+        "case \"after the refusals\": no rule must have been stored, got {body}"
+    );
+}
+
+/// RULE: a member the request leaves out keeps the value it held ("if you omit this parameter,
+/// the current value doesn't change"), and a configuration the transit gateway is still applying
+/// a change to admits no second change ("you can't modify the NAT configuration while NAT
+/// gateway support is enabling or disabling"), which is refused for the state the attachment is
+/// in rather than applied over the change in flight.
+#[tokio::test]
+async fn members_left_out_keep_their_values_and_a_change_in_flight_admits_no_second_one() {
+    let case = "a change the gateway is still applying";
+    let (router, _engine) = super::ec2_query::emulator();
+    let attachment_id = an_available_attachment(&router, case, 17).await;
+
+    let mut params = rule(0, 40, "10.50.0.0/24", "100.64.50.0/24");
+    params.push(param("NatGatewaySupport", "enable"));
+    params.push(param("NatSystemRouteSupport", NAT_SYSTEM_ROUTE_SUPPORT_DISABLE));
+    let (status, body) = modify(&router, &attachment_id, &params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the modify must be served, got {status}: {body}"
+    );
+    assert_eq!(
+        element(&body, "natGatewaySupport").as_deref(),
+        Some(NAT_GATEWAY_SUPPORT_STATE_ENABLING),
+        "case {case:?}: the modify must answer the change being applied, got {body}"
+    );
+
+    // The change above is still being applied, so this second one is refused for the state the
+    // attachment is in — asked of the state it is ACTUALLY in rather than of a span of the clock.
+    let (status, body) = modify(
+        &router,
+        &attachment_id,
+        &[param("NatSystemRouteSupport", NAT_SYSTEM_ROUTE_SUPPORT_ENABLE)],
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400 while the change is in flight, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        INCORRECT_STATE,
+        "case {case:?}: expected {INCORRECT_STATE}, got {body}"
+    );
+    let expected_message = format!("{attachment_id} is in invalid state");
+    assert_eq!(
+        error_message(&body),
+        expected_message,
+        "case {case:?}: expected {expected_message:?}, got {:?}",
+        error_message(&body)
+    );
+
+    // Poll for the CONDITION the clock owes — support enabled — rather than for a span.
+    let deadline = Instant::now() + generous_deadline();
+    loop {
+        let (status, body) = read_configuration(&router, &attachment_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the get must be served, got {status}: {body}"
+        );
+        if element(&body, "natGatewaySupport").as_deref() == Some(NAT_GATEWAY_SUPPORT_STATE_ENABLED)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: NAT gateway support must reach 'enabled', last report was {body}"
+        );
+        tokio::time::sleep(TRANSITION_DELAY / 10).await;
+    }
+
+    // One member alone: the rule set and the support it was given are kept, and the support the
+    // attachment is ALREADY in is left where it is rather than sent round the transient state
+    // again.
+    let case = "a modification carrying one member alone";
+    let (status, body) = modify(
+        &router,
+        &attachment_id,
+        &[param("NatSystemRouteSupport", NAT_SYSTEM_ROUTE_SUPPORT_ENABLE)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the modify must be served, got {status}: {body}"
+    );
+    assert_eq!(
+        element(&body, "natGatewaySupport").as_deref(),
+        Some(NAT_GATEWAY_SUPPORT_STATE_ENABLED),
+        "case {case:?}: NAT gateway support must keep the value it held, got {body}"
+    );
+    assert_eq!(
+        element(&body, "natSystemRouteSupport").as_deref(),
+        Some(NAT_SYSTEM_ROUTE_SUPPORT_ENABLE),
+        "case {case:?}: the system-route support must be the one the request gave, got {body}"
+    );
+    assert_eq!(
+        elements(&body, "ruleNumber"),
+        vec!["40".to_string()],
+        "case {case:?}: the rules must keep the values they held, got {body}"
+    );
+    assert_eq!(
+        elements(&body, "natCidr"),
+        vec!["100.64.50.0/24".to_string()],
+        "case {case:?}: the NAT ranges must keep the values they held, got {body}"
+    );
+
+    // And the other way round: a request carrying only a replacement rule set keeps both the
+    // support values the attachment holds.
+    let case = "a modification carrying a rule set alone";
+    let (status, body) = modify(
+        &router,
+        &attachment_id,
+        &rule(0, 41, "10.51.0.0/26", "192.168.51.0/26"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the modify must be served, got {status}: {body}"
+    );
+    assert_eq!(
+        element(&body, "natGatewaySupport").as_deref(),
+        Some(NAT_GATEWAY_SUPPORT_STATE_ENABLED),
+        "case {case:?}: NAT gateway support must keep the value it held, got {body}"
+    );
+    assert_eq!(
+        element(&body, "natSystemRouteSupport").as_deref(),
+        Some(NAT_SYSTEM_ROUTE_SUPPORT_ENABLE),
+        "case {case:?}: the system-route support must keep the value it held, got {body}"
+    );
+    assert_eq!(
+        elements(&body, "ruleNumber"),
+        vec!["41".to_string()],
+        "case {case:?}: the rules the request gave must replace every rule before them, got \
+         {body}"
+    );
+    assert_eq!(
+        elements(&body, "state"),
+        vec![TRANSIT_GATEWAY_NAT_RULE_STATE_PENDING.to_string()],
+        "case {case:?}: a rule just written must be answered as being applied, got {body}"
+    );
+
+    // The replacement settles the way every change does, and what the get reports is the stored
+    // record rather than what any one call answered.
+    let deadline = Instant::now() + generous_deadline();
+    let settled = loop {
+        let (status, body) = read_configuration(&router, &attachment_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the get must be served, got {status}: {body}"
+        );
+        if elements(&body, "state") == vec![TRANSIT_GATEWAY_NAT_RULE_STATE_ACTIVATED.to_string()] {
+            break body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the replacement rule must reach 'activated', last report was {body}"
+        );
+        tokio::time::sleep(TRANSITION_DELAY / 10).await;
+    };
+    assert_eq!(
+        elements(&settled, "natCidr"),
+        vec!["192.168.51.0/26".to_string()],
+        "case {case:?}: the get must report the NAT range that was stored, got {settled}"
+    );
+    assert_eq!(
+        element(&settled, "natGatewaySupport").as_deref(),
+        Some(NAT_GATEWAY_SUPPORT_STATE_ENABLED),
+        "case {case:?}: NAT gateway support must still be enabled, got {settled}"
+    );
 }

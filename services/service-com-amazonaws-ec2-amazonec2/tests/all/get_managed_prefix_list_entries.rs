@@ -517,9 +517,10 @@ async fn paging_yields_every_entry_once_whatever_the_page_size() {
         );
     }
 
-    // A page size outside the range the model publishes (`PrefixListMaxResults`, 1..100) is
-    // refused rather than served as the nearest page size that is inside it.
-    for max_results in ["0", "101"] {
+    // A page size outside the WINDOW this read pages with is refused rather than served as the
+    // nearest page size inside it: a page of none, and a page past the limit the service behind
+    // the read pages to, which is above the maximum `PrefixListMaxResults` publishes (1..100).
+    for max_results in ["0", "1001"] {
         let case = format!("{CASE} with MaxResults {max_results}");
         let (status, body) = get(
             &router,

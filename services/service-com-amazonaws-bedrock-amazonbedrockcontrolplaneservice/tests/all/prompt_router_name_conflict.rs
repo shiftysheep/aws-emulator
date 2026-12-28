@@ -4,10 +4,11 @@
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
 //! RULE under test: **a create asking for a name the account already holds in the region is
-//! refused with HTTP 400 `ValidationException`, stating the name asked for**
+//! refused with HTTP 400 `ConflictException`, stating the name asked for and the id of the
+//! router holding it**
 //! (`smithy_query(query="operation",operation="CreatePromptRouter")`
-//! declares `ValidationException` with `@httpError 400`, documented "Input validation failed.
-//! Check your request parameters and retry the request"): the name is taken by a router that
+//! declares `ConflictException` with `@httpError 400`, documented "Error occurred because of
+//! a conflict while performing an operation"): the name is taken by a router that
 //! is already there, so the create cannot have it whatever else the request carries.
 //! `promptRouterName` "must be
 //! unique within your
@@ -34,7 +35,7 @@ const FALLBACK_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/am
 
 /// The class a create under a `promptRouterName` another router already holds is refused
 /// under.
-const REFUSAL: &str = "ValidationException";
+const REFUSAL: &str = "ConflictException";
 
 /// A create body carrying only the required members.
 fn create_body(name: &str) -> Value {
@@ -61,7 +62,7 @@ fn router_id(arn: &str) -> String {
 /// else the request carries — the create that repeats the holder's members and the one asking
 /// for a router of its own alike.
 #[tokio::test]
-async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
+async fn a_duplicate_name_is_refused_and_names_the_router_already_holding_it() {
     let emu = emulator();
 
     for name in ["router one", "router_two-3", "R"] {
@@ -94,10 +95,7 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
             "case {name:?}: expected {REFUSAL}, got {code:?} in {:?}",
             again.body
         );
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
-        );
+        let expected = format!("A router named {name} already exists: {held_by}.");
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
@@ -127,8 +125,8 @@ async fn a_duplicate_name_is_refused_and_names_the_name_already_taken() {
             "case {name:?}: expected {expected:?}, got {stated:?}"
         );
         assert!(
-            !stated.contains(&held_by),
-            "case {name:?}: that sentence states nothing of the router holding the name, got \
+            stated.contains(&held_by),
+            "case {name:?}: that sentence names the router holding the name, got \
              {stated:?}"
         );
 

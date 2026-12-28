@@ -457,7 +457,7 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: CONTACT".to_string(),
+            "Resource not found of Type: InstanceId".to_string(),
         ),
         (
             "an instance addressed by its own ARN rather than its identifier",
@@ -529,7 +529,7 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             404,
             "ResourceNotFoundException",
-            "Resource not found of Type: CONTACT".to_string(),
+            "Resource not found of Type: InstanceId".to_string(),
         ),
         (
             "a contact that is not an identifier this service mints",

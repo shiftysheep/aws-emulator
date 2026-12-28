@@ -279,6 +279,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The `aws:` namespace holds AWS's own tag keys, not the account's, so a caller
+        // cannot write one — the same rule the tagging operations obey
+        // ([`crate::state::reserved_tag_key_refusal`]), because it is a rule about what a
+        // tag key IS rather than about one operation. Refused before any identity is minted
+        // and before the store is locked, so no proxy is created carrying one.
+        if let Some(refused) = crate::state::reserved_tag_key_refusal(
+            Self::NAME,
+            input
+                .tags
+                .iter()
+                .flat_map(|tags| tags.keys())
+                .map(String::as_str),
+        ) {
+            return Err(CreateProxyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refused),
+                },
+            )
+            .into());
+        }
+
         // A proxy must be reachable on at least one address family: an addressing
         // configuration that turns every family off names no address a client could reach,
         // so there is nothing to create (`crate::state::unaddressable_refusal`). Refused

@@ -169,22 +169,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one. What this token
-        // identifies is that profile, so every later call under it is answered with the
-        // profile (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
-        let token = input
-            .client_token
-            .as_deref()
-            .map(|token| crate::state::idempotency_key(Self::NAME, &input.farm_id, token));
-        if let Some(key) = token.as_deref() {
-            if let Some(storage_profile_id) = store.remembered_resource(key).map(str::to_string) {
-                if store
-                    .storage_profile(&input.farm_id, &storage_profile_id)
-                    .is_some()
-                {
-                    return Ok(CreateStorageProfileOutput { storage_profile_id });
-                }
+        // `clientToken` is `@idempotencyToken`: "the unique token which the server uses to
+        // recognize retries of the same request", so it identifies ONE request. A call
+        // presenting it with exactly these parameters is that retry and is answered with the
+        // profile the first call made; the same token carrying any other parameter is a retry
+        // of nothing and is refused (`crate::state::CreateToken`).
+        let token = crate::state::CreateToken::read(
+            &store,
+            Self::NAME,
+            &input.farm_id,
+            input.client_token.as_deref(),
+            &CreateStorageProfileInput {
+                client_token: None,
+                ..input.clone()
+            },
+        );
+        if token.spent_on_another_request() {
+            return Err(CreateStorageProfileErrorModeled::ValidationException(
+                crate::state::client_token_reused(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ),
+            )
+            .into());
+        }
+        if let Some(storage_profile_id) = token.retried_resource().map(str::to_string) {
+            if store
+                .storage_profile(&input.farm_id, &storage_profile_id)
+                .is_some()
+            {
+                return Ok(CreateStorageProfileOutput { storage_profile_id });
             }
         }
 
@@ -227,9 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         farm.storage_profiles
             .insert(storage_profile_id.clone(), profile);
-        if let Some(key) = token {
-            store.remember_resource(key, &storage_profile_id);
-        }
+        token.remember(&mut store, &storage_profile_id);
 
         Ok(CreateStorageProfileOutput { storage_profile_id })
     }

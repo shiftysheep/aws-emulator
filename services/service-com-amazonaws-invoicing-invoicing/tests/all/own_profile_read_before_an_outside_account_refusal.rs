@@ -8,16 +8,17 @@
 //! `MultiServiceRouter` the production router uses).
 //!
 //! The rule under test: an account is answered with an
-//! invoice profile while it is the account the request is authenticated for or this
+//! invoice profile while this
 //! service's state links it into the requester's organization — the
 //! operation is documented for
 //! "the accounts \[that\] must be linked
 //! accounts under the requester
 //! management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
-//! requester's own organization, which the account the request is authenticated for is inside
-//! whatever this service holds, so a stored
-//! link is the whole of the decision for every OTHER id — while any
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which owes a profile for a
+//! linked account of that organization and for nothing else, the account the request is
+//! authenticated for being that organization's MANAGEMENT account rather than a linked one, so
+//! a stored
+//! link is the whole of the decision for EVERY id — while any
 //! account id the
 //! organization does not contain refuses the request WHOLE with the modelled 403
 //! `AccessDeniedException`, whose two variable parts are the account the caller
@@ -172,8 +173,8 @@ async fn create_unit(router: &MultiServiceRouter, name: &str, receiver: &str, li
     .await;
 }
 
-/// What this service's state holds when the sequence runs. The account the caller
-/// authenticates as is readable in every one of them — the identity admits it — and they
+/// What this service's state holds when the sequence runs. Every one of them LINKS the account
+/// the caller authenticates as — which is what makes it readable — and they
 /// differ in what else the organization links beside it.
 #[derive(Debug, Clone, Copy)]
 enum Organization {
@@ -195,7 +196,8 @@ const ORGANIZATIONS: [Organization; 3] = [
 ];
 
 /// Put this service's state into `organization`, returning every account the requester may
-/// read — the accounts state links, the caller's own among them.
+/// read — the accounts state links, the caller's own among them, every arrangement linking
+/// that one too.
 async fn arrange(router: &MultiServiceRouter, organization: Organization) -> Vec<String> {
     let own = own_account();
     match organization {
@@ -314,7 +316,7 @@ async fn assert_refused(
 }
 
 /// RULE: a client that resolves the account it authenticates as and asks for that account's
-/// invoice profile is answered whatever this service's state holds; adding
+/// invoice profile is answered wherever this service's state LINKS that account; adding
 /// an account id the
 /// organization does not contain
 /// refuses the WHOLE request with the modelled 403 naming the first id in request order the
@@ -333,12 +335,12 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
         let linked: Vec<String> = readable.iter().filter(|id| **id != own).cloned().collect();
         assert!(
             readable.contains(&own),
-            "case {organization:?}: the caller's own account must be readable, \
+            "case {organization:?}: this arrangement must link the caller's own account, \
              got {readable:?}"
         );
 
         // The first call of the sequence: the caller's own account, alone — answered because
-        // the identity the request is signed for admits it.
+        // this arrangement LINKS it into the organization.
         let own_label = format!("{organization:?}, the caller's own account alone");
         let own_alone = assert_reported(
             &router,
@@ -442,32 +444,30 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
     }
 }
 
-/// RULE, the state half: an account id other than the caller's own is readable exactly when a
+/// RULE, the state half: an account id is readable exactly when a
 /// stored configuration links it into the organization, so a create is what turns the very same
-/// refused batch into an answer and a delete takes that membership with it again — while the
-/// account the caller authenticates as is answered at every step, needing no configuration at
-/// all.
+/// refused batch into an answer and a delete takes that membership with it again — for the
+/// account the caller authenticates as no less than for any other id.
 #[tokio::test]
-async fn a_configuration_is_what_admits_an_id_other_than_the_callers_own() {
+async fn a_configuration_is_what_admits_an_account_id() {
     let router = emulator();
     let own = own_account();
     let subject = outside_accounts()[0].clone();
     let batch = [own.clone(), subject.clone()];
 
-    // No configuration exists yet: the caller's own id is answered all the same, and a batch
-    // naming the subject beside it is refused for that subject, the first id in request order
-    // it may not read.
-    assert_reported(
+    // No configuration exists yet: the organization links no account, so the caller's own id is
+    // refused too — and it is the first id in request order the batch below may not read.
+    assert_refused(
         &router,
         "the own account before any configuration",
         std::slice::from_ref(&own),
-        std::slice::from_ref(&own),
+        &own,
     )
     .await;
-    assert_refused(&router, "before any configuration", &batch, &subject).await;
+    assert_refused(&router, "before any configuration", &batch, &own).await;
 
-    // A configuration naming the account the caller authenticates as adds nothing: the same
-    // read answers the same way.
+    // A configuration naming the account the caller authenticates as is what admits it: the
+    // same read moves from the refusal to a profile.
     create_unit(
         &router,
         "links-the-own-account",
@@ -512,8 +512,8 @@ async fn a_configuration_is_what_admits_an_id_other_than_the_callers_own() {
     .await;
 
     // The unit is gone, so its accounts left the organization with it — while the account the
-    // caller authenticates as is answered still, resting on the identity the request carries
-    // rather than on any configuration.
+    // caller authenticates as is answered still, the configuration that links THAT one being
+    // untouched by this delete.
     assert_refused(&router, "after the delete retires the unit", &batch, &subject).await;
     assert_reported(
         &router,

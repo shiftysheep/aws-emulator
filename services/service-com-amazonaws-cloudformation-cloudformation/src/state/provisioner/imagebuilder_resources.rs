@@ -127,6 +127,19 @@ const IMAGEBUILDER_SIGNING_NAME: &str = "imagebuilder";
 /// request does not exist"), the refusal its own resource reads and deletes answer.
 const IMAGEBUILDER_NOT_FOUND: &str = "ResourceNotFoundException";
 
+/// The error code that service answers for a parameter value it will not take
+/// (`InvalidParameterValueException`, HTTP 400: "The value that you provided for the specified
+/// parameter is invalid"), the class a provider of one of these types restates
+/// ([`parameter_value_restated`]).
+const IMAGEBUILDER_INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+
+/// The two fixed pieces of the rendering that service's own API words one class of refused
+/// parameter value in — the parameter named BARE, then the requirement after a colon
+/// (`::service_common::validation_message::invalid_parameter_value`) — read back off such a
+/// message to recover the member and the requirement a provider restates.
+const INVALID_PARAMETER_VALUE_OPENING: &str = "Invalid parameter value for ";
+const INVALID_PARAMETER_VALUE_SEPARATOR: &str = ": ";
+
 /// The property every one of these types publishes its tag set as, and the member every create
 /// takes it as: the `tags` MAP of tag key to value ([`tags_as_map`]).
 const TAGS_PROPERTY: &str = "Tags";
@@ -620,6 +633,43 @@ async fn call_imagebuilder(
         request,
     )
     .await
+    .map_err(parameter_value_restated)
+}
+
+/// How the resource provider of one of these types reports a PARAMETER VALUE that service
+/// refused: in the SENTENCE rendering of a refused parameter value
+/// ([`::service_common::validation_message::parameter_value_mismatch`]), naming the member that
+/// service named and stating the requirement it stated.
+///
+/// WHICH rendering such a refusal is reported in is a property of the CALL SITE: that service's
+/// own API answers the rendering its own recordings carry for the class — the parameter named
+/// bare, then the requirement after a colon — while the reason a stack's failed resource carries
+/// is recorded in the sentence rendering, so the provider restates it rather than relaying it.
+/// Only the RENDERING changes: the member and the requirement are read back off the two fixed
+/// pieces of the rendering the refusal arrived in, so nothing of the request's own values is
+/// invented or dropped, and the code travels untouched, which is what decides the
+/// `HandlerErrorCode` class the event carries.
+///
+/// A refusal of any other class, and one of this class that service worded in another rendering,
+/// are reported exactly as that service worded them.
+fn parameter_value_restated(refusal: Refusal) -> Refusal {
+    if refusal.code != IMAGEBUILDER_INVALID_PARAMETER_VALUE {
+        return refusal;
+    }
+    let Some((member, requirement)) = refusal
+        .message
+        .strip_prefix(INVALID_PARAMETER_VALUE_OPENING)
+        .and_then(|rest| rest.split_once(INVALID_PARAMETER_VALUE_SEPARATOR))
+    else {
+        return refusal;
+    };
+    Refusal {
+        message: ::service_common::validation_message::parameter_value_mismatch(
+            member,
+            requirement,
+        ),
+        code: refusal.code,
+    }
 }
 
 #[cfg(test)]
@@ -805,6 +855,82 @@ mod tests {
             assert_eq!(
                 &uri, expected,
                 "case {resource_type:?}: expected {expected:?}, got {uri:?}"
+            );
+        }
+    }
+
+    /// A parameter value that service refused is REPORTED in the sentence rendering, whichever
+    /// member it named and whatever requirement it stated, while the refusal of any other class
+    /// \u2014 and one worded in the sentence rendering already \u2014 is reported exactly as that service
+    /// worded it, with the code untouched either way.
+    #[test]
+    fn a_refused_parameter_value_is_reported_in_the_sentence_rendering() {
+        // (case, the member the refusal names, the requirement it states)
+        let refused: &[(&str, &str, &str)] = &[
+            (
+                "the instance profile a configuration names",
+                "instanceProfileName",
+                "The provided instance profile does not exist. Please specify a different \
+                 instance profile and try again.",
+            ),
+            (
+                "a member of a nested shape, with another requirement",
+                "logging.s3Logs.s3BucketName",
+                "The provided bucket does not exist.",
+            ),
+        ];
+        for (case, member, requirement) in refused {
+            // The rendering that service's own API answers, written by the formatter it words
+            // it with, so the reading below cannot drift from it.
+            let worded = Refusal {
+                code: IMAGEBUILDER_INVALID_PARAMETER_VALUE.to_string(),
+                message: ::service_common::validation_message::invalid_parameter_value(
+                    member,
+                    requirement,
+                ),
+            };
+            let reported = parameter_value_restated(worded);
+            let expected =
+                ::service_common::validation_message::parameter_value_mismatch(member, requirement);
+            assert_eq!(
+                reported.message, expected,
+                "case {case:?}: expected the reason {expected:?}, got {:?}",
+                reported.message
+            );
+            assert_eq!(
+                reported.code, IMAGEBUILDER_INVALID_PARAMETER_VALUE,
+                "case {case:?}: expected the code to travel untouched, got {:?}",
+                reported.code
+            );
+        }
+
+        // What is left as that service worded it: another class entirely, and this class in the
+        // rendering the provider already reports.
+        let untouched: &[(&str, &str, String)] = &[
+            (
+                "a resource that service does not hold",
+                IMAGEBUILDER_NOT_FOUND,
+                "Component not found".to_string(),
+            ),
+            (
+                "a parameter value already worded in the sentence rendering",
+                IMAGEBUILDER_INVALID_PARAMETER_VALUE,
+                ::service_common::validation_message::parameter_value_mismatch(
+                    "snsTopicArn",
+                    "Topic does not exist",
+                ),
+            ),
+        ];
+        for (case, code, message) in untouched {
+            let worded = Refusal {
+                code: (*code).to_string(),
+                message: message.clone(),
+            };
+            let reported = parameter_value_restated(worded);
+            assert_eq!(
+                &reported.message, message,
+                "case {case:?}: expected the message to travel untouched, got {:?}",
+                reported.message
             );
         }
     }

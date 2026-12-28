@@ -8,8 +8,8 @@
 //! in the past" sentence follows — the two streaming-session operations and the
 //! clip: a server timestamp is an instant THIS service stamped as it ingested,
 //! so the end of a server-stamped range must fall inside the stream's retention
-//! period, which starts its `DataRetentionInHours` before the present instant,
-//! no earlier than the stream's own creation, and reaches back over whatever
+//! period, which starts its `DataRetentionInHours` before the present instant
+//! and reaches back over whatever
 //! media the archive still holds. A window ending before the
 //! period is refused as the argument error it is (`InvalidArgumentException`,
 //! 400) with the end it asked for named in the sentence; a window the period
@@ -278,8 +278,8 @@ const RETENTION_BOUNDED: &str = "retention-bounded-stream";
 
 /// A stream created ten minutes ago retaining a year, so the retention span
 /// reaches a YEAR before the clock while the stream itself reaches back only ten
-/// minutes: a retention longer than the stream's own age is cut off at that
-/// creation, which is where the period then starts.
+/// minutes: the span is what the period follows, so it reaches back over a
+/// stretch of the timeline the stream record did not exist over.
 const YOUNGER_THAN_ITS_RETENTION: &str = "young-long-retention-stream";
 
 /// A stream created ten minutes ago retaining one hour whose archive still holds
@@ -287,23 +287,23 @@ const YOUNGER_THAN_ITS_RETENTION: &str = "young-long-retention-stream";
 const ARCHIVE_BOUNDED: &str = "archive-bounded-stream";
 
 /// RULE: a range whose `EndTimestamp` lies before the addressed stream's
-/// retention period — its `DataRetentionInHours` before the present instant, no
-/// earlier than the stream's own creation, and
+/// retention period — its `DataRetentionInHours` before the present instant,
 /// reaching back over the media the archive still holds — is
 /// refused with HTTP
 /// 400 `InvalidArgumentException` and [`out_of_retention`] naming that end, in
 /// every read whose range end carries the documented clause, while every window
-/// the period admits is answered from the archive instead — a window ahead of the
-/// clock included, since nothing is stamped there and the archive answers it as
-/// the empty window it is; and a
+/// the period admits is answered from the archive instead — a window behind the
+/// stream record's own creation and a window ahead of the
+/// clock included, since neither is stamped and the archive answers both as the
+/// empty windows they are; and a
 /// range read on producer timestamps is never refused for that period, because
 /// the service stamps none of them.
 ///
-/// The rows differ along what the rule generalises over: which of the three
-/// bounds decides the period (the retention span, the stream's creation, the
-/// media still held), how far the end
+/// The rows differ along what the rule generalises over: which of the two
+/// bounds decides the period (the retention span, the media still held), how far the end
 /// lies from that bound (a second before it, exactly at it, a second after it,
-/// days before it, at the clock, ahead of the clock), and the value the refusal
+/// days before it, at the clock, ahead of the clock), where the end sits
+/// relative to the stream record's own creation, and the value the refusal
 /// must interpolate;
 /// each is driven through
 /// every read that carries the clause, in every playback mode that admits a
@@ -314,7 +314,8 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
     let now = now_secs();
     // The retention-bounded stream's period starts an hour before the clock.
     let retention_start = now - HOUR_SECS;
-    // The stream younger than its retention was created ten minutes ago.
+    // The stream younger than its retention was created ten minutes ago, which
+    // does not narrow the year its retention reaches back.
     let creation_start = now - 10 * 60;
     // The archive-bounded stream's period starts at the oldest media it holds.
     let archive_start = now - 3 * DAY_SECS;
@@ -380,15 +381,14 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
             producer_answer: Answer::NoFragments,
         },
         Row {
-            // Behind the stream's own creation, which is where the period starts
-            // for a stream younger than the span its retention states: nothing
-            // was retained before the stream existed, so the window names a
-            // stretch no read may ask about.
+            // Behind the stream's own creation, which does not narrow the period:
+            // the span its retention states reaches back over this window, so the
+            // archive answers it as the empty window it is.
             case: "ending one second before the stream was created",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - 61,
             end_secs: creation_start - 1,
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
             producer_answer: Answer::NoFragments,
         },
         Row {
@@ -401,13 +401,13 @@ async fn a_range_ending_before_the_streams_retention_period_is_an_argument_refus
         },
         Row {
             // The retention is a year and the stream is ten minutes old: half a
-            // day before its creation is a stretch the stream never existed over,
-            // however far the year of retention would otherwise reach.
+            // day before its creation is still inside the year the stream
+            // retains for, so this is the absence rather than a fault.
             case: "half a day before the stream was created, inside a year of retention",
             stream: YOUNGER_THAN_ITS_RETENTION,
             start_secs: creation_start - DAY_SECS / 2 - 60,
             end_secs: creation_start - DAY_SECS / 2,
-            server_answer: Answer::OutOfRetention,
+            server_answer: Answer::NoFragments,
             producer_answer: Answer::NoFragments,
         },
         Row {

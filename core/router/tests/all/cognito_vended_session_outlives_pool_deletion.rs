@@ -33,12 +33,8 @@
 //! requests driven — on a sized thread.
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use aws_credential_types::Credentials;
 use aws_emulator_router::{build_router, InMemoryEngine};
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -142,22 +138,22 @@ enum SignedWith {
 }
 
 impl SignedWith {
-    fn identity(&self) -> Credentials {
+    /// The key pair the request is signed with, and the session token that travels with it when
+    /// the credential is a vended session.
+    fn key_pair(&self) -> (String, String, Option<String>) {
         match self {
             Self::Published => {
                 let (key_id, secret) = published();
-                Credentials::new(key_id, secret, None, None, "test")
+                (key_id.to_string(), secret.to_string(), None)
             }
             Self::Session {
                 access_key_id,
                 secret_key,
                 session_token,
-            } => Credentials::new(
-                access_key_id,
-                secret_key,
+            } => (
+                access_key_id.clone(),
+                secret_key.clone(),
                 Some(session_token.clone()),
-                None,
-                "test",
             ),
         }
     }
@@ -190,41 +186,16 @@ fn signed_call(
     for (name, value) in &wire.headers {
         builder = builder.header(*name, value.as_str());
     }
-    let mut request = builder.body(wire.body).expect("a well-formed request");
-    let identity = credential.identity().into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let header_pairs: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        header_pairs
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
+    let built = builder.body(wire.body).expect("a well-formed request");
+    let (key_id, secret, session_token) = credential.key_pair();
+    let request = crate::sigv4_request_signing::signed_session_request(
+        built,
+        signing_name,
+        REGION,
+        &key_id,
+        &secret,
+        session_token,
+    );
     let (parts, payload) = request.into_parts();
     let response = runtime.block_on(
         router.dispatch(http::Request::from_parts(parts, bytes::Bytes::from(payload))),

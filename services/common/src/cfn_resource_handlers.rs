@@ -85,6 +85,19 @@ const NOT_FOUND_DIAGNOSTICS: &[(&str, CataloguedDiagnostic)] = &[
         },
     ),
     (
+        "AWS::AppConfig::Application",
+        CataloguedDiagnostic {
+            // The read handler calls `appconfig:GetApplication`, which refuses an application id
+            // that service does not hold with "Application with Id <id> could not be found for
+            // account <account>." — naming the resource as the id and the account together, the
+            // pair AWS AppConfig scopes a lookup of one of its own records by — and the handler
+            // relays that answer rather than wording an absence of its own.
+            sentence: "Application with Id {Identifier} could not be found for account \
+                       {AccountId}.",
+            sdk_service: Some("AppConfig"),
+        },
+    ),
+    (
         "AWS::CloudWatch::Alarm",
         CataloguedDiagnostic {
             sentence: "Alarm does not exist",
@@ -207,17 +220,47 @@ mod tests {
 
     /// RULE: a sentence that names the ACCOUNT the refused call was made for carries this
     /// emulator's own account id, beside the identifier the caller named.
+    ///
+    /// The rows differ along what the rule generalises over: which type's handler states such a
+    /// sentence, where in it the account and the identifier fall, and which identifier the
+    /// caller named.
     #[test]
     fn a_sentence_that_names_the_account_carries_the_emulators_own() {
         let account = ::engine::emulator_account_id();
-        for identifier in ["abcdefghij", "orders-api", ""] {
-            let expected =
-                format!("Invalid API identifier specified {account}:{identifier}");
-            let sentence = not_found_sentence("AWS::ApiGateway::RestApi", identifier);
+        // (the type, the identifier, the sentence its handler states around the account)
+        let rows: &[(&str, &str, String)] = &[
+            (
+                "AWS::ApiGateway::RestApi",
+                "abcdefghij",
+                format!("Invalid API identifier specified {account}:abcdefghij"),
+            ),
+            (
+                "AWS::ApiGateway::RestApi",
+                "orders-api",
+                format!("Invalid API identifier specified {account}:orders-api"),
+            ),
+            (
+                "AWS::ApiGateway::RestApi",
+                "",
+                format!("Invalid API identifier specified {account}:"),
+            ),
+            (
+                "AWS::AppConfig::Application",
+                "ho65pb1",
+                format!("Application with Id ho65pb1 could not be found for account {account}."),
+            ),
+            (
+                "AWS::AppConfig::Application",
+                "abcd",
+                format!("Application with Id abcd could not be found for account {account}."),
+            ),
+        ];
+        for (type_name, identifier, expected) in rows {
+            let sentence = not_found_sentence(type_name, identifier);
             assert_eq!(
                 sentence.as_deref(),
                 Some(expected.as_str()),
-                "case {identifier:?}: expected {expected:?}, got {sentence:?}"
+                "case {type_name:?}/{identifier:?}: expected {expected:?}, got {sentence:?}"
             );
         }
     }
@@ -230,6 +273,7 @@ mod tests {
         let rows: &[(&str, Option<&str>)] = &[
             ("AWS::SNS::Topic", Some("Sns")),
             ("AWS::ApiGateway::RestApi", Some("ApiGateway")),
+            ("AWS::AppConfig::Application", Some("AppConfig")),
             ("AWS::DynamoDB::Table", None),
             ("AWS::EC2::KeyPair", None),
             ("AWS::CloudWatch::Alarm", None),

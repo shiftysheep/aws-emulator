@@ -741,6 +741,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+        // And the DOMAIN itself: "the Active Directory directory ID to create the DB instance
+        // in" names a directory the plane that OWNS directories has to hold
+        // ([`crate::state::check_domain_is_held`]), so an id the account holds none for is the
+        // modelled `DomainNotFoundFault` — answered after the role, the half Amazon RDS
+        // resolves first, and before anything is stored, so no instance comes up reporting a
+        // Kerberos membership that can never be served.
+        if let Err(message) =
+            crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref())
+        {
+            return Err(CreateDBInstanceErrorModeled::DomainNotFoundFault(
+                DomainNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         // No store means this service was mounted on an engine it has no state in,
         // so it cannot serve the operation at all. Unreachable with the engine the
@@ -1306,7 +1322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An instance this operation creates replicates nothing, so it runs in no
             // replica open mode ([`crate::state::DbInstanceRecord::replica_mode`]).
             replica_mode: None,
-            domain: input.domain,
+            domain: crate::state::DomainJoin::requested(input.domain.as_deref()),
             ca_certificate_identifier: input.ca_certificate_identifier.unwrap_or_else(|| {
                 // No `CACertificateIdentifier`: the instance is created under the CA that
                 // is the default for new launches in this region — the account's

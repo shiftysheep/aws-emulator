@@ -265,29 +265,43 @@ pub fn domain_challenge_for(domain: &str) -> DomainChallenge {
 /// The DNS label a domain's challenge record sits at, as the member's own example states it.
 const CHALLENGE_LABEL: &str = "_acme-challenge";
 
+/// The authority segment of a record's public identifier: the publisher's domain with the
+/// association's optional subdomain folded in as a leading label.
+///
+/// It is a property of the ASSOCIATION's placement — the publisher it binds and the
+/// subdomain it was made under — and of nothing about the record, so it is what the store
+/// keeps for an association ([`StoredAssociation::authority`]) and the identifier's other
+/// segments are derived around it.
+pub fn identifier_authority(domain: &str, subdomain: Option<&str>) -> String {
+    match subdomain {
+        Some(label) => format!("{label}.{domain}"),
+        None => domain.to_string(),
+    }
+}
+
 /// The public identifier an association assigns a registry record, in the layout the model
 /// states for it: `urn:air:[<subdomain>.]<domain>:<namespace>:<identity>[;<kind>]`.
 ///
 /// * the authority is the publisher's domain with the association's optional subdomain
-///   folded in as a leading label;
+///   folded in as a leading label ([`identifier_authority`]);
 /// * the namespace is the association's categories, in the order they were given, each its
 ///   own `:`-separated segment and absent altogether when none were supplied;
 /// * the identity is the registry record's name; and
 /// * the kind is the artifact kind of the record's `recordType` ([`record_kind`]), appended
 ///   after `;` and absent for a record type that has none.
 ///
+/// The last two segments are read off the RECORD, so this is a function of the record as it
+/// stands and not of the record as the association found it: the ONE builder, called both
+/// when an association is made and whenever the record's name or type changes under it
+/// ([`StoredAssociation::public_identifier_for`]).
+///
 /// It is a URN and not an ARN: the identifier is a public-facing, provider-neutral name.
-pub fn public_identifier(
-    domain: &str,
-    subdomain: Option<&str>,
+pub fn public_identifier_under(
+    authority: &str,
     categories: &[String],
     record_name: &str,
     record_type: &str,
 ) -> String {
-    let authority = match subdomain {
-        Some(label) => format!("{label}.{domain}"),
-        None => domain.to_string(),
-    };
     let mut identifier = format!("urn:air:{authority}");
     for category in categories {
         identifier.push(':');
@@ -319,6 +333,54 @@ pub fn record_kind(record_type: &str) -> Option<&'static str> {
     }
 }
 
+/// A publisher association as this state HOLDS it: the association the model reports, plus
+/// the placement its public identifier is minted under.
+///
+/// The placement — the authority the association binds the record under, and the categories
+/// it was made with — is what `AssociatePublisher` fixes and nothing afterwards changes. The
+/// identifier itself is NOT fixed that way: its identity and kind segments are read off the
+/// record, so the stored value is re-derived from the placement whenever the record's name
+/// or type changes under the association (the state's `reminted_public_identifier`).
+#[derive(Debug, Clone)]
+pub struct StoredAssociation {
+    /// The ARN of the registry record this association binds, which is also the key the
+    /// store holds it under.
+    pub record_arn: String,
+    /// The record's public identifier as it stands for the record as it stands
+    /// ([`public_identifier_under`]).
+    pub public_identifier: String,
+    /// The ARN of the publisher the record is published under.
+    pub publisher: String,
+    pub status: String,
+    pub status_reason: Option<String>,
+    /// The authority the identifier is minted under ([`identifier_authority`]): the
+    /// publisher's domain with the association's subdomain folded in.
+    pub authority: String,
+    /// The categories the association was made with, in the order they were given.
+    pub categories: Vec<String>,
+}
+
+impl StoredAssociation {
+    /// This association as the model reports it, for the operations that serve the
+    /// association ITSELF (`AssociatePublisher`, `ListPublisherAssociations`).
+    pub fn reported(&self) -> PublisherAssociation {
+        PublisherAssociation {
+            record_arn: self.record_arn.clone(),
+            public_identifier: self.public_identifier.clone(),
+            publisher: self.publisher.clone(),
+            status: self.status.clone(),
+            status_reason: self.status_reason.clone(),
+        }
+    }
+
+    /// The public identifier this association assigns a record named `record_name` whose
+    /// type is `record_type`: the identifier minted under this association's placement for
+    /// the record as it then stands.
+    pub fn public_identifier_for(&self, record_name: &str, record_type: &str) -> String {
+        public_identifier_under(&self.authority, &self.categories, record_name, record_type)
+    }
+}
+
 /// The publisher association of a registry record, as a READ OF THE RECORD reports it.
 ///
 /// The record's own reads carry a `RegistryRecordPublisherAssociation`, which is the stored
@@ -327,7 +389,7 @@ pub fn record_kind(record_type: &str) -> Option<&'static str> {
 /// every read that reports a record's association reports the association the publisher
 /// surface holds for it.
 pub fn record_publisher_association(
-    association: &PublisherAssociation,
+    association: &StoredAssociation,
 ) -> RegistryRecordPublisherAssociation {
     RegistryRecordPublisherAssociation {
         public_identifier: association.public_identifier.clone(),

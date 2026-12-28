@@ -12,16 +12,13 @@
 //!
 //! Where that rule is asserted now, over the same dimensions:
 //!
-//! * `logs_subscription_filter_refusal_separates_grant_from_stream.rs` grades WHICH of the two
-//!   sentences each configuration earns — the destination service's own authorization answer
-//!   where a document in force judged the write, the stream-state wording where nothing judged
-//!   it — over a role with no permissions at all, permissions stated inline and through an
-//!   attached managed policy, the write on another stream, the batch sibling of the write, an
-//!   action of another service, an explicit deny, the write itself, every action on every
-//!   resource, and a role this service may not assume;
-//! * `logs_subscription_filter_refusal_names_the_withheld_write.rs` grades what the
-//!   authorization answer SAYS — the session, the action, the destination resource and the
-//!   document that withheld it — over both vendors;
+//! * `logs_subscription_filter_refusal_separates_grant_from_stream.rs` grades that every refusal of
+//!   a test delivery this service could not make carries its ONE fixed sentence — the stream state
+//!   to check, naming nothing of the request or of state — whether a document in force withheld the
+//!   write or no write was attempted at all, over a role with no permissions at all, permissions
+//!   stated inline and through an attached managed policy, the write on another stream, the batch
+//!   sibling of the write, an action of another service, an explicit deny, the write itself, every
+//!   action on every resource, and a role this service may not assume;
 //! * `logs_subscription_filter_test_delivery_authorization.rs` grades WHICH configurations the
 //!   rule serves and refuses, and owns the harness and the wordings all of these read.
 //!

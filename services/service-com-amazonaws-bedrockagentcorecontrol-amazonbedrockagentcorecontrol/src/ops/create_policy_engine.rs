@@ -207,16 +207,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // An engine, or a policy of one, whose deletion the clock has already
-        // made due is gone before this create runs, so the quota it counted
-        // against is free again.
-        store.expire_deleted_policy_engines_and_policies(now);
+        // Everything this create decides out of its OWN store is decided under one guard,
+        // which is released with the block: the key questions below read another service's
+        // store and must not be asked with this one held.
+        let policy_engine_id = {
+            let mut store = state.lock();
+            // An engine, or a policy of one, whose deletion the clock has already
+            // made due is gone before this create runs, so the quota it counted
+            // against is free again.
+            store.expire_deleted_policy_engines_and_policies(now);
 
-        // A replayed request carrying the same `clientToken` answers with the
-        // engine that token first produced: "If you retry a request with the same
-        // client token, the service returns the same response without creating a
-        // duplicate policy engine."
+            // A replayed request carrying the same `clientToken` answers with the
+            // engine that token first produced: "If you retry a request with the same
+            // client token, the service returns the same response without creating a
+            // duplicate policy engine."
+            if let Some((policy_engine_id, None)) =
+                store.replayed_policy_result(Self::NAME, input.client_token.as_deref())
+            {
+                if let Some(record) = store.policy_engines.get(&policy_engine_id) {
+                    return Ok(record.create_output(now, ctx.parts(), ctx.endpoint().as_str()));
+                }
+            }
+
+            // The store this request would grow is bounded, so a caller looping on
+            // create meets the modelled quota instead of this process's memory limit.
+            if store.policy_engines.len() >= crate::state::MAX_POLICY_ENGINES {
+                return Err(CreatePolicyEngineErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "this account already holds the maximum of {} policy engines",
+                            crate::state::MAX_POLICY_ENGINES
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            // A guardrail provider is called at the URL the request names, or at the
+            // provider's own default when the request names none: "Netskope and Rubrik
+            // have no default URL, so you must specify it", so registering a provider
+            // that has no default without a URL names an endpoint the engine could
+            // never call. The built-in provider is not registrable at all: "Amazon
+            // Bedrock Guardrails (BedrockGuardrails) is a built-in provider on every
+            // policy engine. You can't include it in this map." Resolved here, before
+            // an id is minted, so a refused create leaves nothing behind; the record
+            // builder below applies the same rules.
+            for (provider, configuration) in input
+                .policy_information_provider_configuration
+                .iter()
+                .flatten()
+            {
+                if provider == crate::state::BUILT_IN_POLICY_INFORMATION_PROVIDER {
+                    return Err(CreatePolicyEngineErrorModeled::ValidationException(
+                        crate::state::policy_information_provider_is_built_in(provider),
+                    )
+                    .into());
+                }
+                if crate::state::resolved_policy_information_provider_url(
+                    provider,
+                    configuration.url.as_deref(),
+                )
+                .is_none()
+                {
+                    return Err(CreatePolicyEngineErrorModeled::ValidationException(
+                        crate::state::policy_information_provider_url_required(provider),
+                    )
+                    .into());
+                }
+            }
+
+            // The name is the engine's own and is not an identifier of it: the id
+            // this mints carries the name plus a generated suffix, so two engines may
+            // share a name and nothing that addresses one by id is ambiguous. The
+            // model states no account-wide uniqueness for it, so none is enforced.
+            store.mint_policy_engine_id(&input.name, now)
+        };
+
+        let policy_engine_arn = crate::state::policy_engine_arn(&region, &policy_engine_id);
+        let engine_refusal = |refusal| match refusal {
+            crate::state::KeyRefusal::Validation(refused) => {
+                CreatePolicyEngineErrorModeled::ValidationException(refused)
+            }
+            crate::state::KeyRefusal::AccessDenied(refused) => {
+                CreatePolicyEngineErrorModeled::AccessDeniedException(refused)
+            }
+        };
+        // "The ARN of the KMS key used to encrypt the policy engine data": the policies this
+        // engine holds are wrapped under it, so the create is conditioned on what KMS says
+        // that key is — an ARN naming no key, a key no data key can be drawn from and a key
+        // in a state that admits no cryptographic use are each refused before the engine
+        // exists — and on the authorities in force on it for this caller
+        // (`crate::state::customer_managed_key`).
+        if let Some(encryption_key_arn) = input.encryption_key_arn.as_deref() {
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::ENCRYPTION_KEY_ARN_MEMBER,
+                    encryption_key_arn,
+                    &policy_engine_arn,
+                )
+                .with_context(crate::state::POLICY_ENGINE_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(engine_refusal(refusal).into());
+            }
+        }
+        // ...and the authorization this service itself holds on the key is a grant KMS
+        // holds, taken for THIS engine before it exists and retired when it is deleted: a
+        // key the caller may not let this service take that grant on is a key the engine
+        // cannot be encrypted under, so nothing is written for it
+        // (`crate::state::policy_engine_key_grants`).
+        let key_grants = crate::state::take_policy_engine_key_grant(
+            &*self.engine,
+            ctx,
+            &region,
+            input.encryption_key_arn.as_deref(),
+            &policy_engine_id,
+            &policy_engine_arn,
+        )
+        .await
+        .map_err(engine_refusal)?;
+
+        let mut store = state.lock();
+        // Read again under the guard that WRITES: the guard above was dropped for the KMS
+        // round trip in between, so two creates carrying one token — or two at the quota
+        // boundary — could both have got past it, and only these reads are serialized with
+        // the insert below.
         if let Some((policy_engine_id, None)) =
             store.replayed_policy_result(Self::NAME, input.client_token.as_deref())
         {
@@ -224,9 +343,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Ok(record.create_output(now, ctx.parts(), ctx.endpoint().as_str()));
             }
         }
-
-        // The store this request would grow is bounded, so a caller looping on
-        // create meets the modelled quota instead of this process's memory limit.
         if store.policy_engines.len() >= crate::state::MAX_POLICY_ENGINES {
             return Err(CreatePolicyEngineErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
@@ -238,53 +354,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // A guardrail provider is called at the URL the request names, or at the
-        // provider's own default when the request names none: "Netskope and Rubrik
-        // have no default URL, so you must specify it", so registering a provider
-        // that has no default without a URL names an endpoint the engine could
-        // never call. The built-in provider is not registrable at all: "Amazon
-        // Bedrock Guardrails (BedrockGuardrails) is a built-in provider on every
-        // policy engine. You can't include it in this map." Resolved here, before
-        // an id is minted, so a refused create leaves nothing behind; the record
-        // builder below applies the same rules.
-        for (provider, configuration) in input
-            .policy_information_provider_configuration
-            .iter()
-            .flatten()
-        {
-            if provider == crate::state::BUILT_IN_POLICY_INFORMATION_PROVIDER {
-                return Err(CreatePolicyEngineErrorModeled::ValidationException(
-                    crate::state::policy_information_provider_is_built_in(provider),
-                )
-                .into());
-            }
-            if crate::state::resolved_policy_information_provider_url(
-                provider,
-                configuration.url.as_deref(),
-            )
-            .is_none()
-            {
-                return Err(CreatePolicyEngineErrorModeled::ValidationException(
-                    crate::state::policy_information_provider_url_required(provider),
-                )
-                .into());
-            }
-        }
-
-        // The name is the engine's own and is not an identifier of it: the id
-        // this mints carries the name plus a generated suffix, so two engines may
-        // share a name and nothing that addresses one by id is ambiguous. The
-        // model states no account-wide uniqueness for it, so none is enforced.
-        let policy_engine_id = store.mint_policy_engine_id(&input.name, now);
         let client_token = input.client_token.clone();
-        let record = crate::state::PolicyEngineRecord::created(
+        let mut record = crate::state::PolicyEngineRecord::created(
             &region,
             policy_engine_id.clone(),
             input,
             now,
         )
         .map_err(CreatePolicyEngineErrorModeled::ValidationException)?;
+        record.key_grants = key_grants;
         let output = record.create_output(now, ctx.parts(), ctx.endpoint().as_str());
 
         store.remember_policy_client_token(Self::NAME, client_token, &policy_engine_id, None);

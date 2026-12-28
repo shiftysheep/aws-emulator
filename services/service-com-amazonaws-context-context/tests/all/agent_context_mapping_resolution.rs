@@ -13,7 +13,8 @@
 //! `ConnectionMapping.connectionId`'s doc says "AWS Context resolves an ID to an ARN in
 //! your account and the current Region", so the 404 reports that ARN — not the bare id —
 //! and states both ways the reference can fail, the three requirements above being one
-//! check.
+//! check. The same resolution is what the store keeps: a mapping accepted by either
+//! identifier form is held, and read back, as the mapped connection's ARN.
 //!
 //! The rows differ along the identifier form the mapping uses (bare id, full ARN),
 //! along the position of the offending entry in the list (only, first, last), and
@@ -25,8 +26,9 @@ use crate::context_wire::{expected_agent_context_arn, expected_connection_arn, m
 use service_com_amazonaws_context_context as context;
 
 use context::ops::types::{
-    CreateAgentContextInput, CreateAgentContextOutput, CreateConnectionInput, SyncSchedule,
-    UpdateAgentContextInput, CREATE_AGENT_CONTEXT_INPUT_SCHEMA, CREATE_CONNECTION_INPUT_SCHEMA,
+    ConnectionMapping, CreateAgentContextInput, CreateAgentContextOutput, CreateConnectionInput,
+    SyncSchedule, UpdateAgentContextInput, UpdateAgentContextOutput,
+    CREATE_AGENT_CONTEXT_INPUT_SCHEMA, CREATE_CONNECTION_INPUT_SCHEMA,
     UPDATE_AGENT_CONTEXT_INPUT_SCHEMA,
 };
 
@@ -166,7 +168,7 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
             .iter()
             .map(|entry| entry.connection_id.clone())
             .collect::<Vec<_>>(),
-        vec![held.id.clone()],
+        vec![expected_connection_arn(&held.id)],
         "case {case:?}: a refused update must leave the stored mappings alone"
     );
 
@@ -287,7 +289,7 @@ async fn an_arn_that_names_another_account_or_shape_resolves_no_connection() {
             .map(|entry| entry.connection_id.clone())
             .collect::<Vec<_>>(),
         vec![expected_connection_arn(&held.id)],
-        "case {case:?}: the stored mapping keeps the identifier the caller sent"
+        "case {case:?}: both identifier forms resolve to the one ARN the store holds"
     );
 }
 
@@ -352,6 +354,136 @@ async fn a_mapping_naming_a_connection_that_is_not_active_is_a_conflict() {
             "case {case:?}: a connection that has not reached ACTIVE must be the modelled 409"
         );
     }
+}
+
+#[tokio::test]
+async fn a_stored_mapping_reads_back_as_the_resolved_connection_arn() {
+    // `ConnectionMapping.connectionId` is "The connection, by its ID (which starts with
+    // `conn-`) or its full ARN … AWS Context resolves an ID to an ARN in your account and
+    // the current Region", so the stored reference — and every read of it — is that ARN,
+    // which is the ARN the connection itself reports.
+    let wire = Wire::new();
+    let first = wire.create_connection("the first connection", "my-source").await;
+    let second = wire
+        .create_connection("the second connection", "other-source")
+        .await;
+
+    // The rows differ along the identifier form each entry uses and along how many
+    // entries the list carries.
+    let rows: &[(&str, Vec<String>, Vec<String>)] = &[
+        (
+            "one entry, by id",
+            vec![first.id.clone()],
+            vec![first.arn.clone()],
+        ),
+        (
+            "one entry, by ARN",
+            vec![first.arn.clone()],
+            vec![first.arn.clone()],
+        ),
+        (
+            "two entries, one of each form",
+            vec![first.id.clone(), second.arn.clone()],
+            vec![first.arn.clone(), second.arn.clone()],
+        ),
+    ];
+
+    for (case, sent, expected) in rows {
+        let created: CreateAgentContextOutput = wire
+            .served(
+                case,
+                "CreateAgentContext",
+                CREATE_AGENT_CONTEXT_INPUT_SCHEMA,
+                &CreateAgentContextInput {
+                    connection_mappings: sent.iter().map(|id| mapping(id)).collect(),
+                    ..Default::default()
+                },
+                200,
+            )
+            .await;
+        assert_eq!(
+            mapped_ids(created.connection_mappings.clone()),
+            *expected,
+            "case {case:?}: the create must echo the resolved ARNs, sent {sent:?}"
+        );
+
+        // The read-back reports what the write stored, in the order it was sent.
+        let read = wire.get_agent_context(case, &created.id).await;
+        assert_eq!(
+            mapped_ids(read.connection_mappings),
+            *expected,
+            "case {case:?}: GetAgentContext must report the resolved ARNs"
+        );
+
+        // An update that leaves the mappings alone echoes the same resolved set.
+        let updated: UpdateAgentContextOutput = wire
+            .served(
+                case,
+                "UpdateAgentContext",
+                UPDATE_AGENT_CONTEXT_INPUT_SCHEMA,
+                &UpdateAgentContextInput {
+                    agent_context_id: created.id.clone(),
+                    name: Some("renamed-context".to_string()),
+                    ..Default::default()
+                },
+                200,
+            )
+            .await;
+        assert_eq!(
+            mapped_ids(updated.connection_mappings),
+            *expected,
+            "case {case:?}: UpdateAgentContext must echo the resolved ARNs"
+        );
+    }
+
+    // And a REPLACEMENT set is resolved on the same write path: an entry sent by id
+    // reads back as the ARN through the update's own echo and the later read.
+    let created: CreateAgentContextOutput = wire
+        .served(
+            "a context to replace the mappings of",
+            "CreateAgentContext",
+            CREATE_AGENT_CONTEXT_INPUT_SCHEMA,
+            &CreateAgentContextInput {
+                connection_mappings: vec![mapping(&first.id)],
+                ..Default::default()
+            },
+            200,
+        )
+        .await;
+    let case = "an update that replaces the set by id";
+    let updated: UpdateAgentContextOutput = wire
+        .served(
+            case,
+            "UpdateAgentContext",
+            UPDATE_AGENT_CONTEXT_INPUT_SCHEMA,
+            &UpdateAgentContextInput {
+                agent_context_id: created.id.clone(),
+                connection_mappings: Some(vec![mapping(&second.id)]),
+                ..Default::default()
+            },
+            200,
+        )
+        .await;
+    assert_eq!(
+        mapped_ids(updated.connection_mappings),
+        vec![second.arn.clone()],
+        "case {case:?}: the update must store the resolved ARN of the replacement entry"
+    );
+    let read = wire.get_agent_context(case, &created.id).await;
+    assert_eq!(
+        mapped_ids(read.connection_mappings),
+        vec![second.arn.clone()],
+        "case {case:?}: the read after the update must report the resolved ARN"
+    );
+}
+
+/// The `connectionId` of each mapping a read reported, in order.
+fn mapped_ids(mappings: Option<Vec<ConnectionMapping>>) -> Vec<String> {
+    mappings
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| entry.connection_id.clone())
+        .collect()
 }
 
 /// A `CreateConnection` request for a third-party catalog, which is the connection

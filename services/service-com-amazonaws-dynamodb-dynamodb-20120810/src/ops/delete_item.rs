@@ -520,8 +520,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteItemErrorModeled::ProvisionedThroughputExceededException(
                     crate::state::throughput_exceeded(
-                        &crate::state::table_arn(&region, &name),
-                        throttle,
+                        &crate::state::write_throttled_resource(&region, &name, &throttle),
+                        &throttle,
                     ),
                 )
                 .into(),

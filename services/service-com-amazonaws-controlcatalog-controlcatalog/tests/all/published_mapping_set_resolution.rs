@@ -45,13 +45,14 @@ struct PublishedControl {
     /// Hub control identifier. `None` for a control deployed AS the artefact that enforces
     /// it, which no implementing service assigns an identifier of its own.
     implementation_identifier: Option<&'static str>,
-    /// Does the control's published set carry a COMMON_CONTROL row the catalog can serve?
+    /// The identifier the catalog publishes the common control this control's set names it
+    /// against under.
     ///
     /// Which common control a control is published against is published content, and a row
-    /// names its target by the identifier the catalog assigns it — so a control whose
-    /// published row names a common control this catalog does not publish carries no
-    /// COMMON_CONTROL row, rather than one naming another common control.
-    serves_common_control: bool,
+    /// names its target by the identifier the CATALOG assigns it — whether or not this
+    /// emulator also holds that common control's own entry of the published ontology, which
+    /// is what the last two rows of the table below cover.
+    common_control: &'static str,
 }
 
 /// Every control the catalog records a published mapping set for, by the identity the
@@ -69,31 +70,31 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         identifier: "1038h7d21e6g8i10g6v3xsssi",
         designator: "CONFIG.COGNITO-IDP.DT.1",
         implementation_identifier: Some("COGNITO_USER_POOL_ADVANCED_SECURITY_ENABLED"),
-        serves_common_control: true,
+        common_control: "8vtkbmh266wkjbvuxcy20tfa2",
     },
     PublishedControl {
         identifier: "1ks6hwrtiiia8t2djn1iys62x",
         designator: "SH.REDSHIFT-SERVERLESS.DT.3",
         implementation_identifier: Some("RedshiftServerless.3"),
-        serves_common_control: false,
+        common_control: "1d01qjgc798y7qvapb22amb3a",
     },
     PublishedControl {
         identifier: "27lgd3oknluio5kzcl324kr0d",
         designator: "CONFIG.EC2.DT.1",
         implementation_identifier: Some("EC2_INSTANCE_DETAILED_MONITORING_ENABLED"),
-        serves_common_control: false,
+        common_control: "be13otgkbmy60qc52qmdvq7ko",
     },
     PublishedControl {
         identifier: "45du52gha9l59sznumimptmcj",
         designator: "CONFIG.KINESIS.DT.1",
         implementation_identifier: Some("KINESIS_STREAM_BACKUP_RETENTION_CHECK"),
-        serves_common_control: true,
+        common_control: "cka0tukunopu3vqts04wqfq2z",
     },
     PublishedControl {
         identifier: "39o509cq5imkyls30q7qc6ynd",
         designator: "CT.EC2.PR.4",
         implementation_identifier: None,
-        serves_common_control: false,
+        common_control: "9vdb29o7zzu3aiwpqh5m35gvq",
     },
 ];
 
@@ -170,11 +171,22 @@ async fn a_published_control_arn_resolves_to_its_mapping_set_and_to_its_record()
             "case {case}: expected a FRAMEWORK row in the published set, got kinds \
              {kinds:?}"
         );
-        assert_eq!(
+        assert!(
             kinds.contains("COMMON_CONTROL"),
-            control.serves_common_control,
-            "case {case}: expected serves_common_control={}, got kinds {kinds:?}",
-            control.serves_common_control
+            "case {case}: expected the COMMON_CONTROL row the catalog publishes for the \
+             control, got kinds {kinds:?}"
+        );
+        let target = format!(
+            "arn:aws:controlcatalog:::common-control/{}",
+            control.common_control
+        );
+        assert!(
+            reported.iter().any(|mapping| {
+                mapping["MappingType"].as_str() == Some("COMMON_CONTROL")
+                    && mapping["Mapping"]["CommonControl"]["CommonControlArn"].as_str()
+                        == Some(target.as_str())
+            }),
+            "case {case}: expected a COMMON_CONTROL row naming {target}, got {reported:?}"
         );
 
         // The same ARN read through GetControl: the control the mapping rows name is the

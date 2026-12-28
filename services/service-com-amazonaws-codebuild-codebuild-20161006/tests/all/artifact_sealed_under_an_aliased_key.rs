@@ -190,6 +190,15 @@ async fn a_builds_artifact_is_sealed_under_the_key_its_reference_resolves_to() {
         json!([
             {"Effect": "Allow", "Action": LOG_ACTIONS, "Resource": "*"},
             {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "*"},
+            // The build writes its artifact AS this role, and sealing an object under a
+            // customer-managed key is a use of that key by whoever writes it: "you must also
+            // have the kms:GenerateDataKey and kms:Decrypt permissions" (`PutObject`'s own
+            // documentation of SSE-KMS), so the role the build runs as carries them.
+            {
+                "Effect": "Allow",
+                "Action": ["kms:GenerateDataKey", "kms:Encrypt", "kms:Decrypt"],
+                "Resource": "*",
+            },
         ]),
     )
     .await;

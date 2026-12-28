@@ -19,7 +19,11 @@
 //!   request sent ([`alpn_policy_count_message`]);
 //! * a name outside the catalogue names no policy at all, which is the modelled
 //!   `ALPNPolicyNotSupportedException` — the distinct `ALPNPolicyNotFound` code, stating the
-//!   name from the request ([`alpn_policy_not_found_message`]).
+//!   name from the request ([`alpn_policy_not_found_message`]);
+//! * a policy on a listener that terminates NO TLS names a negotiation that never happens —
+//!   ALPN is negotiated inside the handshake, which such a listener does not perform — and is
+//!   this service's `ValidationError` with fixed text
+//!   ([`ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE`], [`check_alpn_policy_listener`]).
 //!
 //! Both are read off the request alone, so they are judged before anything is looked up or
 //! written: a refused create mints no listener, and a refused modify leaves the listener the
@@ -78,6 +82,38 @@ pub fn alpn_policy_not_found_message(name: &str) -> String {
     format!("ALPN policy [{name}] is not found")
 }
 
+/// The message a request setting an ALPN policy on a listener that terminates NO TLS is
+/// refused with. Fixed text: what the caller has to change is the listener's protocol or the
+/// member itself, and neither is named by a value the sentence could carry.
+pub const ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE: &str =
+    "ALPN policy cannot be set for non secure listeners";
+
+/// Whether a listener on `protocol` carries an ALPN policy at all.
+///
+/// Application-Layer Protocol Negotiation happens IN the TLS handshake, so only a listener
+/// that terminates one has a handshake to negotiate under a policy — the very bracket the
+/// member carries ("[TLS listeners] The name of the Application-Layer Protocol Negotiation
+/// (ALPN) policy") and the one the refusal words as a SECURE listener
+/// ([`ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE`]). Read through the one reading of that
+/// question this crate has ([`super::terminates_tls`]), so the listeners that carry a
+/// certificate and a security policy are exactly the ones that carry an ALPN policy.
+///
+/// `protocol` is the protocol the call LEAVES the listener on, so a request that changes both
+/// at once is judged by the listener it would produce. A request naming NO policy asks for no
+/// negotiation at all and is judged by none of this, whatever the protocol: the member
+/// carrying a policy is what this clause is about.
+pub fn check_alpn_policy_listener(
+    protocol: Option<&str>,
+    policies: &[String],
+) -> Result<(), AlpnPolicyRefusal> {
+    if !policies.is_empty() && !super::terminates_tls(protocol) {
+        return Err(AlpnPolicyRefusal::NotSecure(
+            ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Why a requested `AlpnPolicy` cannot be stored — each class under the code Elastic Load
 /// Balancing answers it with, which the operation translates into its own error channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,9 +125,17 @@ pub enum AlpnPolicyRefusal {
     /// `ALPNPolicyNotSupportedException` (`ALPNPolicyNotFound`) with
     /// [`alpn_policy_not_found_message`].
     NotFound(String),
+    /// A policy on a listener that terminates no TLS, and so negotiates no application
+    /// protocol at all: the request's own shape has to be fixed, so it answers under this
+    /// service's `ValidationError` with [`ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE`].
+    NotSecure(String),
 }
 
-/// Hold a requested `AlpnPolicy` list to both clauses above, before anything is stored.
+/// Hold a requested `AlpnPolicy` list to both VALUE clauses above, before anything is stored.
+///
+/// Which LISTENER the policy may be set on is the clause beside this one
+/// ([`check_alpn_policy_listener`]), read where the protocol the call leaves the listener on
+/// is known.
 ///
 /// The COUNT is judged FIRST — how many policies a listener names does not depend on which
 /// names they are, so a list past the bound is refused on the count whatever it carries, and
@@ -183,6 +227,52 @@ mod tests {
             assert_eq!(
                 answer, expected,
                 "case {row:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// RULE: a policy may be set only on a listener that terminates TLS, and the protocol
+    /// decides nothing for a request that names no policy.
+    ///
+    /// The rows are the WHOLE protocol value list of `ProtocolEnum`
+    /// (`smithy_query(query="shape",shape="ProtocolEnum")`) plus the listener that names no
+    /// protocol at all (a Gateway Load Balancer's), each asked for with a policy and without
+    /// one — so a protocol added to the secure set, or dropped from it, fails a row.
+    #[test]
+    fn a_policy_is_accepted_only_on_a_listener_that_terminates_tls() {
+        // (the protocol a listener is left on, whether it negotiates ALPN)
+        let protocols: [(Option<&str>, bool); 10] = [
+            (Some("HTTPS"), true),
+            (Some("TLS"), true),
+            (Some("HTTP"), false),
+            (Some("TCP"), false),
+            (Some("UDP"), false),
+            (Some("TCP_UDP"), false),
+            (Some("GENEVE"), false),
+            (Some("QUIC"), false),
+            (Some("TCP_QUIC"), false),
+            (None, false),
+        ];
+        for (protocol, secure) in protocols {
+            let named =
+                check_alpn_policy_listener(protocol, &[ALPN_POLICY_HTTP2_PREFERRED.to_string()]);
+            let expected = match secure {
+                true => Ok(()),
+                false => Err(AlpnPolicyRefusal::NotSecure(
+                    ALPN_POLICY_ON_INSECURE_LISTENER_MESSAGE.to_string(),
+                )),
+            };
+            assert_eq!(
+                named, expected,
+                "case a policy on {protocol:?}: expected {expected:?}, got {named:?}"
+            );
+            // A request naming NO policy asks for no negotiation, so the protocol decides
+            // nothing about it.
+            let unnamed = check_alpn_policy_listener(protocol, &[]);
+            assert_eq!(
+                unnamed,
+                Ok(()),
+                "case no policy on {protocol:?}: expected it to be accepted, got {unnamed:?}"
             );
         }
     }

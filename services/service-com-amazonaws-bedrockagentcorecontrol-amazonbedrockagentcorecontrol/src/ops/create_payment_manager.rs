@@ -270,6 +270,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreatePaymentManagerErrorModeled::ValidationException(refusal).into());
         }
 
+        // The id this manager is addressed by, minted under its own guard so the key
+        // question below — which reads another service's store, and is about the manager
+        // this create would write — can name the manager's own ARN with no store of this
+        // service held. Nothing is written for an id a refusal below discards.
+        let payment_manager_id = {
+            let mut store = state.lock();
+            store.mint_payment_manager_id(&input.name, now)
+        };
+
+        // "The customer managed KMS key to use for encrypting sensitive payment manager
+        // data": the connector material this manager holds is wrapped under it, so the
+        // create is conditioned on what KMS says that key is and on the authorities in force
+        // on it. The payments plane words the two halves as its OWN classes, which is what
+        // its recorded refusals are: a key THIS CALLER may not have it use is the modelled
+        // access denial, while a key not granted to the EXECUTION ROLE the manager runs as is
+        // a member of the request failing validation — the role is part of what the request
+        // asks to be written (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            let payment_manager_arn =
+                crate::state::payment_manager_arn(&region, &payment_manager_id);
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &payment_manager_arn,
+                )
+                .with_context(crate::state::PAYMENTS_MANAGER_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                // WHICH class the payments plane answers a key it cannot use in is its own —
+                // its recorded refusal is the access denial, which is what the replayed check
+                // of an asymmetric key asserts — but the SENTENCE is the one the gate
+                // computed for what actually failed: the class sentence for a key of the
+                // wrong kind or in an unusable state, and the key service's own refusal after
+                // this service's head where an authority withheld the use. Nothing states a
+                // cause that did not occur.
+                return Err(CreatePaymentManagerErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(refusal.message().to_string()),
+                    },
+                )
+                .into());
+            }
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &payment_manager_arn,
+                )
+                .with_context(crate::state::PAYMENTS_MANAGER_ARN_CONTEXT_KEY)
+                .for_operations(&[
+                    crate::state::GENERATE_DATA_KEY_OPERATION,
+                    crate::state::DECRYPT_OPERATION,
+                ])
+                .as_role_alone(&input.role_arn),
+            )
+            .await
+            {
+                return Err(CreatePaymentManagerErrorModeled::ValidationException(
+                    crate::state::key_validation(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        refusal.message(),
+                    ),
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
 
         // Read again under the guard that WRITES: the guard above was dropped for
@@ -304,7 +379,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the browser, whose names "must be unique within your account"), so a
         // repeated name is a second manager with its own minted id rather than a
         // conflict.
-        let payment_manager_id = store.mint_payment_manager_id(&input.name, now);
         let record = crate::state::PaymentManagerRecord {
             payment_manager_arn: crate::state::payment_manager_arn(&region, &payment_manager_id),
             payment_manager_id: payment_manager_id.clone(),

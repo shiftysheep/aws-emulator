@@ -248,30 +248,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // two values: Enabled … Suspended …" (this operation's own documentation), carried
         // by the `AccelerateConfiguration` container that is its whole payload.
         // `AccelerateConfiguration$Status` is NOT a required member
-        // (`smithy_query(query="shape",shape="AccelerateConfiguration")`), so a request
-        // can carry a container that names no state to set — a payload that does not
-        // satisfy the schema the API publishes, which is what `MalformedXML` reports (HTTP
-        // 400), a code this model declares no shape for. A value OUTSIDE
-        // `BucketAccelerateStatus` never reaches here: `Status` targets an enum shape, so
-        // the boundary validator refuses it with 400 before this handler runs.
-        let Some(status) = input
-            .accelerate_configuration
-            .status
-            .as_deref()
-            .filter(|status| BUCKET_ACCELERATE_STATUS_VALUES.contains(status))
-        else {
+        // (`smithy_query(query="shape",shape="AccelerateConfiguration")`), so a document the
+        // published schema ADMITS can still state no acceleration state: a container that names
+        // no `Status` asks for none at all, which S3 reports by naming the element the
+        // configuration must specify
+        // ([`crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE`], under that code's own fixed
+        // sentence) rather than as a document that did not validate — the caller has to add the
+        // state, not repair the document. An element the caller opened and closed around nothing
+        // states none either and is answered the same way, by the boundary before this handler
+        // runs (`crate::service::published_refusal`), so one condition is worded one way. A
+        // value the element DOES state that is outside `BucketAccelerateStatus` is the other
+        // fault, the element's text being outside the published vocabulary: the boundary refuses
+        // that as the document it is, and the guard below answers it if the generated set and
+        // the enum ever part.
+        let Some(status) = input.accelerate_configuration.status.as_deref() else {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE,
+                crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_STATUS,
+                crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE,
+            ));
+        };
+
+        if !BUCKET_ACCELERATE_STATUS_VALUES.contains(&status) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_XML_CODE,
                 MALFORMED_XML_STATUS,
-                // That code's own FIXED published sentence, sent whole and alone: the code
-                // says the document did not validate against the published schema, and
-                // that schema is the same for every document, so nothing about this
-                // request is appended to it — the rule
-                // [`crate::state::LifecycleConfigurationRejection::message`] already states
-                // for this service.
+                // That code's own FIXED published sentence, sent whole and alone: the code says
+                // the document did not validate against the published schema, and that schema
+                // is the same for every document, so nothing about this request is appended to
+                // it — the rule
+                // [`crate::state::LifecycleConfigurationRejection::message`] already states for
+                // this service.
                 crate::state::MALFORMED_XML_MESSAGE,
             ));
-        };
+        }
 
         // The payload is judged BEFORE the store is touched, so a refused request leaves
         // the bucket's current Transfer Acceleration state exactly as it was.

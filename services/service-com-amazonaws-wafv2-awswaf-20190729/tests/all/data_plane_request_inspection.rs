@@ -2,7 +2,7 @@
 
 //! What the DATA plane reads out of one web request, and what it serves for it.
 //!
-//! Seven rules, each asserted over a table that spans its class rather than one recorded
+//! Eight rules, each asserted over a table that spans its class rather than one recorded
 //! request:
 //!
 //! * a `FieldToMatch$Cookies` match pattern selects cookies by their EXACT key, because a
@@ -13,6 +13,9 @@
 //! * a `GeoMatchStatement` labels every request it inspects with the country and region of
 //!   the address it reads, whether or not it matches, and a `LabelMatchStatement` keyed on
 //!   that namespace acts on the labelled request;
+//! * a SAMPLE of a request reports the labels applied by rules whose statement MATCHED it
+//!   and no others, while the request itself carries every label anything attached while
+//!   inspecting it;
 //! * the token inspection of a Bot Control group at `InspectionLevel` `TARGETED` labels a
 //!   request by what it made of its WAF token, for the same kind of acting rule;
 //! * an `IPSetReferenceStatement` judges the address the CONNECTION came from, and reads a
@@ -418,8 +421,8 @@ async fn the_header_order_field_is_the_colon_joined_lower_cased_names() {
 
 /// A geo match rule LABELS every request it inspects, whether or not its own criterion
 /// matches, and a label-match rule keyed on the namespace those labels live in acts on
-/// every request so labelled. A sample of the request reports every label it carries,
-/// the ones an inspection added among them.
+/// every request so labelled. A sample of the request reports a label only where the rule
+/// that applied it MATCHED.
 #[tokio::test]
 async fn a_geo_match_rule_labels_every_request_it_inspects() {
     /// What one row's geo rule matches against, and what the acting rule is keyed on.
@@ -431,6 +434,9 @@ async fn a_geo_match_rule_labels_every_request_it_inspects() {
         label_match: Value,
         /// Whether the acting rule must block the request.
         blocked: bool,
+        /// Whether the GEO rule's own criterion matches the request, which is what decides
+        /// whether a sample reports the labels it attached.
+        geo_matched: bool,
     }
 
     let cases = [
@@ -439,6 +445,7 @@ async fn a_geo_match_rule_labels_every_request_it_inspects() {
             countries: json!(["US", "CA"]),
             label_match: json!({ "Scope": "NAMESPACE", "Key": "awswaf:clientip:geo:country" }),
             blocked: true,
+            geo_matched: true,
         },
         Case {
             case: "the namespace rule acts on a geo rule that did NOT match, because the \
@@ -446,18 +453,21 @@ async fn a_geo_match_rule_labels_every_request_it_inspects() {
             countries: json!(["NZ"]),
             label_match: json!({ "Scope": "NAMESPACE", "Key": "awswaf:clientip:geo:country" }),
             blocked: true,
+            geo_matched: false,
         },
         Case {
             case: "the region namespace is labelled too",
             countries: json!(["NZ"]),
             label_match: json!({ "Scope": "NAMESPACE", "Key": "awswaf:clientip:geo:region" }),
             blocked: true,
+            geo_matched: false,
         },
         Case {
             case: "a label rule keyed on a namespace nothing labelled acts on nothing",
             countries: json!(["NZ"]),
             label_match: json!({ "Scope": "NAMESPACE", "Key": "awswaf:forwardedip:geo:country" }),
             blocked: false,
+            geo_matched: false,
         },
     ];
 
@@ -505,24 +515,168 @@ async fn a_geo_match_rule_labels_every_request_it_inspects() {
             case.case,
             decision.labels
         );
-        // `SampledHTTPRequest$Labels` is "labels applied to the web request", so whichever
-        // dimension SETTLED the request reports every label the request carried, the
-        // geographic ones the inspection added among them — the acting rule where it
-        // blocked, and the web ACL's own `DefaultAction` dimension where nothing did.
+        // `SampledHTTPRequest$Labels` is "labels applied to the web request by matching
+        // rules", so whichever dimension SETTLED the request reports the geographic labels
+        // only where the geo rule's own criterion matched; where it did not, the labels are
+        // carried by the request but no matching rule applied them.
         let settled_metric = if case.blocked {
             "act-on-the-label".to_string()
         } else {
             name.clone()
         };
         let reported = sampled_labels(&waf, &web_acl_arn, &settled_metric).await;
-        assert!(
+        assert_eq!(
             reported
                 .iter()
                 .any(|label| label == "awswaf:clientip:geo:country:US"),
+            case.geo_matched,
             "case {:?}: expected the sample under {settled_metric:?} to report the country \
-             label the inspection added, got {reported:?}",
-            case.case
+             label={}, got {reported:?}",
+            case.case,
+            case.geo_matched
         );
+    }
+}
+
+/// A SAMPLE of a request reports the labels applied by rules whose statement MATCHED it,
+/// and no others: `SampledHTTPRequest$Labels` is "labels applied to the web request by
+/// matching rules"
+/// (`smithy_query(query="doc",shape="SampledHTTPRequest",member="Labels")`), while the
+/// request itself carries every label anything attached while inspecting it.
+///
+/// The rows span what the rule generalises over — where a label came from (an inspection
+/// the statement performs, a rule's own `RuleLabels`) crossed with whether the rule that
+/// attached it matched — so a label's being reported follows from the verdict of the rule
+/// that applied it and not from the request carrying it.
+#[tokio::test]
+async fn a_sample_reports_only_the_labels_matching_rules_applied() {
+    /// What one row's first rule inspects and labels with, and what the sample of the
+    /// request must report once the second rule has settled it.
+    struct Case {
+        case: &'static str,
+        /// The `Statement` of the first rule, which only COUNTS what it matches.
+        inspect: Value,
+        /// The `RuleLabels` that rule carries.
+        rule_labels: &'static [&'static str],
+        /// The `Statement` of the second rule, which BLOCKS what it matches.
+        act: Value,
+        /// The labels the sample under the settling dimension must report, each as the
+        /// whole label or the suffix a namespace this test does not know qualifies.
+        expected: &'static [&'static str],
+    }
+
+    let cases = [
+        Case {
+            case: "a geo statement that matched applied the geographic labels it attached",
+            inspect: json!({ "GeoMatchStatement": { "CountryCodes": ["US"] } }),
+            rule_labels: &[],
+            act: json!({
+                "LabelMatchStatement": {
+                    "Scope": "NAMESPACE",
+                    "Key": "awswaf:clientip:geo:country",
+                }
+            }),
+            expected: &[
+                "awswaf:clientip:geo:country:US",
+                "awswaf:clientip:geo:region:US-OR",
+            ],
+            },
+        Case {
+            case: "a geo statement that did NOT match applied nothing, though the request \
+                   carries its labels and the acting rule fires on them",
+            inspect: json!({ "GeoMatchStatement": { "CountryCodes": ["AQ"] } }),
+            rule_labels: &[],
+            act: json!({
+                "LabelMatchStatement": {
+                    "Scope": "NAMESPACE",
+                    "Key": "awswaf:clientip:geo:country",
+                }
+            }),
+            expected: &[],
+        },
+        Case {
+            case: "a matching rule's own RuleLabels are what it applied",
+            inspect: byte_match(
+                json!({ "UriPath": {} }),
+                "orders",
+                "CONTAINS",
+                no_transformations(),
+            ),
+            rule_labels: &["probe:seen"],
+            act: byte_match(
+                json!({ "UriPath": {} }),
+                "orders",
+                "CONTAINS",
+                no_transformations(),
+            ),
+            expected: &[":probe:seen"],
+        },
+        Case {
+            case: "a rule that did not match applied none of its RuleLabels",
+            inspect: byte_match(
+                json!({ "UriPath": {} }),
+                "statements",
+                "CONTAINS",
+                no_transformations(),
+            ),
+            rule_labels: &["probe:seen"],
+            act: byte_match(
+                json!({ "UriPath": {} }),
+                "orders",
+                "CONTAINS",
+                no_transformations(),
+            ),
+            expected: &[],
+        },
+    ];
+
+    let (waf, engine) = Waf::sharing_engine();
+    for (row, case) in cases.iter().enumerate() {
+        let name = format!("sampled-labels-{row}");
+        let mut inspect = acl_rule("inspect", 0, case.inspect.clone(), json!({ "Count": {} }));
+        if !case.rule_labels.is_empty() {
+            inspect["RuleLabels"] = json!(case
+                .rule_labels
+                .iter()
+                .map(|label| json!({ "Name": label }))
+                .collect::<Vec<Value>>());
+        }
+        let (web_acl_arn, stage) = in_front(
+            &waf,
+            &name,
+            json!([
+                inspect,
+                acl_rule("act", 1, case.act.clone(), json!({ "Block": {} })),
+            ]),
+            json!({}),
+        )
+        .await;
+        let request = request_from(IN_PROCESS_CLIENT_IP, "/prod/orders", "", &[]);
+        let decision = decided(&engine, &stage, &request, case.case);
+        assert!(
+            !decision.action.is_allow(),
+            "case {:?}: expected the acting rule to block the request, got {:?} with the \
+             labels {:?}",
+            case.case,
+            decision.action,
+            decision.labels
+        );
+        let reported = sampled_labels(&waf, &web_acl_arn, "act").await;
+        assert_eq!(
+            reported.len(),
+            case.expected.len(),
+            "case {:?}: expected the sample to report {} label(s), {:?}, got {reported:?}",
+            case.case,
+            case.expected.len(),
+            case.expected
+        );
+        for expected in case.expected {
+            assert!(
+                reported.iter().any(|got| got.ends_with(expected)),
+                "case {:?}: expected the sample to report {expected:?}, got {reported:?}",
+                case.case
+            );
+        }
     }
 }
 

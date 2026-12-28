@@ -3,7 +3,7 @@
 //! @op CreateClusterSubnetGroup
 //!
 //! Inserts a new cluster subnet group into this service's store and reports it
-//! back: the folded name, the description as given, the VPC the group's subnets
+//! back: the name as the request spelled it, the description as given, the VPC the group's subnets
 //! are in, each subnet with the Availability Zone it resolves to, and the tags
 //! the request carried. A second create under the same name is refused with
 //! `ClusterSubnetGroupAlreadyExistsFault`, and a `SubnetIds` entry the account
@@ -206,11 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
-        // "Amazon Redshift stores the value as a lowercase string", so the stored
-        // name — the one uniqueness is decided on and the one every read reports
-        // — is the folded form, not what the request spelled.
-        let name = st::normalized_subnet_group_name(&input.cluster_subnet_group_name);
-        if name == st::RESERVED_SUBNET_GROUP_NAME {
+        // The name is stored as the request SPELLED it: it is the identifier every
+        // read of the group reports back. What is case-BLIND is the resolution of
+        // one (`store.subnet_group`), so the name is unique without regard to case
+        // and the reserved name is recognised in any spelling, which is what the
+        // folded form below is for.
+        let name = input.cluster_subnet_group_name.clone();
+        if st::normalized_subnet_group_name(&name) == st::RESERVED_SUBNET_GROUP_NAME {
             return Err(crate::scaffolded::Scaffolded::validation(format!(
                 "Invalid value for ClusterSubnetGroupName: '{}'. The name must not be \"Default\".",
                 input.cluster_subnet_group_name

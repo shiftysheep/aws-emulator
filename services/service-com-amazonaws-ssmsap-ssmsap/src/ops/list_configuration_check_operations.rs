@@ -14,7 +14,10 @@
 //! the result by the members the listing itself reports
 //! ([`crate::state::CONFIGURATION_CHECK_FILTER_NAMES`]), and the page is taken by
 //! [`crate::state::page`] so a `NextToken` resumes exactly where the previous page
-//! stopped. The listing REPORTS: it materialises only the status changes the clock
+//! stopped — in the mode it was handed out under, which is part of the scope that token
+//! names a position in ([`crate::state::Listing::ConfigurationCheckOperations`]), so a
+//! token of one mode presented under the other is refused rather than resumed from.
+//! The listing REPORTS: it materialises only the status changes the clock
 //! already owed ([`crate::state::ComAmazonawsSsmsapSsmsapState::settle`]) and writes
 //! nothing else.
 //!
@@ -201,17 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region_state = state.region(&region);
         // `ApplicationId` is required, so the listing is always scoped to ONE
         // application — which must be registered in this Region, an absent one being the
-        // `ResourceNotFoundException` this operation models.
-        if !region_state.applications.contains_key(&input.application_id) {
-            return Err(
-                ListConfigurationCheckOperationsErrorModeled::ResourceNotFoundException(
-                    crate::state::not_found(crate::state::application_not_found_message(
-                        &input.application_id,
-                    )),
-                )
-                .into(),
-            );
-        }
+        // `ResourceNotFoundException` this operation models, decided and worded in the one
+        // place this service answers that condition from.
+        region_state
+            .existing_application(&input.application_id)
+            .map_err(ListConfigurationCheckOperationsErrorModeled::ResourceNotFoundException)?;
 
         // The records the mode selects, narrowed by every filter the request carries
         // (several filters narrow together), each paired with the key the listing is
@@ -234,9 +231,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             matching,
             input.max_results,
             input.next_token.as_deref(),
+            // The scope a token of this listing names a position in: the endpoint, the
+            // application AND the mode, since the mode is what decides which of the
+            // application's runs are reported at all — a key the collapsed listing handed
+            // out has runs the collapse removed sorting below it, which the other mode
+            // owes the caller and would otherwise skip.
             crate::state::Listing::ConfigurationCheckOperations {
                 region: &region,
                 application_id: &input.application_id,
+                latest_per_check,
             },
             state.page_token_key(),
         )

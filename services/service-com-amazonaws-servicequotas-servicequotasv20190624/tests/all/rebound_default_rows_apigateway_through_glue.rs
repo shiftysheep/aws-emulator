@@ -453,7 +453,7 @@ const PLANES_UNDER_NO_CODE: &[(&str, &str)] = &[
     ("apigateway", "Tags per API"),
     ("apigateway", "Integrations per API"),
     ("apigateway", "WebSocket frame size"),
-    ("apigateway", "WebSocket APIs per account per Region"),
+    ("apigateway", "WebSocket idle connection timeout"),
     ("apigateway", "Models per API"),
     ("apigateway", "Base path mappings per domain name"),
     ("apigateway", "Authorizers per HTTP API"),
@@ -464,7 +464,8 @@ const PLANES_UNDER_NO_CODE: &[(&str, &str)] = &[
     ("application-autoscaling", "Scalable targets for Aurora"),
     ("athena", "Burst multiplier quota for StopQueryExecution API"),
     ("athena", "Burst multiplier quota for BatchGetQueryExecution API"),
-    ("athena", "Burst multiplier quota for StartQueryExecution API"),
+    ("athena", "Burst multiplier quota for GetWorkGroup API"),
+    ("athena", "DML query timeout"),
     ("glue", "Rate of CreateTable requests"),
     ("glue", "Rate of StartWorkflowRun requests"),
 ];

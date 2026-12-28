@@ -93,26 +93,40 @@ fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
 /// series its usage is read from.
 ///
 /// Every row is published under the `L-` code AWS mints for it. This service publishes one
-/// row per stream class per location, and the ones under a code whose stream class and
+/// row per stream class per location beside the size one application may take, and the ones
+/// under a code whose stream class and
 /// location no source available here states are left to the default-quota-set gap rather
 /// than published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
 /// rest of that service's catalog: a code identifies ONE quota, and a capacity row names the
 /// location it is counted in — in its `QuotaName`, in its usage series and in its sentence —
 /// so a row this catalog cannot cite is not published at all.
+///
+/// The capacity planes whose stream class and location a source available here states are
+/// published in code order below: the `Gen4n` GPUs of `eu-north-1`, the `Gen5n` GPUs of
+/// `ap-northeast-1`, `eu-central-1`, `eu-west-1` and `us-west-2`, the `Gen6n` GPUs of
+/// `ap-northeast-2`, `ap-south-1` and `us-east-1`, and the `Gen6e` GPUs of `eu-central-1`
+/// and `us-east-1`.
 pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
     vec![
         // The capacity planes whose stream class and location a source available here
-        // states, in code order: the `Gen4n` GPUs of `eu-north-1`, the `Gen5n` GPUs of
-        // `eu-central-1`, `eu-west-1` and `us-west-2`, the `Gen6n` GPUs of `ap-northeast-2`
-        // and `ap-south-1`, and the `Gen6e` GPUs of `eu-central-1` and `us-east-1`. Every
-        // one of them is published at the GPU count this service publishes a location's
-        // capacity at before any increase is granted, which is the figure the recorded
-        // listing states for the cited rows alike.
+        // states, in code order. Every one of them is published at the GPU count this
+        // service publishes a location's capacity at before any increase is granted, which
+        // is the figure the recorded listing states for the cited rows alike.
         gpu_capacity("L-261849DF", "Gen5n", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-29F0D4B0", "Gen4n", "eu-north-1", NEW_LOCATION_GPUS),
+        // The APPLICATION SIZE plane: the gibibytes one application may take, which this
+        // service publishes with the unit in the quota's own name and at the limit a source
+        // available here states for its code. The sentence AWS publishes under that code is
+        // not among that data, and this service has no SOURCED row of that shape — every
+        // sentence it states is a per-location capacity's — so the row publishes none rather
+        // than a wording chosen here, and it carries one the moment its own sentence can be
+        // sourced (see the module header).
+        quota("Application size (GiB)", 100.0).code("L-3E4E3BE1"),
+        gpu_capacity("L-3EEB31F4", "Gen6n", "us-east-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-57293BF5", "Gen6n", "ap-northeast-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-8D495FC3", "Gen5n", "us-west-2", NEW_LOCATION_GPUS),
+        gpu_capacity("L-9CFB776D", "Gen5n", "ap-northeast-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D525546C", "Gen6e", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D8F36457", "Gen6e", "us-east-1", NEW_LOCATION_GPUS),

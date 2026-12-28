@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateNetworkingFlexCostAllocationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateNetworkingFlexCostAllocationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! "Associates a flex cost allocation policy with one or more network resources": a BATCH
+//! operation over network resources, named directly by resource id or through a scope of an
+//! account, an Amazon VPC or a subnet. Every resource the policy can take is associated and
+//! reported among the associations; every resource it cannot — an id that is no resource of the
+//! policy's own type, a scope resource that is not this account's, or a resource that already
+//! answers to a policy — is reported as a batch ITEM failure rather than refusing the whole
+//! call, so this operation answers 200 whatever mix of resources it was given.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateNetworkingFlexCostAllocationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The two ceilings the operation publishes are facts of the REQUEST and of the POLICY rather
+//! than of one resource, so each refuses the call: the resources one request may name together,
+//! and the active associations one policy may hold.
+//!
+//! The association slice, its one writer and the wording of every item live in
+//! `crate::state::networking_flex_cost_allocation_policies` beside the store, so this operation
+//! and `DisassociateNetworkingFlexCostAllocationPolicy` cannot hold two readings of one
+//! association.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +162,312 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateNetworkingFlexCostAllocationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateNetworkingFlexCostAllocationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use ::std::time::SystemTime;
+
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            FLEX_COST_ALLOCATION_ASSOCIATION_MODE_DIRECT,
+            FLEX_COST_ALLOCATION_ASSOCIATION_MODE_SCOPE,
+            FlexCostAllocationPolicyAssociationClaim, MAX_CLIENT_TOKEN_CHARS,
+            MAX_FLEX_COST_ALLOCATION_ASSOCIATION_RESOURCES,
+            MAX_FLEX_COST_ALLOCATION_POLICY_ASSOCIATIONS, flex_cost_allocation_invalid_resource,
+            flex_cost_allocation_network_resource_matches,
+            flex_cost_allocation_policy_association_limit_exceeded,
+            flex_cost_allocation_policy_id_is_well_formed,
+            flex_cost_allocation_policy_id_not_found,
+            flex_cost_allocation_resource_already_associated,
+            flex_cost_allocation_scope_resource_is_own, idempotent_parameter_mismatch,
+            invalid_flex_cost_allocation_policy_id, require_service_state,
+            stored_bytes_exhausted_message, too_many_flex_cost_allocation_resources,
+        };
+
+        // Nothing about this operation's answer depends on the request's metadata: an association
+        // carries no Region of its own — it belongs to the account, and the policy it is made
+        // against carries the Region in its own ARN.
+        let _ = ctx;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request" (`$DryRun`): this operation answers the flag AHEAD of reading the
+        // request's own parameters, which is where its recorded dry run puts it — the verdict is
+        // about the CALLER, so it does not wait on the resources the request names or on the
+        // policy it names being one the account holds. Nothing is written on this path.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // "Unique, case-sensitive identifier that you provide to ensure the idempotency of the
+        // request" (`$ClientToken`): the token map keeps whatever it is given for the process's
+        // lifetime, so its length is bounded the way every other idempotent call of this crate
+        // bounds it. The model puts no `@length` on this member at all.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "clientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} characters"
+            )));
+        }
+
+        // "The ID of the flex cost allocation policy to associate" (`$FcaPolicyId`): a value
+        // outside the id's own published form is not an id this account was ever issued, so it is
+        // refused before anything is looked up — which is what lets a caller tell "not a policy
+        // id" from "no such policy".
+        if !flex_cost_allocation_policy_id_is_well_formed(&input.fca_policy_id) {
+            return Err(invalid_flex_cost_allocation_policy_id(&input.fca_policy_id));
+        }
+
+        // "You must specify NetworkResourceIds, NetworkResourceScope, or both"
+        // (`$NetworkResourceIds`): a request naming neither asks for no resource at all.
+        let named_ids: &[String] = input.network_resource_ids.as_deref().unwrap_or_default();
+        let scope = input.network_resource_scope.as_ref();
+        if named_ids.is_empty() && scope.is_none() {
+            return Err(Scaffolded::missing_parameter(
+                "Either NetworkResourceIds or NetworkResourceScope must be specified",
+            ));
+        }
+
+        // The resources this call acts on, in the order the request named them: the ids it names
+        // directly, then the resources its scope is defined by. "A request can include at most 20
+        // distinct resources in total" (`$NetworkResourceIds`), so a resource named twice — in
+        // both members, or twice in one — is ONE resource, acted on once and counted once.
+        let mut requested: Vec<(&str, &'static str)> = Vec::new();
+        for (network_resource_id, mode) in named_ids
+            .iter()
+            .map(|id| (id.as_str(), FLEX_COST_ALLOCATION_ASSOCIATION_MODE_DIRECT))
+            .chain(
+                scope
+                    .into_iter()
+                    .flat_map(|scope| scope.resource_ids.iter())
+                    .map(|id| (id.as_str(), FLEX_COST_ALLOCATION_ASSOCIATION_MODE_SCOPE)),
+            )
+        {
+            if !requested
+                .iter()
+                .any(|(already, _mode)| *already == network_resource_id)
+            {
+                requested.push((network_resource_id, mode));
+            }
+        }
+        if requested.len() > MAX_FLEX_COST_ALLOCATION_ASSOCIATION_RESOURCES {
+            return Err(too_many_flex_cost_allocation_resources(requested.len()));
+        }
+
+        // The resources this call asks for, as a replayed `ClientToken` is judged against them: the
+        // distinct resources, each with the mode it was named in, in the order the request named
+        // them.
+        let asked: Vec<(String, String)> = requested
+            .iter()
+            .map(|(network_resource_id, mode)| {
+                ((*network_resource_id).to_string(), (*mode).to_string())
+            })
+            .collect();
+
+        // What this call would retain for the process's lifetime beyond the fixed-size members
+        // the store decides: the resource id of every association it stores, and the client token
+        // the token map keeps. Asked against the store's budget below, the way every other writer
+        // of this crate asks it.
+        let payload_bytes = requested
+            .iter()
+            .fold(0usize, |bytes, (network_resource_id, _mode)| {
+                bytes.saturating_add(network_resource_id.len())
+            })
+            .saturating_add(input.client_token.as_deref().map_or(0, str::len));
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // Idempotency: one token names the REQUEST it was first given with, so a replay of that
+        // request reports the associations it made and stores nothing, while the same token with
+        // any other request — another policy, or another set of resources, wider or narrower —
+        // names associations the caller did not ask for and is refused rather than answered. The
+        // request is compared as the store recorded it, so no path holds a second reading of what
+        // was asked.
+        if let Some(claim) = input.client_token.as_deref().and_then(|token| {
+            store
+                .flex_cost_allocation_policy_association_client_tokens
+                .get(token)
+                .cloned()
+        }) {
+            if claim.fca_policy_id != input.fca_policy_id
+                || claim.network_resource_scope_type
+                    != scope.map(|scope| scope.resource_type.clone())
+                || claim.network_resources != asked
+            {
+                return Err(idempotent_parameter_mismatch());
+            }
+            // The replay ANSWERS with what the token already did: the associations it made, read
+            // back out of the store, and no failure — every resource of this request that the
+            // token could take it took, and a resource it already answers to is this token's own
+            // association rather than one of the call's failures. Nothing is resolved and nothing
+            // is stored on this path.
+            return Ok(AssociateNetworkingFlexCostAllocationPolicyOutput {
+                fca_policy_associations: Some(stored_associations(
+                    &store,
+                    &claim.fca_policy_association_ids,
+                )),
+                fca_policy_association_failures: Some(Vec::new()),
+            });
+        }
+
+        // "Associates a flex cost allocation policy with one or more network resources": the
+        // policy the association is OF has to be one the account holds, which is a refusal of the
+        // whole call rather than a per-resource item.
+        let network_resource_type = store
+            .flex_cost_allocation_policy(&input.fca_policy_id)
+            .ok_or_else(|| flex_cost_allocation_policy_id_not_found(&input.fca_policy_id))?
+            .view
+            .network_resource_type
+            .clone()
+            .unwrap_or_default();
+
+        // Every resource the policy CAN take, and the item every resource it cannot is reported
+        // as. A resource is resolved against the FORM of its id and the association slice alone:
+        // the published failure codes name neither a resource that does not exist nor one owned
+        // elsewhere ("the resource ID is malformed, the resource type doesn't match the policy,
+        // or the scope is an account other than yours",
+        // `FlexCostAllocationOperationFailure$FailureCode`), so whether some other service holds
+        // the resource is not a question this operation asks.
+        let mut associable: Vec<(&str, &'static str)> = Vec::new();
+        let mut failures = Vec::new();
+        for (network_resource_id, mode) in &requested {
+            let network_resource_id = *network_resource_id;
+            // A resource named through a scope is one the scope is DEFINED by — an account, an
+            // Amazon VPC or a subnet — and a resource named directly is one the policy itself
+            // applies to, so each is held to the form its own member publishes.
+            let scoped = scope.filter(|_| *mode == FLEX_COST_ALLOCATION_ASSOCIATION_MODE_SCOPE);
+            let well_formed = match scoped {
+                Some(scope) => flex_cost_allocation_scope_resource_is_own(
+                    &scope.resource_type,
+                    network_resource_id,
+                ),
+                None => flex_cost_allocation_network_resource_matches(
+                    &network_resource_type,
+                    network_resource_id,
+                ),
+            };
+            if !well_formed {
+                let reason = match scoped {
+                    Some(scope) => format!(
+                        "The resource {network_resource_id} does not define a scope of type {} in \
+                         this account.",
+                        scope.resource_type
+                    ),
+                    None => format!(
+                        "The resource {network_resource_id} is not a network resource of type \
+                         {network_resource_type}, which is the type policy {} applies to.",
+                        input.fca_policy_id
+                    ),
+                };
+                failures.push(flex_cost_allocation_invalid_resource(
+                    network_resource_id,
+                    reason,
+                ));
+                continue;
+            }
+            // "A network resource can have only one active association, across all policies"
+            // (this operation's own documentation): a resource that already answers to a policy —
+            // this one included — is reported rather than associated a second time, which is what
+            // makes a repeat of one call carrying no client token report what it already did
+            // instead of doubling it.
+            if let Some(held) = store.flex_cost_allocation_resource_association(network_resource_id)
+            {
+                failures.push(flex_cost_allocation_resource_already_associated(
+                    network_resource_id,
+                    held.fca_policy_id.as_deref().unwrap_or_default(),
+                ));
+                continue;
+            }
+            associable.push((network_resource_id, mode));
+        }
+
+        // Every ceiling is asked of a call that will WRITE, a replay having answered above.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateNetworkingFlexCostAllocationPolicy"))
+        // "A policy can have up to 100 active associations" (this operation's own documentation)
+        // — the published quota, asked before the write and only of the resources that would
+        // actually be associated.
+        let held = store.flex_cost_allocation_policy_association_count(&input.fca_policy_id);
+        if held.saturating_add(associable.len()) > MAX_FLEX_COST_ALLOCATION_POLICY_ASSOCIATIONS {
+            return Err(flex_cost_allocation_policy_association_limit_exceeded(
+                &input.fca_policy_id,
+                held,
+                associable.len(),
+            ));
+        }
+        if store.would_exceed_stored_bytes(payload_bytes) {
+            return Err(Scaffolded::request_limit_exceeded(
+                stored_bytes_exhausted_message(store.stored_bytes(), payload_bytes),
+            ));
+        }
+
+        // The store mints each association id, reads the instant off the clock and records the
+        // instant the association is expected to apply to traffic, so this handler decides none of
+        // them twice. One call makes its associations at ONE instant, so they carry the same
+        // `AssociatedAt`.
+        let associated_at = SystemTime::now();
+        let fca_policy_association_ids: Vec<String> = associable
+            .iter()
+            .map(|(network_resource_id, mode)| {
+                store.insert_flex_cost_allocation_policy_association(
+                    &input.fca_policy_id,
+                    network_resource_id,
+                    mode,
+                    associated_at,
+                )
+            })
+            .collect();
+        if let Some(token) = input.client_token.clone() {
+            // The token records the REQUEST it was given with beside the associations it made, so
+            // a replay is judged against what was asked rather than against what was stored.
+            store
+                .flex_cost_allocation_policy_association_client_tokens
+                .insert(
+                    token,
+                    FlexCostAllocationPolicyAssociationClaim {
+                        fca_policy_id: input.fca_policy_id.clone(),
+                        network_resource_scope_type: scope
+                            .map(|scope| scope.resource_type.clone()),
+                        network_resources: asked,
+                        fca_policy_association_ids: fca_policy_association_ids.clone(),
+                    },
+                );
+        }
+        // The bytes these records and the token retain are charged against the store's budget at
+        // the write, so no path can store them uncharged.
+        store.add_stored_bytes(payload_bytes);
+
+        // Both lists are collections this service knows the contents of in full, so each is
+        // reported as a PRESENT-AND-EMPTY element when it holds nothing: a client that reads one
+        // unconditionally to decide what to do next is handed an answer either way. The
+        // associations are read back OUT of the store, so the caller is told exactly what a later
+        // reader of them will report rather than values held only in this stack frame.
+        Ok(AssociateNetworkingFlexCostAllocationPolicyOutput {
+            fca_policy_associations: Some(stored_associations(
+                &store,
+                &fca_policy_association_ids,
+            )),
+            fca_policy_association_failures: Some(failures),
+        })
     }
+}
+
+/// The associations the store holds under `fca_policy_association_ids`, in the order the ids were
+/// given — the ONE reading of an answer out of the store, so a fresh call and a replayed
+/// `ClientToken` report an association the same way.
+///
+/// An id the store holds nothing under is left out rather than reported empty: a
+/// `DisassociateNetworkingFlexCostAllocationPolicy` may have removed what a replayed token made,
+/// and an association that no longer exists is not one to report.
+fn stored_associations(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    fca_policy_association_ids: &[String],
+) -> Vec<FlexCostAllocationPolicyAssociationDescription> {
+    fca_policy_association_ids
+        .iter()
+        .filter_map(|fca_policy_association_id| {
+            store
+                .flex_cost_allocation_policy_association(fca_policy_association_id)
+                .cloned()
+        })
+        .collect()
 }

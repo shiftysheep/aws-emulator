@@ -25,26 +25,14 @@
 //! generous deadline passes ([`settled_stack`]).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cloudformation_agentcore_wire::{
+    agentcore, build_router, cloudformation, settled_stack,
+};
 use crate::query_wire::{form_encode, opt_element, outputs_of};
-
-/// The region every request here is signed for.
-const REGION: &str = "us-east-1";
-
-/// How long a clock-owed transition is waited for before the wait is a failure.
-const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
-
-/// How often a wait looks again.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-/// The signing name both AgentCore planes share (`sigv4Name: bedrock-agentcore`).
-const AGENTCORE: &str = "bedrock-agentcore";
 
 /// The three records CloudFormation keeps about a resource's place in a stack. Source: the
 /// reserved `aws:cloudformation:` tag keys CloudFormation's own documentation names (this
@@ -54,116 +42,6 @@ const STACK_PROVENANCE_TAGS: &[&str] = &[
     "aws:cloudformation:stack-id",
     "aws:cloudformation:logical-id",
 ];
-
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_cloudformation_cloudformation::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    router.register_service(
-        service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::EmulatedService::new(
-            engine,
-        ),
-    );
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `service`, which is what
-/// routes the request. The signature is never checked: request authentication is off.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
-         SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
-    )
-}
-
-/// Call one CloudFormation action over its awsQuery wire.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    action: &str,
-    members: &[(String, String)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
-}
-
-/// Call one AgentCore control-plane operation over its own restJson1 wire.
-async fn agentcore(
-    router: &MultiServiceRouter,
-    method: &str,
-    uri: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body.map(|document| document.to_string()).unwrap_or_default();
-    let mut request = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header(
-            "host",
-            format!("bedrock-agentcore-control.{REGION}.amazonaws.com"),
-        )
-        .header("authorization", authorization(AGENTCORE));
-    if !payload.is_empty() {
-        request = request.header("content-type", "application/json");
-    }
-    let request = request
-        .body(Bytes::from(payload))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let answer: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, answer)
-}
-
-/// Whether a stack status is one a deployment STOPS in.
-fn is_terminal(stack_status: &str) -> bool {
-    stack_status.ends_with("_COMPLETE") || stack_status.ends_with("_FAILED")
-}
-
-/// Poll `DescribeStacks` until the stack rests in a terminal status, and answer that body.
-async fn settled_stack(router: &MultiServiceRouter, case: &str, stack_name: &str) -> String {
-    let deadline = Instant::now() + SETTLE_DEADLINE;
-    loop {
-        let (status, body) = cloudformation(
-            router,
-            "DescribeStacks",
-            &[("StackName".to_string(), stack_name.to_string())],
-        )
-        .await;
-        if status == 200 && opt_element(&body, "StackStatus").is_some_and(|it| is_terminal(&it)) {
-            return body;
-        }
-        if Instant::now() >= deadline {
-            panic!(
-                "case {case:?}: timed out waiting for the stack to rest in a terminal status; \
-                 last saw HTTP {status} with {body}"
-            );
-        }
-        tokio::time::sleep(POLL_INTERVAL).await;
-    }
-}
 
 /// Deploy a stack whose one resource is a policy engine declaring `declared` as its `Tags`,
 /// with `stack_tags` propagated by `CreateStack`, and answer the engine ARN it published.

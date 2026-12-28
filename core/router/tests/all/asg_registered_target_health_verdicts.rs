@@ -12,8 +12,10 @@
 //! determine its health status" — and then carries what they decided:
 //! `healthy` with NO reason and NO description ("if the target state is healthy, a reason code
 //! is not provided"), or `unhealthy` once `UnhealthyThresholdCount` consecutive checks found
-//! nothing answering, worded as the model words that condition
-//! (`Target.Timeout` — "the health check requests timed out"). A check is a connection to the
+//! nothing answering, worded as the FAMILY making those checks words such a check — for the
+//! Network Load Balancer this suite's registrations sit behind, `Target.FailedHealthChecks`,
+//! "the load balancer received an error while establishing a connection to the target or the
+//! target response was malformed". A check is a connection to the
 //! target on the group's effective health-check port
 //! — `HealthCheckPort` where it names one, the port the target receives traffic on where it
 //! names the modelled default — so it arrives only while an inbound rule of a security group
@@ -111,11 +113,13 @@ const INITIAL: &str = "initial";
 const HEALTHY: &str = "healthy";
 const UNHEALTHY: &str = "unhealthy";
 
-/// The `TargetHealthReasonEnum` value a check NOTHING answered within its own timeout is
-/// reported under: "`Target.Timeout` - The health check requests timed out"
-/// (`TargetHealth$Reason`), which is the model's reason for that condition whatever family of
-/// load balancer performed the check.
-const TIMED_OUT: &str = "Target.Timeout";
+/// The `TargetHealthReasonEnum` value a check NOTHING answered is reported under for the family
+/// making the checks here: a Network Load Balancer words such a check as the connection it could
+/// get no answer over — "`Target.FailedHealthChecks` - The load balancer received an error while
+/// establishing a connection to the target or the target response was malformed"
+/// (`TargetHealth$Reason`), the reason its own target-health reference publishes for a failed
+/// check.
+const UNANSWERED: &str = "Target.FailedHealthChecks";
 
 /// The `LifecycleState` and `HealthStatus` a group reports for an instance that is in service
 /// ( `smithy_query(query="shape",shape="Instance")`: `LifecycleState` includes `InService`,
@@ -947,9 +951,9 @@ fn an_nlb_target_reaches_its_verdict_on_the_effective_health_check_port() {
                         verdict.reason.as_deref(),
                         verdict.health_check_port.as_deref()
                     ),
-                    (UNHEALTHY, Some(TIMED_OUT), Some(row.checked_port)),
+                    (UNHEALTHY, Some(UNANSWERED), Some(row.checked_port)),
                     "case {:?}: expected the first verdict to be {UNHEALTHY}/\
-                     {TIMED_OUT} on the checks of port {}, got {verdict:?}",
+                     {UNANSWERED} on the checks of port {}, got {verdict:?}",
                     row.case,
                     row.checked_port
                 );

@@ -173,10 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, date_time, now_ms, validate_account_source, AccountPool,
+            acting_identity_arn, date_time, now_ms, validate_account_source, AccountPool,
             API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE, DOMAIN_STATUS_AVAILABLE,
             MAX_ACCOUNT_POOLS_PER_DOMAIN,
         };
@@ -186,6 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -266,6 +269,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the pool, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let pool = AccountPool {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -277,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ROOT unit — the unit a resource created without an explicit one hangs
             // under.
             domain_unit_id: root_domain_unit_id,
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             // Nothing has updated the pool yet, so its last update IS its creation and
             // no principal has updated it.

@@ -1,27 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A maintenance window records a run of itself only once an occurrence of its own schedule has
-//! come round.
+//! A maintenance window records a run of itself once an occurrence of its own schedule has come
+//! round.
 //!
 //! RULE under test: "Describes the information about an execution of a maintenance window"
 //! (`smithy_query(query="shape",shape="MaintenanceWindowExecution")`) — an execution record, and
 //! the `WindowExecutionId` and `StartTime` ("the time the execution started") it carries, exists
-//! for an occurrence of the window that has BEGUN and for nothing else. So a window whose next
-//! occurrence is still ahead reports `WindowExecutions: []`, however much is registered with it:
-//! creating the window, registering a target and registering a task start no occurrence of it, and
-//! the occurrences it is still going to open at are reported by a DIFFERENT operation,
-//! `DescribeMaintenanceWindowSchedule`, as `ScheduledWindowExecutions`. Once the clock HAS reached
-//! an occurrence, that occurrence opens exactly one run, which the clock carries to a terminal
-//! `MaintenanceWindowExecutionStatus` and which reads back by the id it was executed under.
+//! for an occurrence of the window that has BEGUN. An occurrence the clock HAS reached opens
+//! exactly one run, which the clock carries to a terminal `MaintenanceWindowExecutionStatus` and
+//! which reads back by the id it was executed under; an occurrence the window has already run at is
+//! not one it runs at again, and the occurrences still ahead of it are reported by a DIFFERENT
+//! operation, `DescribeMaintenanceWindowSchedule`, as `ScheduledWindowExecutions`.
 //!
-//! Every occurrence a row here is about stands FURTHER ahead of the create than the lead-in this
-//! emulator compresses, or has already passed; the one occurrence inside that lead — a window
-//! created to run within minutes — is pinned by `all/maintenance_window_first_run_inside_the_lead.rs`.
+//! Every occurrence a row here is about has already passed. The FIRST occurrence of a window
+//! created to run later is brought forward to the instant the window had work to run, which
+//! `all/maintenance_window_first_run_inside_the_lead.rs` and
+//! `all/maintenance_window_first_run_of_a_deferred_schedule.rs` pin.
 //!
-//! The rows span the class the rule generalises over: the FORM of the schedule (a one-time
-//! `at(...)` instant, a rate in minutes and in days and in months, a daily cron, a weekly cron, a
-//! body in this service's own cron dialect) and how far ahead of the create its first occurrence
-//! stands (minutes, an hour, half a day, days, a month, a year).
+//! The rows span the class the rule generalises over: the FORM of the schedule (a rate in minutes,
+//! in hours and in days) and how far behind the create the occurrence the clock has reached stands.
 //!
 //! The harness is the one in `all/maintenance_window_first_run_lead.rs`, which pins the other side
 //! of the same rule — which occurrence a window that HAS run will run at next. The ONE thing
@@ -38,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_instance_managed_nodes::Emulator;
 use crate::maintenance_window_first_run_lead::{
-    opened_runs, runs, upcoming, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
+    opened_runs, runs, window_on, DEADLINE, LOOKS, NON_TERMINAL, POLL_PAUSE,
 };
 use crate::maintenance_window_waits_for_the_work_it_started::{
     automation_task, given_runbook, is_terminal, reported_actions, run_until, ssm, status_of,
@@ -76,23 +73,6 @@ pub(crate) fn at_in(ahead: Duration) -> String {
     format!("at({})", at.format("%Y-%m-%dT%H:%M:%S"))
 }
 
-/// A daily cron naming ONE hour of the day — the hour standing half a day from the clock, so the
-/// occurrence it names is always far ahead whenever the row runs.
-fn daily_cron() -> String {
-    let hour = (::chrono::Timelike::hour(&::chrono::Utc::now()) + 12) % 24;
-    format!("cron(0 {hour} ? * * *)")
-}
-
-/// A weekly cron naming ONE weekday — the day three days from today, so the occurrence it names
-/// is always days ahead whenever the row runs. The day-of-week field states the three-letter
-/// name the service's cron reference documents.
-fn weekly_cron() -> String {
-    const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-    let today = ::chrono::Datelike::weekday(&::chrono::Utc::now()).num_days_from_sunday() as usize;
-    let day = WEEKDAYS[(today + 3) % WEEKDAYS.len()];
-    format!("cron(0 2 ? * {day} *)")
-}
-
 /// Look at `window_id`'s runs again until one of them reports a terminal status, or until
 /// [`DEADLINE`] passes, and answer every run the window holds then.
 pub(crate) async fn settled_runs(router: &MultiServiceRouter, case: &str, window_id: &str) -> Vec<Value> {
@@ -115,127 +95,7 @@ pub(crate) async fn settled_runs(router: &MultiServiceRouter, case: &str, window
     }
 }
 
-/// Register one node target with `window_id` — the shape a client registers before it registers a
-/// task — and answer the `WindowTargetId`.
-async fn register_target(router: &MultiServiceRouter, case: &str, window_id: &str) -> String {
-    let (status, registered) = call(
-        router,
-        "RegisterTargetWithMaintenanceWindow",
-        &json!({
-            "WindowId": window_id,
-            "ResourceType": "INSTANCE",
-            "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: the target must be registered, got {status} {registered}"
-    );
-    registered["WindowTargetId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: the register reports a WindowTargetId, got {registered}"))
-        .to_string()
-}
-
-/// RULE: a window whose next occurrence is still AHEAD has opened no run — the create and the
-/// registrations started none — while the occurrences it is going to open at are reported as its
-/// upcoming executions.
-#[tokio::test]
-async fn a_window_whose_occurrence_is_still_ahead_opens_no_run() {
-    // (case, the schedule, how far the window's creation is moved back)
-    let rows: [(&str, String, Duration); 8] = [
-        (
-            "a one-time instant an hour ahead",
-            at_in(Duration::from_secs(3_600)),
-            Duration::ZERO,
-        ),
-        (
-            "a one-time instant a year ahead",
-            at_in(365 * ONE_DAY),
-            Duration::ZERO,
-        ),
-        (
-            // One occurrence a day, half a day ahead of the create: the schedule the reported
-            // defect was filed about.
-            "a daily cron at a fixed hour",
-            daily_cron(),
-            Duration::ZERO,
-        ),
-        (
-            "a weekly cron on one weekday",
-            weekly_cron(),
-            Duration::ZERO,
-        ),
-        (
-            "a rate of one day",
-            "rate(1 day)".to_string(),
-            Duration::ZERO,
-        ),
-        (
-            "a rate of thirty days",
-            "rate(30 days)".to_string(),
-            Duration::ZERO,
-        ),
-        (
-            // The series is anchored at the creation, so a window created a fifth of a period ago
-            // has its first occurrence four fifths of a period ahead.
-            "a rate in minutes whose first occurrence is still ahead",
-            "rate(10 minutes)".to_string(),
-            Duration::from_secs(120),
-        ),
-        (
-            // A body in this service's own cron dialect, naming the last day of one January
-            // years from now.
-            "a dialect cron naming an instant years ahead",
-            "cron(0 0 L 1 ? 2099)".to_string(),
-            Duration::ZERO,
-        ),
-    ];
-
-    for (ordinal, (case, schedule, aged)) in rows.into_iter().enumerate() {
-        let (router, engine) = router_with_engine();
-        let window_id = window_on(
-            &router,
-            &engine,
-            case,
-            &format!("never-run-window-{ordinal}"),
-            &schedule,
-            aged,
-            true,
-        )
-        .await;
-        // A registered target as well as a registered task: neither registration starts an
-        // occurrence of the window.
-        register_target(&router, case, &window_id).await;
-
-        // However often the window is read it holds no run: one opened by the READING rather than
-        // by the clock shows up as a later look answering differently.
-        for look in 0..LOOKS {
-            let listed = runs(&router, case, &window_id).await;
-            assert!(
-                listed.is_empty(),
-                "case {case:?}: look {look} expected no execution of a window that has never run, \
-                 got {listed:?}"
-            );
-            ::tokio::time::sleep(POLL_PAUSE).await;
-        }
-
-        // What the window IS waiting for is reported where a client reads it: the occurrences
-        // ahead of it, as `ScheduledWindowExecutions`.
-        let scheduled = upcoming(&router, case, &window_id).await;
-        assert!(
-            !scheduled.is_empty()
-                && scheduled
-                    .iter()
-                    .all(|at| at["ExecutionTime"].as_str().is_some()),
-            "case {case:?}: the occurrences the window is still going to open at are reported as \
-             its upcoming executions, got {scheduled:?}"
-        );
-    }
-}
-
-/// RULE, the other way round: an occurrence the clock HAS reached opens exactly one run, whatever
+/// RULE: an occurrence the clock HAS reached opens exactly one run, whatever
 /// form the schedule takes — and reading the window again neither opens another nor replaces it.
 #[tokio::test]
 async fn an_occurrence_the_clock_has_reached_opens_one_run() {

@@ -123,9 +123,9 @@ const ROWS: &[PublishedRow] = &[
     // the five-minute window those counts are published over; the unique DESTINATIONS a
     // replication configuration replicates to, which is a different quota from the rules
     // themselves; and the RULE plane of one lifecycle policy.
-    published_row("ecr", "L-CFEB8E8D", "Registered repositories", 10_000.0)
+    published_row("ecr", "L-CFEB8E8D", "Registered repositories", 100_000.0)
         .period(5, "MINUTE")
-        .metered(resource_count(ECR_USAGE_SERVICE, "RegisteredRepositories"))
+        .metered(resource_count(ECR_USAGE_SERVICE, "RepositoryCount"))
         .describe(
             "The maximum number of repositories that you can create in this account in the \
              current Region.",

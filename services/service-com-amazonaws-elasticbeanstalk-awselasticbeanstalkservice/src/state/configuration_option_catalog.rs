@@ -482,6 +482,24 @@ pub(super) const OPTION_PROXY_SERVER: &str = "ProxyServer";
 /// deployed to an environment's instances.
 pub(super) const NAMESPACE_COMMAND: &str = "aws:elasticbeanstalk:command";
 
+/// The namespace of the options about the APPLICATION an environment runs, as
+/// the published option reference names it.
+pub(super) const NAMESPACE_APPLICATION: &str = "aws:elasticbeanstalk:application";
+
+/// Its one option: "the path to which to send health check requests" — the path
+/// the load balancer this service provisions requests when it checks an
+/// instance.
+pub(super) const OPTION_APPLICATION_HEALTHCHECK_URL: &str = "Application Healthcheck URL";
+
+/// The namespace of the health-reporting options — which health system an
+/// environment runs and how the agent on its instances reports.
+pub(super) const NAMESPACE_HEALTH_REPORTING: &str =
+    "aws:elasticbeanstalk:healthreporting:system";
+
+/// The option of that namespace saying whether the health agent the platform
+/// runs on an environment's instances authorizes its reports.
+pub(super) const OPTION_ENHANCED_HEALTH_AUTH_ENABLED: &str = "EnhancedHealthAuthEnabled";
+
 /// The namespace holding the options that say how an environment's instances are
 /// LAUNCHED, as the published option reference names it.
 pub(super) const NAMESPACE_CONTROL: &str = "aws:elasticbeanstalk:control";
@@ -837,8 +855,8 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         .with_max_length(255),
     // aws:elasticbeanstalk:application — the application's health check path.
     ConfigurationOption::new(
-        "aws:elasticbeanstalk:application",
-        "Application Healthcheck URL",
+        NAMESPACE_APPLICATION,
+        OPTION_APPLICATION_HEALTHCHECK_URL,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     )
@@ -946,23 +964,30 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         LOAD_BALANCER_TYPE_CLASSIC,
     )
     .with_values(LOAD_BALANCER_TYPES),
+    // The role Elastic Beanstalk itself assumes for the environment. The
+    // published reference states NO default for it, exactly as for the instance
+    // profile above: the role is one the ACCOUNT supplies, so a configuration
+    // that names none puts none in force and the option is in force at no value
+    // until a caller sets one. The role a request that names none is launched
+    // with is what the environment provisioning passes, not a value this option
+    // carries.
     ConfigurationOption::new(
         NAMESPACE_ENVIRONMENT,
         "ServiceRole",
         CHANGE_SEVERITY_NO_INTERRUPTION,
-        "aws-elasticbeanstalk-service-role",
+        "",
     )
     .with_max_length(500),
     // aws:elasticbeanstalk:healthreporting:system — basic or enhanced health.
     ConfigurationOption::new(
-        "aws:elasticbeanstalk:healthreporting:system",
+        NAMESPACE_HEALTH_REPORTING,
         "HealthCheckSuccessThreshold",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "Ok",
     )
     .with_values(&["Degraded", "Ok", "Severe", "Warning"]),
     ConfigurationOption::new(
-        "aws:elasticbeanstalk:healthreporting:system",
+        NAMESPACE_HEALTH_REPORTING,
         "SystemType",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "basic",
@@ -1196,6 +1221,12 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         "aws:ec2:instances",
+        "SpotAllocationStrategy",
+        CHANGE_SEVERITY_RESTART_ENVIRONMENT,
+        "",
+    ),
+    ConfigurationOption::new(
+        "aws:ec2:instances",
         "SpotFleetOnDemandBase",
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
@@ -1231,14 +1262,14 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "",
     ),
     ConfigurationOption::new(
-        "aws:elasticbeanstalk:healthreporting:system",
+        NAMESPACE_HEALTH_REPORTING,
         "ConfigDocument",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
     ConfigurationOption::new(
-        "aws:elasticbeanstalk:healthreporting:system",
-        "EnhancedHealthAuthEnabled",
+        NAMESPACE_HEALTH_REPORTING,
+        OPTION_ENHANCED_HEALTH_AUTH_ENABLED,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
@@ -1973,8 +2004,7 @@ pub(super) const OPTION_HOOKS_PACKAGE_URL: &str = "HooksPkgUrl";
 ///
 /// RECORDED BEHAVIOUR, not modelled and not in the published option reference:
 /// the awsQuery `DescribeConfigurationSettings` answers in this project's
-/// recorded corpus carry these
-/// [`NAMESPACE_TEMPLATE_PARAMETER`] entries in the resolved set of a
+/// recorded corpus carry these entries in the resolved set of a
 /// configuration nobody wrote them into, so they belong to the set the platform
 /// version puts in force rather than to what a caller configured. They are
 /// listed as (namespace, option name) pairs and not as
@@ -1987,7 +2017,10 @@ pub(super) const OPTION_HOOKS_PACKAGE_URL: &str = "HooksPkgUrl";
 /// builds: the instance type's family, the proxy's static-file mappings, the
 /// environment properties passed to the application, the source of the
 /// application version deployed in it, the package of platform hooks its
-/// instances run and the port those instances serve on.
+/// instances run and the port those instances serve on — plus the flag saying
+/// whether that environment has a database COUPLED to it, which the service
+/// answers for the environment it provisions rather than taking from a caller
+/// ([`OPTION_HAS_COUPLED_DATABASE`]).
 pub const PLATFORM_SUPPLIED_OPTIONS: &[(&str, &str)] = &[
     (NAMESPACE_TEMPLATE_PARAMETER, OPTION_INSTANCE_TYPE_FAMILY),
     (NAMESPACE_TEMPLATE_PARAMETER, OPTION_STATIC_FILES),
@@ -1998,7 +2031,21 @@ pub const PLATFORM_SUPPLIED_OPTIONS: &[(&str, &str)] = &[
     ),
     (NAMESPACE_TEMPLATE_PARAMETER, OPTION_HOOKS_PACKAGE_URL),
     (NAMESPACE_TEMPLATE_PARAMETER, OPTION_INSTANCE_PORT),
+    (NAMESPACE_RDS_DB_INSTANCE, OPTION_HAS_COUPLED_DATABASE),
 ];
+
+/// The namespace of the database instance an environment can have COUPLED to
+/// it, as the published configuration-option reference names it. The options
+/// inside it describe a database this emulator provisions none of, so the
+/// catalog publishes no description of them
+/// ([`super::configuration_option_namespaces::UNDESCRIBED_CONFIGURATION_NAMESPACES`]).
+pub const NAMESPACE_RDS_DB_INSTANCE: &str = "aws:rds:dbinstance";
+
+/// Whether the environment has a database coupled to it — the one option of
+/// that namespace the platform SUPPLIES rather than takes from a configuration:
+/// a caller couples a database by asking for one, and the service is what
+/// answers whether the environment ended up with one.
+pub const OPTION_HAS_COUPLED_DATABASE: &str = "HasCoupledDatabase";
 
 /// The parameters above the service fills from the CONFIGURATION's own input
 /// rather than deriving for the stack it builds: the proxy's static-file
@@ -2754,7 +2801,9 @@ fn setting_stack_resource(
 /// while the configuration holds none ([`CONFIGURATION_FILLED_SUPPLIED_OPTIONS`])
 /// — whereas a parameter the service derives ITSELF is the service's whatever
 /// value stands behind it, which is how the recorded answers attribute the
-/// parameters of the environment stack (see [`PLATFORM_SUPPLIED_OPTIONS`]).
+/// parameters of the environment stack (see [`PLATFORM_SUPPLIED_OPTIONS`]). That
+/// holds for a set that provisioned no stack too: the layer a parameter is owed
+/// to is the one that OWNS it, whether or not a value stands behind it yet.
 pub fn resolved_option_setting_details(
     catalog: &[&'static ConfigurationOption],
     supplied: &[(&'static str, &'static str)],
@@ -2828,26 +2877,34 @@ pub fn resolved_option_setting_details(
 /// environment, beyond the ones a platform version publishes a `DefaultValue`
 /// for and the parameters it fills ([`service_filled_option`]): the machine
 /// image the platform version boots its instances from, the Availability
-/// Zones its Auto Scaling group spans and the security groups the load balancer
-/// it provisions is reached through are the service's to choose, so the layer
-/// behind their value is the service even where the published catalogue states
-/// no fixed default for them — the image is a different one per platform version
-/// and region, the zones are the ones the account has, and the balancer and its
-/// group are resources this service creates for the environment.
+/// Zones its Auto Scaling group spans, the security groups the load balancer
+/// it provisions is reached through, the check that balancer makes on an
+/// instance and the authorization of the health agent the platform runs on
+/// those instances are the service's to resolve, so the layer behind their value
+/// is the service even where the published catalogue states no fixed default for
+/// them — the image is a different one per platform version and region, the
+/// zones are the ones the account has, and the balancer, its group, its health
+/// check and the health agent are resources this service creates and runs for
+/// the environment.
 ///
 /// Every OTHER option the catalogue publishes no default for stays owed to no
 /// layer until a caller sets it: it names a resource of the caller's own (a
 /// subnet, a security group OF THE INSTANCES, an SSH key, a block device
-/// mapping, a certificate) or a value the service computes per deployment rather
-/// than putting one in force.
+/// mapping, a certificate, the role the service assumes) or a value the service
+/// computes per deployment rather than putting one in force.
 ///
 /// RECORDED BEHAVIOUR, same source as [`OPTION_SOURCE_SERVICE`]: the recorded
-/// answers attribute these three to the service and the sibling options of their
+/// answers attribute these to the service and the sibling options of their
 /// namespaces that the catalogue gives no default for to no layer.
 const SERVICE_RESOLVED_OPTIONS: &[(&str, &str)] = &[
     (NAMESPACE_AUTOSCALING_ASG, OPTION_CUSTOM_AVAILABILITY_ZONES),
     (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
     (NAMESPACE_ELB_LOAD_BALANCER, OPTION_SECURITY_GROUPS),
+    (NAMESPACE_APPLICATION, OPTION_APPLICATION_HEALTHCHECK_URL),
+    (
+        NAMESPACE_HEALTH_REPORTING,
+        OPTION_ENHANCED_HEALTH_AUTH_ENABLED,
+    ),
 ];
 
 /// Whether the option `(namespace, option_name)` is one of those — see

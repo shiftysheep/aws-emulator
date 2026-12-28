@@ -12,7 +12,9 @@
 //! the resource its delete retires.
 //!
 //! So a tag read resolves the ARN it is handed to the RECORD that ARN names and answers
-//! that record's own tag map. The resolution is the one each resource kind's own read
+//! that record's own tag map, and a tag WRITE resolves it exactly the same way and
+//! changes that same map — which is what makes the tag set a write left the tag set the
+//! next read reports. The resolution is the one each resource kind's own read
 //! already does — the ARN must match a stored ARN in every field and name a resource in
 //! the region the request was signed for, so an ARN of another partition, region or
 //! account resolves to nothing rather than to the resource that shares its identifier —
@@ -41,7 +43,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::*;
-use crate::ops::types::ResourceNotFoundException;
+use crate::ops::types::{ResourceNotFoundException, ServiceQuotaExceededException};
 
 /// The `ResourceType` a modelled refusal names an organization centralization rule by:
 /// the hyphen-separated token its ARN carries
@@ -120,6 +122,21 @@ impl TaggedResourceKind {
         })
     }
 
+    /// The resource's own API name, the word every modelled refusal about a resource of
+    /// this kind reports as `ResourceType` — one reading of that name, so a refusal this
+    /// surface words and that kind's own operations word name the same resource.
+    pub fn resource_type(self) -> &'static str {
+        match self {
+            Self::TelemetryRule => RULE_RESOURCE_TYPE,
+            Self::TelemetryPipeline => PIPELINE_RESOURCE_TYPE,
+            Self::CentralizationRule => CENTRALIZATION_RULE_RESOURCE_TYPE,
+            Self::S3TableIntegration => S3_TABLE_INTEGRATION_RESOURCE_TYPE,
+            Self::DatasetIntegration => DATASET_INTEGRATION_RESOURCE_TYPE,
+            Self::Connector => CONNECTOR_RESOURCE_TYPE,
+            Self::ThirdPartyEnrichment => ENRICHMENT_RESOURCE_TYPE,
+        }
+    }
+
     /// What a READ of a resource of this kind that nothing answers is refused with: the
     /// fixed sentence that kind's own Get reports, the requested ARN as `ResourceId` —
     /// the member modelled for it — and the resource's own API name as `ResourceType`.
@@ -128,12 +145,12 @@ impl TaggedResourceKind {
             Self::TelemetryRule => ResourceNotFoundException {
                 message: Some(RULE_NOT_FOUND_MESSAGE.to_string()),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(RULE_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
             Self::TelemetryPipeline => ResourceNotFoundException {
                 message: Some(PIPELINE_NOT_FOUND_MESSAGE.to_string()),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(PIPELINE_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
             // The centralization rule's read names the rule and the region it was looked
             // for in, the two variable parts of that resource's own not-found sentence
@@ -145,23 +162,23 @@ impl TaggedResourceKind {
                     arn_resource_id(arn)
                 )),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(CENTRALIZATION_RULE_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
             Self::S3TableIntegration => ResourceNotFoundException {
                 message: Some(INTEGRATION_NOT_FOUND_MESSAGE.to_string()),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(S3_TABLE_INTEGRATION_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
             Self::DatasetIntegration => dataset_integration_not_found(arn.to_string()),
             Self::Connector => ResourceNotFoundException {
                 message: Some(CONNECTOR_NOT_FOUND_MESSAGE.to_string()),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(CONNECTOR_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
             Self::ThirdPartyEnrichment => ResourceNotFoundException {
                 message: Some(ENRICHMENT_NOT_FOUND_MESSAGE.to_string()),
                 resource_id: Some(arn.to_string()),
-                resource_type: Some(ENRICHMENT_RESOURCE_TYPE.to_string()),
+                resource_type: Some(self.resource_type().to_string()),
             },
         }
     }
@@ -187,6 +204,31 @@ fn tagged_resource_not_found(
             resource_type: None,
         },
     }
+}
+
+/// The most tags one resource of this service holds.
+///
+/// `TagMapInput`'s own `@length` admits at most 50 tags in ONE write
+/// (`smithy_query(query="shape",shape="TagMapInput")`), which is the bound a create's
+/// `Tags` map is refused outside; the tag set a resource accumulates over several writes
+/// keeps the same bound, so no sequence of writes grows one record's tag map without end.
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// Why a tagging WRITE was refused.
+///
+/// The two refusals the write surface can report: the ARN names no resource this store
+/// holds in the caller's own region, which is the read's own refusal
+/// ([`TaggedResourceKind::not_found`]), or the write would take the addressed resource
+/// past [`MAX_TAGS_PER_RESOURCE`]. Each operation lifts these into the error its own
+/// model declares for them.
+#[derive(Debug)]
+pub enum TagWriteRefusal {
+    /// No resource of the caller's own region answers the requested ARN.
+    NotFound(ResourceNotFoundException),
+    /// The resource is there, and the tags the write would add do not fit on it. Boxed:
+    /// the modelled quota shape is the larger of the two by some way, and a refusal is
+    /// the rare answer, so the common `Ok` path does not carry its width.
+    QuotaExceeded(Box<ServiceQuotaExceededException>),
 }
 
 /// The tags a record holds, as the modelled `TagMapOutput` a read reports.
@@ -242,6 +284,128 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
         };
         tags.map(reported_tag_map)
             .ok_or_else(|| tagged_resource_not_found(kind, region, arn))
+    }
+
+    /// The tag map of the resource `arn` names in `region` at `now_ms`, for a caller
+    /// that is about to CHANGE it.
+    ///
+    /// It resolves exactly as [`Self::resource_tags`] does — the same ARN reading and the
+    /// same per-kind lookup — so a write and a read of one ARN reach the same record's
+    /// one tag map, or neither reaches a record at all.
+    fn resource_tags_mut(
+        &mut self,
+        region: &str,
+        arn: &str,
+        now_ms: i64,
+    ) -> Option<&mut BTreeMap<String, String>> {
+        match TaggedResourceKind::of_arn(arn)? {
+            TaggedResourceKind::TelemetryRule => {
+                let key = self.resolve_key(region, arn)?;
+                self.telemetry_rules
+                    .get_mut(&key)
+                    .filter(|record| record.exists_at(now_ms))
+                    .map(|record| &mut record.tags)
+            }
+            TaggedResourceKind::TelemetryPipeline => {
+                let key = self.resolve_pipeline_key(region, arn)?;
+                self.telemetry_pipelines
+                    .get_mut(&key)
+                    .map(|record| &mut record.tags)
+            }
+            TaggedResourceKind::CentralizationRule => {
+                let key = self.resolve_centralization_key(region, arn)?;
+                self.centralization_rules
+                    .get_mut(&key)
+                    .map(|record| &mut record.tags)
+            }
+            TaggedResourceKind::S3TableIntegration => {
+                let key = self.resolve_s3_table_integration_key(region, arn)?;
+                self.s3_table_integrations
+                    .get_mut(&key)
+                    .map(|record| &mut record.tags)
+            }
+            TaggedResourceKind::DatasetIntegration => self
+                .dataset_integration_mut(region, arn)
+                .map(|record| &mut record.tags),
+            TaggedResourceKind::Connector => {
+                let key = self.resolve_connector_key(region, arn)?;
+                self.connectors.get_mut(&key).map(|record| &mut record.tags)
+            }
+            TaggedResourceKind::ThirdPartyEnrichment => {
+                let key = self.resolve_third_party_enrichment_key(region, arn)?;
+                self.third_party_enrichments
+                    .get_mut(&key)
+                    .map(|record| &mut record.tags)
+            }
+        }
+    }
+
+    /// Attach `tags` to the resource `arn` names in `region` at `now_ms`: a key the
+    /// resource does not carry is added, a key it already carries takes the submitted
+    /// value, and every other key it holds is left exactly where it was.
+    ///
+    /// Refused when no resource of the caller's own region answers the ARN, and when the
+    /// keys the write would ADD would take the resource past
+    /// [`MAX_TAGS_PER_RESOURCE`] — in which case nothing is written, so a refused write
+    /// leaves the tag set a later read reports untouched.
+    pub fn tag_resource(
+        &mut self,
+        region: &str,
+        arn: &str,
+        tags: &HashMap<String, String>,
+        now_ms: i64,
+    ) -> Result<(), TagWriteRefusal> {
+        let kind = TaggedResourceKind::of_arn(arn);
+        let Some(held) = self.resource_tags_mut(region, arn, now_ms) else {
+            return Err(TagWriteRefusal::NotFound(tagged_resource_not_found(
+                kind, region, arn,
+            )));
+        };
+        // Only a key the resource does not already carry grows its tag set, so a write
+        // that re-values keys it already holds fits however full the resource is. The
+        // count is taken BEFORE anything is stored: a refused write changes nothing.
+        let added = tags.keys().filter(|key| !held.contains_key(*key)).count();
+        if held.len().saturating_add(added) > MAX_TAGS_PER_RESOURCE {
+            return Err(TagWriteRefusal::QuotaExceeded(Box::new(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "this resource already holds {} tags, and {added} more would take it \
+                         past the maximum of {MAX_TAGS_PER_RESOURCE} tags per resource",
+                        held.len()
+                    )),
+                    resource_id: Some(arn.to_string()),
+                    resource_type: kind.map(|kind| kind.resource_type().to_string()),
+                    service_code: Some(ARN_SERVICE.to_string()),
+                    ..Default::default()
+                },
+            )));
+        }
+        for (key, value) in tags {
+            held.insert(key.clone(), value.clone());
+        }
+        Ok(())
+    }
+
+    /// Remove the tags `keys` names from the resource `arn` names in `region` at
+    /// `now_ms`: a key the resource carries is dropped, a key it does not carry is
+    /// already absent, and every other key it holds is left exactly where it was.
+    ///
+    /// Refused only when no resource of the caller's own region answers the ARN.
+    pub fn untag_resource(
+        &mut self,
+        region: &str,
+        arn: &str,
+        keys: &[String],
+        now_ms: i64,
+    ) -> Result<(), ResourceNotFoundException> {
+        let kind = TaggedResourceKind::of_arn(arn);
+        let Some(held) = self.resource_tags_mut(region, arn, now_ms) else {
+            return Err(tagged_resource_not_found(kind, region, arn));
+        };
+        for key in keys {
+            held.remove(key);
+        }
+        Ok(())
     }
 }
 

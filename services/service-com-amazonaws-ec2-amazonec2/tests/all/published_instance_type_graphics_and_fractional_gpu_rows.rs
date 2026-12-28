@@ -322,13 +322,14 @@ async fn card_figures_of_a_graphics_type_are_its_published_ones() {
     let (router, _engine) = ec2_query::emulator();
     let rows: [PublishedMember; 9] = [
         PublishedMember {
-            case: "the queues the fourth generation family's adapter gives an interface",
+            case: "the queues the fourth generation family's adapter gives an interface of its \
+                   narrowest size",
             instance_type: "g4dn.xlarge",
             path: &["defaultEnaQueueCountPerInterface"],
-            expected: Some("32"),
+            expected: Some("8"),
         },
         PublishedMember {
-            case: "the same count at a size eight times its width",
+            case: "the full count of that adapter, at a size eight times its width",
             instance_type: "g4dn.8xlarge",
             path: &["defaultEnaQueueCountPerInterface"],
             expected: Some("32"),

@@ -1992,6 +1992,11 @@ fn record_outcome(
 /// service: it routes in process, so no network client is configured here and this
 /// service names no other service's crate. Path-style addressing is what the emulated
 /// S3 service routes on (its operations are bound under a `{Bucket}` path label).
+///
+/// The endpoint it is addressed at and the scope it signs under are ONE Region
+/// (`state::in_process_endpoint`): a regional endpoint signs under its own Region, so a call
+/// addressed at one and signed for another is answered about its authorization header
+/// instead of being served.
 fn s3_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -1999,10 +2004,13 @@ fn s3_client(
     let config = ::aws_sdk_s3::Config::builder()
         .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
         .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        // The endpoint is a FIXED literal (see `state::in_process_endpoint`): no
-        // request-derived text reaches the host, so nothing a caller sends can
-        // re-point this call, which carries the emulator's own credentials.
-        .endpoint_url(super::in_process_endpoint("s3"))
+        // The endpoint is the one that serves `region` (see
+        // `state::in_process_endpoint`): the call is signed for that Region, and a
+        // request signed for one Region at another Region's endpoint presents a scope
+        // that endpoint does not sign under. Nothing but a region token reaches the
+        // host, so nothing a caller sends can re-point this call, which carries the
+        // emulator's own credentials.
+        .endpoint_url(super::in_process_endpoint("s3", region))
         .force_path_style(true)
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
@@ -2021,9 +2029,9 @@ fn s3_client(
 
 /// A CodeCommit client over the in-process callback into this same emulator.
 ///
-/// Built exactly like [`s3_client`], for the same reasons: a fixed endpoint literal, the
-/// emulator's own credentials, and no retry, timeout or stalled-stream machinery, because
-/// the transport is in process.
+/// Built exactly like [`s3_client`], for the same reasons: the endpoint of the Region the
+/// call is signed for, the emulator's own credentials, and no retry, timeout or
+/// stalled-stream machinery, because the transport is in process.
 fn code_commit_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -2031,7 +2039,7 @@ fn code_commit_client(
     let config = ::aws_sdk_codecommit::Config::builder()
         .behavior_version(::aws_sdk_codecommit::config::BehaviorVersion::latest())
         .region(::aws_sdk_codecommit::config::Region::new(region.to_string()))
-        .endpoint_url(super::in_process_endpoint("codecommit"))
+        .endpoint_url(super::in_process_endpoint("codecommit", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_codecommit::config::retry::RetryConfig::disabled())
@@ -2054,7 +2062,7 @@ fn lambda_client(
     let config = ::aws_sdk_lambda::Config::builder()
         .behavior_version(::aws_sdk_lambda::config::BehaviorVersion::latest())
         .region(::aws_sdk_lambda::config::Region::new(region.to_string()))
-        .endpoint_url(super::in_process_endpoint("lambda"))
+        .endpoint_url(super::in_process_endpoint("lambda", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_lambda::config::retry::RetryConfig::disabled())
@@ -2077,7 +2085,7 @@ fn kms_client(
     let config = ::aws_sdk_kms::Config::builder()
         .behavior_version(::aws_sdk_kms::config::BehaviorVersion::latest())
         .region(::aws_sdk_kms::config::Region::new(region.to_string()))
-        .endpoint_url(super::in_process_endpoint("kms"))
+        .endpoint_url(super::in_process_endpoint("kms", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_kms::config::retry::RetryConfig::disabled())

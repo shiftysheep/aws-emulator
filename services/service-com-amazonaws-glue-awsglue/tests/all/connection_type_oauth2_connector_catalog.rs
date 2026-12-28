@@ -109,10 +109,10 @@ struct GrantRow {
     grant: &'static str,
 }
 
-/// The rows: two connectors whose provider authorizes the client APPLICATION rather than a
-/// user, and three authorized through the authorization-code leg — one whose provider's
-/// endpoints the catalog publishes, one it publishes an authorization endpoint alone for, and
-/// one whose token endpoint the caller writes.
+/// The rows: three connectors whose provider authorizes the client APPLICATION rather than a
+/// user — the last of them picking between the provider's environments — and two authorized
+/// through the authorization-code leg, one whose provider's endpoints the catalog publishes and
+/// one it publishes an authorization endpoint alone for.
 const GRANT_ROWS: &[GrantRow] = &[
     GrantRow {
         case: "a connector whose provider authorizes its client application",
@@ -137,7 +137,7 @@ const GRANT_ROWS: &[GrantRow] = &[
     GrantRow {
         case: "a connector whose token endpoint the caller picks between environments",
         connection_type: "PAYPAL",
-        grant: AUTHORIZATION_CODE,
+        grant: CLIENT_CREDENTIALS,
     },
 ];
 
@@ -276,7 +276,7 @@ const FORM_ROWS: &[FormRow] = &[
     FormRow {
         case: "a provider with one token endpoint per environment of the product",
         connection_type: "PAYPAL",
-        requires: "entry must be in valid paypal token url",
+        requires: "Entry must be a valid PayPal token URL.",
         admits: &[
             "https://api-m.paypal.com/v1/oauth2/token",
             "https://api-m.sandbox.paypal.com/v1/oauth2/token",

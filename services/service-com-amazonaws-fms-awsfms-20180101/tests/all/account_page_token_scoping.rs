@@ -48,15 +48,24 @@ use crate::policy_lifecycle::{call, emulator, error_code, ACCOUNT};
 /// so the ids this suite uses differ in length and in digits.
 const FULL_SCOPE_ADMIN: &str = "100000000001";
 
-/// An administrator onboarded with an `AccountScope` naming one OTHER account,
-/// so it administers nothing of the caller's: it is an administrator of the
-/// organisation and an account of it, but it does not manage the caller.
+/// An administrator onboarded with an `AccountScope` naming one OTHER account
+/// and an `OrganizationalUnitScope` naming one organizational unit that holds no
+/// account of this organisation, so it administers nothing of the caller's: it is
+/// an administrator of the organisation and an account of it, but it does not
+/// manage the caller.
 const NARROW_SCOPE_ADMIN: &str = "500000000005";
 
 /// The one account the narrow administrator's scope does name — not the caller,
 /// which is what keeps that administrator out of the managing-administrator
 /// collection.
 const SCOPED_AWAY_ACCOUNT: &str = "555566667777";
+
+/// The one organizational unit the narrow administrator's scope names. No
+/// hierarchy is seeded for this emulator, so this unit holds no account at all —
+/// and the caller in particular — which is the other half of keeping that
+/// administrator out of the managing-administrator collection. An AWS
+/// Organizations organizational unit id.
+const SCOPED_AWAY_UNIT: &str = "ou-abc1-12345678";
 
 /// Accounts a stored policy names under the `ACCOUNT` key of its `IncludeMap`:
 /// accounts of the organisation that are no administrators of it. Both sort
@@ -147,7 +156,7 @@ async fn seeded() -> MultiServiceRouter {
     .await;
     let narrow_scope = json!({
         "AccountScope": { "Accounts": [SCOPED_AWAY_ACCOUNT] },
-        "OrganizationalUnitScope": { "AllOrganizationalUnitsEnabled": true },
+        "OrganizationalUnitScope": { "OrganizationalUnits": [SCOPED_AWAY_UNIT] },
         "RegionScope": { "AllRegionsEnabled": true },
         "PolicyTypeScope": { "AllPolicyTypesEnabled": true },
     });

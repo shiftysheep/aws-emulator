@@ -2,13 +2,13 @@
 
 //! `LookupEvents`: what an `AttributeValue`'s LENGTH decides about a lookup.
 //!
-//! The rule under test: a lookup attribute's value is read as the filter it names whatever its
-//! length — the maximum the member publishes (`@length` 1..2000, which the member's doc repeats
-//! and qualifies with four characters it says count two each) is not held to on the wire — so a
-//! value past that maximum is served the page its filter selects, which is an empty page for a
-//! value no recorded event carries. Only the floor keeps a refusal of its own: a value of no
-//! characters names nothing to filter on and is refused with
-//! `InvalidLookupAttributesException` (HTTP 400).
+//! The rule under test: a lookup attribute's value is read as the filter it names up to the
+//! maximum the member publishes (`@length` 1..2000, which the member's doc repeats and
+//! qualifies with four characters it says count two each), measured as that member COUNTS — so
+//! a value whose measure passes that maximum is no filter the service reads and is refused with
+//! `InvalidLookupAttributesException` (HTTP 400), while one at or under it is served the page
+//! its filter selects, which is an empty page for a value no recorded event carries. The floor
+//! keeps a refusal of its own words: a value of no characters names nothing to filter on.
 //!
 //! Every case goes over the wire through the shared [`super::emulator`] harness, so what is
 //! asserted is what a client sees: the HTTP status, the error code and the body.
@@ -30,16 +30,25 @@ const REFUSED_CODE: &str = "InvalidLookupAttributesException";
 /// CloudTrail's fixed sentence for a lookup attribute whose VALUE it cannot read.
 const UNREADABLE_VALUE: &str = "Lookup attribute value cannot be null or empty.";
 
-/// The maximum the member publishes and does not hold a value to:
+/// CloudTrail's fixed sentence for a lookup attribute whose value measures past the maximum
+/// the member publishes, as the recorded refusal of such a value words it.
+const OVERSIZED_VALUE: &str = "The maximum attribute value length is 2000 characters.";
+
+/// The same refusal for a value that carries any of the four characters the maximum weighs
+/// double: the length sentence, and the sentence stating that weighing after it.
+const OVERSIZED_WEIGHED_VALUE: &str = "The maximum attribute value length is 2000 characters. \
+     The following characters ('_', ' ', ',', '\\n') count as two characters towards this limit.";
+
+/// The maximum the member publishes:
 /// `smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length` 1..2000,
 /// and the member's own doc repeats it ("the maximum length for the `AttributeValue` is 2000
-/// characters"). Written out here so a value built from it is a value past the published
-/// maximum whatever the service believes.
+/// characters"). Written out here so a value built from it measures what it does whatever the
+/// service believes.
 const PUBLISHED_MAXIMUM: usize = 2_000;
 
 /// The characters the same doc qualifies that maximum with ("The following characters ('_',
-/// ' ', ',', '\n') count as two characters towards the 2000 character limit"). The
-/// qualification bounds nothing either, so a value built of them is read like any other.
+/// ' ', ',', '\n') count as two characters towards the 2000 character limit"), written here as
+/// the suite's own list.
 const DOUBLE_WEIGHED: [char; 4] = ['_', ' ', ',', '\n'];
 
 /// One value a lookup filters on: how it is built, under which key, and the sentence the
@@ -57,17 +66,18 @@ fn repeated(character: char, count: usize) -> String {
     std::iter::repeat_n(character, count).collect()
 }
 
-/// RULE: a lookup is served whatever the length of the attribute value it filters on, and a
-/// value no event carries selects nothing, so the page it answers is empty; the floor alone is
-/// refused.
+/// RULE: a lookup is served for an attribute value whose measure is at the published maximum
+/// or under it — and a value no event carries selects nothing, so the page it answers is empty
+/// — while a value whose measure passes that maximum is refused, as the empty value is refused
+/// in its own words.
 ///
-/// The rows differ along what the rule generalises over: whether the value is at the published
-/// maximum, one past it or far past it, whether the plain count or the documented weighing
-/// would carry it past, which of the four weighed characters does the carrying and where it
-/// stands in the value, how wide the characters are in bytes, and which lookup key carries the
-/// value.
+/// The rows differ along what the rule generalises over: whether the value's measure is at the
+/// published maximum, one past it or far past it, whether the plain count or the documented
+/// weighing carries it past, which of the four weighed characters does the carrying and where
+/// it stands in the value, how wide the characters are in bytes, and which lookup key carries
+/// the value.
 #[tokio::test]
-async fn an_attribute_value_of_any_length_is_read_as_the_filter_it_names() {
+async fn an_attribute_value_is_read_up_to_the_published_measure_and_refused_past_it() {
     let mut rows: Vec<Case> = vec![
         Case {
             case: "a value of exactly the published maximum in plain characters".to_string(),
@@ -79,26 +89,43 @@ async fn an_attribute_value_of_any_length_is_read_as_the_filter_it_names() {
             case: "a value one plain character past the published maximum".to_string(),
             key: "EventName",
             value: repeated('q', PUBLISHED_MAXIMUM + 1),
-            refused_with: None,
+            refused_with: Some(OVERSIZED_VALUE),
         },
         Case {
             case: "a value far past the published maximum in plain characters".to_string(),
             key: "EventName",
             value: repeated('q', PUBLISHED_MAXIMUM * 2),
-            refused_with: None,
+            refused_with: Some(OVERSIZED_VALUE),
         },
         Case {
+            // Plain characters AT the published count, plus two the member weighs double: the
+            // raw count is past the maximum and the measure is further past it.
             case: "a value mixing plain and weighed characters past the maximum".to_string(),
             key: "ResourceName",
             value: format!("{} ,", repeated('q', PUBLISHED_MAXIMUM)),
+            refused_with: Some(OVERSIZED_WEIGHED_VALUE),
+        },
+        Case {
+            // Four characters short of the published count, two of which weigh two: the
+            // measure is two short of the maximum, so the weighing alone does not carry it
+            // past.
+            case: "a value mixing plain and weighed characters inside the maximum".to_string(),
+            key: "ResourceName",
+            value: format!("{} ,", repeated('q', PUBLISHED_MAXIMUM - 4)),
             refused_with: None,
         },
         Case {
-            // One character, three bytes: a count of characters and a count of bytes differ
-            // here, and neither of them bounds the value.
+            // One character, three bytes: the measure counts characters, so this value is one
+            // character past the maximum and not past it by the bytes it spells.
             case: "a value one multi-byte character past the published maximum".to_string(),
             key: "Username",
             value: repeated('\u{4e2d}', PUBLISHED_MAXIMUM + 1),
+            refused_with: Some(OVERSIZED_VALUE),
+        },
+        Case {
+            case: "a value of the published maximum in multi-byte characters".to_string(),
+            key: "Username",
+            value: repeated('\u{4e2d}', PUBLISHED_MAXIMUM),
             refused_with: None,
         },
         Case {
@@ -108,33 +135,39 @@ async fn an_attribute_value_of_any_length_is_read_as_the_filter_it_names() {
             refused_with: Some(UNREADABLE_VALUE),
         },
     ];
-    // Each of the four characters the doc qualifies the maximum with alike: a value of them
-    // past half the published maximum would be past it under that weighing, and one at the
-    // published count with such a character at either end would be too.
+    // Each of the four characters the doc qualifies the maximum with alike: a value of HALF
+    // the published maximum in them measures exactly the maximum, one more measures past it,
+    // and a value at the published count carrying one of them anywhere measures past it too.
     for weighed in DOUBLE_WEIGHED {
+        rows.push(Case {
+            case: format!("a value of {weighed:?}, at half the published maximum"),
+            key: "EventSource",
+            value: repeated(weighed, PUBLISHED_MAXIMUM / 2),
+            refused_with: None,
+        });
         rows.push(Case {
             case: format!("a value of {weighed:?}, one past half the published maximum"),
             key: "EventSource",
             value: repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
-            refused_with: None,
+            refused_with: Some(OVERSIZED_WEIGHED_VALUE),
         });
         rows.push(Case {
-            case: format!("the published count in plain characters ending in {weighed:?}"),
+            case: format!("two short of the published count, ending in {weighed:?}"),
             key: "AccessKeyId",
-            value: format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
+            value: format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 2)),
             refused_with: None,
         });
         rows.push(Case {
             case: format!("the published count in plain characters led by {weighed:?}"),
             key: "AccessKeyId",
-            value: format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM - 1)),
-            refused_with: None,
+            value: format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
+            refused_with: Some(OVERSIZED_WEIGHED_VALUE),
         });
         rows.push(Case {
-            case: format!("a value of {weighed:?}, one past the published maximum"),
+            case: format!("one short of the published count, ending in {weighed:?}"),
             key: "EventId",
-            value: repeated(weighed, PUBLISHED_MAXIMUM + 1),
-            refused_with: None,
+            value: format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
+            refused_with: Some(OVERSIZED_WEIGHED_VALUE),
         });
     }
 

@@ -223,12 +223,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an empty name — the reading `crate::ops::describe_instances` makes of the same member
         // — so the operator can see WHICH entry was refused. The sentence itself has one writer
         // ([`crate::state::invalid_filter_value`]).
+        //
+        // Matching cost is filters x values x held values x stored VPCs and the model bounds
+        // none of them (`FilterList` and `Filter$Values` carry no `@length`), so the
+        // request-controlled factors are capped here, before any work proportional to them is
+        // done, and each value is compiled into its pattern ONCE rather than per candidate —
+        // the shape every filtered describe of this crate takes. Their PRODUCT is charged to
+        // one [`crate::state::MatchBudget`] below, which is the bound the per-factor caps
+        // cannot give.
         let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > crate::state::MAX_FILTERS {
+            return Err(crate::state::invalid_parameter_value(format!(
+                "The request carries {supplied} filters, above the maximum of {maximum}",
+                supplied = filters.len(),
+                maximum = crate::state::MAX_FILTERS,
+            )));
+        }
+        let mut selectors: Vec<crate::state::CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = crate::state::named_filter(filter.name.as_deref());
             if !is_documented_filter(name) {
                 return Err(crate::state::invalid_filter_value(name));
             }
+            let values: &[String] = filter.values.as_deref().unwrap_or_default();
+            if values.len() > crate::state::MAX_FILTER_VALUES {
+                return Err(crate::state::filter_limit_exceeded());
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so each value's size is bounded
+            // too, before any matching runs under the lock.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > crate::state::MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(crate::state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {supplied} bytes, above the maximum \
+                     of {maximum}",
+                    supplied = oversize.len(),
+                    maximum = crate::state::MAX_FILTER_VALUE_BYTES,
+                )));
+            }
+            selectors.push(crate::state::CompiledFilter::new(
+                name.to_string(),
+                values.to_vec(),
+            ));
         }
 
         let mut store = state.lock();
@@ -262,6 +300,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The default is to describe all your VPCs": the VPCs of THIS Region, which
         // `VpcIds` narrows to the ids named, and every filter must then hold ("If you
         // specify multiple filters, the filters are joined with an AND" — `Filter`).
+        //
+        // Every comparison is charged to ONE budget, so the PRODUCT of stored VPCs, filters,
+        // values, held values and value length is bounded however the caller combines them —
+        // which is also what bounds how long this holds the state lock.
+        let mut budget = crate::state::MatchBudget::new(crate::state::MAX_FILTER_MATCH_STEPS);
         let mut selected: Vec<&Vpc> = store
             .vpcs
             .values()
@@ -272,8 +315,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .iter()
                         .any(|id| vpc.vpc_id.as_deref() == Some(id.as_str()))
             })
-            .filter(|vpc| matches_every_filter(vpc, filters))
+            .filter(|vpc| matches_every_filter(vpc, &selectors, &mut budget))
             .collect();
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated page.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {steps} comparisons to \
+                     evaluate; narrow them or page with MaxResults",
+                    steps = crate::state::MAX_FILTER_MATCH_STEPS,
+                ),
+            ));
+        }
 
         // Page in `VpcId` order, which the cursor below names a position in. The store is
         // an ordered map, so its iteration order already satisfies this sort; doing it
@@ -357,8 +412,16 @@ const DEFAULT_MAX_RESULTS: usize = 1000;
 /// filter as `isDefault` as much as the `is-default` the model documents — the spelling the
 /// VPC resources' filters were first published under, which recorded `DescribeVpcs` calls
 /// use — and the same holds of `vpcId`, `dhcpOptionsId` and `ownerId`.
-const VPC_FILTERS: [&str; 14] = [
+///
+/// `cidr-block` sits beside `cidr` for the same reason: the two name the SAME reported member
+/// (`Vpc$CidrBlock`), which is the naming the sibling read of the VPC's subnets spells out —
+/// "`cidr-block` - The IPv4 CIDR block of the subnet. … You can also use `cidr` or
+/// `cidrBlock` as the filter names"
+/// (`smithy_query(query="doc",shape="DescribeSubnetsRequest",member="Filters")`) — so a
+/// describe narrowing on that member answers every spelling of it.
+const VPC_FILTERS: [&str; 15] = [
     "cidr",
+    "cidr-block",
     "cidr-block-association.association-id",
     "cidr-block-association.cidr-block",
     "cidr-block-association.state",
@@ -412,7 +475,10 @@ fn filter_values<'a>(vpc: &'a Vpc, name: &str) -> Vec<&'a str> {
     let ipv4_associations = || vpc.cidr_block_association_set.iter().flatten();
     let ipv6_associations = || vpc.ipv6_cidr_block_association_set.iter().flatten();
     match name {
-        "cidr" => vpc.cidr_block.as_deref().into_iter().collect(),
+        // "`cidr` - The primary IPv4 CIDR block of the VPC" (`$Filters`), which is the
+        // reported `Vpc$CidrBlock`: `cidr-block` names that same member, so the two resolve
+        // to one answer here rather than to two readings of it.
+        "cidr" | "cidr-block" => vpc.cidr_block.as_deref().into_iter().collect(),
         "cidr-block-association.association-id" => ipv4_associations()
             .filter_map(|association| association.association_id.as_deref())
             .collect(),
@@ -474,20 +540,22 @@ fn filter_values<'a>(vpc: &'a Vpc, name: &str) -> Vec<&'a str> {
 /// "If you specify multiple filters, the filters are joined with an AND" (`Filter`), and
 /// within one filter "if you specify multiple values for a filter, the values are joined
 /// with an OR" (`Filter$Values`) — each value matched case-sensitively, with EC2's own
-/// `*`/`?` wildcards, by [`crate::state::filter_value_matches`]. So a filter carrying no
+/// `*`/`?` wildcards, by the pattern the value was compiled into. So a filter carrying no
 /// value at all matches nothing, there being no value for the attribute to match.
-fn matches_every_filter(vpc: &Vpc, filters: &[Filter]) -> bool {
-    filters.iter().all(|filter| {
-        let name = filter.name.as_deref().unwrap_or_default();
-        let held = filter_values(vpc, name);
-        filter
-            .values
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|wanted| {
-                held.iter()
-                    .any(|value| crate::state::filter_value_matches(wanted, value))
-            })
+///
+/// The per-operation half of [`crate::state::matches_every_filter`], which holds that AND/OR
+/// evaluation for every filtered describe of this crate and charges each comparison to
+/// `budget` — so one request's filtering cannot cost more than the ceiling however it combines
+/// filters, values and value length.
+fn matches_every_filter(
+    vpc: &Vpc,
+    selectors: &[crate::state::CompiledFilter],
+    budget: &mut crate::state::MatchBudget,
+) -> bool {
+    crate::state::matches_every_filter(selectors, budget, &|name| {
+        filter_values(vpc, name)
+            .into_iter()
+            .map(::std::borrow::Cow::Borrowed)
+            .collect()
     })
 }

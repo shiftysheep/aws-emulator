@@ -168,7 +168,7 @@ impl CatalogState {
 /// The sentence a refusal about the ASSOCIATION ITSELF states: an association IS the
 /// (action, product, version) triple, so a refusal about one names all three — the action
 /// first, then what is or is not the case of it, then the product and the version the
-/// association hangs off, each named by its RESOURCE KIND
+/// association hangs off, each named as this sentence spells that resource
 /// ([`PRODUCT_IN_SENTENCE`], [`PROVISIONING_ARTIFACT_IN_SENTENCE`]).
 ///
 /// One template for both halves of the rule — a pair already stored and a pair that is not
@@ -186,15 +186,16 @@ fn association_message(
     )
 }
 
-/// How a refusal about the association names the PRODUCT the version hangs off: the kind of
-/// resource it is, spelled as the catalog's own `Product` resource — the same spelling every
-/// other refusal of this service gives a resource kind inside a sentence.
-const PRODUCT_IN_SENTENCE: &str = "Product";
+/// How a refusal about the association names the PRODUCT the version hangs off: inside this
+/// sentence the product is an ordinary noun, lower-case, NOT the emulator's internal type
+/// name for the resource.
+const PRODUCT_IN_SENTENCE: &str = "product";
 
-/// How that same refusal names the VERSION: its resource kind, the catalog's
-/// `ProvisioningArtifact`, spelled as the service spells it everywhere else a sentence names
-/// that kind (`ProvisioningArtifact not found for id: …`).
-const PROVISIONING_ARTIFACT_IN_SENTENCE: &str = "ProvisioningArtifact";
+/// How that same refusal names the VERSION: the lower-camel spelling the API itself gives
+/// that resource inside this sentence, again not the internal type name. A sentence that
+/// states a not-found for the ID LOOKUP is a different sentence and keeps its own wording
+/// ([`crate::state::provisioning_artifact_not_found_for_id_message`]).
+const PROVISIONING_ARTIFACT_IN_SENTENCE: &str = "provisioningArtifact";
 
 /// The not-found refusal, worded by the caller: the action, the product, the version and
 /// the pair a removal addresses are all refused this way, so the kind is spelled once.

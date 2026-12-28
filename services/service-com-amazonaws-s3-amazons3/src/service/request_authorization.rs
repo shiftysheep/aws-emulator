@@ -424,6 +424,40 @@ fn source_vpc_conditions<Eng: Send + Sync + 'static>(
     )
 }
 
+/// What this request answers the keys another service SUPPLIES for it with: the pairs the
+/// shared directory holds for the access key id it presents, and NONE for every other request.
+///
+/// A call an emulated service makes as a resource of its own carries the service-specific keys
+/// that name that resource — the project a CodeBuild build belongs to among them — and the
+/// service records them under the credential it signs the call with
+/// ([`::service_common::supplied_request_context`]), because this service holds no record of
+/// that resource. So this gate answers those keys for such a call and reports them absent for
+/// every direct client, which is the difference a grant scoped to one of them turns on.
+///
+/// LOCKING: this takes the directory's lock and no other.
+fn supplied_conditions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> Vec<(String, String)> {
+    let Some(directory) = (engine as &dyn ::std::any::Any)
+        .downcast_ref::<::engine::InMemoryEngine>()
+        .map(
+            ::engine::InMemoryEngine::state::<
+                ::service_common::supplied_request_context::SuppliedRequestContexts,
+            >,
+        )
+    else {
+        return Vec::new();
+    };
+    let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+    let held = directory.lock();
+    ::service_common::supplied_request_context::supplied_conditions(
+        Some(&held),
+        &access_key_id,
+        SystemTime::now(),
+    )
+}
+
 /// The principal a request speaks for, and everything the decision is made from.
 ///
 /// Resolved once per request and BEFORE this service's own store is locked, so the STS and
@@ -518,6 +552,14 @@ pub struct Caller {
     /// for — which is what makes the keys it answers ABSENT for one that travelled no VPC path,
     /// the answer a `Deny` of every caller outside a VPC is decided by.
     pub source_vpc: Vec<(String, String)>,
+    /// The SERVICE-SPECIFIC condition keys the service that minted this request's credential
+    /// supplies for the calls made with it, as it recorded them
+    /// ([`::service_common::supplied_request_context`]) — the project a CodeBuild build belongs
+    /// to on a write that build makes, among them.
+    ///
+    /// Empty for every other request, which is what makes those keys ABSENT for a call no
+    /// service supplies a context for.
+    pub supplied_context: Vec<(String, String)>,
 }
 
 impl Caller {
@@ -591,6 +633,10 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
     // ([`::service_common::vpc_attributed_calls`]). Resolved before this service's store is
     // locked, like everything else about the caller.
     let source_vpc = source_vpc_conditions(engine, ctx);
+    // And what the service that MINTED the credential supplies for the calls made with it,
+    // read the same way and from the same kind of record: keys this service cannot know
+    // because they name a resource of another service.
+    let supplied_context = supplied_conditions(engine, ctx);
     if let Some(call) = service_principal_call(engine, ctx) {
         ::tracing::debug!(
             principal = %call.principal,
@@ -601,6 +647,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         return Caller {
             requested_region,
             source_vpc,
+            supplied_context,
             ..Caller::of_service_principal(call)
         };
     }
@@ -698,6 +745,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
             arn: EXPIRED_CREDENTIAL_PRINCIPAL.to_string(),
             requested_region,
             source_vpc,
+            supplied_context,
             ..Caller::default()
         };
     };
@@ -725,6 +773,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         tags,
         tags_known,
         source_vpc,
+        supplied_context,
         ..Caller::default()
     };
     // An assumed-role session is also named by the ARN of the ROLE it is a session of, which
@@ -1305,6 +1354,11 @@ fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(S
     // Every other request carries neither, which is what a clause over them is DECIDED by — the
     // keys being published below.
     context.extend(caller.source_vpc.iter().cloned());
+    // And what the service that minted this credential supplies for the calls made with it: the
+    // keys naming the resource of ITS own that the call is made for, which a grant scoped to
+    // that resource — written as a policy variable or compared in a `Condition` — is decided
+    // against. Every other request carries none of them.
+    context.extend(caller.supplied_context.iter().cloned());
     context
 }
 

@@ -9,23 +9,16 @@
 //!
 //! RULE: the put validates the wiring it configures by writing one test record to the destination
 //! under the role the configuration names, and refuses the put with `InvalidParameterException` at
-//! HTTP 400 — storing no filter — where nothing in force allows that write. WHICH SENTENCE that
-//! refusal carries is whether that write was ATTEMPTED and judged. Where it was, the refusal
-//! passes the AUTHORIZATION ANSWER of the service that owns the destination through, built from the
-//! delivery role's assumed-role session, that service's own write action and the destination the
-//! request named, closed by the document that withheld the write: the statement that denied it
-//! where one did — on the role or on the destination — and otherwise IAM's default deny over the
-//! role's identity-based policies, which names the action nothing granted. HOW the role's policy set
-//! is spelled does not change that answer: a role carrying no identity-based policy of any kind,
-//! neither embedded in it nor attached to it, holds none allowing the write, which is the plainest
-//! case of that same default deny.
-//!
-//! This service's own fixed text — the stream state to check, whose single variable part is the KIND
-//! of stream the destination names, and which therefore carries no role, no resource and no account
-//! of the request or of state — is what a refusal NO WRITE WAS ATTEMPTED FOR carries instead: a
-//! destination whose stream the owning service reports in a status other than the one it takes
-//! records in, and a role this service cannot assume at all. Those are the refusals a look again
-//! resolves, and the third test below is that half of the rule.
+//! HTTP 400 — storing no filter — where nothing in force allows that write. WHAT that refusal SAYS
+//! is this service's own fixed sentence for the KIND of stream the destination names: the test
+//! message it could not deliver, closed by the stream state to check. It is the SAME sentence
+//! whatever stopped the delivery — a document in force withholding the write from the delivery
+//! role, a destination stream the owning service reports in a status other than the one it takes
+//! records in, a role this service cannot assume at all — because the service reports nothing of
+//! the decision behind it: no principal, no action, no destination resource and no account, so
+//! nothing of the request and nothing of state is interpolated into the message. HOW the role's
+//! policy set is spelled therefore moves the refusal's WORDING not at all; it moves only WHETHER
+//! the put is refused.
 //!
 //! The rows differ along what the rule generalises over: what the role's policy set holds (nothing
 //! at all, one inline document covering another action of the destination's service, one covering
@@ -38,7 +31,7 @@ use serde_json::{json, Value};
 
 use crate::delivery_identity_authorization::statement;
 use crate::delivery_role_trust_spellings::trust;
-use crate::harness::error_code;
+use crate::harness::{error_code, REGION};
 use crate::subscription_fan_out::{stream_arn, Emulator, LOGS_TARGET_PREFIX};
 
 /// The refusal `PutSubscriptionFilter` models for a parameter specified incorrectly, which is what
@@ -56,14 +49,6 @@ pub(crate) const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// destination stream".
 pub(crate) const DELIVERY_ACTION: &str = "kinesis:PutRecord";
 
-/// The kind of stream a Kinesis `destinationArn` names: the one variable part of the fixed
-/// sentence.
-const KIND: &str = "Kinesis";
-
-/// The name of the session a delivery is made under — the last segment of the assumed-role ARN an
-/// authorization refusal of the write names as the principal.
-const SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
-
 /// The principal a delivery role trusts, as a client writing one for this service spells it.
 pub(crate) const SERVICE_PRINCIPAL: &str = "logs.amazonaws.com";
 
@@ -77,39 +62,14 @@ const UNRELATED_ACTION: &str = "kinesis:DescribeStream";
 /// A grant on another service entirely, which likewise says nothing about the write.
 const OTHER_SERVICE_ACTION: &str = "logs:PutLogEvents";
 
-/// AWS's whole message for a test delivery NO WRITE WAS EVER ATTEMPTED FOR: fixed text for the
-/// class, naming nothing of the request and nothing of state. It is what a destination whose stream
-/// the owning service reports unready earns, and what a role this service cannot assume at all
-/// earns — a configuration whose test record no destination service ever saw.
+/// AWS's whole message for a test delivery this service could not make: fixed text for the class,
+/// naming nothing of the request and nothing of state. Its one variable part is the KIND of stream
+/// the destination names, and every refusal of such a delivery carries it — the write a document in
+/// force withheld from the delivery role, the destination whose stream the owning service reports
+/// unready, and the role this service cannot assume at all.
 pub(crate) const FIXED_SENTENCE: &str = "Could not deliver test message to specified Kinesis \
                                          stream. Check if the given Kinesis stream is in ACTIVE \
                                          state.";
-
-/// The reason clause closing the authorization answer for a write a statement said no to.
-pub(crate) const EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
-
-/// That clause for a write the DESTINATION's own policy said no to.
-const RESOURCE_DENY: &str = "with an explicit deny in a resource-based policy";
-
-/// The reason clause closing it for a write no readable identity-based document allows — IAM's
-/// default deny, which names the action nothing granted.
-pub(crate) fn no_identity_policy_allows() -> String {
-    format!("because no identity-based policy allows the {DELIVERY_ACTION} action")
-}
-
-/// The whole message for a test delivery the destination's own service DID judge: this service's
-/// undeliverable sentence for the kind of stream, then that service's authorization answer — the
-/// session the write was made as, the action it authorizes the write under, the destination the
-/// request named, and which document withheld it.
-pub(crate) fn authorization_message(role: &str, stream: &str, reason: &str) -> String {
-    format!(
-        "Could not deliver test message to specified {KIND} stream. User: arn:aws:sts::{}:\
-         assumed-role/{role}/{SESSION} is not authorized to perform: {DELIVERY_ACTION} on \
-         resource: {} {reason}",
-        engine::emulator_account_id(),
-        stream_arn(stream),
-    )
-}
 
 /// The ARN of the delivery role `role` of this account. An IAM ARN carries no Region.
 pub(crate) fn role_arn(role: &str) -> String {
@@ -160,16 +120,11 @@ fn grant_document(grant: Grant, stream: &str) -> String {
 enum Expected {
     /// Served, and the filter reads back.
     Served,
-    /// Refused with the authorization answer the destination's service produced, closing with the
-    /// default deny's reason clause: the role's identity-based policies cover the write nowhere,
-    /// which is what an EMPTY policy set does too.
-    NoGrant,
-    /// Refused with that answer closing with the explicit deny's clause instead: a statement in
-    /// force said no to the write.
-    ExplicitDeny,
-    /// Refused with that answer closing with the resource-based deny's clause: the destination's
-    /// own policy said no to the write.
-    ResourceDeny,
+    /// Refused, because nothing in force allows the write — whether the role's policies cover it
+    /// nowhere, a statement on the role denies it, or the destination's own policy does. Every such
+    /// refusal carries the one fixed sentence, so which document withheld the write is not a
+    /// dimension of the ANSWER, only of the case.
+    Refused,
 }
 
 /// One row: what IAM holds for the row's delivery role, what the row's destination stream carries
@@ -191,55 +146,55 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         // The recorded case: a role provisioned with no identity-based policy at all, so none of
-        // its policies allows the write and the default deny is what withheld it.
+        // its policies allows the write.
         Row {
             case: "a delivery role whose policy set is empty",
             inline: &[],
             attached: None,
             stream_states: None,
-            expected: Expected::NoGrant,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role holding one inline document, for another action on the stream",
             inline: &[("Allow", UNRELATED_ACTION)],
             attached: None,
             stream_states: None,
-            expected: Expected::NoGrant,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role holding one inline document, for another service entirely",
             inline: &[("Allow", OTHER_SERVICE_ACTION)],
             attached: None,
             stream_states: None,
-            expected: Expected::NoGrant,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role holding two inline documents, neither covering the write",
             inline: &[("Allow", UNRELATED_ACTION), ("Allow", OTHER_SERVICE_ACTION)],
             attached: None,
             stream_states: None,
-            expected: Expected::NoGrant,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role whose only document is a managed policy for another action",
             inline: &[],
             attached: Some(("Allow", UNRELATED_ACTION)),
             stream_states: None,
-            expected: Expected::NoGrant,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role whose inline document denies the write outright",
             inline: &[("Deny", DELIVERY_ACTION)],
             attached: None,
             stream_states: None,
-            expected: Expected::ExplicitDeny,
+            expected: Expected::Refused,
         },
         Row {
             case: "an empty policy set, the destination stream's own policy denying the write",
             inline: &[],
             attached: None,
             stream_states: Some("Deny"),
-            expected: Expected::ResourceDeny,
+            expected: Expected::Refused,
         },
         Row {
             case: "a delivery role whose inline document allows the write on the destination",
@@ -265,29 +220,21 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The whole message the row expects, and `None` where the put is served. The default deny's
-/// reason clause is built here rather than stated in the table, because it names the action the
-/// destination's service authorizes the write under.
-fn expected_message(row: &Row, role: &str, stream: &str) -> Option<String> {
+/// The whole message the row expects, and `None` where the put is served: one fixed sentence for
+/// every refusal, whichever document withheld the write.
+fn expected_message(row: &Row) -> Option<&'static str> {
     match row.expected {
         Expected::Served => None,
-        Expected::NoGrant => Some(authorization_message(
-            role,
-            stream,
-            &no_identity_policy_allows(),
-        )),
-        Expected::ExplicitDeny => Some(authorization_message(role, stream, EXPLICIT_DENY)),
-        Expected::ResourceDeny => Some(authorization_message(role, stream, RESOURCE_DENY)),
+        Expected::Refused => Some(FIXED_SENTENCE),
     }
 }
 
-/// RULE: a test delivery the destination's service judged and refused is answered with that
-/// service's authorization answer — the session the write was made as, the action it authorizes the
-/// write under, the destination resource and the document that withheld it, IAM's default deny over
-/// the role's identity-based policies included, whether it holds none of them or ones that cover
-/// the write nowhere; a write something in force allows is served and stored.
+/// RULE: a test delivery nothing in force allows is refused with this service's own fixed sentence
+/// for the kind of stream the destination names — the same sentence however the role's policy set is
+/// spelled and whichever document withheld the write, naming no principal, no action, no destination
+/// resource and no account; a write something in force allows is served and stored.
 #[tokio::test]
-async fn an_undeliverable_test_record_earns_the_answer_that_judged_it() {
+async fn an_undeliverable_test_record_earns_the_services_own_fixed_sentence() {
     let aws = Emulator::with_iam();
     let table = rows();
 
@@ -385,7 +332,7 @@ async fn an_undeliverable_test_record_earns_the_answer_that_judged_it() {
             )
             .await;
 
-        let Some(expected) = expected_message(row, &role, &stream) else {
+        let Some(expected) = expected_message(row) else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: a write the documents in force allow is served, got {status} \
@@ -411,31 +358,30 @@ async fn an_undeliverable_test_record_earns_the_answer_that_judged_it() {
                 error_code(&answered).as_str(),
                 answered["message"].as_str().unwrap_or_default()
             ),
-            (INVALID_PARAMETER, expected.as_str()),
+            (INVALID_PARAMETER, expected),
             "case {case:?}: expected ({INVALID_PARAMETER}, {expected:?}), got {answered}"
         );
-        // The refusal of a write a destination service JUDGED is an AUTHORIZATION answer: it names
-        // the session the write was made as, the action a grant has to cover and the destination
-        // resource, which is what a client acts on. The fixed text belongs to the refusals no write
-        // was attempted for, so a judged write is never answered with it.
+        // The refusal is FIXED TEXT: the service does not report the decision behind it, so nothing
+        // the request carried and nothing of the emulator's state is interpolated into the message —
+        // not the principal the write would have been made as, not the action a grant would have to
+        // cover, not the destination resource, not the account and not the Region.
         let answered_message = answered["message"].as_str().unwrap_or_default();
         let destination = stream_arn(&stream);
-        let named = [
+        let withheld = [
             role.as_str(),
             engine::emulator_account_id(),
             DELIVERY_ACTION,
             destination.as_str(),
+            stream.as_str(),
+            REGION,
+            "assumed-role",
             "is not authorized to perform",
         ];
-        assert_ne!(
-            answered_message, FIXED_SENTENCE,
-            "case {case:?}: a write a destination service judged is not answered with the fixed \
-             text"
-        );
-        for value in named {
+        for value in withheld {
             assert!(
-                answered_message.contains(value),
-                "case {case:?}: the refusal names {value:?}, got {answered_message:?}"
+                !answered_message.contains(value),
+                "case {case:?}: the refusal names nothing of the request or of state, but carries \
+                 {value:?}: {answered_message:?}"
             );
         }
         let reported = reported_filters(&aws, case, &group).await;
@@ -467,12 +413,12 @@ const TRANSITION_STREAM: &str = "delivery-sink-transition";
 const TRANSITION_ROLE: &str = "CWLtoKinesis-transition";
 const TRANSITION_GROUP: &str = "/aws/emulator/delivery-test-transition";
 
-/// RULE: the answer a refused configuration carries is the one the destination's service gave the
-/// write, and the spelling of the role's policy set does not move it — so one role, one stream and
-/// one put answer the same default-deny authorization answer while the role holds no identity-based
-/// policy at all and while the one it holds covers the write nowhere, and the configuration is
-/// stored once a policy of its covers the write. The stream is the same ready stream throughout, so
-/// no answer here can be explained by its state.
+/// RULE: whether a configuration is refused at all is what the documents in force decide, and the
+/// refusal's wording is this service's one fixed sentence either way — so one role, one stream and
+/// one put answer that same sentence while the role holds no identity-based policy at all and while
+/// the one it holds covers the write nowhere, and the configuration is stored once a policy of its
+/// covers the write. The stream is the same ready stream throughout, so no answer here can be
+/// explained by its state.
 #[tokio::test]
 async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() {
     let aws = Emulator::with_iam();
@@ -510,13 +456,9 @@ async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() 
         "roleArn": role_arn(TRANSITION_ROLE),
     });
 
-    // The answer the destination's own service gives this write while the role's identity-based
-    // policies cover it nowhere: IAM's default deny, naming the action nothing granted.
-    let withheld = authorization_message(
-        TRANSITION_ROLE,
-        TRANSITION_STREAM,
-        &no_identity_policy_allows(),
-    );
+    // The answer a write the documents in force withhold earns, whichever of them withheld it: this
+    // service's own fixed sentence for the kind of stream the configuration names.
+    let withheld = FIXED_SENTENCE;
 
     // One: the role holds no identity-based policy at all, so none of its policies allows the
     // write.
@@ -529,8 +471,8 @@ async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() 
             error_code(&answered).as_str(),
             answered["message"].as_str().unwrap_or_default()
         ),
-        (400, INVALID_PARAMETER, withheld.as_str()),
-        "case {case:?}: a role holding no policy earns the default-deny answer, got {status} \
+        (400, INVALID_PARAMETER, withheld),
+        "case {case:?}: a role holding no policy earns the fixed sentence, got {status} \
          {answered}"
     );
     let reported = reported_filters(&aws, case, TRANSITION_GROUP).await;
@@ -563,7 +505,7 @@ async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() 
             error_code(&answered).as_str(),
             answered["message"].as_str().unwrap_or_default()
         ),
-        (400, INVALID_PARAMETER, withheld.as_str()),
+        (400, INVALID_PARAMETER, withheld),
         "case {case:?}: a document that grants the write nothing earns that same answer, got \
          {status} {answered}"
     );
@@ -605,8 +547,8 @@ async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() 
     );
 }
 
-/// The status Kinesis reports for a stream still being created, which is the one state of a
-/// destination stream this service's own fixed sentence is about. Source: Kinesis
+/// The status Kinesis reports for a stream still being created, which is one of the conditions
+/// behind this service's own fixed sentence. Source: Kinesis
 /// `StreamDescriptionSummary$StreamStatus` — a record is put on a stream in `ACTIVE`, "the stream
 /// exists and is ready for read and write operations".
 const STREAM_CREATING: &str = "CREATING";
@@ -643,25 +585,20 @@ struct StreamRow {
 
 impl StreamRow {
     /// The whole message this row's put must answer, and `None` where it must be served.
-    fn expected(&self, role: &str, stream: &str) -> Option<String> {
+    fn expected(&self) -> Option<&'static str> {
         match (self.stream, self.grant) {
-            // No record was put on the stream at all, whatever the role may do: the refusal is this
-            // service's own fixed text, which sends a client to the stream's state.
-            (Stream::BeingCreated, _) => Some(FIXED_SENTENCE.to_string()),
-            // The record WAS put, and the stream's own service refused the write under a role whose
-            // policies allow it nowhere: the refusal carries that authorization answer.
-            (Stream::Ready, Allowed::Nothing) => Some(authorization_message(
-                role,
-                stream,
-                &no_identity_policy_allows(),
-            )),
+            // No record was put on the stream at all, whatever the role may do.
+            (Stream::BeingCreated, _) => Some(FIXED_SENTENCE),
+            // The record WAS attempted, and the documents in force withheld the write from the
+            // role: the same sentence, because the service reports nothing of that decision.
+            (Stream::Ready, Allowed::Nothing) => Some(FIXED_SENTENCE),
             (Stream::Ready, Allowed::TheWrite) => None,
         }
     }
 }
 
 /// The table: the two states the destination can be in crossed with the two things the role can be
-/// allowed, so which answer a refusal carries is read off both dimensions rather than one.
+/// allowed, so whether a put is served or refused is read off both dimensions rather than one.
 fn stream_rows() -> Vec<StreamRow> {
     vec![
         StreamRow {
@@ -691,14 +628,13 @@ fn stream_rows() -> Vec<StreamRow> {
     ]
 }
 
-/// RULE: this service's own fixed sentence is the answer for a destination NO TEST RECORD WAS PUT
-/// ON — a stream its owning service reports in a status other than the one it takes records in —
-/// and for nothing else; a stream that CAN take the record answers with the destination service's
-/// own authorization answer where that service refused the write, whether the role holds no
-/// identity-based policy at all or ones that cover the write nowhere. So the stream's state and the
-/// role's permissions each decide one half of the answer, and neither is reported for the other.
+/// RULE: this service's own fixed sentence is the answer for EVERY test delivery it could not make,
+/// whichever of the two dimensions stopped it — a stream the owning service reports in a status
+/// other than the one it takes records in, or a write the documents in force withheld from the
+/// delivery role — so neither the stream's state nor the role's permissions is reported, and only a
+/// stream that takes the record under a role allowed the write is served.
 #[tokio::test]
-async fn the_stream_state_sentence_answers_a_destination_that_took_no_record() {
+async fn the_fixed_sentence_answers_every_test_delivery_the_service_could_not_make() {
     let aws = Emulator::with_iam();
     let table = stream_rows();
 
@@ -777,7 +713,7 @@ async fn the_stream_state_sentence_answers_a_destination_that_took_no_record() {
             )
             .await;
 
-        let Some(expected) = row.expected(&role, &stream) else {
+        let Some(expected) = row.expected() else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: a record the stream takes under a role allowed the write is \
@@ -799,7 +735,7 @@ async fn the_stream_state_sentence_answers_a_destination_that_took_no_record() {
                 error_code(&answered).as_str(),
                 answered["message"].as_str().unwrap_or_default()
             ),
-            (400, INVALID_PARAMETER, expected.as_str()),
+            (400, INVALID_PARAMETER, expected),
             "case {case:?}: expected ({INVALID_PARAMETER}, {expected:?}), got {status} {answered}"
         );
         let reported = reported_filters(&aws, case, &group).await;

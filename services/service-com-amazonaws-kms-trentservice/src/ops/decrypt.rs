@@ -17,7 +17,11 @@
 //! public half `GetPublicKey` published, with one of the `EncryptionAlgorithms` that key
 //! advertises: it carries no metadata, so the request's `KeyId` is what names the key
 //! and its `EncryptionAlgorithm` what names the scheme, and the private half this store
-//! holds opens it ([`crate::state::decrypt_asymmetric`]). The algorithm is a
+//! holds opens it ([`crate::state::decrypt_asymmetric`]). Naming an algorithm other than
+//! the symmetric default is therefore an assertion that the ciphertext was produced under
+//! an asymmetric key, which only `KeyId` can name: the two members together are a
+//! REQUEST-VALIDATION rule, decided from the request alone and so decided before any blob
+//! is parsed ([`crate::state::algorithm_without_a_key`]). The algorithm is a
 //! cryptographic parameter, so the same bytes declared under the other advertised digest
 //! do not open and are refused `InvalidCiphertextException` like any ciphertext this key
 //! did not receive. An algorithm the key's spec does not advertise, and a key whose
@@ -415,6 +419,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
+
+        // The `KeyId`/`EncryptionAlgorithm` pair is REQUEST VALIDATION, decided from the
+        // request alone and therefore ahead of everything the request names: a non-default
+        // algorithm asserts an asymmetric key, which only this member can name
+        // (`crate::state::algorithm_without_a_key`). Asking it here is what keeps the two
+        // refusals apart — a malformed request from a ciphertext this key did not receive —
+        // because the blob below is never examined for a request that names no key for the
+        // algorithm it declares.
+        if let Some(refusal) = crate::state::algorithm_without_a_key(
+            input.key_id.as_deref(),
+            input.encryption_algorithm.as_deref(),
+            "KeyId",
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
 
         // `Recipient` asks KMS to return the plaintext encrypted under the public key
         // in a Nitro enclave's attestation document. Nothing here can verify an

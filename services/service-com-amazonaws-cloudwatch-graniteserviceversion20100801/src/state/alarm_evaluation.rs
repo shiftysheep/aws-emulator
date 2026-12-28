@@ -21,9 +21,8 @@
 //!   (`SlidingWindow`), which is also the window an alarm naming none uses and whose periods are
 //!   counted back from the end that range has advanced to, or one aligned to the clock
 //!   boundaries the alarm's period repeats at (`WallClockWindow`) — and either way only the
-//!   periods that have CLOSED are graded, the period the clock is in still being published into,
-//!   except where that period can hold no value the alarm has not already read
-//!   ([`EvaluationGrid::grading_the_open_period`]);
+//!   periods that have CLOSED are graded, the period the clock is in still being published into
+//!   ([`EvaluationGrid::newest_graded_period`]);
 //! * each window yields one datapoint — the alarm's `Statistic` or `ExtendedStatistic` over
 //!   the datapoints in it — or no datapoint at all when the window holds none;
 //! * the evaluation looks over a RANGE of windows wider than `EvaluationPeriods`, and
@@ -121,8 +120,8 @@ use crate::ops::types::{
 };
 
 /// The grid of period windows an alarm's evaluation grades its series over: where the
-/// boundaries between those periods fall, and whether the period the clock is IN may be graded
-/// before it closes — the whole of what an alarm's `EvaluationWindow` decides.
+/// boundaries between those periods fall — the whole of what an alarm's `EvaluationWindow`
+/// decides.
 pub mod evaluation_window;
 
 pub use evaluation_window::{AlignmentZone, EvaluationGrid};
@@ -981,18 +980,9 @@ pub(super) fn grades_unit(selector: Option<&str>, unit: &str) -> bool {
 struct WatchedData {
     /// The COARSEST granularity any datapoint of those series is stored at, in seconds, and
     /// `0.0` for an alarm over series this store holds no datapoint of.
-    storage_span: f64,
-    /// The FINEST granularity any datapoint of those series is stored at, in seconds, and
-    /// `None` for an alarm over series this store holds no datapoint of.
     ///
-    /// A series is only as coarse as its FINEST datapoint: one that holds a high-resolution
-    /// datapoint anywhere has a value at every second inside a period, so the period the clock
-    /// is in has room for values that are not in yet whatever the rest of the series was
-    /// published at. That is what decides whether an evaluation may grade that period
-    /// ([`EvaluationGrid::grading_the_open_period`]), which is why it is read beside the
-    /// coarsest rather than instead of it: the coarsest decides how far BACK the range reaches
-    /// ([`evaluation_range_periods`]), the finest whether its newest period has closed.
-    finest_storage_span: Option<f64>,
+    /// What it decides is how far BACK the range reaches ([`evaluation_range_periods`]).
+    storage_span: f64,
     /// The newest instant a datapoint this alarm GRADES has been aggregated into, among the
     /// ones already in the past; `None` where those series hold no such datapoint.
     newest_instant: Option<f64>,
@@ -1590,12 +1580,7 @@ impl State {
         };
         let evaluation_periods = evaluated_periods(alarm)?;
         let read = self.watched_data(alarm, now_secs, budget);
-        let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
-            read.finest_storage_span.unwrap_or_default(),
-            graded_window_secs(alarm),
-            read.newest_instant,
-            now_secs,
-        );
+        let grid = EvaluationGrid::of(alarm, now_secs);
         let period = graded_period(queries, watched);
         let range_periods = evaluation_range_periods(
             evaluation_periods,
@@ -1724,6 +1709,11 @@ impl State {
     /// deletes it here too — nothing but an alarm's own evaluation puts one back, so a model no
     /// alarm's threshold is drawn from stays deleted.
     ///
+    /// That re-creation is the alarm's own and ASYNCHRONOUS, so it waits out the window the
+    /// delete opened
+    /// ([`super::anomaly_detector_deletions::BAND_MODEL_RECREATION_DELAY_SECS`]): the delete is
+    /// observable, and the model that comes back comes back after it rather than inside it.
+    ///
     /// The model this creates carries no training configuration and no metric characteristics:
     /// the alarm names only the metric and statistic its band is drawn from. Its identifier is
     /// minted for it like any other model's, so a client can tell the model that came back from
@@ -1734,6 +1724,7 @@ impl State {
             let detector_key = form.detector_key();
             if self.anomaly_detectors.contains_key(&detector_key)
                 || self.anomaly_detectors.len() >= super::MAX_ANOMALY_DETECTORS
+                || self.band_model_recreation_withheld(&detector_key, now_secs)
             {
                 continue;
             }
@@ -1772,19 +1763,12 @@ impl State {
         let operator = alarm.comparison_operator.as_deref()?;
         let evaluation_periods = evaluated_periods(alarm)?;
         // The granularity the series this alarm grades is STORED at, read before the grid: its
-        // FINEST is what says whether the period the clock is in can still hold a value the alarm
-        // has not read ([`EvaluationGrid::grading_the_open_period`]), and its coarsest how far
-        // back the range has to reach to hold the datapoints the look-back asks for.
+        // coarsest is how far back the range has to reach to hold the datapoints the look-back
+        // asks for.
         let watched = self.watched_data(alarm, now_secs, budget);
-        // The grid this alarm's periods lie on, and whether the period the clock is IN is one
-        // this evaluation may grade at all: the whole of what its `EvaluationWindow` decides
+        // The grid this alarm's periods lie on: the whole of what its `EvaluationWindow` decides
         // ([`EvaluationGrid`]).
-        let grid = EvaluationGrid::of(alarm, now_secs).grading_the_open_period(
-            watched.finest_storage_span.unwrap_or_default(),
-            graded_window_secs(alarm),
-            watched.newest_instant,
-            now_secs,
-        );
+        let grid = EvaluationGrid::of(alarm, now_secs);
         // The windows of the EVALUATION RANGE: window 0 is the newest period this evaluation
         // grades ([`EvaluationGrid::newest_graded_period`]), window i the period before it, and
         // the range reaches further back than the look-back ([`evaluation_range_periods`]) — how
@@ -1993,11 +1977,7 @@ impl State {
     /// regular resolution" (`MetricDatum$StorageResolution`), which is the span it is aggregated
     /// into ([`super::StoredDatum::aggregated_span`]) and so the shortest interval two of its
     /// datapoints can be apart. The coarsest of them is what the evaluation range has to reach
-    /// back over ([`evaluation_range_periods`]), and the FINEST of them is what says whether the
-    /// period the clock is in can still hold a value the alarm has not read
-    /// ([`EvaluationGrid::grading_the_open_period`]): a series holding one high-resolution
-    /// datapoint has an instant inside that period for every second of it, however coarsely the
-    /// rest of it was published.
+    /// back over ([`evaluation_range_periods`]).
     ///
     /// The newest instant is read over the datapoints this alarm GRADES — a datapoint carrying
     /// another unit than the one the alarm or its query selects is not one it reads at all
@@ -2016,8 +1996,6 @@ impl State {
             for datum in series {
                 let span = datum.aggregated_span();
                 found.storage_span = found.storage_span.max(span);
-                found.finest_storage_span =
-                    Some(found.finest_storage_span.map_or(span, |finest| finest.min(span)));
                 if !grades_unit(unit, datum.unit()) {
                     continue;
                 }

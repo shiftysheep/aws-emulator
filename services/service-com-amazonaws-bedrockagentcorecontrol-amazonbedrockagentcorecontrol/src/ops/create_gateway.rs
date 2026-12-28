@@ -294,6 +294,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateGatewayErrorModeled::ValidationException(refusal).into());
         }
 
+        // The id this gateway is addressed by, minted under its own guard so the key
+        // question below — which reads another service's store, and is about the gateway
+        // this create would write — can name the gateway's own ARN with no store of this
+        // service held. Nothing is written for an id a refusal below discards.
+        let gateway_id = {
+            let mut store = state.lock();
+            store.mint_gateway_id(&input.name, now)
+        };
+
+        // "The Amazon Resource Name (ARN) of the KMS key used to encrypt data associated
+        // with the gateway": the gateway's data is wrapped under it, so the create is
+        // conditioned on what KMS says that key is — a key that is not there, one of a kind
+        // no data key can be drawn from and one in a state that admits no cryptographic use
+        // are each refused before the gateway exists — and on the authorities in force on it
+        // for this caller (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &crate::state::gateway_arn(&region, &gateway_id),
+                )
+                .with_context(crate::state::GATEWAY_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(match refusal {
+                    crate::state::KeyRefusal::Validation(refused) => {
+                        CreateGatewayErrorModeled::ValidationException(refused)
+                    }
+                    crate::state::KeyRefusal::AccessDenied(refused) => {
+                        CreateGatewayErrorModeled::AccessDeniedException(refused)
+                    }
+                }
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         // Read again under the guard that WRITES: the guard above was dropped for
         // the call in between, so two requests carrying one token could both have
@@ -356,7 +397,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let gateway_id = store.mint_gateway_id(&input.name, now);
         // The status this gateway reports from here on, and when the clock owes it its
         // transition: a gateway with an authorizer to put in place is `CREATING` until the
         // family's span passes, and one created with no authorization at all has nothing to

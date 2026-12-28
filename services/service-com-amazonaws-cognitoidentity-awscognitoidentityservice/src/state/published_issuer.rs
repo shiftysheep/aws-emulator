@@ -4,25 +4,24 @@
 //! minted token names in its `iss` claim, the two documents published under it, and the
 //! readings that recognise a value claiming that issuer and a `Logins` entry keyed by it.
 //!
-//! A token this service mints is a signed JWS ([`super::token_signing`]), and the issuer it
-//! names is the one AWS documents for this service ([`super::OIDC_TOKEN_ISSUER`]), whatever
-//! endpoint of this emulator the issuing request reached. That name is what every consumer of
-//! such a token matches it by: the `Logins` entry it is redeemed under ("if the token is for
+//! A token of this service is issued by the FEDERATED PROVIDER this service is, and that
+//! provider has ONE identity ([`super::OIDC_TOKEN_ISSUER`]): the `iss` claim of every token it
+//! mints is that fixed text, no part of which comes from the request, the identity pool, the
+//! Region or the address the mint was reached at. It is the very same name every consumer
+//! matches such a token by — the `Logins` entry it is redeemed under ("if the token is for
 //! cognito-identity.amazonaws.com, it will be passed through to Security Token Service",
-//! `GetCredentialsForIdentityInput$Logins`, which is that issuer's host), the service
-//! principal a role's trust policy grants the assume to, and the `Provider` the Security Token
-//! Service reports for the session it vends — none of which is an address of this process, so
-//! a token naming one would be matched by none of them.
+//! `GetCredentialsForIdentityInput$Logins`, which is that issuer's host), the service principal
+//! a role's trust policy grants the assume to, the condition-key prefix that policy is written
+//! against, and the `Provider` the Security Token Service reports for the session it vends — so
+//! the token a client holds and the session it exchanges that token for name one issuer, and a
+//! token minted here stays verifiable wherever it is carried.
 //!
-//! What makes such a signature worth anything is that the party holding the token can FIND the
-//! key that signed it: a verifier reads `iss`, fetches
+//! The two documents a verifier dereferences that issuer for — it reads `iss`, fetches
 //! `<iss>/.well-known/openid-configuration`, reads the `jwks_uri` that document announces and
-//! checks the signature against the key the token's `kid` names there (OpenID Connect
-//! Discovery 1.0 §4, RFC 7515 §5.2). Both documents are SERVED by this emulator at the
-//! well-known paths under every address it answers on — the endpoint a client of it dialled,
-//! and the documented host a client that resolves AWS's own hostnames addresses it at — so a
-//! holder of a minted token completes that check against this process. The document a request
-//! is answered STATES the prefix it was retrieved under as its own issuer
+//! checks the signature against the key the token's `kid` names there (OpenID Connect Discovery
+//! 1.0 §4, RFC 7515 §5.2) — are SERVED by this emulator at the well-known paths directly under
+//! that documented host, and under any address of this emulator a client dialled as well. The
+//! document a request is answered STATES the prefix it was retrieved under as its own issuer
 //! ([`issuer_addressed_at`]), which is what a relying party that bootstraps from the document
 //! checks before it reads anything else.
 //!
@@ -82,23 +81,19 @@ pub fn issuer_addressed_at(authority: Option<&str>) -> String {
 /// decided by the issuance registry.
 ///
 /// An address of this emulator is the only host form admitted beside the documented one
-/// ([`names_an_emulator_endpoint`]), so a token of a real OpenID Connect provider — whose
-/// issuer is a name that resolves to that provider — is never read as one of this service's.
+/// ([`::service_common::data_plane_addressing::issuer_at_an_emulator_address`]), so a token of
+/// a real OpenID Connect provider — whose issuer is a name that resolves to that provider — is
+/// never read as one of this service's.
 #[must_use]
 pub fn is_published_token_issuer(issuer: &str) -> bool {
-    let issuer = issuer.trim().trim_end_matches('/');
-    if issuer == OIDC_TOKEN_ISSUER {
-        return true;
-    }
-    issuer
-        .split_once("://")
-        .is_some_and(|(_, authority)| names_an_emulator_endpoint(authority))
+    issuer.trim().trim_end_matches('/') == OIDC_TOKEN_ISSUER
+        || ::service_common::data_plane_addressing::issuer_at_an_emulator_address(issuer)
 }
 
 /// Whether `provider_name` is the `Logins` provider name of THIS service: the documented one
-/// ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]), which is the host of the issuer every minted token
-/// names, and the address of this emulator a client configured with this endpoint names it by
-/// (see the module docs).
+/// ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]), which is the host of the issuer AWS documents for
+/// this service, and the address of this emulator a client that took the host off a token
+/// minted here names it by (see the module docs).
 ///
 /// An entry keyed by this name carries a token this service minted, which every reading of a
 /// presented map tells apart from an identity provider's own credential. The name is the
@@ -113,23 +108,19 @@ pub fn names_cognito_identity_provider(provider_name: &str) -> bool {
 /// opposed to a name that resolves to a provider somewhere.
 ///
 /// The ONE reading this module publishes and recognises an issuer by, so the issuer a mint
-/// announces is always one this service reads back as its own. It is the shared composition the
-/// request-side reading of the emulator's own endpoint is made of
-/// ([`::service_common::data_plane_addressing::reached_emulator_endpoint`], which filters the
-/// address a request states by exactly these two predicates): a value SHAPED like a host that
-/// NAMES no service. A name of AWS's own resolves to the service it names, and the issuer of any
-/// real OpenID Connect provider is a name of that provider, so neither is read as an address of
-/// this emulator; what is left is the loopback and IP-literal addresses a client on this machine
-/// dials this process at.
+/// announces is always one this service reads back as its own. It is the workspace's shared
+/// reading ([`::service_common::data_plane_addressing::names_an_emulator_address`], the
+/// composition the request-side reading of the emulator's own endpoint is itself made of), so
+/// this service writes no second rule for which host is this process's: a value SHAPED like a
+/// host that NAMES no service. A name of AWS's own resolves to the service it names, and the
+/// issuer of any real OpenID Connect provider is a name of that provider, so neither is read as
+/// an address of this emulator; what is left is the loopback and IP-literal addresses a client
+/// on this machine dials this process at.
 ///
 /// A locator is no address: the full issuer URL, and anything carrying a path, a query or a
 /// fragment, is not a `host[:port]` and names this service's provider in no way.
 fn names_an_emulator_endpoint(authority: &str) -> bool {
-    use ::service_common::data_plane_addressing::{is_host_shaped, names_a_service};
-
-    !authority.contains(['/', '?', '#'])
-        && is_host_shaped(authority)
-        && !names_a_service(authority)
+    ::service_common::data_plane_addressing::names_an_emulator_address(authority)
 }
 
 /// The claims every token this service mints carries, named in the discovery document so a
@@ -172,12 +163,13 @@ pub fn openid_configuration(issuer: &str) -> ::serde_json::Value {
 mod tests {
     use super::*;
 
-    /// RULE: the issuer every minted token names is the one AWS documents for this service, and
-    /// it is read back as this service's own — so the host it carries is the `Logins` provider
-    /// name the token is redeemed under, the service principal a role's trust policy grants the
-    /// assume to, and the provider the Security Token Service reports for the session.
+    /// RULE: the issuer AWS documents for this service is this service's PROVIDER NAME — so the
+    /// host it carries is the `Logins` provider name a minted token is redeemed under, the
+    /// service principal a role's trust policy grants the assume to, and the provider the
+    /// Security Token Service reports for the session — and it is read back as this service's
+    /// own.
     #[test]
-    fn the_minted_issuer_is_the_documented_one_and_names_this_service() {
+    fn the_documented_issuer_is_this_services_provider_name() {
         assert_eq!(
             OIDC_TOKEN_ISSUER, "https://cognito-identity.amazonaws.com",
             "expected the issuer AWS documents for this service, got {OIDC_TOKEN_ISSUER:?}"
@@ -331,6 +323,71 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the `iss` claim of every token this service mints is the FIXED identity of the
+    /// federated provider it is — the issuer AWS documents for it — whatever the mint was asked
+    /// for and wherever it was reached.
+    ///
+    /// The rows differ along everything a claim could wrongly be derived from: the pool (and so
+    /// the Region a pool's id names, which is the Region whose key signs the token), the
+    /// identity, what authenticated it, and the window the issue states.
+    #[test]
+    fn a_mint_announces_the_fixed_provider_identity() {
+        // The issuer every one of these mints announces, spelled out as a literal so the
+        // wire-visible value is pinned here rather than read back out of the code under test.
+        const DOCUMENTED_ISSUER: &str = "https://cognito-identity.amazonaws.com";
+        let issued_at = ::std::time::SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1);
+        // (the case, the pool, the identity, what authenticated it, the window in seconds)
+        let rows: &[(&str, &str, &str, &[&str], u64)] = &[
+            (
+                "a guest identity of an east-coast pool",
+                "us-east-1:11111111-1111-1111-1111-111111111111",
+                "us-east-1:22222222-2222-2222-2222-222222222222",
+                &[],
+                900,
+            ),
+            (
+                "a federated identity of a west-coast pool",
+                "us-west-2:33333333-3333-3333-3333-333333333333",
+                "us-west-2:44444444-4444-4444-4444-444444444444",
+                &["graph.facebook.com"],
+                1,
+            ),
+            (
+                "a developer-authenticated identity of a European pool",
+                "eu-central-1:55555555-5555-5555-5555-555555555555",
+                "eu-central-1:66666666-6666-6666-6666-666666666666",
+                &["login.example.backend"],
+                86_400,
+            ),
+        ];
+        for (case, identity_pool_id, identity_id, authenticated_by, window) in rows {
+            let authenticated_by: Vec<String> =
+                authenticated_by.iter().map(|name| (*name).to_string()).collect();
+            let token = super::super::open_id_token(
+                identity_pool_id,
+                identity_id,
+                &authenticated_by,
+                &[],
+                issued_at,
+                issued_at + ::std::time::Duration::from_secs(*window),
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: this service signs the token it mints"));
+            let read = ::service_common::jwt::read_unsecured(&token)
+                .unwrap_or_else(|defect| panic!("case {case:?}: the token reads: {defect:?}"));
+            let announced = read.claim_str("iss").unwrap_or_default();
+            assert_eq!(
+                announced, DOCUMENTED_ISSUER,
+                "case {case:?}: expected the documented issuer {DOCUMENTED_ISSUER:?}, got \
+                 {announced:?}"
+            );
+            assert!(
+                is_published_token_issuer(announced),
+                "case {case:?}: the issuer a mint announces is one this service publishes, got \
+                 {announced:?}"
             );
         }
     }

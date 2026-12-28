@@ -257,6 +257,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(refusal) = crate::state::refusal_for_rule_actions(actions) {
                 return Err(UpdateGatewayRuleErrorModeled::ValidationException(refusal).into());
             }
+            // ... and to the same inference-target rule the create holds a route to:
+            // an update must not leave a rule carrying a model or a fallback for a
+            // target a create of the same actions would have been refused for
+            // (`crate::state::refusal_for_non_inference_routes`).
+            if let Some(refusal) =
+                crate::state::refusal_for_non_inference_routes(actions, &gateway.targets)
+            {
+                return Err(UpdateGatewayRuleErrorModeled::ValidationException(refusal).into());
+            }
         }
 
         // The write, under the lock this call already holds: the gateway and its

@@ -616,12 +616,12 @@ pub(crate) fn release_date_and_revision(case: &str, label: &str) -> (u32, u32) {
     (date, revision)
 }
 
-/// The quarter the Amazon Linux release `label` was built in, counted from the start of the
-/// common era so two quarters compare and subtract across a year boundary.
+/// The month the Amazon Linux release `label` was built in, counted from the start of the
+/// common era so two months compare and subtract across a year boundary.
 ///
 /// `pub(crate)` beside the parse above so the catalog's coverage is read off a label the SAME
 /// way everywhere, rather than a second decoder of the packed date drifting from this one.
-pub(crate) fn release_quarter(case: &str, label: &str) -> u32 {
+pub(crate) fn release_month(case: &str, label: &str) -> u32 {
     let date = release_date_and_revision(case, label).0;
     let year = date / 10_000;
     let month = (date / 100) % 100;
@@ -629,7 +629,15 @@ pub(crate) fn release_quarter(case: &str, label: &str) -> u32 {
         (1..=12).contains(&month),
         "case {case:?}: {label:?} must name a month of its build date, got {month}"
     );
-    year * 4 + (month - 1) / 3
+    year * 12 + month - 1
+}
+
+/// The quarter the Amazon Linux release `label` was built in, counted from the start of the
+/// common era so two quarters compare and subtract across a year boundary.
+///
+/// Derived from the month above, so one decoder of the packed date serves every reader of it.
+pub(crate) fn release_quarter(case: &str, label: &str) -> u32 {
+    release_month(case, label) / 3
 }
 
 /// THE RULE: `DescribeReleaseLabel` publishes every Amazon Linux release of the generation the

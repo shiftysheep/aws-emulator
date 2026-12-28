@@ -10,12 +10,12 @@
 //! word: a word is answered as the target language's word for it, and a word
 //! neither the request's terminology nor the lexicon holds is carried through
 //! as it was written rather than answered as something it is not. A language
-//! PAIR this service holds no lexicon for has no rendering for any word at all,
-//! so it is answered `NotImplemented` (HTTP 501) naming that pair rather than
-//! with the request's own text handed back as a translation. Everything around
-//! the text — which terminology applies, which of its terms occur in the text,
-//! the register the formality asked for, and the resolved source language —
-//! comes from the request and from persisted state.
+//! PAIR this service cannot translate is refused with the modelled
+//! `UnsupportedLanguagePairException` (HTTP 400) naming that pair, which is the
+//! one refusal this operation has for a pair it does not serve. Everything
+//! around the text — which terminology applies, which of its terms occur in the
+//! text, the register the formality asked for, and the resolved source language
+//! — comes from the request and from persisted state.
 //!
 //! Shared types live in `super::types`; the stored shapes and everything the
 //! five terminology operations report by live in [`crate::state`].
@@ -104,7 +104,7 @@ use super::types::*;
 
 use crate::state::{
     applied_settings, applied_term, formality, invalid_request, is_supported_language,
-    language_for_detector_code, no_lexicon, profanity, resolve_terminologies, service_state,
+    language_for_detector_code, profanity, resolve_terminologies, service_state,
     terminology_not_found, text_size_limit_exceeded, unsupported_language_pair, Dictionary,
     Transform, WireRefusal, AUTO_LANGUAGE_CODE, FORMALITY_FORMAL,
     MAX_TERMINOLOGIES_PER_TRANSLATION, MAX_TEXT_BYTES, MAX_TRANSLATED_TEXT_CHARS, PROFANITY_MASK,
@@ -272,24 +272,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The lexicons the pair is translated through, in the register the
-        // request asked for. A pair this service holds no lexicon for has no
-        // rendering for any word of any text, so it is answered as the one
-        // thing it is — not implemented in this emulator — rather than with a
-        // success carrying the text that was sent back as if it had been
-        // translated.
+        // request asked for. A pair no lexicon of this service can render a word
+        // of is a pair it does not translate, which is the one thing
+        // `UnsupportedLanguagePairException` reports — and it is the ONLY
+        // refusal the model binds to this operation for a pair, so a pair is
+        // never answered with a status the operation's contract does not state.
         let dictionary = Dictionary::for_pair(
             &source_language_code,
             &target_language_code,
             formality(input.settings.as_ref()) == Some(FORMALITY_FORMAL),
         );
         if dictionary.is_absent() {
-            return Err(crate::state::Refusable::Channel(
-                crate::scaffolded::Scaffolded::NotImplemented(
-                    crate::scaffolded::NotImplemented {
-                        message: no_lexicon(&source_language_code, &target_language_code),
-                    },
-                ),
-            ));
+            return Err(TranslateTextErrorModeled::UnsupportedLanguagePairException(
+                unsupported_language_pair(&source_language_code, &target_language_code),
+            )
+            .into());
         }
 
         let resolved = {

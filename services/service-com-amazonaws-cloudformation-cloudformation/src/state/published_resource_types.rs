@@ -98,20 +98,13 @@ pub const PUBLISHED_RESOURCE_TYPES: &[&str] = &[
     // AWS App Runner: the VPC INGRESS CONNECTION that fronts a private service with a VPC
     // endpoint (`CreateVpcIngressConnection`).
     "AWS::AppRunner::VpcIngressConnection",
-    // Amazon AppStream 2.0, whose published types this emulator provisions only four of: the
-    // app block builder that builds an app block, the APPLICATION an app block publishes and
-    // its two associations, the directory config that joins fleets to an Active Directory, the
-    // ENTITLEMENT that gates applications of a stack, the IMAGE a fleet streams, the
-    // association of a user with a stack, and the USER of the service's own user pool.
+    // Amazon AppStream 2.0, whose published types this emulator provisions all but four of:
+    // the app block BUILDER that builds an app block, the association of an application with a
+    // fleet, and the IMAGE a fleet streams are published here and provisioned nowhere, while
+    // the eleven the template catalogue carries are created in that service itself.
     "AWS::AppStream::AppBlockBuilder",
-    "AWS::AppStream::Application",
-    "AWS::AppStream::ApplicationEntitlementAssociation",
     "AWS::AppStream::ApplicationFleetAssociation",
-    "AWS::AppStream::DirectoryConfig",
-    "AWS::AppStream::Entitlement",
     "AWS::AppStream::Image",
-    "AWS::AppStream::StackUserAssociation",
-    "AWS::AppStream::User",
     // Amazon Managed Service for Prometheus: the SCRAPER that collects metrics from a cluster
     // into a workspace (`CreateScraper`), beside the four types the template catalogue
     // carries.

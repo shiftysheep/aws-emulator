@@ -6,21 +6,21 @@
 //! RULE under test: the first independent read of a build reports what the CLOCK owes that
 //! build by the time the read is served. Every build CodeBuild mints walks `SUBMITTED`,
 //! `QUEUED` and `PROVISIONING` before the first command of its buildspec runs, and this
-//! emulator waits the remainder of that bring-up out in the READER rather than asking the
-//! caller to spend wall-clock time on it (`crate::state::build_provisioning`) — so that read
-//! answers the build still `IN_PROGRESS`, with `buildComplete` false and a `currentPhase`
-//! before the terminal marker, for as long as the build's own commands state they take, and
-//! answers the outcome those commands came to once they state none. `StartBuild`'s own answer
-//! is the transient state either way: AWS answers a started build `IN_PROGRESS`, and the
-//! minting call reports the build it minted rather than one that has already run.
+//! emulator READS the instant that bring-up falls due off the record rather than sleeping for
+//! it (`crate::state::build_provisioning`) — so that read answers the build still
+//! `IN_PROGRESS`, with `buildComplete` false and a `currentPhase` before the terminal marker,
+//! and the client's own poll is what carries the build to the outcome its commands came to.
+//! `StartBuild`'s own answer is the transient state either way: AWS answers a started build
+//! `IN_PROGRESS`, and the minting call reports the build it minted rather than one that has
+//! already run.
 //!
 //! Why it is a rule and not a preference: a client acts on a build it started — it attaches to
 //! the build's logs once the build is running, counts the builds a project has in flight, or
-//! stops the build it just started — and a client that polls `BatchGetBuilds` has only the
-//! calls it makes to spend, so whether it ever learns the outcome may not turn on how much
-//! wall-clock time its session has left.
+//! stops the build it just started — and a window the next request out-waits is
+//! indistinguishable from none at all, so the `IN_PROGRESS` CodeBuild answers that read would
+//! never be on the wire.
 //!
-//! The second half of the suite is the behaviour that wait hides: the authorization
+//! The second half of the suite is the behaviour behind that read: the authorization
 //! differential a container build carries, driven exactly as a client drives it and read
 //! back through `BatchGetBuilds` until the build reports itself complete. Amazon ECR holds
 //! the repositories and the policy each of them shares itself with, IAM holds the build
@@ -123,17 +123,14 @@ struct Row {
     project_buildspec: String,
     /// The `StartBuild` members the row sends beside the project name.
     overrides: Value,
-    /// Whether the commands the build runs state TIME they take: such a build is still
-    /// running on the first read, and one that states none has reached its outcome by then.
-    states_time: bool,
     /// The `buildStatus` the build comes to rest in.
     outcome: &'static str,
 }
 
 /// RULE: the first independent read of a build that has just been started reports what the
-/// clock owes it — the build still running while its own commands state time, and the outcome
-/// those commands came to once they state none, the bring-up having been waited out by the
-/// reader.
+/// clock owes it — the build still coming up, the bring-up having been read off the record
+/// rather than waited out — and the client's poll then reports the outcome its commands came
+/// to.
 #[tokio::test]
 async fn the_first_read_of_a_build_reports_a_build_still_running() {
     let router = emulator();
@@ -149,35 +146,30 @@ async fn the_first_read_of_a_build_reports_a_build_still_running() {
             case: "a project whose buildspec declares no command at all",
             project_buildspec: "version: 0.2".to_string(),
             overrides: json!({}),
-            states_time: false,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a command that states no time",
             project_buildspec: buildspec(&["echo nothing to wait for"]),
             overrides: json!({}),
-            states_time: false,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a command that states no time and fails",
             project_buildspec: buildspec(&["cat /no/such/file"]),
             overrides: json!({}),
-            states_time: false,
             outcome: FAILED,
         },
         Row {
             case: "a command that states two minutes",
             project_buildspec: buildspec_taking(120),
             overrides: json!({}),
-            states_time: true,
             outcome: SUCCEEDED,
         },
         Row {
             case: "a start-time override whose command states two minutes",
             project_buildspec: "version: 0.2".to_string(),
             overrides: json!({"buildspecOverride": buildspec_taking(120)}),
-            states_time: true,
             outcome: SUCCEEDED,
         },
     ];
@@ -195,22 +187,10 @@ async fn the_first_read_of_a_build_reports_a_build_still_running() {
 
         let id = started(&router, case, &project, row.overrides.clone()).await;
         // The read a client makes straight after the start, through the service's own
-        // reporting operation rather than out of the start's answer: the bring-up is waited
-        // out by the reader, so what comes back is what the clock owes the build by then.
+        // reporting operation rather than out of the start's answer: the bring-up is read off
+        // the record rather than waited out, so what comes back is the build still coming up.
         let first = read_once(&router, case, &id).await;
-        if row.states_time {
-            assert_in_flight(case, "the first read after the start", &first);
-        } else {
-            assert_eq!(
-                (
-                    first["buildStatus"].as_str(),
-                    first["buildComplete"].as_bool(),
-                ),
-                (Some(row.outcome), Some(true)),
-                "case {case:?}: the first read of a build whose commands state no time reports \
-                 what they came to, got {first}"
-            );
-        }
+        assert_in_flight(case, "the first read after the start", &first);
 
         // And the build comes to rest in its own outcome — a build the clock has settled is
         // not run a second time by the next read.
@@ -505,9 +485,7 @@ async fn a_repository_policy_decides_a_pull_build() {
         }
         let id = started(&router, case, project, overrides).await;
 
-        // What a client polling this build is told once the clock owes it its outcome. The
-        // commands of these builds state no time, so the read that follows the start — the
-        // reader having waited the bring-up out — already reports what they came to.
+        // What a client polling this build is told once the clock owes it its outcome.
         let build = read_until_complete(&router, case, &id).await;
         assert_eq!(
             build["buildStatus"],

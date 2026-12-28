@@ -12,7 +12,14 @@
 //! `EntityNotFoundException`, and one naming a form type it has not registered with the
 //! modelled `InvalidInputException`, rather than stored. The asset is the resource this
 //! write ADDRESSES, so it is resolved before the form type the attachment references: a
-//! request whose asset and whose form type are both absent is refused naming the asset.
+//! request whose asset and whose form type are both absent is refused naming the asset. The
+//! attachment's content is held to the SCHEMA of that form type, so a write naming no form
+//! type at all is refused as well — the member carries no `@required` trait, so the
+//! requirement is this handler's ([`crate::state::form_type_identifier_required_message`]).
+//!
+//! The asset identifier is RESOLVED and not constraint-checked: the member carries
+//! `skip_validation` (see [`super::types::recorded_catalog_shapes`]), so an identifier of any
+//! shape reaches this handler and one this catalog holds nothing under is the miss above.
 //!
 //! The form type arrives under EITHER of the two member names this request is published under
 //! for clients — the `FormTypeIdentifier` the model snapshot binds and the `FormTypeId` the
@@ -252,12 +259,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An attachment that names an ITEM targets that item inside one of the asset's
         // iterable forms, so the item is part of what the request ADDRESSES and is resolved
-        // with the asset, ahead of the form type the attachment references. Nothing writes an
-        // iterable form onto an asset, so such a request names an entity that does not exist
-        // and is refused with the same modelled miss the asset's own resolution answers with,
-        // in the one wording this surface refuses that target with
+        // with the asset, ahead of the form type the attachment references. A form name
+        // outside the set this catalog supports
+        // (`crate::state::is_supported_iterable_form`) names no iterable form at all, so the
+        // request itself is unservable and is refused with the modelled
+        // `InvalidInputException` naming the supported set
+        // (`crate::state::unknown_iterable_form_message`); a SUPPORTED name still has to be
+        // one the asset carries, and nothing writes an iterable form onto an asset, so such
+        // a request names an entity that does not exist and is refused with the modelled
+        // miss, in the one wording this surface refuses that target with
         // (`crate::state::iterable_form_not_found_message`).
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
+            if !crate::state::is_supported_iterable_form(iterable_form_name) {
+                return Err(PutAttachmentErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::unknown_iterable_form_message(
+                            iterable_form_name,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
             return Err(PutAttachmentErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::iterable_form_not_found_message(
@@ -270,11 +293,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "The identifier of the form type for this attachment": the form type is a
-        // REFERENCE the attachment carries, not the resource the request addresses, so it is
-        // resolved after the target above. It resolves against the form types this CATALOG
-        // has — this account's own registry, or a form type the catalog itself defines in a
-        // namespace of its own
+        // "The identifier of the form type for this attachment": the attachment's content is
+        // held to the schema of a form type, so a write that names none has nothing to hold
+        // its content to and is refused with the modelled `InvalidInputException` rather than
+        // stored as an unschema'd document. The member carries no `@required` trait, so a
+        // body without it reaches this handler and what the surface requires is stated here
+        // — the way this surface states the requirement of the asset type a put of the asset
+        // names (`crate::state::asset_type_identifier_required_message`). It is read under
+        // either of the two member names this request is published under
+        // (`crate::state::requested_attachment_form_type_identifier`).
+        let Some(form_type_identifier) =
+            crate::state::requested_attachment_form_type_identifier(&input)
+        else {
+            return Err(PutAttachmentErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::form_type_identifier_required_message()),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        };
+
+        // The form type is a REFERENCE the attachment carries, not the resource the request
+        // addresses, so it is resolved after the target above. It resolves against the form
+        // types this CATALOG has — this account's own registry, or a form type the catalog
+        // itself defines in a namespace of its own
         // (`crate::state::ComAmazonawsGlueAwsglueState::holds_form_type_reference`) — and a
         // write naming an unqualified form type that was never registered is refused with the
         // modelled `InvalidInputException` naming the type it could not resolve
@@ -282,22 +325,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to a schema the request names, so an unregistered name makes the request itself
         // unservable rather than addressing an entity that is not there — which is what the
         // form type identifier of a form the asset's own put stores does
-        // (`src/ops/put_asset.rs`). The member carries no `@required` trait, so a write that
-        // names no form type at all stores the attachment without one and there is nothing to
-        // resolve. It is read under either of the two member names this request is published
-        // under (`crate::state::requested_attachment_form_type_identifier`).
-        let requested_form_type = crate::state::requested_attachment_form_type_identifier(&input);
-        if let Some(form_type_identifier) = requested_form_type {
-            if !store.holds_form_type_reference(form_type_identifier) {
-                return Err(PutAttachmentErrorModeled::InvalidInputException(
-                    InvalidInputException {
-                        message: Some(crate::state::unknown_form_type_message(
-                            form_type_identifier,
-                        )),
-                        from_federation_source: None,
-                    },
-                )
-                .into());
+        // (`src/ops/put_asset.rs`).
+        if !store.holds_form_type_reference(form_type_identifier) {
+            return Err(PutAttachmentErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::unknown_form_type_message(form_type_identifier)),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+        let requested_form_type = Some(form_type_identifier);
+
+        // "A unique, case-sensitive identifier that you provide to ensure the idempotency of
+        // the request" (`ClientToken`): the token names ONE request. A REPLAY of that request
+        // — the same asset, the same attachment name, the same form type and the same content
+        // — is answered with the answer the first one was served with and writes nothing at
+        // all, even where another write has landed on that attachment since. A DIFFERENT
+        // request under that token asks for a second attachment under one idempotency
+        // identifier, so what it sent is refused and the stored attachment is left exactly as
+        // it is. Both are decided against the ledger of served tokens
+        // (`crate::state::IdempotentWrites`), as the asset's own put decides them
+        // (`src/ops/put_asset.rs`).
+        //
+        // The request's references are resolved FIRST, so a replay is served only while the
+        // write it replays is one this catalog would still serve: a replay naming an asset or
+        // a form type the store no longer holds is refused like any other write naming an
+        // entity that does not exist.
+        let fingerprint = input
+            .client_token
+            .as_deref()
+            .map(|_| crate::state::put_attachment_fingerprint(&input, form_type_identifier));
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), &fingerprint) {
+            if let Some(served) = store.client_tokens.served(token) {
+                match (&served.answer, served.request == *fingerprint) {
+                    (crate::state::IdempotentAnswer::Attachment(attachment), true) => {
+                        let form_type_id = attachment.form_type_id.clone();
+                        ::tracing::info!(
+                            operation = "PutAttachment",
+                            asset = %input.asset_identifier,
+                            attachment = %input.attachment_name,
+                            "a replayed PutAttachment token submitted the request it was served \
+                             for, so nothing was written"
+                        );
+                        return Ok(attachment_response(&input, form_type_id));
+                    }
+                    _ => {
+                        return Err(PutAttachmentErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::NOT_FULLY_IDENTICAL_REQUEST.to_string(),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into());
+                    }
+                }
             }
         }
 
@@ -314,24 +398,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // "A unique, case-sensitive identifier that you provide to ensure the idempotency of
-        // the request" (`ClientToken`): a retry of the very same write — same asset, same
-        // attachment name, same token — is answered with the record that write already
-        // stored, so the retry neither rewrites the attachment nor replaces its content. The
-        // request's references are resolved FIRST, so a retry is served only while the write
-        // it retries is one this catalog would still serve: a retry naming an asset or a
-        // form type the store no longer holds is refused like any other write naming an
-        // entity that does not exist.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(stored) = asset
-                .attachment(&input.attachment_name)
-                .filter(|attachment| attachment.client_token.as_deref() == Some(token))
-            {
-                let form_type_id = stored.form_type_id.clone();
-                return Ok(attachment_response(&input, form_type_id));
-            }
-        }
 
         // "If an attachment with the same name already exists, it is overwritten": a write
         // under a name the asset already holds replaces that record, and one under a free
@@ -359,6 +425,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let form_type_id = stored.form_type_id.clone();
+        let recorded = stored.clone();
         ::tracing::info!(
             operation = "PutAttachment",
             asset = %input.asset_identifier,
@@ -366,6 +433,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             form_type = form_type_id.as_deref().unwrap_or_default(),
             "attached a form to a Glue asset"
         );
+        // What this token stands for, for the replay of this very request.
+        if let (Some(token), Some(fingerprint)) = (input.client_token.as_deref(), fingerprint) {
+            store.client_tokens.record(
+                token,
+                fingerprint,
+                crate::state::IdempotentAnswer::Attachment(Box::new(recorded)),
+            );
+        }
 
         // The write reports the attachment now on the record: the asset it was written to,
         // the name it is keyed by and the form type it names, read off that record, so a

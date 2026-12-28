@@ -221,11 +221,10 @@ fn state_unavailable() -> CreateTokenWithIAMError {
     .into()
 }
 
-/// `InvalidRequestException` (400): a member this grant needs is missing, carries
-/// a value the grant does not define, or the `grantType` names no grant flow this
-/// operation has at all. The text is the FIXED one of the class, so the parameter
-/// is a `&'static str`: a refusal cannot be handed prose formatted out of the
-/// request.
+/// `InvalidRequestException` (400): a member this grant needs is missing, or carries
+/// a value the grant does not define. The text is the FIXED one of the class, so the
+/// parameter is a `&'static str`: a refusal cannot be handed prose formatted out of
+/// the request.
 fn invalid_request(description: &'static str) -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidRequestException(InvalidRequestException {
         error: Some("invalid_request".to_string()),
@@ -247,9 +246,10 @@ fn invalid_grant(description: &'static str) -> CreateTokenWithIAMError {
 }
 
 /// `InvalidClientException` (401): the request names no client this operation can
-/// issue a token to — the credential-level refusal of this API, about the
-/// `clientId` the request presents and nothing else. The text is the FIXED one of
-/// the class.
+/// issue a token to — the credential-level refusal of this API. A `grantType`
+/// outside the grants this API serves is one no application of it can be configured
+/// for, so it is this refusal too, and the text is the FIXED one of the class either
+/// way: nothing of the request is echoed back in it.
 fn invalid_client() -> CreateTokenWithIAMError {
     CreateTokenWithIAMErrorModeled::InvalidClientException(InvalidClientException {
         error: Some("invalid_client".to_string()),
@@ -374,7 +374,7 @@ enum StoredGrant {
 /// request names — so a grant this service never issued is refused as the
 /// invalid grant it is, naming the member that carried it, whatever client
 /// presented it. A `grantType` outside the ones this operation serves is settled
-/// here too, as the malformed request it is: nothing further is read for a request
+/// here too, as the unusable client it is: nothing further is read for a request
 /// naming a grant flow this endpoint does not have at all.
 fn presented_grant(
     store: &crate::state::ComAmazonawsSsooidcAwsssooidcserviceState,
@@ -441,14 +441,23 @@ fn presented_grant(
         // profile of this service defines. `grantType` is "one of the following
         // values, depending on the grant type that you want" — the four grants
         // above and no other
-        // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`),
-        // so any other value makes the REQUEST malformed: it is settled on the
-        // request alone, before any record is read, and says nothing about the
-        // `clientId` beside it — this request shape models no client credential at
-        // all. The service's own answer to this class is the fixed text of the
-        // malformed-request class, the one the sibling token operation gives for
-        // the identical mistake.
-        _ => Err(invalid_request(st::DESCRIPTION_INVALID_REQUEST)),
+        // (`smithy_query(query="doc",shape="com.amazonaws.ssooidc#CreateTokenWithIAMRequest",member="grantType")`).
+        //
+        // This endpoint turns such a request away as a client it will not
+        // authenticate AT ALL rather than as a malformed body: the application a
+        // `clientId` names "has OAuth grants configured", and a grant flow this
+        // API does not serve is one no application of it can have been configured
+        // for, so there is no client here this operation could issue a token to.
+        // That is the credential-level refusal of this API — `InvalidClientException`
+        // (HTTP 401) with the fixed text of its class — and it is settled on the
+        // grant alone, ahead of every record: a `clientId` naming no application
+        // of this account earns the same answer as one naming a configured
+        // application, while a grant this operation DOES serve goes on to grant
+        // resolution and is answered from the record it names. The sibling
+        // `CreateToken`, which authenticates a client credential of its own,
+        // answers its own unserved `grantType` differently; the two are not one
+        // refusal.
+        _ => Err(invalid_client()),
     }
 }
 
@@ -571,10 +580,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // issued it, so one issued elsewhere is refused with the region
                 // and endpoint the caller may retry against.
                 let issued_elsewhere = store
-                    .refresh_tokens
-                    .get(refresh_token)
-                    .map(|grant| grant.region.clone())
-                    .filter(|issuing_region| issuing_region != &region);
+                    .refresh_grant_issued_elsewhere(refresh_token, &region)
+                    .map(str::to_string);
                 if let Some(issuing_region) = issued_elsewhere {
                     return Err(invalid_request_region(&issuing_region));
                 }

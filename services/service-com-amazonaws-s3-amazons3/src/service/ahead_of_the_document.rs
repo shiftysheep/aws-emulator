@@ -95,11 +95,70 @@ fn no_such_key(key: &str, version_id: Option<&str>) -> AheadOfTheDocument {
 /// a single place rather than at each row of the routing tables.
 pub fn judge<Eng: Send + Sync + 'static>(operation: &str, engine: &Arc<Eng>) -> Option<AheadJudge> {
     match operation {
+        "CompleteMultipartUpload" => Some(completable_upload(engine)),
         "PutBucketReplication" => Some(replication_precondition(engine)),
         "RestoreObject" => Some(restorable_object(engine)),
         "UpdateObjectEncryption" => Some(object_encryption_target(engine)),
         _ => None,
     }
+}
+
+/// What `CompleteMultipartUpload` is refused for ahead of its `CompletedMultipartUpload`
+/// document: the bucket it addresses, and the UPLOAD the `uploadId` it names addresses in it.
+///
+/// "Completes a multipart upload by assembling previously uploaded parts" (this operation's own
+/// documentation): the call is about ONE upload, named by the `uploadId` it carries and the key
+/// it was initiated for, so an id naming no upload in progress bars the call whatever its
+/// document lists — which is `NoSuchUpload` at its own 404, with the id the request addressed in
+/// the member that error document carries it in. A schema refusal in its place is a 400 about
+/// XML: a client that keys on the 404 to re-initiate the upload never fires for it.
+///
+/// The same judgement the handler makes, in the same place in the order
+/// (`crate::ops::complete_multipart_upload`, which resolves the bucket and then the upload
+/// before it reads the parts its document lists), kept for a request whose document never
+/// reaches it.
+pub fn completable_upload<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> AheadJudge {
+    let engine = Arc::clone(engine);
+    Box::new(move |req: &RtRequest| {
+        let addressed = crate::state::addressed_bucket::addressed()?;
+        let object = crate::state::addressed_bucket::addressed_object()?;
+        // The upload the request addresses, read off the request's own query the way every
+        // other reading of that parameter reads it: the codec built nothing, so the parsed
+        // input carries none. A request naming no upload at all addresses none, which is a
+        // refusal about the request's own parameters rather than about the upload.
+        let upload_id = super::sigv4::query_parameter(
+            super::wire::request_query(req.uri()),
+            super::upload_without_a_key::UPLOAD_ID_PARAMETER,
+        )?;
+        let state = crate::state::service_state(&*engine)?;
+        let store = state.lock();
+        let Some(bucket) = store.bucket(&addressed) else {
+            return Some(no_such_bucket(&addressed));
+        };
+        // "An upload is addressed by its id AND the key it was initiated for": an id named under
+        // another key names no upload, exactly as the handler resolves it.
+        if bucket
+            .multipart_upload(&upload_id)
+            .is_some_and(|upload| upload.key == object.key)
+        {
+            return None;
+        }
+        Some(no_such_upload(&addressed, &upload_id))
+    })
+}
+
+/// The 404 a multipart call answers an id that names no upload in progress of the bucket it
+/// addressed, naming that id in the `<UploadId>` the class's error document carries it in
+/// (`crate::scaffolded::UPLOAD_SCOPED_ERROR_CODES`) and worded by the one place that chooses
+/// this code's sentence for the surface the bucket's name belongs to
+/// ([`crate::state::no_such_upload_message`]).
+fn no_such_upload(bucket: &str, upload_id: &str) -> AheadOfTheDocument {
+    AheadOfTheDocument::new(
+        crate::state::NO_SUCH_UPLOAD_CODE,
+        crate::state::NO_SUCH_UPLOAD_STATUS,
+        crate::state::no_such_upload_message(bucket),
+    )
+    .naming(ErrorDetail::Upload(upload_id.to_string()))
 }
 
 /// What `RestoreObject` is refused for ahead of its `RestoreRequest`: the `versionId` it names,

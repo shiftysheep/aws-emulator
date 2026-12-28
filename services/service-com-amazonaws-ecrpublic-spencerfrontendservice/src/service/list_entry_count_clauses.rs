@@ -9,9 +9,10 @@
 //! API and which several members of several operations share — and states the bound as the
 //! member requirement `Member must have length <greater|less> than or equal to <bound>`,
 //! with `<bound>` the modelled minimum or maximum. One exception is the service's own, is
-//! recorded, and is driven by its own suite: the entry-count CEILING of the repository-name
-//! list, which this service polices in its own code and publishes under the list's name as a
-//! bare `Must have length …` sentence (`CEILINGS_PUBLISHED_AS` in [`super`]).
+//! recorded, and is driven by its own suite: the entry COUNT of the repository-name list,
+//! which this service polices in its own code and publishes under the list's name in sentences
+//! of its own (`ENTRY_COUNTS_PUBLISHED_AS` in [`super`]) — a bare `Must have length …` past
+//! the ceiling, and `Must not be empty` for a list that carries nothing.
 //!
 //! The rows below span what the rule generalises over: every length-constrained list member
 //! this model declares, each bound it declares (the floor and the ceiling), each operation

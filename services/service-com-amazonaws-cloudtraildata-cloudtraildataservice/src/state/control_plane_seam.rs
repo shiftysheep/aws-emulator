@@ -9,6 +9,12 @@
 //! plane's ingestion facts through, which answers the channel's MOST RECENT accepted
 //! event. Each is exercised here against `PutAuditEvents` as a client reaches it, so the
 //! seam this module documents is the seam a request actually goes through.
+//!
+//! The policy a channel carries is a document about ONE IAM action, and both sides of an
+//! ingest read that action off the single name this crate holds for the operation
+//! ([`super::ingest_action`]) — the gate in front of the operation and the channel's own
+//! `externalId` decision — which is what the last case below drives through that same
+//! served operation.
 
 use std::sync::Arc;
 
@@ -643,4 +649,197 @@ async fn the_registration_seam_registers_what_its_one_parse_read() {
         "case \"registering a channel the registry already holds\": the channel still reports \
          the event it accepted"
     );
+}
+
+/// The external id a conditional grant of the table below names.
+const POLICY_EXTERNAL_ID: &str = "the-policy-external-id";
+
+/// A channel policy stating `effect` about `action` on `arn` — the shape
+/// [`Channel::requiring_external_id`] writes — conditioned on `external_id` when one is
+/// given, so a case can vary the ACTION a channel's policy is written about and nothing
+/// else.
+fn channel_policy(
+    arn: &str,
+    action: &str,
+    effect: &str,
+    external_id: Option<&str>,
+) -> ::serde_json::Value {
+    let mut statement = ::serde_json::json!({
+        "Sid": "ChannelPolicy",
+        "Effect": effect,
+        "Principal": "*",
+        "Action": action,
+        "Resource": arn,
+    });
+    if let Some(external_id) = external_id {
+        statement["Condition"] = ::serde_json::json!({
+            "StringEquals": { super::EXTERNAL_ID_CONDITION_KEY: external_id },
+        });
+    }
+    ::serde_json::json!({ "Version": "2012-10-17", "Statement": [statement] })
+}
+
+/// One case of the policy-action table: the action a channel's attached policy states its
+/// grant and its deny of, and whether a policy about that action is a policy about the
+/// ingest at all.
+struct ActionRow<'a> {
+    case: &'a str,
+    /// A channel of its own, so no case is answered on another case's policy.
+    channel_id: &'a str,
+    /// The action the row's policy statements name.
+    action: String,
+    /// Whether that action is the one the ingest is performed under. Both sides read it
+    /// off the one name this crate holds for the operation, so a policy naming anything
+    /// else states nothing to either of them.
+    about_the_ingest: bool,
+}
+
+/// Both sides of an ingest read ONE action: the gate in front of the operation and the
+/// channel's own `externalId` decision each judge the action this crate builds from the
+/// single name it holds for the operation, so a policy written about that action decides
+/// BOTH (its deny refuses the call, its conditional grant holds the request's
+/// `externalId` to the id it names) and a policy written about any other action decides
+/// NEITHER.
+#[tokio::test]
+async fn one_action_decides_both_the_gate_and_the_channels_external_id() {
+    let served = Served::new();
+    let action = crate::service::authorization::action_for(
+        crate::ops::put_audit_events::OPERATION_NAME,
+    );
+
+    // The document the state API's own policy builder writes is a grant of exactly that
+    // action, so the rows below write the production document's shape and vary only the
+    // action it is about.
+    let built_for = channel_arn("f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b");
+    let built = Channel::from_arn(&built_for, SEAM_SOURCE)
+        .expect("a channel ARN")
+        .requiring_external_id(POLICY_EXTERNAL_ID)
+        .resource_policy
+        .expect("the policy builder attaches a document");
+    let built: ::serde_json::Value =
+        ::serde_json::from_str(&built).expect("the builder writes a JSON document");
+    assert_eq!(
+        built,
+        channel_policy(&built_for, &action, "Allow", Some(POLICY_EXTERNAL_ID)),
+        "case \"the builder's own document\": expected a grant of {action:?}, got {built}"
+    );
+
+    let rows: Vec<ActionRow<'_>> = vec![
+        ActionRow {
+            case: "the action the ingest is performed under",
+            channel_id: "a1b2c3d4-e5f6-4071-8293-a4b5c6d7e8f9",
+            action: action.clone(),
+            about_the_ingest: true,
+        },
+        ActionRow {
+            case: "every action of this service's namespace",
+            channel_id: "b2c3d4e5-f607-4182-93a4-b5c6d7e8f901",
+            action: format!("{}:*", crate::service::authorization::ACTION_PREFIX),
+            about_the_ingest: true,
+        },
+        ActionRow {
+            case: "this operation's name under the control plane's namespace",
+            channel_id: "c3d4e5f6-0718-4293-a4b5-c6d7e8f90123",
+            action: format!(
+                "cloudtrail:{}",
+                crate::ops::put_audit_events::OPERATION_NAME
+            ),
+            about_the_ingest: false,
+        },
+        ActionRow {
+            case: "another operation name under this service's namespace",
+            channel_id: "d4e5f607-1829-43a4-b5c6-d7e8f9012345",
+            action: crate::service::authorization::action_for("PutAuditEvent"),
+            about_the_ingest: false,
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let ActionRow {
+            case,
+            channel_id,
+            action: stated,
+            about_the_ingest,
+        } = row;
+        let arn = channel_arn(channel_id);
+        served.register(Channel::from_arn(&arn, SEAM_SOURCE).expect("a channel ARN"));
+
+        // What the GATE in front of the operation reads the policy for: an explicit deny
+        // of the action the ingest is performed under refuses the call outright, and a
+        // deny of any other action leaves the call to the service.
+        let denying = channel_policy(&arn, stated, "Deny", None).to_string();
+        assert_eq!(
+            set_channel_resource_policy(&*served.engine, &arn, Some(denying.as_str())),
+            Some(true),
+            "case {case:?}: the seam must write the policy of a registered channel"
+        );
+        let denied_source = format!("evt-deny-{index}");
+        let (status, body) = served
+            .put(&arn, None, &[(denied_source.as_str(), AUDIT_EVENT)])
+            .await;
+        let (expected_status, expected_code) = if *about_the_ingest {
+            (403, "AccessDeniedException")
+        } else {
+            (200, "")
+        };
+        assert_eq!(
+            status, expected_status,
+            "case {case:?} denying {stated:?}: expected HTTP {expected_status}, got {status} \
+             with body {body}"
+        );
+        let actual_code = error_code(&body);
+        assert_eq!(
+            actual_code, expected_code,
+            "case {case:?} denying {stated:?}: expected error code {expected_code:?}, got \
+             {actual_code:?}"
+        );
+
+        // What the CHANNEL's own decision reads the same policy for: a grant of that same
+        // action, conditioned on an external id, holds the request's `externalId` to the
+        // id it names — and a grant of any other action asks nothing of it.
+        let granting =
+            channel_policy(&arn, stated, "Allow", Some(POLICY_EXTERNAL_ID)).to_string();
+        assert_eq!(
+            set_channel_resource_policy(&*served.engine, &arn, Some(granting.as_str())),
+            Some(true),
+            "case {case:?}: the seam must write the policy of a registered channel"
+        );
+        // (what the request carries for the external id, whether the grant's condition
+        // admits it)
+        let supplied: [(Option<&str>, bool); 3] = [
+            (Some(POLICY_EXTERNAL_ID), true),
+            (Some("another-external-id"), false),
+            (None, false),
+        ];
+        for (carried, admitted) in supplied {
+            let source_id = format!("evt-grant-{index}-{}", carried.unwrap_or("none"));
+            let (status, body) = served
+                .put(&arn, carried, &[(source_id.as_str(), AUDIT_EVENT)])
+                .await;
+            let (expected_status, expected_code) = if admitted || !*about_the_ingest {
+                (200, "")
+            } else {
+                (400, "ChannelInsufficientPermission")
+            };
+            assert_eq!(
+                status, expected_status,
+                "case {case:?} granting {stated:?} to {carried:?}: expected HTTP \
+                 {expected_status}, got {status} with body {body}"
+            );
+            let actual_code = error_code(&body);
+            assert_eq!(
+                actual_code, expected_code,
+                "case {case:?} granting {stated:?} to {carried:?}: expected error code \
+                 {expected_code:?}, got {actual_code:?}"
+            );
+            if expected_status == 200 {
+                let assigned = assigned_event_id(&body, &source_id);
+                assert!(
+                    assigned.is_some(),
+                    "case {case:?} granting {stated:?} to {carried:?}: the admitted ingest \
+                     must be accepted, got {body}"
+                );
+            }
+        }
+    }
 }

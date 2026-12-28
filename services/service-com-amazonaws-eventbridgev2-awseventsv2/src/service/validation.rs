@@ -56,8 +56,9 @@
 //! declare it: a request stating a value the member cannot carry — outside its `@length` 1..64
 //! or its `@pattern` — is refused here by the member's OWN constraints, in the constraint
 //! envelope every other bad value is stated in, while a request stating the member NOT AT ALL
-//! leaves out a member the MODEL does not require and is delegated to the handler that takes it,
-//! which is where this service's own requirement of that member is answered
+//! leaves out a member the MODEL does not require and is delegated, like every other optional
+//! member it omits, to the handler that takes it — where what the absence earns is the handler's
+//! to answer, and differs by the resource the call is about
 //! ([`super::idempotency_token`], [`super::stated_client_token`]).
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};

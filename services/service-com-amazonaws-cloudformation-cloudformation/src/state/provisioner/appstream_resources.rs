@@ -108,7 +108,7 @@ const APPSTREAM_TARGET_PREFIX: &str = "PhotonAdminProxyService";
 /// The error code that service answers for a resource it does not hold
 /// (`ResourceNotFoundException`, HTTP 404: "the specified resource was not found"), the
 /// modelled refusal of every call of it that names one.
-const APPSTREAM_NOT_FOUND: &str = "ResourceNotFoundException";
+pub(super) const APPSTREAM_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The property each taggable type publishes its tag set as, and the member each create takes
 /// it as: the `Tags` MAP of tag key to value ([`tags_as_map`]).
@@ -436,7 +436,7 @@ pub(super) async fn create_appstream_resource(
 /// message, which carries the request's own values. Every other refusal is reported as that
 /// service worded it, and the code travels untouched either way, so the `HandlerErrorCode`
 /// class the event carries is the one the refusal falls in.
-fn not_found_reported(refusal: Refusal, resource: &StoredResource) -> Refusal {
+pub(super) fn not_found_reported(refusal: Refusal, resource: &StoredResource) -> Refusal {
     if refusal.code != APPSTREAM_NOT_FOUND {
         return refusal;
     }
@@ -654,7 +654,7 @@ async fn reported_association(
 
 /// Call one Amazon AppStream 2.0 operation in process, on the awsJson wire that service
 /// publishes.
-async fn call_appstream(
+pub(super) async fn call_appstream(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,

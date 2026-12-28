@@ -577,6 +577,7 @@ fn the_record_of_a_run_reports_what_that_run_holds_and_nothing_else() {
             outcome: None,
             data_pull_start_time: None,
             data_pull_end_time: None,
+            metadata_catalog_details: None,
         };
         let record = execution.to_execution_record();
 

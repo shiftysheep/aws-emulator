@@ -46,7 +46,12 @@ const POLLS_FOR_FINISHED: usize = 60;
 /// The statuses of `TranscriptionJobStatus` a job is still being worked on in
 /// (`smithy_query(query="shape", shape="TranscriptionJobStatus")`); the other two are
 /// terminal.
-const UNFINISHED: &[&str] = &["QUEUED", "IN_PROGRESS"];
+///
+/// `pub(crate)`, like the table it serves: the suite that asserts what a job owes its
+/// output location BEFORE it has finished (`crate::job_outputs_without_the_job_reader`)
+/// reads a listed job's status against this very catalog rather than spelling a second
+/// one.
+pub(crate) const UNFINISHED: &[&str] = &["QUEUED", "IN_PROGRESS"];
 
 /// The role a Medical Scribe start names (`DataAccessRoleArn`, a required member).
 const ROLE_ARN: &str = "arn:aws:iam::111122223333:role/HealthScribeAccess";

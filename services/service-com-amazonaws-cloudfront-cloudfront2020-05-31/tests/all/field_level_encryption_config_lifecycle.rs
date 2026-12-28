@@ -1077,11 +1077,11 @@ async fn a_query_argument_mapping_specifying_no_profile_is_refused() {
     }
 }
 
-/// A caller reference identifies ONE configuration for its whole life: the same request again
-/// reports the configuration the first create stored (minting nothing: the same id and the
-/// same version), and a request that changes the configuration under a reference already taken
-/// is refused (`FieldLevelEncryptionConfigAlreadyExists`, 409), leaving the stored
-/// configuration exactly as it was.
+/// A caller reference identifies ONE configuration for its whole life, and the model gives the
+/// member no second reading: `CallerReference` is "a unique number that ensures the request
+/// can't be replayed", so a second create under a reference already taken is refused
+/// (`FieldLevelEncryptionConfigAlreadyExists`, 409) — the SAME request again as much as one
+/// carrying a different configuration — and the stored configuration is left exactly as it was.
 #[tokio::test]
 async fn a_caller_reference_names_at_most_one_configuration() {
     let router = emulator();
@@ -1097,69 +1097,62 @@ async fn a_caller_reference_names_at_most_one_configuration() {
         let id = first.root().text_at("Id").unwrap_or_default().to_string();
         let etag = first.header("etag").to_string();
 
-        // The same request again: the record the first create left behind, at its version.
-        let repeat = create_config(&router, &row.xml()).await;
-        assert_eq!(
-            repeat.status, 201,
-            "case {:?}: expected the replayed create to be answered, got {} with {}",
-            row.case, repeat.status, repeat.raw
-        );
-        assert_eq!(
-            repeat.root().text_at("Id"),
-            Some(id.as_str()),
-            "case {:?}: expected the replay to report the stored id {id:?}, got {:?}",
-            row.case,
-            repeat.root().text_at("Id")
-        );
-        assert_eq!(
-            repeat.header("etag"),
-            etag,
-            "case {:?}: expected the replay at the stored version {etag:?}, got {:?}",
-            row.case,
-            repeat.header("etag")
-        );
-
-        // A DIFFERENT configuration under the same reference is a second configuration under
-        // a reference already taken, which is refused.
+        // Both repeats of the create: the SAME configuration again, and one that changes it.
+        // Each is a create under a reference this account already holds a configuration
+        // under, so each is refused.
         let mut changed = row.clone();
         changed.comment = Some("a different configuration under a taken reference".to_string());
-        let refused = create_config(&router, &changed.xml()).await;
-        assert_eq!(
-            refused.status, 409,
-            "case {:?}: expected HTTP 409 for a taken caller reference, got {} with {}",
-            row.case, refused.status, refused.raw
-        );
-        assert_eq!(
-            refused.error_code(),
-            "FieldLevelEncryptionConfigAlreadyExists",
-            "case {:?}: expected FieldLevelEncryptionConfigAlreadyExists, got {}",
-            row.case,
-            refused.raw
-        );
-        let message = refused.root().find_text("Message").unwrap_or_default();
-        assert_eq!(
-            message,
-            "The caller reference that you are using to create a field level encryption config \
-             is associated with another field level encryption config in your account.",
-            "case {:?}: expected the service's fixed sentence for a taken caller reference, got \
-             {message:?}",
-            row.case
-        );
-        assert!(
-            !message.contains(&id),
-            "case {:?}: the sentence must not name the configuration holding the reference \
-             ({id}), got {message:?}",
-            row.case
-        );
+        for (repeat, document) in [
+            ("the same request again", row.xml()),
+            ("a changed configuration", changed.xml()),
+        ] {
+            let refused = create_config(&router, &document).await;
+            assert_eq!(
+                refused.status, 409,
+                "case {:?} ({repeat}): expected HTTP 409 for a taken caller reference, got {} \
+                 with {}",
+                row.case, refused.status, refused.raw
+            );
+            assert_eq!(
+                refused.error_code(),
+                "FieldLevelEncryptionConfigAlreadyExists",
+                "case {:?} ({repeat}): expected FieldLevelEncryptionConfigAlreadyExists, got {}",
+                row.case,
+                refused.raw
+            );
+            let message = refused.root().find_text("Message").unwrap_or_default();
+            assert_eq!(
+                message,
+                "The caller reference that you are using to create a field level encryption \
+                 config is associated with another field level encryption config in your \
+                 account.",
+                "case {:?} ({repeat}): expected the service's fixed sentence for a taken caller \
+                 reference, got {message:?}",
+                row.case
+            );
+            assert!(
+                !message.contains(&id),
+                "case {:?} ({repeat}): the sentence must not name the configuration holding the \
+                 reference ({id}), got {message:?}",
+                row.case
+            );
+        }
 
-        // The refusal changed nothing: the stored configuration is still the one the first
-        // create stored, at its version.
+        // The refusals changed nothing: the stored configuration is still the one the first
+        // create stored, at the version it was stored under.
         let read = get_config(&router, &id).await;
         assert_eq!(
             read.status, 200,
             "case {:?}: expected the stored configuration to be readable after the refusal, got \
              {} with {}",
             row.case, read.status, read.raw
+        );
+        assert_eq!(
+            read.header("etag"),
+            etag,
+            "case {:?}: a refused create mints no new version ({etag:?}), got {:?}",
+            row.case,
+            read.header("etag")
         );
         row.assert_matches(
             read.root()
@@ -1327,6 +1320,19 @@ async fn a_mapping_list_past_its_bound_is_refused() {
                     "case {case:?} ({list}, {count} mappings): expected {expected_code}, got {}",
                     answer.raw
                 );
+                // The sentence the service answers the QUERY ARGUMENT quota with, which is the
+                // one the published bound belongs to: fixed text, with neither the bound nor
+                // the number of mappings submitted in it.
+                if list == "QueryArgProfiles" {
+                    let message = answer.root().find_text("Message").unwrap_or_default();
+                    assert_eq!(
+                        message,
+                        "Processing your request will cause you to exceed the maximum number of \
+                         query arg profiles allowed in a field level encryption config.",
+                        "case {case:?} ({list}, {count} mappings): expected the service's \
+                         sentence for the quota, got {message:?}"
+                    );
+                }
             } else {
                 let id = answer.root().text_at("Id").unwrap_or_default().to_string();
                 let read = get_config(&router, &id).await;

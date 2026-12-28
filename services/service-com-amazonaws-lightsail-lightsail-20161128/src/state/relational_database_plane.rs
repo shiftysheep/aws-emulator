@@ -9,9 +9,15 @@
 //! to, where the blueprint's engine answers. So this emulator serves it, on the
 //! ONE shared statement of a SQL-wire data plane
 //! ([`::service_common::sql_wire_planes`]): the core opens the listener, the
-//! address and port this database publishes are that listener's own, and the
-//! connections accepted on it are served by the server half of the blueprint
+//! pair the database PUBLISHES is recorded as one that listener answers at, and
+//! the connections accepted on it are served by the server half of the blueprint
 //! engine's protocol over this database's own in-process SQL engine.
+//!
+//! What the database publishes is the ENGINE's own port and a name of its own
+//! ([`relational_database_engine_port`],
+//! [`relational_database_endpoint_address`]), because the port a database
+//! listens on is a property of its engine while the port range the core binds in
+//! is a property of this process.
 //!
 //! What this module adds is the Lightsail half of it: which wire a blueprint's
 //! engine speaks, and the STORED database a login is admitted against
@@ -108,8 +114,16 @@ pub fn relational_database_wire(engine: &str) -> EngineWire {
 ///
 /// The core binds the socket and assigns the port; this hands it the protocol
 /// handler and reports back where it landed. The caller stores the plane — which
-/// is what keeps the port open — and publishes
-/// [`RelationalDatabasePlane::endpoint`] as the database's `masterEndpoint`.
+/// is what keeps the port open — and publishes the database's `masterEndpoint`
+/// from the engine's own port and the name this emulator announces the database
+/// at ([`relational_database_engine_port`],
+/// [`relational_database_endpoint_address`]).
+///
+/// That published PORT is handed to the shared plane as the port this resource
+/// reports it listens on, so the address made of the listener's host and it is
+/// recorded as one more address this plane answers at: a client of this emulator
+/// that takes the pair the control plane published reaches this database's wire
+/// at exactly that pair, beside the address the core assigned.
 ///
 /// `Err` when this emulator's engine has no store or no listener surface, when
 /// the core could not bind, or when the SQL engine could not be started: the
@@ -126,11 +140,12 @@ pub async fn open_relational_database_plane<Eng: Send + Sync + 'static>(
         state,
         name: name.to_string(),
     });
-    sql_wire_planes::open_sql_wire_plane(
+    sql_wire_planes::open_sql_wire_plane_published_on(
         engine,
         relational_database_wire(engine_name),
         served,
         SIGNING_NAME,
+        u16::try_from(relational_database_engine_port(engine_name)).ok(),
     )
     .await
 }

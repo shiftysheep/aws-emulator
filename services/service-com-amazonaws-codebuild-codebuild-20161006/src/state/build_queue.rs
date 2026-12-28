@@ -606,6 +606,10 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
                     .get(&project_name)
                     .copied()
                     .unwrap_or(true),
+                // The credential this run's calls are signed with is minted by the call that
+                // claimed it, outside this guard: the mint takes the IAM store's and the token
+                // service's own locks ([`build_run::settle_due_builds`]).
+                role_session: None,
             });
         }
         due
@@ -665,6 +669,18 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         let mut completed = None;
         if let Some(stored) = self.builds.get_mut(&claimed.id) {
             let was_complete = stored.build.build_complete;
+            // WHERE this build's log really went in the object store, which is part of the
+            // location the build reports ([`build_log_object`]): the object exists from the
+            // instant the run wrote it, so the record addresses it from then on. A build
+            // something else has already ended keeps the record it ended with.
+            if !was_complete {
+                if let (Some(object), Some(logs)) =
+                    (recorded.log_object.as_ref(), stored.build.logs.as_mut())
+                {
+                    logs.s3_logs_arn = Some(object.arn.clone());
+                    logs.s3_deep_link = Some(object.deep_link.clone());
+                }
+            }
             stored.record_run(
                 recorded.run,
                 recorded.artifacts,

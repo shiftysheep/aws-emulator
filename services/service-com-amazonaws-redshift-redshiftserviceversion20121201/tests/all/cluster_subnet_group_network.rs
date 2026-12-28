@@ -272,7 +272,8 @@ async fn a_created_group_reports_the_network_its_subnets_are_in() {
             false,
         ),
         (
-            // "Amazon Redshift stores the value as a lowercase string."
+            // A group keeps the spelling it was created with; what is case-blind
+            // is the RESOLUTION of its name.
             "a mixed-case name over a minted VPC",
             "Net-Minted-Mixed",
             2,
@@ -308,7 +309,8 @@ async fn a_created_group_reports_the_network_its_subnets_are_in() {
         );
         assert_network(case, &created, &subnet_ids, &placed);
 
-        let stored = requested.to_ascii_lowercase();
+        // Read it back by its stored spelling — the one the request carried.
+        let stored = requested.to_string();
         let described = describe_group(&emulator, &stored).await;
         assert_eq!(
             described.status, 200,
@@ -895,26 +897,23 @@ async fn a_modify_replaces_the_network_and_a_delete_leaves_nothing() {
     );
 }
 
-/// A cluster subnet group name is a LOWER-CASE identifier ("Amazon Redshift
-/// stores the value as a lowercase string" —
-/// `smithy_query(query="doc", shape="CreateClusterSubnetGroupMessage",
-/// member="ClusterSubnetGroupName")`), so the identifier the service resolves a
-/// request against, and the one its `ClusterSubnetGroupNotFoundFault` reports,
-/// is the folded form of what the request spelled — never the request's own
-/// case.
+/// A cluster subnet group name is resolved WITHOUT REGARD TO CASE, and the
+/// identifier its `ClusterSubnetGroupNotFoundFault` reports is the one the
+/// REQUEST named — character for character, so a caller is told about the string
+/// it sent.
 ///
 /// The rows differ along what that rule generalises over: the case form of the
 /// requested name (upper, capitalised, mixed with digits, already folded), its
 /// length (both ends of the documented 255-character rule) and the OPERATION
 /// that resolves it, which fixes which of the two sentences the fault carries.
 #[tokio::test]
-async fn a_subnet_group_refusal_names_the_identifier_in_its_stored_lower_case_form() {
+async fn a_subnet_group_refusal_names_the_identifier_the_request_sent() {
     let emulator = Emulator::new();
     let subnets = emulator.subnet_ids("the network every row shares", 1).await;
 
-    // One group the account DOES hold — created under a mixed-case name, so the
-    // folded spelling is what it is stored under — so no refusal below can be an
-    // "every name is refused" artefact.
+    // One group the account DOES hold — created under a mixed-case name, which is
+    // the spelling it is stored under — so no refusal below can be an "every name
+    // is refused" artefact.
     let created = create_group(&emulator, "Held-Subnets", &subnets).await;
     assert_eq!(
         created.status, 200,
@@ -923,8 +922,8 @@ async fn a_subnet_group_refusal_names_the_identifier_in_its_stored_lower_case_fo
     );
     assert_eq!(
         created.text("ClusterSubnetGroupName").as_deref(),
-        Some("held-subnets"),
-        "case seed the held group: expected the folded name stored, got {:?}",
+        Some("Held-Subnets"),
+        "case seed the held group: expected the requested name stored, got {:?}",
         created.text("ClusterSubnetGroupName")
     );
 
@@ -957,10 +956,9 @@ async fn a_subnet_group_refusal_names_the_identifier_in_its_stored_lower_case_fo
 
     for (case, requested) in &absent {
         // The sentences, written out here rather than computed from the code
-        // under test: the only variable part is the identifier, folded.
-        let folded = requested.to_ascii_lowercase();
-        let read_refusal = format!("Cluster Subnet group '{folded}' not found.");
-        let dereference_refusal = format!("Cluster subnet group '{folded}' does not exist.");
+        // under test: the only variable part is the identifier the request sent.
+        let read_refusal = format!("Cluster Subnet group '{requested}' not found.");
+        let dereference_refusal = format!("Cluster subnet group '{requested}' does not exist.");
 
         let described = describe_group(&emulator, requested).await;
         let read_case = format!("DescribeClusterSubnetGroups on {case}");
@@ -1029,13 +1027,13 @@ async fn a_subnet_group_refusal_names_the_identifier_in_its_stored_lower_case_fo
         );
     }
 
-    // The other half of the same rule: because the identifier is folded before
-    // it is resolved, every spelling of a stored name names THAT group and the
-    // group reports its stored, folded name.
+    // The other half of the same rule: because the identifier is resolved without
+    // regard to case, every spelling of a stored name names THAT group, and the
+    // group reports the name it was created under.
     for (case, spelling) in [
-        ("the stored spelling", "held-subnets"),
+        ("the stored spelling", "Held-Subnets"),
         ("the stored name in upper case", "HELD-SUBNETS"),
-        ("the stored name as the create spelled it", "Held-Subnets"),
+        ("the stored name in lower case", "held-subnets"),
         ("the stored name in another mixed case", "hELD-sUBNETS"),
     ] {
         let described = describe_group(&emulator, spelling).await;
@@ -1046,7 +1044,7 @@ async fn a_subnet_group_refusal_names_the_identifier_in_its_stored_lower_case_fo
         );
         assert_eq!(
             all_text(&described.body, "ClusterSubnetGroupName"),
-            vec!["held-subnets".to_string()],
+            vec!["Held-Subnets".to_string()],
             "case {case}: expected only the held group, under its stored name, got body {}",
             described.body
         );

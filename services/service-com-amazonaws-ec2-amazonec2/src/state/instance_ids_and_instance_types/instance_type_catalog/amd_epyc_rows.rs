@@ -1702,7 +1702,10 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .boot_modes(LEGACY_BIOS_BOOT_MODE),
     // C6a — compute optimized on the same 3rd generation AMD EPYC (7R13, Milan) host as the
     // general purpose family above, at the same sustained 3.6 GHz and with no local instance
-    // store. Its EBS figures are its own rows of "Amazon EBS optimized instance types": the four
+    // store. AWS's "Previous generation instances" page lists the family, so no size of it is the
+    // latest generation of its family, while a Dedicated Host still runs every one of them — the
+    // page's listing and the host's offering being two different facts.
+    // Its EBS figures are its own rows of "Amazon EBS optimized instance types": the four
     // sizes below the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and
     // 40,000 IOPS, and the bandwidth is dedicated from that size up, reaching 40,000 Mbps on the
     // `32xlarge` and 240,000 IOPS on the sizes that hold the whole host.
@@ -1736,30 +1739,40 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // after it) — no step describes one, which is why each of those rows carries its list whole.
     // The four narrowest sizes and the bare metal one take any count, which the derivation gives.
     PublishedInstanceTypeFacts::of("c6a.large")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(650, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(0.781, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.562, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.2xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(3.125, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.4xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(6.25, MILAN_COMPUTE_BURST_GBPS)
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.8xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .cores_from(4)
         .ebs(10_000, 40_000, 10_000, 40_000)
@@ -1767,6 +1780,8 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.12xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .valid_cores(MILAN_24_CORE_VALID_CORES)
         // The one width of the family the hibernation prerequisites leave out, although its
         // memory is well under the ceiling they set.
@@ -1775,27 +1790,37 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("18.75 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.16xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .valid_cores(MILAN_32_CORE_VALID_CORES)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .network("25 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.24xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .valid_cores(MILAN_48_CORE_VALID_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .network("37.5 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.32xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .valid_cores(MILAN_64_CORE_VALID_CORES)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .network("50 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.48xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .valid_cores(MILAN_96_CORE_VALID_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .network("50 Gigabit")
         .efa(1)
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.metal")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .ebs_attachments(31)
         .network("50 Gigabit")

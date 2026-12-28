@@ -270,6 +270,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A restore the clock has already made due is written down before the images are
         // reported, so this read reports the status the image was already in.
         repo.settle_image_storage_classes(now);
+        // So is the pull-time refresh a pull left owed: the record appears on the image when
+        // the clock makes it due rather than when this read asks (see
+        // `crate::state::PULL_TIME_RECORDING_DELAY`).
+        repo.settle_recorded_pull_times(now);
         let repo = &*repo;
 
         // Each requested identifier must name a stored image; the whole call is refused

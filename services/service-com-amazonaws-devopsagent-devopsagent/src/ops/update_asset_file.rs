@@ -242,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .files_at(version)
                                 .unwrap_or(&asset.files)
                                 .get(path)
-                                .map(crate::state::AssetFileRecord::to_api)
+                                .map(|file| file.to_api(&asset.asset_type))
                         });
                     if let Some(file) = replayed {
                         return Ok(UpdateAssetFileOutput { file });
@@ -315,7 +315,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied even when it names neither.
         if input.content.is_none() && metadata_update.is_none() && moved_from.is_none() {
             return Ok(UpdateAssetFileOutput {
-                file: current.to_api(),
+                file: current.to_api(&asset.asset_type),
             });
         }
 
@@ -400,6 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read the response back out of the store, so what the caller sees is what was
         // persisted.
+        let asset_type = asset.asset_type.clone();
         let stored = asset
             .files
             .get(&input.path)
@@ -408,7 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: format!("asset file {} was not persisted", input.path),
                 })
             })?
-            .to_api();
+            .to_api(&asset_type);
 
         // The token is recorded only once the update IS stored, so a recorded token
         // never names a revision a later replay cannot read.

@@ -25,6 +25,7 @@
 
 use serde_json::{json, Value};
 
+use crate::configuration_set_event_destinations::with_destination;
 use crate::configuration_sets::{Reply, Ses};
 
 /// The documented length bound of `ConfigurationSetName`, from the member's own
@@ -72,7 +73,7 @@ async fn refusals_for(ses: &Ses, name: &str) -> Vec<(&'static str, Reply)> {
                 &format!("/v2/email/configuration-sets/{name}/event-destinations"),
                 Some(json!({
                     "EventDestinationName": "destination",
-                    "EventDestination": {"Enabled": true, "MatchingEventTypes": ["SEND"]},
+                    "EventDestination": with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND"]})),
                 })),
             )
             .await,
@@ -91,7 +92,7 @@ async fn refusals_for(ses: &Ses, name: &str) -> Vec<(&'static str, Reply)> {
             ses.call(
                 "PUT",
                 &format!("/v2/email/configuration-sets/{name}/event-destinations/destination"),
-                Some(json!({"EventDestination": {"Enabled": false}})),
+                Some(json!({"EventDestination": with_destination(json!({"Enabled": false}))})),
             )
             .await,
         ),
@@ -247,7 +248,7 @@ async fn every_operation_words_a_missing_set_identically() {
 #[tokio::test]
 async fn the_identical_create_succeeds_once_the_configuration_set_exists() {
     let ses = Ses::new();
-    let definition = json!({"Enabled": true, "MatchingEventTypes": ["SEND", "DELIVERY"]});
+    let definition = with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND", "DELIVERY"]}));
 
     for name in missing_names() {
         let path = format!("/v2/email/configuration-sets/{name}/event-destinations");

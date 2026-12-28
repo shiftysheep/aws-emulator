@@ -559,6 +559,27 @@ impl Provisioner {
             Self::RedshiftEventSubscription => {
                 Box::pin(create_event_subscription(ctx, region, resource, propagated)).await
             }
+            // `AWS::Redshift::SnapshotSchedule` publishes `Tags` as the `{Key, Value}` list
+            // `CreateSnapshotSchedule`'s own `Tags` member takes, so a schedule a stack creates
+            // carries the tags CloudFormation gives it beside the declared ones.
+            Self::RedshiftSnapshotSchedule => {
+                Box::pin(create_snapshot_schedule(ctx, region, resource, propagated)).await
+            }
+            // `AWS::Redshift::UsageLimit` publishes `Tags` as that same list, which
+            // `CreateUsageLimit` takes as its own `Tags` member.
+            Self::RedshiftUsageLimit => {
+                Box::pin(create_usage_limit(ctx, region, resource, propagated)).await
+            }
+            // `AWS::Redshift::ScheduledAction` carries no tag list at all — Amazon Redshift
+            // holds no tags on a scheduled action — so the arm takes none.
+            Self::RedshiftScheduledAction => {
+                Box::pin(create_redshift_scheduled_action(ctx, region, resource)).await
+            }
+            // `AWS::Redshift::Snapshot` publishes `Tags` as that same list, which
+            // `CreateClusterSnapshot` takes as its own `Tags` member.
+            Self::RedshiftSnapshot => {
+                Box::pin(create_cluster_snapshot(ctx, region, resource, propagated)).await
+            }
             Self::RdsDbSubnetGroup => {
                 create_db_subnet_group(
                     ctx,
@@ -1794,6 +1815,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The app block and the application of that same service publish `Tags` as the
+            // same MAP their own creates take, so each carries the tags CloudFormation gives
+            // it beside the ones its declaration asks for. The other five types of the family
+            // publish no `Tags` property at all, so their calls carry none. Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::AppStreamEstate(resource_kind) => {
+                Box::pin(create_appstream_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Each `AWS::ImageBuilder::*` type publishes `Tags` as the MAP of tag key to value
             // its own create's `tags` member takes, so a resource a stack creates carries the
             // tags CloudFormation gives it beside the ones its declaration asks for. Boxed, as
@@ -2013,6 +2049,15 @@ impl Provisioner {
             Self::CodeGuruProfilerProfilingGroup => {
                 create_codeguruprofiler_profiling_group(ctx, region, resource, propagated).await
             }
+            // `AWS::InternetMonitor::Monitor` publishes `Tags` as a MAP, which is the shape
+            // `CreateMonitor`'s own `Tags` member takes, so a monitor a stack creates carries the
+            // tags CloudFormation gives it beside the ones the declaration asks for.
+            Self::InternetMonitorMonitor => {
+                Box::pin(create_internetmonitor_monitor(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
             // Each `AWS::SecurityHub::*V2` type publishes `Tags` as a MAP, which is the shape
             // the `TagMap` of its own create takes, so a subscription, an aggregator and a
             // rule a stack creates carry the tags CloudFormation gives them beside the ones
@@ -2048,6 +2093,17 @@ impl Provisioner {
             // carries the tags CloudFormation gives it beside the ones the declaration asks for.
             Self::SupportAuthZSupportPermit => {
                 create_support_permit(ctx, region, resource, propagated).await
+            }
+            // Every `AWS::DataBrew::*` type publishes `Tags` as a MAP, which is the shape each
+            // of that service's own creates takes its `Tags` member in, so a DataBrew resource
+            // a stack creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::DataBrewResource(kind) => {
+                Box::pin(create_databrew_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
             }
             // `AWS::MWAA::Environment` publishes `Tags` as a MAP, which is the shape
             // `CreateEnvironment`'s own `Tags` member takes, so an environment a stack
@@ -2371,6 +2427,17 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Both Amazon Translate types publish `Tags`, and both of their creates take the
+            // `[{Key, Value}]` list that model's own `Tag` shape spells, so a resource a stack
+            // creates there carries the tags CloudFormation gives it beside the ones its
+            // declaration asks for. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::TranslateResource(kind) => {
+                Box::pin(create_translate_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
         }
     }
 
@@ -2536,6 +2603,13 @@ impl Provisioner {
                 // The same check guards `CreateEventSubscription`'s own `Tags` member, so an
                 // event subscription carries the stack's own tags without the three.
                 | Self::RedshiftEventSubscription
+                // The same check guards `CreateSnapshotSchedule`'s, `CreateUsageLimit`'s and
+                // `CreateClusterSnapshot`'s own `Tags` members, so a snapshot schedule, a usage
+                // limit and a manual cluster snapshot each carry the stack's own tags without
+                // the three.
+                | Self::RedshiftSnapshotSchedule
+                | Self::RedshiftUsageLimit
+                | Self::RedshiftSnapshot
                 // Amazon MemoryDB refuses a tag key in the reserved namespace on every call
                 // that takes tags — the `Tags` member of each group create and `TagResource`
                 // alike, in the one check its own crate's tag validation makes — so a
@@ -2601,6 +2675,7 @@ impl Provisioner {
                 // `Tags` maps and its `TagResource` run — so a fleet, a stack and an image
                 // builder each carry the stack's own tags without the three.
                 | Self::AppStreamResource(_)
+                | Self::AppStreamEstate(_)
                 // The Amazon IVS real-time control plane refuses a tag key in the reserved
                 // namespace on every call that takes tags — the `tags` map of each of its five
                 // creates, `TagResource` and `UntagResource` alike, in the one check its own

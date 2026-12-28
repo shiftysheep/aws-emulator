@@ -26,7 +26,7 @@ use service_com_amazonaws_artifact_artifact::state::TERM_GRANT_CAPACITY;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    a_gated_report, emulator, get_report, get_report_metadata, get_signed,
+    a_gated_report, catalog_span, emulator, get_report, get_report_metadata, get_signed,
     get_term_for_report, list_report_versions, list_reports, signed_for, CATALOG, HOME_REGION,
     REGION, SIGNED_FOR_A_MALFORMED_REGION,
 };
@@ -262,15 +262,16 @@ async fn list_reports_pages_at_every_admissible_page_size() {
     let expected = whole.reports().to_vec();
 
     // The rule generalises over page size, so the rows are page sizes: every size that
-    // cuts the catalog into more than one page, a size that holds it exactly, one past
-    // it, and both published bounds of `@range(min: 1, max: 300)`.
+    // cuts the catalog into more than one page, and both published bounds of
+    // `@range(min: 1, max: 300)`. The published inventory holds more reports than the
+    // ceiling admits in one page, so every admissible size cuts it — which is the point of
+    // walking to exhaustion.
     let sizes = [
         MAX_RESULTS_FLOOR,
         2,
         3,
         4,
-        i32::try_from(CATALOG.len()).expect("a small catalog"),
-        i32::try_from(CATALOG.len() + 1).expect("a small catalog"),
+        MAX_RESULTS_CEILING / 2,
         MAX_RESULTS_CEILING,
     ];
     for page_size in sizes {
@@ -552,8 +553,13 @@ async fn a_published_report_downloads_only_under_a_term_grant_issued_for_it() {
     let router = emulator();
     let mut issued: Vec<(String, i64, String)> = Vec::new();
 
-    // Every (report, version) pair in the catalog: accept the term, then download.
-    for expected in CATALOG {
+    // Every (report, version) pair of a SPAN of the catalog: accept the term, then download.
+    // A span rather than every published report because the rule is about the TERM a grant was
+    // accepted under, and the inventory holds more versions than this service admits grants
+    // (`state::TERM_GRANT_CAPACITY`), so an acceptance per published version would test the
+    // capacity rule instead (`harness::catalog_span`).
+    let span = catalog_span();
+    for expected in &span {
         for version in expected.versions {
             let case = format!("{} v{version}", expected.id);
             let term = get_term_for_report(
@@ -675,7 +681,7 @@ async fn a_published_report_downloads_only_under_a_term_grant_issued_for_it() {
                 served.status, served.body
             );
         }
-        for other in CATALOG.iter().filter(|row| row.id != report_id) {
+        for other in span.iter().filter(|row| row.id != report_id) {
             let case = format!("{} under the grant for {report_id} v{version}", other.id);
             let refused = get_report(
                 &router,

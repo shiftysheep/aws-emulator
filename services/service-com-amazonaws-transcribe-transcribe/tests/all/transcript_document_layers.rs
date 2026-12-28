@@ -472,8 +472,10 @@ async fn speaker_partitioning_without_its_ceiling_is_refused_with_the_services_s
     refused.refused(case, 400, "BadRequestException");
     assert_eq!(
         refused.error_message(case),
-        "To enable speaker labeling, you must set ShowSpeakerLabels to true and provide a value for MaxSpeakerLabels.",
-        "case {case:?}: the refusal carries the service's own sentence"
+        crate::settings_co_requirements::SPEAKER_PARTITIONING_REFUSAL,
+        "case {case:?}: the refusal carries the service's own wording for that condition, \
+         got {:?}",
+        refused.error_message(case)
     );
 
     // Nothing was started: the name the refused request named holds no job.

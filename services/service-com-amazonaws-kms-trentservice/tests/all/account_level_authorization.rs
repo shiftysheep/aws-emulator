@@ -215,18 +215,22 @@ async fn an_operation_that_names_no_key_is_gated_by_the_identity_policy_alone() 
         }
     }
 
-    // Nothing a refused call would have written is there: the only keys of this Region are
-    // the one the setup made and the ones the SERVED `CreateKey` calls minted, so the
-    // refusals minted none.
+    // Nothing a refused call would have written is there: the only CUSTOMER keys of this
+    // Region are the one the setup made and the ones the SERVED `CreateKey` calls minted, so
+    // the refusals minted none. The served `ListAliases` calls above materialised the Amazon
+    // Web Services managed catalogue every account holds
+    // (`super::aws_managed_alias_catalogue`), which is reference data no call of this suite
+    // created, so the count allows for it.
     let listed = emulator.ok(ACCOUNT_KEY, "ListKeys", &json!({})).await;
     let minted = listed["Keys"]
         .as_array()
         .unwrap_or_else(|| panic!("ListKeys reports a Keys list, got {listed}"))
         .len();
     assert_eq!(
-        minted, 3,
+        minted,
+        3 + service_com_amazonaws_kms_trentservice::state::PREDEFINED_AWS_ALIAS_SERVICES.len(),
         "a refused CreateKey must mint no key: expected the setup key beside the two \
-         served CreateKey calls, got {listed}"
+         served CreateKey calls and the managed catalogue, got {listed}"
     );
 }
 
@@ -310,13 +314,22 @@ async fn a_key_policy_must_reach_the_caller_whatever_the_identity_policy_says() 
     let emulator = Emulator::new();
 
     let (named_user, named_arn) = emulator.iam_user("NamedByTheKeyPolicy", None).await;
-    // The key policy that names ONE principal and delegates to nobody: the account's own
-    // root is deliberately absent, which is what makes an identity policy ineffective —
-    // and leaves this principal the only one the key grants anything to.
-    let withheld = policy(json!([allow_to(
-        &named_arn,
-        json!(["kms:Encrypt", "kms:Decrypt"])
-    )]));
+    // The key policy that names ONE principal and delegates NO USE of the key to anybody:
+    // the account's own root is granted the administration of the key and nothing else,
+    // which is what makes an identity policy ineffective for using it — and leaves this
+    // principal the only one the key grants a cryptographic operation to. The account keeps
+    // `kms:PutKeyPolicy` because the rows below replace this very document, and replacing a
+    // key policy is a permission the key policy itself grants
+    // (`smithy_query(query="doc",shape="PutKeyPolicy")`: "Required permissions:
+    // kms:PutKeyPolicy (key policy)").
+    let account_administers = allow_to(
+        &format!("arn:aws:iam::{}:root", engine::emulator_account_id()),
+        json!("kms:PutKeyPolicy"),
+    );
+    let withheld = policy(json!([
+        allow_to(&named_arn, json!(["kms:Encrypt", "kms:Decrypt"])),
+        account_administers.clone(),
+    ]));
     let (key_id, key_arn) = emulator.key(Some(&withheld)).await;
 
     let (identity_user, identity_arn) = emulator
@@ -368,10 +381,10 @@ async fn a_key_policy_must_reach_the_caller_whatever_the_identity_policy_says() 
     ];
 
     for (case, document, served) in rows {
-        // `withheld` names only another principal, so it leaves the caller no path to a
-        // later `PutKeyPolicy`: this test is about whose requests the document serves,
-        // not about the policy-lockout safety check, so it is attached the way the model
-        // provides for.
+        // `withheld` delegates no USE of the key to the account, so this test is about whose
+        // requests the document serves rather than about the policy-lockout safety check:
+        // the check is bypassed the way the model provides for, and the account's own
+        // administration of the key is what every row keeps.
         emulator
             .ok(
                 ACCOUNT_KEY,

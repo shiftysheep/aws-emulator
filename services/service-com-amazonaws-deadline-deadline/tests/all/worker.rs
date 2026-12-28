@@ -550,14 +550,19 @@ async fn one_client_token_registers_one_worker() {
 
     // The rule: `clientToken` lets the server recognize a retry of the SAME request, so
     // only a retry naming that token on that fleet answers with the worker the first call
-    // registered. The rows differ along what changes between the two calls: nothing, the
-    // body, the token, or the fleet the create names.
-    let cases: Vec<(&str, String, Value, Option<&str>, bool)> = vec![
+    // registered — and the same token presented with another body is no retry at all, so it is
+    // refused rather than answered with a worker that was registered for other properties. The
+    // rows differ along what changes between the two calls: nothing, the body, the token, or
+    // the fleet the create names.
+    // (case, the fleet, the body, the token, the status, whether it names the first worker)
+    type RegistrationCase<'a> = (&'a str, String, Value, Option<&'a str>, u16, bool);
+    let cases: Vec<RegistrationCase<'_>> = vec![
         (
             "the same token and the same body",
             fleet_id.clone(),
             json!({"hostProperties": {"hostName": "first"}}),
             Some("register-one"),
+            200,
             true,
         ),
         (
@@ -565,31 +570,58 @@ async fn one_client_token_registers_one_worker() {
             fleet_id.clone(),
             json!({"hostProperties": {"hostName": "second"}}),
             Some("register-one"),
-            true,
+            400,
+            false,
         ),
         (
             "another token on the same fleet",
             fleet_id.clone(),
             json!({}),
             Some("register-two"),
+            200,
             false,
         ),
-        ("no token at all", fleet_id.clone(), json!({}), None, false),
+        (
+            "no token at all",
+            fleet_id.clone(),
+            json!({}),
+            None,
+            200,
+            false,
+        ),
         (
             "the same token on another fleet",
             other_fleet_id.clone(),
             json!({}),
             Some("register-one"),
+            200,
             false,
         ),
     ];
 
-    for (case, fleet, request, token, same) in cases {
+    for (case, fleet, request, token, want_status, same) in cases {
         let (status, body) = create_worker(&emulator, &farm_id, &fleet, request, token).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected CreateWorker to answer 200, got {status} with {body}"
+            status, want_status,
+            "case {case:?}: expected CreateWorker to answer {want_status}, got {status} with \
+             {body}"
         );
+        if want_status != 200 {
+            assert_eq!(
+                (error_code(&body), string_at(&body, "message")),
+                (
+                    "ValidationException".to_string(),
+                    format!(
+                        "Request of CreateWorker with client token {} is not valid. Either \
+                         specify the request with the original parameters or use a different \
+                         client token.",
+                        token.unwrap_or_default()
+                    ),
+                ),
+                "case {case:?}: expected the wording of a reused client token, got {body}"
+            );
+            continue;
+        }
         let worker_id = string_at(&body, "workerId");
         if same {
             assert_eq!(

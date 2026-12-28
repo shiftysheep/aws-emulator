@@ -174,7 +174,7 @@ pub(crate) fn associations(reply: &Reply) -> Vec<(String, String)> {
 /// Whether `id` is a `/change/C…` id, as every `ChangeInfo` reports one.
 fn is_change_id(id: &str) -> bool {
     id.strip_prefix("/change/")
-        .is_some_and(|bare| bare.starts_with('C') && bare.len() == 15)
+        .is_some_and(|bare| bare.starts_with('C') && bare.len() == 14)
 }
 
 // ---------------------------------------------------------------------------

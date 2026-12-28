@@ -334,10 +334,12 @@ async fn an_initiation_naming_a_checksum_type_outside_the_published_values_is_re
     let name = "multipart-checksum-type-bogus-bucket";
     bucket(&router, name).await;
 
-    // Values outside the two the enum publishes: a lowercase spelling of one of them, a
-    // near-miss, and a value of another member entirely. None of them is a type this
-    // service settles, so none may be accepted as "the request named nothing".
-    for bogus in ["composite", "FULL-OBJECT", "WHOLE_OBJECT", "SHA256"] {
+    // Values outside the two the enum publishes: a near-miss, a coinage, and a value of
+    // another member entirely. None of them is a type this service settles, so none may be
+    // accepted as "the request named nothing". A spelling that differs from a published value
+    // only in CASE names that type, and is served
+    // ([`an_initiation_naming_a_checksum_type_in_another_case_settles_that_type`]).
+    for bogus in ["FULL-OBJECT", "WHOLE_OBJECT", "SHA256"] {
         let case = format!("x-amz-checksum-type: {bogus}");
         let key = format!("bogus/{}.bin", bogus.to_ascii_lowercase());
         let initiated = initiate(&router, name, &key, "CRC32", Some(bogus)).await;
@@ -352,6 +354,78 @@ async fn an_initiation_naming_a_checksum_type_outside_the_published_values_is_re
             !text(&listed).contains(&key),
             "case {case:?}: expected no upload recorded for {key:?}, got {:?}",
             text(&listed)
+        );
+    }
+}
+
+/// RULE: the value a request states for the enum-valued `x-amz-checksum-type` header names the
+/// composition the member publishes however it is CASED — the two published spellings differ in
+/// more than case, so folding the case cannot name the other one — so such a request is served
+/// and the pair it settles is the published spelling.
+///
+/// The rows differ along what the rule generalises over: WHICH of the two values is named, in
+/// WHICH case (lower, mixed, and the published spelling as the control), and under which of the
+/// algorithms the pair is settled for — including a pair the table above never asks for in
+/// another case at all.
+#[tokio::test]
+async fn an_initiation_naming_a_checksum_type_in_another_case_settles_that_type() {
+    let router = router();
+    let name = "multipart-checksum-type-case-bucket";
+    bucket(&router, name).await;
+
+    // (the algorithm as sent, the type as sent, the algorithm settled, the type settled).
+    let rows: [(&str, Option<&str>, &str, &str); 6] = [
+        ("CRC32", Some("composite"), "CRC32", COMPOSITE),
+        ("CRC32", Some("full_object"), "CRC32", FULL_OBJECT),
+        ("CRC32C", Some("Full_Object"), "CRC32C", FULL_OBJECT),
+        ("CRC64NVME", Some("full_object"), "CRC64NVME", FULL_OBJECT),
+        ("SHA256", Some("CoMpOsItE"), "SHA256", COMPOSITE),
+        ("SHA1", Some("COMPOSITE"), "SHA1", COMPOSITE),
+    ];
+    for (index, (algorithm, requested, settled_algorithm, settled_type)) in
+        rows.into_iter().enumerate()
+    {
+        let case = format!("x-amz-checksum-algorithm: {algorithm}, x-amz-checksum-type: {requested:?}");
+        let key = format!("cased/{index}.bin");
+        let initiated = initiate(&router, name, &key, algorithm, requested).await;
+        assert_eq!(
+            initiated.status, 200,
+            "case {case:?}: expected the initiation to be served, got {} with body {:?}",
+            initiated.status,
+            text(&initiated)
+        );
+        assert_eq!(
+            initiated.header("x-amz-checksum-type").as_deref(),
+            Some(settled_type),
+            "case {case:?}: expected the settled type {settled_type:?}, got {:?}",
+            initiated.header("x-amz-checksum-type")
+        );
+        assert_eq!(
+            initiated.header("x-amz-checksum-algorithm").as_deref(),
+            Some(settled_algorithm),
+            "case {case:?}: expected the settled algorithm {settled_algorithm:?}, got {:?}",
+            initiated.header("x-amz-checksum-algorithm")
+        );
+
+        // And the pair reads back off the recorded upload, so what the fold settled is a
+        // property of the upload rather than of the one response.
+        let upload_id = initiated
+            .element("UploadId")
+            .unwrap_or_else(|| panic!("case {case:?}: an initiation must report an UploadId"));
+        let listed = list_parts(&router, name, &key, &upload_id).await;
+        assert_eq!(
+            listed.element("ChecksumType").as_deref(),
+            Some(settled_type),
+            "case {case:?}: expected the read of the upload to report ChecksumType \
+             {settled_type:?}, got {:?}",
+            listed.element("ChecksumType")
+        );
+        assert_eq!(
+            listed.element("ChecksumAlgorithm").as_deref(),
+            Some(settled_algorithm),
+            "case {case:?}: expected the read of the upload to report ChecksumAlgorithm \
+             {settled_algorithm:?}, got {:?}",
+            listed.element("ChecksumAlgorithm")
         );
     }
 }

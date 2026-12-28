@@ -126,8 +126,12 @@
 //! outside an enumerated type's set, for a service whose refusals report MEMBERSHIP alone
 //! ([`enum_membership_clause`], over [`ENUM_MEMBERSHIP_REQUIREMENT`]) — the value missed the
 //! set, with the set itself unstated — where the framework's own sentence lists the values
-//! the type admits. Only that half of the clause is restated; the member path, the value
-//! half and the envelope stay the framework's.
+//! the type admits. A service whose recordings report VALIDITY instead — the member has to
+//! hold a valid value of its type, again with the set unstated — states
+//! [`enum_validity_clause`] over [`ENUM_VALIDITY_REQUIREMENT`]. Only that half of the clause
+//! is restated either way; the member path, the value half and the envelope stay the
+//! framework's, and a service wires the restatement into the whole-refusal envelope through
+//! [`aws_validation_refusal_restating_with`].
 //!
 //! One rendering here is not a sentence but an ORDER: [`in_sorted_enum_order`] states an
 //! enumerated type's value set lexicographically, which is how AWS lists it where a model
@@ -951,12 +955,46 @@ pub const ENUM_MEMBERSHIP_REQUIREMENT: &str = "Member is not a valid entry in th
 /// services come to word one constraint two ways.
 #[must_use]
 pub fn enum_membership_clause(violation: &Violation) -> Option<String> {
+    restated_requirement(violation, ENUM_MEMBERSHIP_REQUIREMENT)
+}
+
+/// What a service states in place of the framework's enumerated-type requirement where its
+/// refusals report VALIDITY alone: that the member has to hold a valid value of the type,
+/// with the values the type admits left unstated.
+///
+/// The third of the three sentences this one class is stated with, beside the framework's own
+/// listing one (`aws_smithy_schema_server::constraints::Violation::requirement`, for a service
+/// whose recordings show the set) and [`ENUM_MEMBERSHIP_REQUIREMENT`] (for one whose
+/// recordings report the set was missed). A service whose recordings show this one states the
+/// REQUIREMENT on the member — a valid value of its type — rather than anything about the
+/// request, so nothing of the model's value set reaches the response.
+pub const ENUM_VALIDITY_REQUIREMENT: &str = "Member must be a valid enum value";
+
+/// `violation`'s clause with its enumerated-type requirement restated as
+/// [`ENUM_VALIDITY_REQUIREMENT`], and `None` for every other constraint class.
+///
+/// The mirror of [`enum_membership_clause`] over the other sentence, and restated the same
+/// way: only the requirement half is replaced, so the member path — a list element's 1-based
+/// position and its collection step included — the value half, the `failed to satisfy
+/// constraint` marker and the punctuation around them keep coming from the one place that
+/// writes them, and a value the walk WITHHELD stays withheld. `None` as well when the
+/// framework's clause does not end in the requirement this would replace, which is the
+/// fail-safe direction: the clause then stays the framework's whole.
+#[must_use]
+pub fn enum_validity_clause(violation: &Violation) -> Option<String> {
+    restated_requirement(violation, ENUM_VALIDITY_REQUIREMENT)
+}
+
+/// `violation`'s framework clause with its enumerated-type requirement replaced by `stated`,
+/// and `None` for every other constraint class — the one body behind the two enumerated-type
+/// sentences above, so neither can restate a clause differently from the other.
+fn restated_requirement(violation: &Violation, stated: &str) -> Option<String> {
     if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
         return None;
     }
-    let stated = requirement(violation.kind.clone());
-    let opening = violation.message().strip_suffix(&stated)?.to_string();
-    Some(format!("{opening}{ENUM_MEMBERSHIP_REQUIREMENT}"))
+    let framework = requirement(violation.kind.clone());
+    let opening = violation.message().strip_suffix(&framework)?.to_string();
+    Some(format!("{opening}{stated}"))
 }
 
 /// `violation` with an enumerated type's value set stated in LEXICOGRAPHIC order, and any
@@ -2114,6 +2152,28 @@ pub fn aws_validation_refusal_with(
     stated_refusal(refusal, quote_pattern, |_| false)
 }
 
+/// [`aws_validation_refusal_with`], with ONE constraint class's clause restated by the
+/// caller — the entry point for a service whose recordings word a requirement differently
+/// from the framework's own sentence.
+///
+/// `restate_clause` is asked about each violation as the walk reported it, with its
+/// `@pattern` already requoted by `quote_pattern`, and the clause it answers is stated
+/// whole; a violation it answers `None` for keeps the clause every other entry point here
+/// states. The restatement itself is one of this module's — [`enum_validity_clause`] or
+/// [`enum_membership_clause`], the two sentences a value outside an enumerated type's set is
+/// refused with where the framework lists the values the type admits — so the sentence stays
+/// in the one place that writes it and two services cannot word one constraint differently.
+/// Everything a service does not choose — which refusals are restated, the code, the
+/// envelope, the member paths, the value half and every other requirement — is the same body
+/// [`aws_validation_refusal`] runs.
+pub fn aws_validation_refusal_restating_with(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    restate_clause: impl Fn(&Violation) -> Option<String>,
+) -> Option<Refused> {
+    restating_stated_refusal(refusal, quote_pattern, |_| false, restate_clause)
+}
+
 /// The refusal a service states for a value one of its own `@pattern`s does not admit,
 /// where its recordings show an error OF ITS OWN instead of the envelope above: the
 /// parameter the value sat at, and the pattern that value had to match.
@@ -2460,7 +2520,23 @@ fn stated_refusal(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Option<Refused> {
-    let clauses = stated_clauses(refusal, quote_pattern, withholds_value);
+    restating_stated_refusal(refusal, quote_pattern, withholds_value, |_| None)
+}
+
+/// [`stated_refusal`] with one more choice: `restate_clause`, asked about each violation as
+/// the walk reported it, whose answer REPLACES that violation's whole clause.
+///
+/// It is asked FIRST, so a class it restates is stated as it answers; every class it answers
+/// `None` for falls through to the body above, which is also what a service that restates
+/// nothing gets. The envelope, the code and the clause count's bound are the same ones
+/// [`stated_refusal`] renders, so a restated class cannot drift into a second envelope.
+fn restating_stated_refusal(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    withholds_value: impl Fn(&Violation) -> bool,
+    restate_clause: impl Fn(&Violation) -> Option<String>,
+) -> Option<Refused> {
+    let clauses = restating_stated_clauses(refusal, quote_pattern, withholds_value, restate_clause);
     if clauses.is_empty() {
         return None;
     }
@@ -2487,20 +2563,34 @@ pub fn stated_clauses(
     quote_pattern: impl Fn(&str) -> String,
     withholds_value: impl Fn(&Violation) -> bool,
 ) -> Vec<String> {
+    restating_stated_clauses(refusal, quote_pattern, withholds_value, |_| None)
+}
+
+/// [`stated_clauses`] with the one more choice [`restating_stated_refusal`] takes:
+/// `restate_clause`, asked first about each violation, whose answer replaces that violation's
+/// whole clause.
+fn restating_stated_clauses(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    withholds_value: impl Fn(&Violation) -> bool,
+    restate_clause: impl Fn(&Violation) -> Option<String>,
+) -> Vec<String> {
     let Refusal::Invalid(violations) = refusal else {
         return Vec::new();
     };
-    // Every clause is the framework's; a COLLECTION's length clause then drops its value
-    // half, which the framework has no way to leave out (a clause carrying no value reads
-    // `Value null at …`, which is how an ABSENT member is stated).
+    // Every clause is the framework's, bar a class the caller restates; a COLLECTION's length
+    // clause then drops its value half, which the framework has no way to leave out (a clause
+    // carrying no value reads `Value null at …`, which is how an ABSENT member is stated).
     restated_violations(violations, &quote_pattern)
         .iter()
         .map(|violation| {
-            let stated = if withholds_value(violation) {
-                valueless_clause(violation)
-            } else {
-                collection_length_clause(violation)
-            };
+            let stated = restate_clause(violation).or_else(|| {
+                if withholds_value(violation) {
+                    valueless_clause(violation)
+                } else {
+                    collection_length_clause(violation)
+                }
+            });
             stated.unwrap_or_else(|| violation.message())
         })
         .collect()

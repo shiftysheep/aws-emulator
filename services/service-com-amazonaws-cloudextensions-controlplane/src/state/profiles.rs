@@ -189,6 +189,70 @@ impl Profile {
             .retain(|_, created| created != &entry.id);
         Some(entry)
     }
+
+    /// Apply `update` to the entry `identifier` names and answer the stored record it
+    /// leaves, or `None` when this profile holds no such entry.
+    ///
+    /// The ONE place an entry is updated: a new name is written to the record AND to the
+    /// name index together, so the entry is reachable under the name this call set and
+    /// under no other. A new name another entry of the profile already holds is a CONFLICT,
+    /// refused by the caller before it gets here.
+    ///
+    /// `now_millis` becomes `updatedAt` — "When the profile entry was last updated" — for an
+    /// update that CARRIES a mutable member, whatever value it gives it; one that carries
+    /// none changes nothing, including the timestamp.
+    pub fn update_entry(
+        &mut self,
+        identifier: &str,
+        update: ProfileEntryUpdate,
+        now_millis: i64,
+    ) -> Option<&ProfileEntry> {
+        let id = match self.entries.contains_key(identifier) {
+            true => identifier.to_string(),
+            false => self.entry_names.get(identifier)?.clone(),
+        };
+        let held = self.entries.get(&id)?.name.clone();
+        if update.changes_nothing() {
+            return self.entries.get(&id);
+        }
+        // The index first, while nothing else borrows the profile: the name the entry held
+        // names no entry once another one replaces it.
+        if let Some(name) = update.name.as_deref() {
+            if name != held {
+                self.entry_names.remove(&held);
+                self.entry_names.insert(name.to_string(), id.clone());
+            }
+        }
+        let entry = self.entries.get_mut(&id)?;
+        if let Some(name) = update.name {
+            entry.name = name;
+        }
+        if let Some(description) = update.description {
+            // "An empty string removes the description."
+            entry.description = Some(description).filter(|value| !value.is_empty());
+        }
+        if let Some(role) = update.execution_role {
+            // "An empty string removes the entry's role, so the profile's default applies."
+            entry.execution_role = Some(role).filter(|value| !value.is_empty());
+        }
+        if let Some(policy) = update.version_policy {
+            entry.version_policy = Some(policy);
+            // The pin belongs to the policy that produced it: a policy that re-resolves on
+            // every read leaves none behind.
+            entry.pinned_version = update.pinned_version;
+        }
+        if let Some(settings) = update.settings {
+            entry.settings = settings;
+        }
+        if let Some(interfaces) = update.interfaces {
+            entry.interfaces = interfaces;
+        }
+        if let Some(approved) = update.approved {
+            entry.approved = approved;
+        }
+        entry.updated_at_millis = now_millis;
+        self.entries.get(&id)
+    }
 }
 
 /// The changes one update asks of a profile: each member is `Some` exactly when the
@@ -283,6 +347,58 @@ fn merged_http_defaults(
         authentication: provided
             .authentication
             .or_else(|| stored.and_then(|stored| stored.authentication)),
+    }
+}
+
+/// The changes one update asks of a profile ENTRY: each member is `Some` exactly when the
+/// request carried it, since "Only provided fields are changed; omitted fields remain
+/// unchanged" (`UpdateProfileEntry`).
+///
+/// [`Profile::update_entry`] applies it. What the request ASKS is judged before it gets
+/// here — the release its version policy selects, the settings the patch leaves, the
+/// capabilities the release admits ([`super::entry_rules`]) and the uniqueness of a new
+/// [`Self::name`], which is a conflict with another entry rather than something to store.
+#[derive(Debug, Default, Clone)]
+pub struct ProfileEntryUpdate {
+    /// "A new name for the entry, unique within the profile", or `None` to keep the one it
+    /// holds.
+    pub name: Option<String>,
+    /// The new description, as the request wrote it: the EMPTY string removes the stored
+    /// one ("An empty string removes the description."), and `None` keeps it.
+    pub description: Option<String>,
+    /// The new execution role, as the request wrote it: the EMPTY string removes the
+    /// entry's own role, "so the profile's default applies", and `None` keeps it.
+    pub execution_role: Option<String>,
+    /// The version policy the request carries, which replaces the stored one whole —
+    /// "Controls which extension version this entry tracks and how it adopts new releases"
+    /// is one decision, not a set of independently held members.
+    pub version_policy: Option<VersionPolicy>,
+    /// The release the new [`Self::version_policy`] pins the entry to, applied with it:
+    /// `None` for a policy that re-resolves on every read ([`ProfileEntry::pinned_version`]).
+    pub pinned_version: Option<String>,
+    /// The settings the entry stores after the request's merge patch was applied to the
+    /// ones it held: `Some(None)` for a patch that removed every one of them, and `None`
+    /// for a request that carried no patch.
+    pub settings: Option<Option<::aws_smithy_types::Document>>,
+    /// The per-interface options the request carries, which replace the stored ones.
+    pub interfaces: Option<BTreeMap<String, InterfaceOptions>>,
+    /// "The complete list of capability paths to approve, replacing the entry's current
+    /// approvals. A capability left out of the list is no longer approved."
+    pub approved: Option<BTreeSet<String>>,
+}
+
+impl ProfileEntryUpdate {
+    /// Whether this update carries no mutable member at all, so there is nothing for it to
+    /// change about the entry it addresses — the pin is not one of them: it is applied with
+    /// the policy that produced it and means nothing without it.
+    pub fn changes_nothing(&self) -> bool {
+        self.name.is_none()
+            && self.description.is_none()
+            && self.execution_role.is_none()
+            && self.version_policy.is_none()
+            && self.settings.is_none()
+            && self.interfaces.is_none()
+            && self.approved.is_none()
     }
 }
 

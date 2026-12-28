@@ -362,8 +362,8 @@ async fn an_entry_reads_back_as_it_was_created() {
     for (row, entry) in ROWS.iter().zip(&stored) {
         let id = entry["id"].as_str().unwrap_or_default().to_string();
         assert!(
-            is_uuid_shaped(&id),
-            "case {}: expected a uuid-shaped entry id, got {id:?}",
+            !id.is_empty() && id.chars().all(|character| character.is_ascii_digit()),
+            "case {}: expected the service's own handle on the recordset, got {id:?}",
             row.case
         );
         assert!(

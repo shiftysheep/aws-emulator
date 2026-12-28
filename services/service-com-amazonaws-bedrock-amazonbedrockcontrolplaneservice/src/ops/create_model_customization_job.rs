@@ -344,7 +344,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this job
+        // acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("jobName", &input.job_name),
+            crate::state::token_member("customModelName", &input.custom_model_name),
+            crate::state::token_member("roleArn", &input.role_arn),
+            crate::state::token_member("baseModelIdentifier", &input.base_model_identifier),
+            crate::state::token_member("customizationType", &input.customization_type),
+            crate::state::token_member("customModelKmsKeyId", &input.custom_model_kms_key_id),
+            crate::state::token_member("jobTags", &input.job_tags),
+            crate::state::token_member("customModelTags", &input.custom_model_tags),
+            crate::state::token_member("trainingDataConfig", &input.training_data_config),
+            crate::state::token_member("validationDataConfig", &input.validation_data_config),
+            crate::state::token_member("outputDataConfig", &input.output_data_config),
+            crate::state::token_member("hyperParameters", &input.hyper_parameters),
+            crate::state::token_member("vpcConfig", &input.vpc_config),
+            crate::state::token_member("customizationConfig", &input.customization_config),
+        ];
+
+        // A token already bound to ANOTHER request asks for a job this token has not been used
+        // for, so it is refused rather than answered with the job the first request minted; a
+        // token whose job is gone names none, so it is bound to nothing and mints again.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         let replayed = input
             .client_request_token
             .as_ref()
@@ -356,6 +381,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         if let Some(minted) = replayed {
             if let Some(job) = store.model_customization_jobs.get(&minted) {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &region,
+                    input.client_request_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(CreateModelCustomizationJobErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::token_bound_to_another_request_message(
+                                Self::NAME,
+                                &changed,
+                            )),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateModelCustomizationJobOutput {
                     job_arn: job.arn.clone(),
                 });
@@ -530,7 +571,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .model_customization_job_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store.model_customization_jobs.insert(arn.clone(), job);
 

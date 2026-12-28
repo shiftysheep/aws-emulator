@@ -6,23 +6,24 @@
 //! The rule under test: `ForgotPassword` models a required `Username` beside a required
 //! `ClientId` and NO `UserPoolId`
 //! (`smithy_query(query="operation",operation="ForgotPassword")`), so the app client is what
-//! names the pool the user is looked up in — and that LOOKUP is what decides the request,
-//! ahead of every requirement that needs the resolved app client (the client secret the
-//! request's `SecretHash` is verified against) and ahead of the character form the member's
-//! own shape declares. A pair that resolves to nothing is therefore answered by the
-//! resolution's own `ResourceNotFoundException` — this endpoint's HTTP 400 with that class in
-//! the body's `__type` and in `x-amzn-errortype` — carrying the one fixed sentence that
-//! quotes neither half of the pair, never a report of the member's form that would both
-//! misclassify the failure and echo a `@sensitive` member's value back
-//! (`smithy_query(query="shape",shape="ClientIdType")`).
+//! names the pool the user is looked up in — and for a client id the member's own shape admits,
+//! that LOOKUP is what decides the request, ahead of every requirement that needs the resolved
+//! app client (the client secret the request's `SecretHash` is verified against). A pair that
+//! resolves to nothing is therefore answered by the resolution's own
+//! `ResourceNotFoundException` — this endpoint's HTTP 400 with that class in the body's
+//! `__type` and in `x-amzn-errortype` — carrying the one fixed sentence that quotes neither
+//! half of the pair, never a report of the member's form that would both misclassify the
+//! failure and echo a `@sensitive` member's value back
+//! (`smithy_query(query="shape",shape="ClientIdType")`). A client id OUTSIDE that shape's
+//! `^[\w+]+$` names no app client the lookup could be asked about and is refused for its form
+//! first (`forgot_password_client_id_class.rs` holds that rule).
 //!
 //! The rows differ along what the rule generalises over:
 //!
-//! * the FORM of the client id that resolves to nothing — an id the modelled `^[\w+]+$`
-//!   admits, ids carrying the HYPHEN that expression refuses and this operation's own
-//!   published class admits (`published_constraint_grammar.rs` holds that publication), one
-//!   carrying the `+` the modelled class admits, one at the declared length maximum of 128,
-//!   and a live app client's id with one more admitted character;
+//! * the FORM of the client id that resolves to nothing — plain ids the modelled `^[\w+]+$`
+//!   admits, one of digits and underscores alone, one carrying the `+` that class admits, one
+//!   at the declared length maximum of 128, and a live app client's id with one more admitted
+//!   character;
 //! * WHAT ELSE the request carries, which is the half of the rule about precedence: nothing
 //!   besides the pair, a `SecretHash` of the form `SecretHashType` declares, and
 //!   `ClientMetadata` for the pool's triggers. None of them can be judged before the client
@@ -150,9 +151,9 @@ fn request(client_id: &str, beside: Beside, secret: &str) -> Value {
 /// Every way this table has a client id resolve to nothing, each with how a case names it.
 ///
 /// The forms span `ClientIdType`'s declared `^[\w+]+$` and its `@length` 1..128
-/// (`smithy_query(query="shape",shape="ClientIdType")`) and the HYPHEN this operation's own
-/// published class admits beside them, plus a near miss: the live client's id with one more
-/// admitted character.
+/// (`smithy_query(query="shape",shape="ClientIdType")`), plus a near miss: the live client's
+/// id with one more admitted character. A value OUTSIDE the declared expression is refused for
+/// its form before any lookup, so none is here.
 fn client_ids_that_resolve_to_nothing(live: &str) -> Vec<(String, String)> {
     vec![
         (
@@ -160,16 +161,12 @@ fn client_ids_that_resolve_to_nothing(live: &str) -> Vec<(String, String)> {
             "1h57kf5cpq17m0eml12eukdi1o".to_string(),
         ),
         (
-            "an id carrying the hyphen the modelled class refuses".to_string(),
-            "never-minted-client".to_string(),
+            "an id of digits and underscores alone".to_string(),
+            "0_1_2_3".to_string(),
         ),
         (
-            "an id of digits and hyphens alone".to_string(),
-            "0-1-2-3".to_string(),
-        ),
-        (
-            "a hyphen-bearing id at the declared maximum of 128".to_string(),
-            format!("{}-{}", "c".repeat(120), "1234567"),
+            "an id at the declared maximum of 128".to_string(),
+            format!("{}{}", "c".repeat(121), "1234567"),
         ),
         (
             "an id carrying the + the modelled class admits".to_string(),
@@ -177,7 +174,7 @@ fn client_ids_that_resolve_to_nothing(live: &str) -> Vec<(String, String)> {
         ),
         (
             "the live app client's id with one more admitted character".to_string(),
-            format!("{live}-1"),
+            format!("{live}1"),
         ),
     ]
 }
@@ -340,6 +337,57 @@ async fn an_unresolvable_pair_is_answered_by_the_lookup_whatever_else_the_reques
         json!("live-with-secret"),
         "a refused reset must leave the stored app client as it was, got {read_back}"
     );
+}
+
+/// RULE (the boundary of the order above): a client id OUTSIDE the form `ClientIdType`
+/// declares names no app client this lookup could be asked about, so it is refused for its
+/// FORM ahead of the lookup — whatever else the request carries.
+#[tokio::test]
+async fn a_client_id_outside_the_declared_form_is_refused_ahead_of_the_lookup() {
+    let router = router();
+    let user_pool_id = create_pool(&router, "pair-resolution-form-first").await;
+    let (live, secret) =
+        create_client_with_secret(&router, &user_pool_id, "live-with-secret").await;
+    create_confirmed_user(&router, &user_pool_id).await;
+
+    // The hyphen is the character `^[\w+]+$` refuses and this operation's own advertised class
+    // admits, at the counts and positions a caller sends one in; the live client's id with a
+    // hyphen appended is the near miss.
+    for client_id in [
+        "never-minted-client".to_string(),
+        "0-1-2-3".to_string(),
+        format!("{}-{}", "c".repeat(120), "1234567"),
+        format!("{live}-1"),
+    ] {
+        for beside in [
+            Beside::Nothing,
+            Beside::UnverifiableSecretHash,
+            Beside::ClientMetadata,
+        ] {
+            let case = format!("{client_id:?}, carrying {}", beside.case());
+            let answered = call(
+                &router,
+                "ForgotPassword",
+                &request(&client_id, beside, &secret),
+            )
+            .await;
+            let expected = format!(
+                "1 validation error detected: Value '{client_id}' at 'clientId' failed to \
+                 satisfy constraint: Member must satisfy regular expression pattern: [\\w+]+"
+            );
+            assert_eq!(
+                (
+                    answered.status,
+                    error_code(&answered.payload),
+                    message(&answered.payload)
+                ),
+                (REFUSED, MALFORMED, expected.as_str()),
+                "case {case:?}: expected HTTP {REFUSED} {MALFORMED} {expected:?}, got {} with {}",
+                answered.status,
+                answered.payload
+            );
+        }
+    }
 }
 
 /// RULE (the other side of the same order): once the pair RESOLVES, the app client's own

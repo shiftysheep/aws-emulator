@@ -227,7 +227,7 @@ fn fields_of(message: &str) -> BTreeSet<String> {
         message,
         MAX_FIELDS_PER_EVENT.saturating_sub(fields.len()),
     );
-    fields.extend(discovered.into_keys());
+    fields.extend(discovered.fields.into_keys());
     fields
 }
 

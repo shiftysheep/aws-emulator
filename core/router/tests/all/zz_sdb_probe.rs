@@ -305,12 +305,19 @@ pub(crate) fn signed_query(
 }
 
 /// Run `cases` on a thread with the stack assembling the whole router needs.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per calling suite: this target
+/// links every service crate and its compiled code has to stay inside the link budget.
 pub(crate) fn on_a_sized_thread(name: &'static str, cases: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(cases)
-        .expect("the sized thread spawns")
-        .join()
-        .expect("the suite runs to completion");
+    fn driven(name: &'static str, cases: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(cases)
+            .expect("the sized thread spawns")
+            .join()
+            .expect("the suite runs to completion");
+    }
+    driven(name, Box::new(cases));
 }

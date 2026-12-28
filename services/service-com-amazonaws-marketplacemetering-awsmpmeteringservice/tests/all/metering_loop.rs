@@ -1405,6 +1405,7 @@ async fn meter_usage_dry_run_persists_nothing() {
 
         engine.state::<MeteringState>().lock().metering_records.clear();
         engine.state::<MeteringState>().lock().dedup_index.clear();
+        engine.state::<MeteringState>().lock().hour_index.clear();
     }
 }
 
@@ -1572,6 +1573,7 @@ async fn meter_usage_dry_run_consumes_no_client_token() {
 
         engine.state::<MeteringState>().lock().metering_records.clear();
         engine.state::<MeteringState>().lock().dedup_index.clear();
+        engine.state::<MeteringState>().lock().hour_index.clear();
     }
 }
 
@@ -1660,6 +1662,7 @@ async fn meter_usage_refuses_what_the_rules_exclude() {
             "case {label:?}: a timestamp inside the window is accepted, got {body}"
         );
         engine.state::<MeteringState>().lock().dedup_index.clear();
+        engine.state::<MeteringState>().lock().hour_index.clear();
     }
     let outside: &[(&str, i64)] = &[
         ("one second past the backdating window", now - METER_USAGE_BACKDATING_SECS - 1),
@@ -1736,6 +1739,8 @@ async fn meter_usage_refuses_what_the_rules_exclude() {
                 "case {label:?}: expected an accepted record, got {body}"
             );
             engine.state::<MeteringState>().lock().dedup_index.clear();
+            engine.state::<MeteringState>().lock().hour_index.clear();
+        engine.state::<MeteringState>().lock().hour_index.clear();
         } else {
             expect_error(
                 &router,
@@ -2364,6 +2369,7 @@ async fn usage_allocations_must_match_the_quantity_member_and_add_up() {
             // The next row reports the same hour, so the hour is released rather than
             // answering a duplicate request for a quantity this row already metered.
             state.dedup_index.clear();
+            state.hour_index.clear();
         } else {
             expect_error(
                 &router,

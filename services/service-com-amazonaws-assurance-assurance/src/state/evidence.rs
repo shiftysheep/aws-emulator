@@ -302,28 +302,23 @@ pub fn link_mode_of(purpose: &str, requested: Option<String>) -> String {
     requested.unwrap_or_else(|| LINK_MODE_MANUAL.to_string())
 }
 
-/// How this service states that the evidence a request named does not exist.
+/// How this service states that the evidence a request addressed does not exist.
 ///
-/// The not-found template this service words every missing resource in: the fixed text
-/// naming the kind of resource, then the identifier the request asked for.
-pub fn evidence_not_found_message(evidence_id: &str) -> String {
-    format!("Evidence not found: {evidence_id}")
-}
-
-/// How this service states that the evidence VERSION a read addressed does not exist.
-///
-/// The same text as [`evidence_not_found_message`], then the fixed text " version " and the
-/// version the request asked for, so a caller can tell an id nothing was added under from a
-/// version of an id something was.
-pub fn evidence_version_not_found_message(evidence_id: &str, version: i32) -> String {
-    format!("{} version {version}", evidence_not_found_message(evidence_id))
+/// AWS words this error class as fixed text alone: it names the kind of resource that did
+/// not resolve and interpolates nothing from the request, so the same sentence answers an
+/// `evidenceId` the project holds nothing under and a VERSION the evidence it holds does not
+/// carry — neither identifier appears in it.
+pub fn evidence_not_found_message() -> String {
+    "Evidence not found".to_string()
 }
 
 /// How this service states that an add carried both the document and a link to it.
 ///
-/// `PutEvidenceInput$content` states the rule in exactly these words.
+/// The two ways of supplying the document exclude each other
+/// (`smithy_query(query="doc",shape="PutEvidenceInput",member="content")`), and this is the
+/// fixed text AWS refuses an add that supplies both with.
 pub fn content_and_reference_message() -> String {
-    "You can't specify both content and reference.".to_string()
+    "Cannot provide both content and reference".to_string()
 }
 
 /// How this service states that an add carried neither the document nor a link to it.

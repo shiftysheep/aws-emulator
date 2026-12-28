@@ -625,11 +625,13 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: reached with the API key the account issues for its own instance, whose key
+        // the connector itself defines, rather than with an account's user name and password.
         "FRESHDESK",
         ConnectionFamily::RestSource,
         "FRESHDESK",
         SAAS,
-        BASIC_ONLY,
+        API_TOKEN,
         READ_ONLY,
         SPARK,
     ),
@@ -1436,6 +1438,8 @@ const fn rest_connector(connection_type: &'static str) -> ConnectionTypeEntry {
 /// connector's own published data — a connector whose row records the endpoints of the
 /// provider's own authorization server is authorized through that server
 /// ([`authorized_through_the_providers_server`](super::provider_api_connectors::authorized_through_the_providers_server)),
+/// one whose provider's API takes an ACCOUNT's own user name and password is reached with those
+/// ([`rest_connector_takes_account_credentials`](super::rest_connector_takes_account_credentials)),
 /// and every other is reached with the key its provider issued, whose keys the connector itself
 /// defines.
 const fn rest_connector_authentication_types(
@@ -1443,6 +1447,9 @@ const fn rest_connector_authentication_types(
 ) -> &'static [&'static str] {
     if super::provider_api_connectors::authorized_through_the_providers_server(connection_type) {
         return OAUTH2_ONLY;
+    }
+    if super::rest_connector_takes_account_credentials(connection_type) {
+        return BASIC_ONLY;
     }
     API_TOKEN
 }

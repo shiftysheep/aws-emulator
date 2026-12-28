@@ -171,25 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // `ComparisonOperator` models exactly one value, BEGINS_WITH, so the whole
-        // condition reduces to a name prefix. A condition carrying no value cannot be
-        // evaluated at all.
-        let prefix = match input.stream_name_condition.as_ref() {
-            None => None,
-            Some(condition) => match condition.comparison_value.as_deref() {
-                Some(value) => Some(value.to_string()),
-                None => {
-                    return Err(ListStreamsErrorModeled::InvalidArgumentException(
-                        InvalidArgumentException {
-                            message: Some(
-                                "StreamNameCondition requires a ComparisonValue.".to_string(),
-                            ),
-                        },
-                    )
-                    .into())
-                }
-            },
-        };
+        // What this listing filters by, read under the ONE name-condition rule every
+        // name-filtered listing of this service shares
+        // ([`crate::state::name_prefix`]); the only thing left here is wording its
+        // single failure as this operation's own error.
+        let prefix = crate::state::name_prefix(
+            input
+                .stream_name_condition
+                .as_ref()
+                .map(|condition| condition.comparison_value.as_deref()),
+            "StreamNameCondition",
+        )
+        .map_err(|refused| {
+            ListStreamsErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(refused.message()),
+            })
+        })?;
 
         let mut store = state.lock();
         store.settle_clock();
@@ -208,11 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .is_none_or(|after| stream.stream_name.as_str() > after)
             })
-            .filter(|stream| {
-                prefix
-                    .as_deref()
-                    .is_none_or(|prefix| stream.stream_name.starts_with(prefix))
-            })
+            .filter(|stream| prefix.matches(&stream.stream_name))
             .map(crate::state::Stream::to_stream_info);
 
         // The page and its token, taken under the ONE truncation rule every listing of

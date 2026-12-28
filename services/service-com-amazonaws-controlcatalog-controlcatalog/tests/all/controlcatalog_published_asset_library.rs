@@ -76,6 +76,30 @@ const PUBLISHED_PARAGRAPHS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Every objective the catalog serves no common-control set for, by the identifier its
+/// published ARN carries.
+///
+/// The library publishes records under every objective it publishes, and this project
+/// serves the set it records for an objective. For the entry below it records none: the
+/// library's own identifiers and paragraphs for the records under that objective are not
+/// held by this project, and `Arn`, `Name` and `Description` are all `@required` on a
+/// common-control summary
+/// (`smithy_query(query="shape", shape="CommonControlSummary",
+/// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
+/// so no record of that set has anything to be served with. The OBJECTIVE itself is served,
+/// because its own published identity and paragraph are known and a client joins on the
+/// objective ARN a recorded page carries, so a listing narrowed to it answers with no
+/// records — which is what the suites that walk every objective's set read this census for.
+/// `pub(crate)`: one census for this target, so the suites agree on which objective it is.
+pub(crate) const OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET: &[&str] =
+    &["710tiwdcbaqxcewwfhpfu40xx"];
+
+/// Does [`OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET`] name the objective `arn`?
+pub(crate) fn serves_no_common_control_set(arn: &str) -> bool {
+    let served = arn.rsplit('/').next().unwrap_or_default();
+    OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET.contains(&served)
+}
+
 /// A router with the Control Catalog mounted over one engine — one emulator session.
 pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());

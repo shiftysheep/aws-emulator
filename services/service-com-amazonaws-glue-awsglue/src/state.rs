@@ -271,6 +271,7 @@ mod blueprints;
 mod catalog;
 mod catalog_discovery;
 mod catalog_entity_records;
+mod catalog_idempotency;
 mod classifiers;
 mod clock_pump;
 mod column_statistics;
@@ -322,6 +323,7 @@ mod job_source_control;
 mod job_source_control_push;
 mod job_upgrade_analysis;
 mod jobs;
+mod lineage;
 mod lookups;
 mod materialized_views;
 mod ml_labels;
@@ -364,6 +366,7 @@ pub use blueprints::*;
 pub use catalog::*;
 pub use catalog_discovery::*;
 pub use catalog_entity_records::*;
+pub use catalog_idempotency::*;
 pub use classifiers::*;
 pub use clock_pump::*;
 pub use column_statistics::*;
@@ -415,6 +418,7 @@ pub use job_source_control::*;
 pub use job_source_control_push::*;
 pub use job_upgrade_analysis::*;
 pub use jobs::*;
+pub use lineage::*;
 pub use lookups::*;
 pub use materialized_views::*;
 pub use ml_labels::*;
@@ -1167,18 +1171,36 @@ static MINTED_GRAPH_NODE_IDS: AtomicU64 = AtomicU64::new(0);
 /// A fresh `Node$UniqueId`: the opaque id a workflow assigns a node of its graph when that
 /// node enters it ([`WorkflowEntry::graph_node_ids`]).
 ///
-/// The same 32 lowercase hexadecimal characters a catalog-assigned id is spelled in
-/// ([`new_database_id`]), because it is the same kind of value: an id this service hands out
-/// for a resource of its own, which a client stores and hands back and reads nothing out of.
+/// RECORDED form: [`GRAPH_NODE_ID_PREFIX`] followed by [`GRAPH_NODE_ID_TOKEN_CHARS`] lowercase
+/// hexadecimal characters — the kind of thing the id names, then that node's own token, which
+/// is how this service spells every handle it hands out for one of its graph or run records (a
+/// job run is `jr_<token>`, a workflow run `wr_<token>`, over a token of the same width). It is
+/// well inside `NameString`'s "len 1..255" ([`MAX_NODE_ID_CHARS`]), the shape `Node$UniqueId`
+/// targets, which fixes no pattern of its own.
+///
 /// Drawn against [`MINTED_GRAPH_NODE_IDS`], so two nodes entering one graph in the same
 /// nanosecond are minted from different input, and stored with the workflow, so every later
-/// read of an unchanged graph reports the same id for a node.
+/// read of an unchanged graph reports the same id for a node. The characters of any ONE draw
+/// are that node's own and are no part of the form.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
 pub fn new_graph_node_id() -> String {
-    mint_hex_id(&MINTED_GRAPH_NODE_IDS, CATALOG_ID_WORDS)
+    let drawn = mint_hex_id(&MINTED_GRAPH_NODE_IDS, GRAPH_NODE_ID_TOKEN_CHARS.div_ceil(16));
+    format!(
+        "{GRAPH_NODE_ID_PREFIX}{}",
+        &drawn[..GRAPH_NODE_ID_TOKEN_CHARS.min(drawn.len())]
+    )
 }
+
+/// What every `Node$UniqueId` begins with: the kind of thing the id names, spelled the way this
+/// service tags the handles of its runs (`jr_`, `wr_`) — a tag and an underscore.
+pub const GRAPH_NODE_ID_PREFIX: &str = "wnode_";
+
+/// How many hexadecimal characters the TOKEN of a `Node$UniqueId` carries: 64, i.e. 256 bits,
+/// the width this service writes the token of a run or graph handle in (a job run id's and a
+/// workflow run id's alike).
+pub const GRAPH_NODE_ID_TOKEN_CHARS: usize = 64;
 
 /// How many continuation tokens this process has issued, a nonce source for
 /// [`new_page_token`] exactly as [`MINTED_DATABASE_IDS`] is for a database's id.
@@ -1440,6 +1462,16 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// key is the identifier exactly as sent — the model documents no case fold for
     /// `AssetId`.
     pub assets: BTreeMap<String, AssetEntry>,
+    /// Every write of this catalog that was served under a `ClientToken`, keyed by the token:
+    /// the ledger a REPLAY of one of those writes is answered from
+    /// ([`crate::state::IdempotentWrites`]).
+    ///
+    /// Per account and beside the records the writes landed on, because what a token stands
+    /// for is the REQUEST it named and the answer it was served with rather than any one
+    /// resource's current state: a later write under another token moves the record and leaves
+    /// what the first token stands for exactly where it is. Bounded by
+    /// [`MAX_SERVED_CLIENT_TOKENS`].
+    pub client_tokens: IdempotentWrites,
     /// Every business glossary this emulator holds, keyed by its `GlossaryId`.
     ///
     /// Per account, like crawlers and job definitions: `GetGlossary`, `UpdateGlossary`,
@@ -1469,6 +1501,19 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// modelled `AlreadyExistsException` is what a second create of that name in that
     /// glossary gets.
     pub glossary_terms: BTreeMap<String, GlossaryTermEntry>,
+    /// Every lineage node this emulator holds, keyed by the identifier the posted events
+    /// name it by ([`LineageNodeEntry::source_identifier`]), in identifier order.
+    ///
+    /// Per account and beside the catalog tree, like the crawlers and the glossaries:
+    /// `GetLineageNode` addresses a node by an `Identifier` alone, with no `CatalogId`
+    /// member, and `PostLineageEvent` carries nothing but the event — so the identifier the
+    /// events name a node by is its whole address. Keyed by that identifier rather than by
+    /// the minted `LineageNodeId` because it is what a second event naming the same thing
+    /// resolves to the node the first one built, which is what makes a run one node however
+    /// many events report it; the minted id addresses it too
+    /// ([`ComAmazonawsGlueAwsglueState::lineage_node`]). Ordered, so a read of one
+    /// identifier answers the same node on every call, and bounded by [`MAX_LINEAGE_NODES`].
+    pub lineage_nodes: BTreeMap<String, LineageNodeEntry>,
     /// Every usage profile this emulator holds, keyed by its name, in name order.
     ///
     /// Per account, like crawlers and custom entity types: `GetUsageProfile`,
@@ -4463,6 +4508,11 @@ impl ComAmazonawsGlueAwsglueState {
     /// catalog-qualified form a READ of it reports ([`AssetTypeEntry::qualified_id`]). A
     /// client that kept the identifier from either answer addresses the record with it, and
     /// the catalog serves that read.
+    ///
+    /// The asset types the SERVICE defines ([`BUILT_IN_ASSET_TYPES`]) are resolved beside
+    /// this account's own, under the same three forms, because they are asset types this
+    /// catalog holds: the listing reports them, so the identifier it reports for one
+    /// addresses it.
     pub fn asset_type_by_reference(&self, identifier: &str) -> Option<&AssetTypeEntry> {
         self.asset_type_by_id(identifier)
             .or_else(|| self.asset_types.get(identifier))
@@ -4470,6 +4520,34 @@ impl ComAmazonawsGlueAwsglueState {
                 asset_type_name_from_qualified_id(identifier)
                     .and_then(|name| self.asset_types.get(name))
             })
+            .or_else(|| {
+                BUILT_IN_ASSET_TYPES
+                    .values()
+                    .find(|asset_type| asset_type.id == identifier)
+            })
+            .or_else(|| BUILT_IN_ASSET_TYPES.get(identifier))
+            .or_else(|| {
+                asset_type_name_from_qualified_id(identifier)
+                    .and_then(|name| BUILT_IN_ASSET_TYPES.get(name))
+            })
+    }
+
+    /// Every asset type this catalog DEFINES, ordered by name: the ones the service defines
+    /// for every account ([`BUILT_IN_ASSET_TYPES`]) and the ones this store holds beside
+    /// them, which is what a listing of asset types walks.
+    ///
+    /// A record this store holds under a name the service also defines WINS, so one name is
+    /// one asset type however it came to be defined, and the walk is bounded by
+    /// [`MAX_ASSET_TYPES`] plus the fixed built-in set.
+    pub fn defined_asset_types(&self) -> Vec<&AssetTypeEntry> {
+        let mut defined: BTreeMap<&str, &AssetTypeEntry> = BUILT_IN_ASSET_TYPES
+            .iter()
+            .map(|(name, asset_type)| (name.as_str(), asset_type))
+            .collect();
+        for (name, asset_type) in &self.asset_types {
+            defined.insert(name.as_str(), asset_type);
+        }
+        defined.into_values().collect()
     }
 
     /// Remove the asset type an `Identifier` targeting `AssetTypeId` names, reporting the

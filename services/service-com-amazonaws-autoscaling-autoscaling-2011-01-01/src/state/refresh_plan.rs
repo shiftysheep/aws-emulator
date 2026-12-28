@@ -52,15 +52,16 @@
 //!
 //! A replacement is a COMPOSITE of two moves the service owes an instance, and neither is
 //! instant: the instance that is launched is reported `Pending` until it is in service, and
-//! the one that is taken out is reported `Terminating` until it has left. A refresh waits
-//! for the instance its first move started to reach that steady state before it makes the
-//! second, so a replacement is retired over the phases of [`ReplacementPhase`] — the first
-//! move, the span that instance takes to settle, then the second move — each one
-//! [`super::INSTANCE_REFRESH_REPLACEMENT`] after the last, stored as due instants and never
-//! slept for. A refresh of a group holding several instances therefore takes
-//! [`STEPS_PER_REPLACEMENT`] spans per instance plus one for its own completion, which is
-//! what lets a caller polling it see the group's membership — and the account's instances —
-//! surge or dip while it runs.
+//! the one that is taken out is reported `Terminating` until it has left. The second move is
+//! made ONE [`super::INSTANCE_REFRESH_REPLACEMENT`] after the first — the same span the moved
+//! instance's own lifecycle transition takes, so the instance the first move started has
+//! reached its steady state by then — and a move a lifecycle hook is HOLDING waits a further
+//! span for that hold to resolve. The instants are stored and never slept for. A refresh of a
+//! group holding several instances therefore takes [`STEPS_PER_REPLACEMENT`] spans per
+//! instance plus one for its own completion, which is what lets a caller polling it see the
+//! group's membership — and the account's instances — surge or dip while it runs, and what
+//! puts each checkpoint it reaches ([`super::refresh_checkpoint_events`]) inside the window a
+//! client that waits for one allows.
 
 use std::time::SystemTime;
 
@@ -95,22 +96,11 @@ pub enum ReplacementWindow {
 }
 
 /// How many of a refresh's own steps ONE replacement takes: the move the window makes room
-/// with, the span the instance that move started takes to reach its own steady state, and
-/// the move that completes the replacement (see the module docs).
+/// with, and the move that completes it one span later (see the module docs).
 ///
 /// So the steps a refresh of a group holding `n` instances owes are `n` times this, plus
 /// the one that brings the refresh itself to a terminal status.
-pub const STEPS_PER_REPLACEMENT: u32 = 3;
-
-/// How far the replacement a refresh is part way through has got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplacementPhase {
-    /// The first of the replacement's two moves has been made.
-    Moved,
-    /// And the instance that move started has reached its own steady state, so the
-    /// second move is what the replacement owes next.
-    Settled,
-}
+pub const STEPS_PER_REPLACEMENT: u32 = 2;
 
 /// The replacement of ONE instance, while the refresh is part way through it.
 #[derive(Debug, Clone)]
@@ -119,8 +109,6 @@ pub struct RefreshReplacement {
     pub replaced_instance_id: String,
     /// The replacement launched for it, once this replacement has launched one.
     pub launched_instance_id: Option<String>,
-    /// How far it has got.
-    pub phase: ReplacementPhase,
 }
 
 /// What STOPPED a refresh that was part way through a replacement.
@@ -337,34 +325,23 @@ impl AutoScalingState {
                     refresh.in_flight = Some(RefreshReplacement {
                         replaced_instance_id: instance_id,
                         launched_instance_id: launched,
-                        phase: ReplacementPhase::Moved,
                     });
                     refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
                 }
                 true
             }
-            // The instance that move started reaches its own steady state before the
-            // replacement's second move: the launch comes into service, the termination
-            // leaves the group.
-            Some(replacement) if replacement.phase == ReplacementPhase::Moved => {
-                // Unless a lifecycle hook of the group is HOLDING it there: a launch waiting
-                // at an `autoscaling:EC2_INSTANCE_LAUNCHING` hook has not come into service
-                // and a termination waiting at an `autoscaling:EC2_INSTANCE_TERMINATING` hook
-                // has not left, so the refresh waits for that hold to resolve — the instance
-                // its second move is for stays exactly where it is, which is what keeps the
-                // member a surge is replacing in service until its replacement serves
-                // ([`AutoScalingState::replacement_move_is_held`]).
-                if self.replacement_move_is_held(&group_name, &replacement) {
-                    if let Some(refresh) = self.instance_refreshes.get_mut(index) {
-                        refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
-                    }
-                    return true;
-                }
+            // The instance that move started reaches its own steady state over the span
+            // before the replacement's second move: the launch comes into service, the
+            // termination leaves the group. Unless a lifecycle hook of the group is HOLDING
+            // it there: a launch waiting at an `autoscaling:EC2_INSTANCE_LAUNCHING` hook has
+            // not come into service and a termination waiting at an
+            // `autoscaling:EC2_INSTANCE_TERMINATING` hook has not left, so the refresh waits
+            // for that hold to resolve — the instance its second move is for stays exactly
+            // where it is, which is what keeps the member a surge is replacing in service
+            // until its replacement serves
+            // ([`AutoScalingState::replacement_move_is_held`]).
+            Some(replacement) if self.replacement_move_is_held(&group_name, &replacement) => {
                 if let Some(refresh) = self.instance_refreshes.get_mut(index) {
-                    refresh.in_flight = Some(RefreshReplacement {
-                        phase: ReplacementPhase::Settled,
-                        ..replacement
-                    });
                     refresh.next_step_due = Some(due + INSTANCE_REFRESH_REPLACEMENT);
                 }
                 true

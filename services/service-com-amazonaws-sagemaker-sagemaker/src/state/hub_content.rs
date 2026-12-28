@@ -370,6 +370,31 @@ pub fn hub_content_of_arn<'contents>(
         .rfind(|content| unversioned_hub_content_arn(content) == Some(arn))
 }
 
+/// The KEY of the stored hub content version the ARN `arn` addresses, in EITHER form a caller
+/// holds one in: the CONTENT's own ARN ([`hub_content_arn_of_name`], which a reference answers
+/// and the tag operations address) and the VERSIONED ARN an import answered
+/// ([`hub_content_arn`]) alike.
+///
+/// A caller that holds an ARN of one of its contents holds one of those two spellings and
+/// addresses the same content with it, so a reference to a hub content — a job's own
+/// `DatasetArn`, say — resolves whichever it was given. The content's CURRENT revision is the
+/// one addressed by the unversioned form, since the store is keyed by the parsed version
+/// ascending.
+///
+/// The key rather than the record, so one lookup serves a reader and a writer alike.
+#[must_use]
+pub fn hub_content_key_of_arn(
+    contents: &BTreeMap<HubContentKey, HubContent>,
+    arn: &str,
+) -> Option<HubContentKey> {
+    contents
+        .iter()
+        .rfind(|(_, content)| {
+            content.arn == arn || unversioned_hub_content_arn(content) == Some(arn)
+        })
+        .map(|(key, _)| key.clone())
+}
+
 /// The tag list of the hub content [`hub_content_of_arn`] resolves, to add to or remove
 /// from.
 ///

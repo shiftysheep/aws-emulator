@@ -54,10 +54,8 @@ const INVALID_REQUEST: &str = "InvalidRequest";
 /// See [`INVALID_REQUEST`].
 const INVALID_DATA_REDUNDANCY_MESSAGE: &str =
     "Invalid Data Redundancy value for Bucket configuration.";
-/// The sentence the modelled `InvalidRequest` shape states for itself, which S3 answers a
-/// combination of members it cannot carry out with.
-const INVALID_REQUEST_MESSAGE: &str = "A parameter or header in your request isn't valid. For \
-                                       details, see the description of this API operation.";
+/// The sentence that names the `Location` configuration's own `Type` as the member at fault.
+const INVALID_LOCATION_TYPE_MESSAGE: &str = "Invalid Type value for Location configuration.";
 
 /// The longest name a directory bucket may have — "directory bucket names must be between 3
 /// (min) and 63 (max) characters long" (Amazon S3 User Guide, *Directory bucket naming
@@ -332,13 +330,14 @@ async fn a_directory_bucket_is_placed_only_in_a_zone_the_storage_class_is_offere
         ),
         (
             // The redundancy this one names IS the zone's, so what is left disagreeing is the
-            // location type itself: it names the other kind of zone than its own `Name` does.
+            // location type itself: it names the other kind of zone than its own `Name` does,
+            // which S3 answers by naming that `Type`.
             "an Availability Zone location naming a Local Zone and its redundancy",
             "us-west-2",
             "usw2-lax1-az1",
             "AvailabilityZone",
             Some("SingleLocalZone"),
-            Some((INVALID_REQUEST, INVALID_REQUEST_MESSAGE)),
+            Some((INVALID_REQUEST, INVALID_LOCATION_TYPE_MESSAGE)),
         ),
     ];
 

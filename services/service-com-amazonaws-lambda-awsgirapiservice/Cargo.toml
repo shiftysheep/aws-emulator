@@ -308,9 +308,13 @@ aws-sdk-rds = { version = "1", default-features = false }
 aws-sdk-cloudformation = { version = "1", default-features = false }
 # Amazon EC2's model declares `ec2Query`, and a handler's own `@aws-sdk/client-ec2` or
 # `boto3.client("ec2")` call is laid out from that model rather than through a client of this
-# crate (`state::execution::query_wire`, the `ec2Query` dialect), so nothing under `src/`
-# holds such a client; the generated one is a `[dev-dependency]` below, for the tests that
-# drive that service's own front door.
+# crate (`state::execution::query_wire`, the `ec2Query` dialect). The generated client below is
+# what this crate's OWN reads of that service use: a capacity provider's `VpcConfig` names
+# subnets and security groups EC2 owns, resolved by asking that service over the in-process
+# callback before a provider is created (`state::capacity_provider::subnets`), and the tests
+# that drive EC2's own front door use the same client. Only the generated client is needed:
+# the emulator supplies the transport.
+aws-sdk-ec2 = { version = "1", default-features = false }
 # A function whose environment variables are encrypted with a customer managed key can
 # only be invoked while that key can decrypt them, and the key's state belongs to the key
 # service: it is asked over the same in-process callback
@@ -383,7 +387,13 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 #   release whose vendored QuickJS snapshot carries the memory-safety fixes
 #   RUSTSEC-2026-0709 reports against every earlier one, so no advisory stands against
 #   this line.
-rquickjs = { version = "0.15", features = ["loader"] }
+#   The `rust-alloc` feature makes every allocation the engine makes for a run go through
+#   THIS PROCESS's own allocator rather than the C library's, which is what makes the memory
+#   one run holds measurable: the host reads what the process has handed out and not taken
+#   back (`::python_guest_substrate::process_held_bytes`), so an engine allocating outside
+#   that allocator would leave a run that holds hundreds of megabytes reading as holding
+#   none.
+rquickjs = { version = "0.15", features = ["loader", "rust-alloc"] }
 # The WebAssembly interpreter a `nodejs*` handler's `WebAssembly` global stands on
 # (`crate::state::execution::node::wasm`): the managed runtimes are stock Node.js, where a
 # module a handler compiles RUNS, so the bytes are executed by this engine rather than
@@ -536,10 +546,9 @@ automod = { workspace = true }
 smithy-model-embed = { path = "../smithy-model-embed" }
 # The VPC, subnets and security groups a function's attachment is asserted against are
 # created through Amazon EC2's OWN API in the VPC-attachment tests, and the interfaces
-# Lambda stood up are read back through its `DescribeNetworkInterfaces`: this client builds,
-# signs and parses those `ec2Query` calls over the in-process callback. Only the generated
-# client is needed: the emulator supplies the transport.
-aws-sdk-ec2 = { version = "1", default-features = false }
+# Lambda stood up are read back through its `DescribeNetworkInterfaces`: that client is
+# declared under `[dependencies]` above, where this crate's own reads of that service need
+# it.
 # The key service a durable function's `DurableConfig` names a key in, mounted beside
 # lambda so a key really is disabled when the test says it is, is declared under
 # `[dependencies]` above.

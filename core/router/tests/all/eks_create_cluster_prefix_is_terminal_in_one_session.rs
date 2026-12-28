@@ -23,9 +23,9 @@
 //! Why here rather than in the EKS crate: the prefix is cross-service by construction — IAM
 //! holds the role, and Amazon EC2 holds the subnets and reports the zones they sit in — so
 //! a single-service router has nothing to resolve those inputs against. What an add-on's
-//! `configurationValues` then do to the workload the dialled cluster runs is the subject of
-//! [`crate::eks_addon_configuration_runs_in_the_dialled_cluster`] and is not driven again
-//! here: this one test target links every service crate of the workspace, so a second copy
+//! `configurationValues` then do to the workload the dialled cluster runs is the subject of the
+//! owning crate's `tests/all/addon_configuration_reaches_the_workload.rs` and is not driven
+//! again here: this one test target links every service crate of the workspace, so a second copy
 //! of a chain already pinned is reach spent twice.
 //!
 //! The rows of RULE 1 differ along what the rule generalises over: the path the role sits

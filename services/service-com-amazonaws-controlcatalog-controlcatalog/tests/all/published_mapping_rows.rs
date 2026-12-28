@@ -13,15 +13,16 @@
 //!
 //! So a row the catalog publishes for one control cannot be served for another, and a
 //! COMMON_CONTROL row cannot be served under an identifier derived here, which would name
-//! no entry a client can read through `ListCommonControls`.
+//! no entry a client can read in the catalog at all.
 //!
 //! The table is one row per control the catalog records a published mapping set for,
 //! spanning what the rule generalises over: the kinds of row a set carries (FRAMEWORK,
 //! COMMON_CONTROL), a set whose publication places a row nothing can be served in the
 //! place of (a related control the catalog does not publish) and so carries rows past that
-//! place, a set whose COMMON_CONTROL row the catalog cannot name and which therefore
-//! carries none, the two spellings a baseline and a control catalogue write one control
-//! enhancement with (`SC-7 (3)` and `SC-7(3)`), and a framework read at the edition the
+//! place, a set whose COMMON_CONTROL target this crate holds no entry of the published
+//! ontology for and which therefore carries the identifier the catalog publishes that entry
+//! under, the two spellings a baseline and a control catalogue write one control
+//! enhancement with (`SC-7 (3)` and `SC-7(3)`), and a framework read at each edition the
 //! catalog cross-walked the control at.
 //!
 //! The harness (`Emulator`, `drain`, `at_path`) is the one `control_catalog.rs` already
@@ -31,6 +32,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::Value;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::mapping_only_common_control_arns;
 
 use crate::control_catalog::{at_path, catalog_arn, catalog_kind_arn, drain, Emulator};
 use crate::control_mappings::{MAPPINGS_KEY, MAPPINGS_PATH};
@@ -100,13 +102,14 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
     // The Cognito user-pool advanced-security control: the publication places a related
     // control the catalog does not publish in the middle of the set, and carries framework
     // rows and the COMMON_CONTROL row over the authentication-risk common control after
-    // that place.
+    // that place. The requirement each PCI DSS edition states is a row of its own, so the
+    // 4.0.1 edition's restatement of 8.2.5 is served beside the 4.0 edition's.
     PublishedSet {
         control: "1038h7d21e6g8i10g6v3xsssi",
         designator: "CONFIG.COGNITO-IDP.DT.1",
         prefix: &[
             Row::Framework("NIST-CSF-v1.1", "PR.AC-4"),
-            Row::Framework("AWS-WAF-v10", "SEC08-BP04"),
+            Row::Framework("PCI-DSS-v4.0.1", "8.2.5"),
             Row::Framework("CIS-v7.1", "16.3"),
         ],
         carries: &[
@@ -115,14 +118,19 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             Row::Framework("ISO-IEC-27001:2013-Annex-A", "A.9.2.3"),
             Row::Framework("PCI-DSS-v3.2.1", "8.2"),
             Row::Framework("PCI-DSS-v4.0", "8.2.5"),
+            Row::Framework("PCI-DSS-v4.0.1", "8.2.1"),
+            Row::Framework("PCI-DSS-v4.0.1", "8.3.3"),
+            Row::Framework("CMMC-Level2", "AC.L2-3.1.2"),
+            Row::Framework("AWS-WAF-v10", "SEC08-BP04"),
             Row::CommonControl("8vtkbmh266wkjbvuxcy20tfa2"),
         ],
         common_controls: &["8vtkbmh266wkjbvuxcy20tfa2"],
     },
-    // The Redshift Serverless public-access control: its publication names a common
-    // control this catalog publishes no identifier for, so the set carries no
-    // COMMON_CONTROL row, and it names the one boundary-protection enhancement in the two
-    // spellings its two publications write enhancements with.
+    // The Redshift Serverless public-access control: its publication names the common
+    // control it implements by the identifier the catalog publishes that common control
+    // under, which this crate holds no entry of the published ontology for, and it names
+    // the one boundary-protection enhancement in the two spellings its two publications
+    // write enhancements with.
     PublishedSet {
         control: "1ks6hwrtiiia8t2djn1iys62x",
         designator: "SH.REDSHIFT-SERVERLESS.DT.3",
@@ -138,31 +146,39 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             Row::Framework("ACSC-ISM-02-Mar-2023", "ISM-1181"),
             Row::Framework("CRI-Profile-v2.2", "PR.AA-01.02"),
             Row::Framework("ACSC-Essential-Eight-Nov-2022", "ACSC-EE-ML3-5.4"),
+            Row::Framework("PCI-DSS-v4.0.1", "1.3.1"),
+            Row::CommonControl("1d01qjgc798y7qvapb22amb3a"),
         ],
-        common_controls: &[],
+        common_controls: &["1d01qjgc798y7qvapb22amb3a"],
     },
-    // The EC2 detailed-monitoring control: the publication names one COMMON_CONTROL row
-    // for it, over a common control this catalog publishes no identifier for, so the set
-    // carries none — and in particular not the asset-maintenance common control the
-    // catalog publishes a DIFFERENT control against.
+    // The EC2 detailed-monitoring control: its publication names one COMMON_CONTROL row for
+    // it, over a common control this crate holds no entry of the published ontology for, so
+    // the row carries the identifier the catalog publishes that common control under — and
+    // in particular not the asset-maintenance common control the catalog publishes a
+    // DIFFERENT control against.
     PublishedSet {
         control: "27lgd3oknluio5kzcl324kr0d",
         designator: "CONFIG.EC2.DT.1",
-        prefix: &[Row::Framework("CRI-Profile-v2.2", "PR.IR-04.01")],
-        carries: &[
+        prefix: &[
+            Row::Framework("PCI-DSS-v4.0.1", "10.4.2"),
             Row::Framework("ISO-IEC-27001:2022-Annex-A", "8.9"),
+            Row::CommonControl("be13otgkbmy60qc52qmdvq7ko"),
+        ],
+        carries: &[
             Row::Framework("PCI-DSS-v4.0", "10.4.2"),
             Row::Framework("CRI-Profile-v2.2", "PR.PS-04.02"),
             Row::Framework("CRI-Profile-v2.2", "DE.AE-03.01"),
             Row::Framework("ISO-IEC-27001:2022-Annex-A", "8.15"),
             Row::Framework("ISO-IEC-27001:2022-Annex-A", "8.16"),
+            Row::Framework("CRI-Profile-v2.2", "PR.IR-04.01"),
         ],
-        common_controls: &[],
+        common_controls: &["be13otgkbmy60qc52qmdvq7ko"],
     },
     // The Kinesis retention control: the COMMON_CONTROL row is published after the
     // framework rows, naming the data-retention common control under the identifier the
     // catalog publishes it under, and the set carries the retention requirement at the
-    // control catalogue and at both baselines read from it.
+    // control catalogue, at both baselines read from it and at each PCI DSS edition that
+    // states it.
     PublishedSet {
         control: "45du52gha9l59sznumimptmcj",
         designator: "CONFIG.KINESIS.DT.1",
@@ -177,12 +193,15 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             Row::Framework("NIST-SP-800-53-r5", "SI-12"),
             Row::Framework("FedRAMP-r5", "SI-12"),
             Row::Framework("PCI-DSS-v4.0", "3.2.1"),
+            Row::Framework("PCI-DSS-v4.0.1", "3.2.1"),
+            Row::Framework("PCI-DSS-v3.2.1", "3.1"),
         ],
         common_controls: &["cka0tukunopu3vqts04wqfq2z"],
     },
     // The proactive control over a security group opening a remote administration port:
     // its set opens with a control enhancement, carries the CIS benchmark at the edition
-    // the catalog cross-walked the control at, and carries no COMMON_CONTROL row.
+    // the catalog cross-walked the control at, and carries its COMMON_CONTROL row under the
+    // identifier the catalog publishes that common control under.
     PublishedSet {
         control: "39o509cq5imkyls30q7qc6ynd",
         designator: "CT.EC2.PR.4",
@@ -192,14 +211,19 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             Row::Framework("CIS-AWS-Benchmark-v1.2", "4.2"),
             Row::Framework("FedRAMP-r5", "SC-7"),
             Row::Framework("FedRAMP-r4", "SC-7 (5)"),
+            Row::Framework("PCI-DSS-v4.0", "1.3.1"),
+            Row::Framework("PCI-DSS-v4.0.1", "1.3.2"),
         ],
         carries: &[
-            Row::Framework("PCI-DSS-v4.0", "1.3.1"),
             Row::Framework("CIS-v8.0", "12.2"),
             Row::Framework("FedRAMP-r5", "AC-4"),
             Row::Framework("CIS-v7.1", "12.4"),
+            Row::Framework("FedRAMP-r4", "SC-7"),
+            Row::Framework("CIS-v8.0", "4.4"),
+            Row::Framework("NIST-SP-800-53-r5", "SC-7"),
+            Row::CommonControl("9vdb29o7zzu3aiwpqh5m35gvq"),
         ],
-        common_controls: &[],
+        common_controls: &["9vdb29o7zzu3aiwpqh5m35gvq"],
     },
 ];
 
@@ -267,13 +291,16 @@ async fn a_published_set_serves_the_rows_the_catalog_publishes_for_that_control(
     }
 }
 
-/// Every COMMON_CONTROL row the catalog serves names a common control `ListCommonControls`
-/// returns, so a client can join a mapping to the common-control taxonomy.
+/// Every COMMON_CONTROL row the catalog serves names a common control by the identifier the
+/// CATALOG publishes it under: one `ListCommonControls` returns, so a client can join a
+/// mapping to the common-control taxonomy, or — for a common control this crate holds no
+/// entry of the published ontology for — the identifier the catalog publishes that entry
+/// under, recorded verbatim.
 ///
 /// This is what a row served under an identifier derived locally fails: such an identifier
-/// names no entry the catalog publishes, so the join yields nothing. The rows are every
-/// COMMON_CONTROL mapping the catalog serves, read through the kind's own filter, rather
-/// than the table above alone.
+/// names no entry the catalog publishes at all, so the join yields nothing wherever the
+/// client reads the catalog. The rows are every COMMON_CONTROL mapping the catalog serves,
+/// read through the kind's own filter, rather than the table above alone.
 #[tokio::test]
 async fn every_common_control_row_names_a_common_control_the_catalog_serves() {
     let emulator = Emulator::new();
@@ -297,6 +324,13 @@ async fn every_common_control_row_names_a_common_control_the_catalog_serves() {
         !taxonomy.is_empty(),
         "case taxonomy: expected the catalog to publish common controls, got none"
     );
+    let published_elsewhere: BTreeSet<String> =
+        mapping_only_common_control_arns().into_iter().collect();
+    assert!(
+        !published_elsewhere.is_empty(),
+        "case table: expected the catalog to publish mapping rows naming a common control by \
+         its published identifier, got none"
+    );
 
     let rows = drain(
         &emulator,
@@ -314,8 +348,9 @@ async fn every_common_control_row_names_a_common_control_the_catalog_serves() {
         let target = at_path(row, &["Mapping", "CommonControl", "CommonControlArn"])
             .unwrap_or_else(|| panic!("case row {row:?}: a COMMON_CONTROL row names an ARN"));
         assert!(
-            taxonomy.contains(target),
-            "case row {row:?}: {target} is not a common control ListCommonControls serves"
+            taxonomy.contains(target) || published_elsewhere.contains(target),
+            "case row {row:?}: {target} is neither a common control ListCommonControls serves \
+             nor an identifier the catalog publishes a common control under"
         );
     }
 }

@@ -11,8 +11,10 @@
 //!
 //! RULE under test: a profile is minted by a run that MEASURED something about its dataset,
 //! and every operation of this surface addresses one by the `ProfileId` that run minted — so
-//! an id no run minted, and a `StatisticId` the addressed profile holds no datapoint of,
-//! resolve to no model result at all and are the modelled `EntityNotFoundException`. For a
+//! an id no run minted, and a `StatisticId` the addressed profile holds no datapoint of, are
+//! the modelled `EntityNotFoundException`: the reads addressed by the PROFILE name the profile
+//! that is missing, while an address that resolves to no model result says that, echoing
+//! nothing of the request. For a
 //! profile that exists, the model over its datapoints is trained one span after the run
 //! finished, and the trained model's prediction is computed from the datapoints that are
 //! stored: the mean of the training set either side of the widest deviation from it, so every
@@ -519,8 +521,10 @@ async fn the_model_result_is_computed_from_the_stored_datapoints() {
 // ---------------------------------------------------------------------------
 
 /// A `ProfileId` no statistics run of this account minted resolves to no profile, so each of
-/// the three operations answers its own modelled miss — the two model reads with the wording
-/// they share, the annotation write naming the profile it could not resolve.
+/// the three operations answers its own modelled miss — the training-status read and the
+/// annotation write, both addressed by the profile itself, naming the profile that is missing,
+/// each in its own recorded sentence; the result read, addressed by a statistic's model result,
+/// with the wording every address it cannot resolve earns.
 ///
 /// The rows span the WELL-FORMED ids such a miss takes: the `dqprofile-` id of the recorded
 /// case, one of another width, and the id of a profile that exists with a character appended.
@@ -553,15 +557,21 @@ async fn a_profile_id_no_run_minted_is_the_modelled_miss() {
     ];
 
     for (case, profile_id) in &absent_ids {
-        for (operation, body) in [
-            ("GetDataQualityModel", json!({ "ProfileId": profile_id })),
+        for (operation, body, expected) in [
+            (
+                "GetDataQualityModel",
+                json!({ "ProfileId": profile_id }),
+                messages::data_quality_model_profile_not_found(profile_id),
+            ),
             (
                 "GetDataQualityModel with a statistic",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
+                messages::data_quality_model_profile_not_found(profile_id),
             ),
             (
                 "GetDataQualityModelResult",
                 json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
             ),
         ] {
             let name = operation.split_whitespace().next().expect("an operation");
@@ -576,9 +586,8 @@ async fn a_profile_id_no_run_minted_is_the_modelled_miss() {
             );
             assert_eq!(
                 error_message(&answer),
-                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
-                "case {case} through {operation}: expected the shared model-result miss, got \
-                 {answer}"
+                expected,
+                "case {case} through {operation}: expected {expected:?}, got {answer}"
             );
         }
 
@@ -694,6 +703,129 @@ async fn a_statistic_the_profile_does_not_hold_is_the_modelled_miss() {
         read.get("FailureReason").and_then(Value::as_str),
         Some(messages::DATA_QUALITY_MODEL_HAS_NO_STATISTICS),
         "a profile with no datapoint trains no model, got {read}"
+    );
+}
+
+/// The training-status read tells its two not-found classes apart by the MESSAGE, because
+/// both carry the same modelled `EntityNotFoundException`: a `ProfileId` no run minted names
+/// the profile that is missing, while a statistic the profile holds no datapoint of is the
+/// model-result miss, which echoes nothing of the request.
+///
+/// The rows span the well-formed ids a profile miss takes — the recorded shape of a minted id,
+/// a shorter and a longer one, the bare prefix the grammar admits, and the id of a profile that
+/// exists with a character appended — because the id is the refusal's only variable part and
+/// what it varies over is the id.
+#[tokio::test]
+async fn the_profile_miss_names_the_profile_and_the_statistic_miss_does_not() {
+    let (router, engine) = emulator_with_s3();
+    store_table(&router, "distinct", "1,ACTIVE\n2,ACTIVE\n").await;
+    store_ruleset(&router, "distinct-ruleset", &["RowCount > 0"]).await;
+    let present = given_profile(&router, &engine, "distinct", &["distinct-ruleset"]).await;
+    make_owed_transitions_due(&engine);
+    let statistic = statistic_ids(&engine, &present)[0].clone();
+
+    let unminted = [
+        (
+            "the recorded shape of a minted id",
+            format!("{DATA_QUALITY_PROFILE_ID_PREFIX}{}", "0".repeat(present.len() - DATA_QUALITY_PROFILE_ID_PREFIX.len())),
+        ),
+        (
+            "a narrower id",
+            format!("{DATA_QUALITY_PROFILE_ID_PREFIX}7f"),
+        ),
+        (
+            "a wider id",
+            format!("{DATA_QUALITY_PROFILE_ID_PREFIX}{}", "ab".repeat(48)),
+        ),
+        (
+            "the bare prefix",
+            DATA_QUALITY_PROFILE_ID_PREFIX.to_string(),
+        ),
+        (
+            "an id of a profile that exists with a character appended",
+            format!("{present}f"),
+        ),
+    ];
+
+    for (case, profile_id) in &unminted {
+        // Both with and without a statistic: the profile is this read's address either way, so
+        // the statistic the request narrows it by cannot change which miss answers.
+        for (addressing, body) in [
+            ("the profile alone", json!({ "ProfileId": profile_id })),
+            (
+                "the profile and a statistic that does exist",
+                json!({ "ProfileId": profile_id, "StatisticId": &statistic }),
+            ),
+        ] {
+            let (status, answer) = call(&router, "GetDataQualityModel", &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case} by {addressing}: expected 400, got {status} with {answer}"
+            );
+            assert!(
+                error_code(&answer).contains("EntityNotFoundException"),
+                "case {case} by {addressing}: expected EntityNotFoundException, got {answer}"
+            );
+            let message = error_message(&answer);
+            assert_eq!(
+                message,
+                messages::data_quality_model_profile_not_found(profile_id),
+                "case {case} by {addressing}: expected the miss naming the profile, got {answer}"
+            );
+            // The id the request sent is the message's only variable part, carried verbatim.
+            assert!(
+                message.ends_with(profile_id.as_str()),
+                "case {case} by {addressing}: expected the sentence to end with the id sent, got \
+                 {message:?}"
+            );
+            assert_ne!(
+                message,
+                messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
+                "case {case} by {addressing}: a profile nothing minted is not the model-result \
+                 miss, got {message:?}"
+            );
+        }
+    }
+
+    // The OTHER class on the same operation: the profile exists, the statistic it is narrowed
+    // by does not, and the answer is the model-result miss with nothing of the request in it.
+    for (case, statistic_id) in [
+        ("an id nothing minted", format!("{DATA_QUALITY_STATISTIC_ID_PREFIX}{}", "f".repeat(32))),
+        ("the bare prefix", DATA_QUALITY_STATISTIC_ID_PREFIX.to_string()),
+    ] {
+        let (status, answer) = call(
+            &router,
+            "GetDataQualityModel",
+            &json!({ "ProfileId": &present, "StatisticId": &statistic_id }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected 400, got {status} with {answer}"
+        );
+        let message = error_message(&answer);
+        assert_eq!(
+            message,
+            messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND,
+            "case {case}: expected the model-result miss, got {answer}"
+        );
+        assert!(
+            !message.contains(present.as_str()) && !message.contains(statistic_id.as_str()),
+            "case {case}: the model-result miss echoes neither id, got {message:?}"
+        );
+    }
+
+    // And the profile that exists is still read, so none of the refusals touched it.
+    let read = ok(
+        &router,
+        "GetDataQualityModel",
+        &json!({ "ProfileId": &present, "StatisticId": &statistic }),
+    )
+    .await;
+    assert_eq!(
+        read.get("Status").and_then(Value::as_str),
+        Some(DATA_QUALITY_MODEL_STATUS_SUCCEEDED),
+        "the stored profile's model is untouched by the refusals, got {read}"
     );
 }
 

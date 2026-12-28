@@ -190,32 +190,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             teardown
         };
 
-        // The teardown releases what the create placed for the directory's servers in ANOTHER
-        // service. The network interfaces those servers answered on go FIRST: they are Amazon
-        // EC2's resources, created there by the create, so they are DELETED THERE — a client
-        // that reconciles the directory's network against EC2 after the delete finds them
-        // gone, and the caller's own subnets and VPC stop being held by interfaces of a
-        // directory that no longer exists. Before the group, because EC2 refuses to delete a
-        // security group an interface still holds.
-        if !teardown.network_interface_ids.is_empty() {
-            crate::state::release_server_interfaces(
-                ctx,
-                &region,
-                &teardown.network_interface_ids,
-            )
-            .await;
-        }
-
-        // The teardown also releases the network the create provisioned for the directory's
-        // servers: the domain controller security group is Amazon EC2's resource, created
-        // there by the create, so it is DELETED THERE — a group of servers that no longer
-        // exist is not one the owner of security groups should go on holding, and a client
-        // that reconciles the directory's network against EC2 after the delete finds it
-        // gone. Released exactly once: a delete of a directory whose teardown is already
-        // running is refused above, so no second call carries these identifiers out again.
-        if let Some(group_id) = &teardown.security_group_id {
-            crate::state::release_controllers_group(ctx, &region, group_id).await;
-        }
+        // The teardown releases what the build placed for the directory's servers in ANOTHER
+        // service: the network interfaces those servers answered on, and the domain controller
+        // security group they sat behind. Both are Amazon EC2's resources, created there by
+        // the build, so they are DELETED THERE — a client that reconciles the directory's
+        // network against EC2 after the teardown finds them gone, and the caller's own subnets
+        // and VPC stop being held by interfaces of a directory that no longer exists.
+        //
+        // In the window the teardown REPORTS rather than inside this call: a delete is accepted
+        // and not finished (`crate::state::directory_deletion`), so the releases belong to the
+        // stages the record reports while they run, exactly as the provisioning belongs to the
+        // build window. The record has already stopped naming them
+        // (`Directory::forget_provisioned_network`), so nothing reports a resource that is on
+        // its way out, and they are released exactly once: a delete of a directory whose
+        // teardown is already running is refused above, so no second call carries these
+        // identifiers out again.
+        crate::state::start_directory_network_release(ctx.callback(), &region, teardown.clone());
 
         Ok(DeleteDirectoryOutput {
             directory_id: Some(teardown.directory_id),

@@ -280,8 +280,8 @@ fn output(monitor: &crate::state::PerformanceMonitor) -> UpdatePerformanceMonito
         monitor_status: monitor.monitor_status.as_wire().to_string(),
         monitor_type: monitor.monitor_type.clone(),
         targets: monitor.targets.clone(),
-        created_at: ::aws_smithy_types::DateTime::from(monitor.created_at),
-        modified_at: ::aws_smithy_types::DateTime::from(monitor.modified_at),
+        created_at: crate::state::reported_instant(monitor.created_at),
+        modified_at: crate::state::reported_instant(monitor.modified_at),
         tags: crate::state::tags_for_output(&monitor.tags),
     }
 }

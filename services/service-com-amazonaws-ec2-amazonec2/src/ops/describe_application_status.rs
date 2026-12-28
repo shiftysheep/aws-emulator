@@ -148,8 +148,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, decode_page_token, encode_page_token,
-            invalid_pagination_token_for, matches_every_filter, require_known_instances,
-            require_service_state,
+            invalid_pagination_token_for, matches_every_filter,
+            require_readable_instance_ids_worded, require_service_state,
         };
 
         // The Region this request was signed for: an instance's zone is a fact of the
@@ -205,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            if !APPLICATION_STATUS_FILTERS.contains(&name) {
+            if !is_answered_filter(name) {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "The filter '{name}' is invalid"
                 )));
@@ -244,18 +244,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = require_service_state(&*self.engine)?;
         let store = state.lock();
 
-        // "The IDs of the instances for which to describe application status": an id that
-        // names no instance of the account IN THIS REGION is an error, not an absent row — a
-        // malformed one before an unknown one, and the FORM of every id the request names is
-        // read before any of them is resolved, so a value this service cannot read as an
-        // instance id is refused as malformed wherever it sits among ids that name no
-        // instance — and the ids that DO name no instance are refused TOGETHER, in one refusal
-        // naming every one of them, because the ids of one request are resolved as a set.
-        require_known_instances(&store, &region, &requested_ids)?;
+        // "The IDs of the instances for which to describe application status"
+        // (`$InstanceIds`) narrow the report to the instances named: this read reports the
+        // application status the account HOLDS for them, so it reads the FORM of every id and
+        // does not resolve any of them as a resource — a value EC2 cannot READ as an instance
+        // id is refused as malformed wherever it sits in the list
+        // ([`crate::state::instance_id_reads_as_one`], the reading of the operations that look
+        // an id up rather than decoding it), and an id it can read that this Region holds no
+        // instance under selects no instance, which is the empty `instanceSet` AWS was recorded
+        // answering such a request with. The form is read as a WHOLE before anything is
+        // selected, so a value this service cannot read is refused whatever else the request
+        // named.
+        require_readable_instance_ids_worded(
+            &requested_ids,
+            crate::state::instance_id_reads_as_one,
+            Scaffolded::instance_id_is_malformed,
+        )?;
 
-        // DryRun sits AFTER every parameter has been validated and every named instance
-        // resolved: the flag asks whether the request WOULD have succeeded, so one that
-        // would have been refused is refused with that reason instead.
+        // DryRun sits AFTER every parameter has been read: the flag asks whether the request
+        // WOULD have succeeded, so one that would have been refused is refused with that reason
+        // instead.
         if input.dry_run == Some(true) {
             return Err(Scaffolded::dry_run_operation());
         }
@@ -348,10 +356,23 @@ const MAX_INSTANCES_PER_PAGE: usize = 100;
 /// smithy_query(query="doc",shape="DescribeApplicationStatusRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
 /// ```
 ///
-/// It documents these two and no `tag:` family, so a tag filter is as undocumented here as
-/// any other name — unlike `DescribeInstances`, whose own doc lists one. Every entry must
-/// be answered by [`filter_values`].
+/// It documents these two, and the TAG family is answered beside them whether or not that
+/// list enumerates it ([`is_answered_filter`]). Every entry must be answered by
+/// [`filter_values`].
 const APPLICATION_STATUS_FILTERS: [&str; 2] = ["availability-zone-id", "status"];
+
+/// Is `name` a filter this operation answers?
+///
+/// A describe narrows on the MEMBERS of the record it reports, so beside the two names its own
+/// documentation enumerates it answers the tag family over `InstanceApplicationStatus$Tags`
+/// ("The tags assigned to the instance", `smithy_query(query="shape",
+/// shape="InstanceApplicationStatus")`) — resolved in ONE place for the whole crate
+/// ([`crate::state::is_tag_filter_name`]), where a `tag:` prefix with no key names no tag and
+/// is as unanswered as any other misspelling. "Filter names and values are case-sensitive", so
+/// every comparison is exact.
+fn is_answered_filter(name: &str) -> bool {
+    APPLICATION_STATUS_FILTERS.contains(&name) || crate::state::is_tag_filter_name(name)
+}
 
 /// The values the EC2 filter `name` compares against one instance's application status —
 /// the per-operation half of [`crate::state::matches_every_filter`], which holds the
@@ -365,6 +386,14 @@ fn filter_values<'a>(
     name: &str,
 ) -> Vec<::std::borrow::Cow<'a, str>> {
     use ::std::borrow::Cow;
+
+    // The tag family first, off the tags the reported row carries, through the one resolver
+    // the whole crate answers it with.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, status.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
 
     let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
         value.map(Cow::Borrowed).into_iter().collect()

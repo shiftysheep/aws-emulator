@@ -48,7 +48,11 @@ struct UnheldByArn {
 }
 
 /// The id of an ARN as this service reports it back: `<Kind> with Id: '<id>' was not found`.
-fn not_found_message(kind: &str, id: &str) -> String {
+///
+/// `pub(crate)` so the sibling suite about what a REFUSED start leaves behind
+/// (`remote_source_action_surface_after_a_refused_start.rs`) words the sentence through this
+/// one seam rather than restating it.
+pub(crate) fn not_found_message(kind: &str, id: &str) -> String {
     format!("{kind} with Id: '{id}' was not found")
 }
 

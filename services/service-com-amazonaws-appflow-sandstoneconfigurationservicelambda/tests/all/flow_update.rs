@@ -26,8 +26,8 @@ use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
 
 use super::flow_lifecycle::{
     appflow, call, contains, event_bridge_destination, event_trigger, filter_task, map_task,
-    on_demand_trigger, s3_destination, s3_source, salesforce_source, scheduled_trigger, Answer,
-    ACCOUNT,
+    on_demand_trigger, s3_destination, s3_destination_with_schema_version_path, s3_source,
+    salesforce_source, scheduled_trigger, Answer, ACCOUNT,
 };
 
 /// The KMS key the base flow is created with: `UpdateFlow` carries no `kmsArn`, so it
@@ -217,7 +217,7 @@ fn update_cases() -> Vec<UpdateCase> {
                 "description": "Nightly extract of orders",
                 "triggerConfig": on_demand_trigger(),
                 "sourceFlowConfig": s3_source("orders-landing"),
-                "destinationFlowConfigList": [s3_destination("orders-curated")],
+                "destinationFlowConfigList": [s3_destination_with_schema_version_path("orders-curated")],
                 "tasks": [map_task("order_id", "id")],
                 "metadataCatalogConfig": {
                     "glueDataCatalog": {

@@ -23,7 +23,7 @@ use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MAX_ITEMS;
 
 use crate::distribution_lifecycle::{
     call, create_distribution, emulator, get_distribution, list_distributions,
-    update_distribution, Answer, API_VERSION,
+    update_distribution, uploaded_server_certificate, Answer, API_VERSION,
 };
 
 /// An ACM certificate ARN: a certificate kept in AWS Certificate Manager, which is what
@@ -33,16 +33,22 @@ const ACM_ARN: &str =
     "arn:aws:acm:us-east-1:000000000000:certificate/11111111-2222-3333-4444-555555555555";
 
 /// An IAM certificate id: the other half of the same choice
-/// (`ViewerCertificate$IAMCertificateId`, "the ID of the certificate … stored in IAM").
-const IAM_CERTIFICATE_ID: &str = "ASCACKCEVSQ6CEXAMPLE1";
+/// (`ViewerCertificate$IAMCertificateId`, "the ID of the certificate … stored in IAM"). The
+/// certificate the row naming one is created under is really uploaded through that service's
+/// own `UploadServerCertificate` ([`uploaded_server_certificate`]), because an id that service
+/// holds nothing under names no certificate at all; it covers the alias of that row.
+const IAM_CERTIFICATE_NAME: &str = "alias-viewer-certificate";
+
+/// The alias the row on an IAM certificate serves, which that certificate covers.
+const IAM_ALIAS: &str = "iam.example.com";
 
 /// The `ViewerCertificate` a row submits, or `None` for a configuration that names the
 /// element not at all.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Certificate {
     default: Option<bool>,
     acm: Option<&'static str>,
-    iam: Option<&'static str>,
+    iam: Option<String>,
 }
 
 impl Certificate {
@@ -54,7 +60,7 @@ impl Certificate {
                 "<CloudFrontDefaultCertificate>{default}</CloudFrontDefaultCertificate>"
             ));
         }
-        if let Some(iam) = self.iam {
+        if let Some(iam) = &self.iam {
             out.push_str(&format!("<IAMCertificateId>{iam}</IAMCertificateId>"));
         }
         if let Some(acm) = self.acm {
@@ -84,7 +90,7 @@ const ACM_CERTIFICATE: Certificate = Certificate {
 };
 
 /// The `DistributionConfig` body for `reference`, with `aliases` and `certificate`.
-fn config_xml(reference: &str, aliases: &[&str], certificate: Option<Certificate>) -> String {
+fn config_xml(reference: &str, aliases: &[&str], certificate: Option<&Certificate>) -> String {
     let mut out = format!(
         "<DistributionConfig xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
          <CallerReference>{reference}</CallerReference>"
@@ -155,7 +161,9 @@ struct Case {
     accepted: bool,
 }
 
-fn cases() -> Vec<Case> {
+/// The rows, where `iam_certificate_id` is the id Identity and Access Management minted for
+/// the certificate the IAM rows name.
+fn cases(iam_certificate_id: &str) -> Vec<Case> {
     vec![
         Case {
             case: "no-alias-default-certificate",
@@ -191,11 +199,11 @@ fn cases() -> Vec<Case> {
         },
         Case {
             case: "one-alias-iam-certificate",
-            aliases: &["iam.example.com"],
+            aliases: &[IAM_ALIAS],
             certificate: Some(Certificate {
                 default: None,
                 acm: None,
-                iam: Some(IAM_CERTIFICATE_ID),
+                iam: Some(iam_certificate_id.to_string()),
             }),
             accepted: true,
         },
@@ -249,7 +257,7 @@ fn cases() -> Vec<Case> {
             certificate: Some(Certificate {
                 default: None,
                 acm: Some(ACM_ARN),
-                iam: Some(IAM_CERTIFICATE_ID),
+                iam: Some(iam_certificate_id.to_string()),
             }),
             accepted: false,
         },
@@ -286,8 +294,15 @@ fn reported_aliases(answer: &Answer) -> Vec<String> {
 #[tokio::test]
 async fn an_alias_is_created_only_under_a_certificate_that_covers_it() {
     let router = emulator();
+    let iam_certificate_id = uploaded_server_certificate(
+        &router,
+        "one-alias-iam-certificate",
+        IAM_CERTIFICATE_NAME,
+        &[IAM_ALIAS.to_string()],
+    )
+    .await;
 
-    for (index, case) in cases().into_iter().enumerate() {
+    for (index, case) in cases(&iam_certificate_id).into_iter().enumerate() {
         for (path, answer) in [
             (
                 "CreateDistribution",
@@ -296,7 +311,7 @@ async fn an_alias_is_created_only_under_a_certificate_that_covers_it() {
                     &config_xml(
                         &format!("ref-{index}-plain"),
                         case.aliases,
-                        case.certificate,
+                        case.certificate.as_ref(),
                     ),
                 )
                 .await,
@@ -308,7 +323,7 @@ async fn an_alias_is_created_only_under_a_certificate_that_covers_it() {
                     &config_xml(
                         &format!("ref-{index}-tagged"),
                         case.aliases,
-                        case.certificate,
+                        case.certificate.as_ref(),
                     ),
                 )
                 .await,
@@ -359,7 +374,7 @@ async fn an_alias_is_created_only_under_a_certificate_that_covers_it() {
         "case listing: expected HTTP 200, got {} with {}",
         listed.status, listed.raw
     );
-    let refused_aliases: Vec<&str> = cases()
+    let refused_aliases: Vec<&str> = cases(&iam_certificate_id)
         .iter()
         .filter(|case| !case.accepted)
         .flat_map(|case| case.aliases.iter().copied())
@@ -383,7 +398,11 @@ async fn an_update_cannot_drop_the_certificate_an_alias_needs() {
 
     let created = create_distribution(
         &router,
-        &config_xml("ref-update", &["update.example.com"], Some(ACM_CERTIFICATE)),
+        &config_xml(
+            "ref-update",
+            &["update.example.com"],
+            Some(&ACM_CERTIFICATE),
+        ),
     )
     .await;
     assert_eq!(
@@ -404,7 +423,7 @@ async fn an_update_cannot_drop_the_certificate_an_alias_needs() {
         &config_xml(
             "ref-update",
             &["update.example.com"],
-            Some(DEFAULT_CERTIFICATE),
+            Some(&DEFAULT_CERTIFICATE),
         ),
         Some(&etag),
     )
@@ -448,7 +467,7 @@ async fn an_update_cannot_drop_the_certificate_an_alias_needs() {
     let accepted = update_distribution(
         &router,
         &id,
-        &config_xml("ref-update", &[], Some(DEFAULT_CERTIFICATE)),
+        &config_xml("ref-update", &[], Some(&DEFAULT_CERTIFICATE)),
         Some(&etag),
     )
     .await;

@@ -13,8 +13,8 @@
 //! > the portal's readers hand a consumer, which the service MINTS for the portal and settles
 //! > ONCE, when the portal is created. It is a fact of the portal, so no later call moves it:
 //! > every reader answers that one value, whichever endpoint the READING client happens to
-//! > reach this emulator at. That the value is the NAME this service generated for the portal,
-//! > and never the address its site is served at, is
+//! > reach this emulator at. That the value is the ADDRESS this emulator serves the portal's
+//! > site at is
 //! > `portal_read_and_update_publish_a_domain_name`'s subject.
 //!
 //! What the sibling suite `portal_default_domain_name_is_generated` spans is the operations
@@ -136,8 +136,8 @@ async fn portal_of_row(emulator: &MultiServiceRouter, row: &Row) -> (String, Str
 }
 
 /// RULE: the reader answers the default domain the create settled, however that reader is
-/// addressed — and the value is still the NAME this service generated for that portal, never
-/// the authority the reader was reached at.
+/// addressed — and the value is still the ADDRESS this emulator serves that portal's site at,
+/// never the authority the reader was reached at.
 #[tokio::test]
 async fn the_reading_clients_endpoint_never_moves_the_announced_default_domain() {
     for row in rows() {

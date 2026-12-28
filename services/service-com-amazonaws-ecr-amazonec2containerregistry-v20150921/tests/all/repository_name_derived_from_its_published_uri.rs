@@ -66,7 +66,8 @@ const UNSET_MEMBER: &str = "null";
 /// cannot be pushed before the blobs it references are in the repository).
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":7}]}"#
 );
 
 /// A well-formed `sha256` digest nothing is ever pushed under, for the reference form that pins

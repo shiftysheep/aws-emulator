@@ -8,10 +8,16 @@
 //! `ManagedPolicyArns`, and `PermissionsBoundary` for the ceiling — reaches `CREATE_COMPLETE`,
 //! and the role IAM holds then reports exactly those attachments and that boundary; a
 //! declaration naming an ARN that resolves to NO policy fails that resource with IAM's own
-//! refusal. Resolving an ARN of AWS's own namespace is a property of that PUBLISHED namespace
-//! rather than of the account: `arn:aws:iam::aws:policy<path><name>` names a policy AWS owns, so
-//! the attach the role's provider makes is served and the deployment completes. An ARN of THIS
-//! account is the account's own to resolve, and one it holds no policy under is what fails.
+//! refusal, the stack settles `ROLLBACK_COMPLETE`, and the rollback leaves NOTHING the failed
+//! create had already made — IAM holds no role of the declared name afterwards.
+//!
+//! Which store resolves an ARN is decided by the ARN's account segment. An ARN of THIS account
+//! is the account's own to resolve, and one it holds no policy under is what fails. An ARN of
+//! AWS's own namespace (`arn:aws:iam::aws:policy<path><name>`) names a policy AWS publishes, and
+//! the published catalog IAM carries is what says which those are — the path AND the friendly
+//! name together — so a policy the catalog publishes is attached and the deployment completes,
+//! while a name it does not publish resolves to no policy at all and fails the resource exactly
+//! as an unheld ARN of the account does.
 //!
 //! The same deployment is where a stack's PARAMETERS are read back: CloudFormation reports
 //! every parameter the template declares with the value in effect, so one the deployment
@@ -19,8 +25,10 @@
 //!
 //! The rows differ along what the rule generalises over: the path AWS files each named policy
 //! under (the account root, `/service-role/`, `/job-function/`), how many policies one
-//! declaration names, whether it names a permissions boundary at all, and whether every ARN it
-//! names resolves to a policy.
+//! declaration names (one, two, and the whole set of grants a deployment toolkit's roles
+//! carry), whether it names a permissions boundary at all, whether every ARN it names resolves
+//! to a policy, and — for the rows where one does not — WHICH namespace the unresolved ARN is
+//! in.
 //!
 //! The awsQuery harness, the IAM caller and the stack waiter are this target's shared ones
 //! (`tests/all/harness.rs`, re-exported through `tests/all/stack_lifecycle.rs`), so a request
@@ -66,11 +74,18 @@ const S3_READ_ONLY: &str = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
 /// A policy ARN of THIS ACCOUNT that names no policy the account holds, for the row about a
 /// declaration naming nothing.
 ///
-/// The account is the authority on its own policies, so this is the ARN an attachment resolves
-/// nothing under. An ARN in AWS's own namespace is not such a value: that namespace is AWS's to
-/// publish and this emulator's catalogue of it only samples it, so an attachment of one is
-/// served whether the catalogue carries the name or not.
+/// The account is the authority on its own policies, so this is an ARN an attachment resolves
+/// nothing under.
 const UNRESOLVED_POLICY: &str = "arn:aws:iam::000000000000:policy/sim2real-never-created-policy";
+
+/// An ARN in AWS's OWN namespace, of the same form as the published ones above, whose friendly
+/// name AWS publishes no policy under — the other half of the unresolved class.
+///
+/// AWS publishes that namespace and IAM's published catalog is what says which names are in it,
+/// so a name it does not carry resolves to no policy: the attach the role's provider makes is
+/// refused, and the declaration cannot be provisioned. The name below is deliberately not one
+/// AWS publishes (it is this corpus's own spelling), so no catalog entry can ever answer for it.
+const UNPUBLISHED_POLICY: &str = "arn:aws:iam::aws:policy/Sim2realNoSuchManagedPolicy";
 
 /// The sentence IAM refuses a `PolicyArn` that resolves to no policy with, which is what the
 /// failed resource's reason carries.
@@ -88,8 +103,9 @@ struct Row {
     stack: &'static str,
     managed_policies: &'static [&'static str],
     permissions_boundary: Option<&'static str>,
-    /// Whether every ARN the declaration names resolves to a policy.
-    published: bool,
+    /// The one ARN the declaration names that resolves to NO policy, or `None` where every ARN
+    /// it names resolves to one.
+    unresolved: Option<&'static str>,
 }
 
 const ROWS: &[Row] = &[
@@ -98,28 +114,53 @@ const ROWS: &[Row] = &[
         stack: "role-one-root-policy",
         managed_policies: &[CLOUDFORMATION_READ_ONLY],
         permissions_boundary: None,
-        published: true,
+        unresolved: None,
     },
     Row {
         case: "two published policies, one of them under /service-role/, under a boundary",
         stack: "role-two-policies",
         managed_policies: &[CLOUDFORMATION_FULL, LAMBDA_BASIC_EXECUTION],
         permissions_boundary: Some(POWER_USER),
-        published: true,
+        unresolved: None,
     },
     Row {
         case: "a /job-function/ policy under a boundary of its own",
         stack: "role-job-function-policy",
         managed_policies: &[VIEW_ONLY],
         permissions_boundary: Some(S3_READ_ONLY),
-        published: true,
+        unresolved: None,
+    },
+    // The whole set of published grants a deployment toolkit's roles carry, named by ONE
+    // declaration: five attachments spanning every path the catalog files policies under, so
+    // the row differs from the ones above in the COUNT as well as in the names.
+    Row {
+        case: "the published grants a deployment toolkit's role carries, in one declaration",
+        stack: "role-toolkit-grants",
+        managed_policies: &[
+            CLOUDFORMATION_READ_ONLY,
+            CLOUDFORMATION_FULL,
+            LAMBDA_BASIC_EXECUTION,
+            VIEW_ONLY,
+            S3_READ_ONLY,
+        ],
+        permissions_boundary: None,
+        unresolved: None,
     },
     Row {
         case: "a published policy beside an ARN this account holds no policy under",
-        stack: "role-unpublished-policy",
+        stack: "role-unheld-account-policy",
         managed_policies: &[CLOUDFORMATION_READ_ONLY, UNRESOLVED_POLICY],
         permissions_boundary: None,
-        published: false,
+        unresolved: Some(UNRESOLVED_POLICY),
+    },
+    // The same miss in AWS's OWN namespace: a name the published catalog does not carry, named
+    // alone so the resource's create fails on it rather than on anything else.
+    Row {
+        case: "an ARN of AWS's namespace the published catalog does not carry",
+        stack: "role-unpublished-policy",
+        managed_policies: &[UNPUBLISHED_POLICY],
+        permissions_boundary: None,
+        unresolved: Some(UNPUBLISHED_POLICY),
     },
 ];
 
@@ -234,7 +275,7 @@ fn policy_name_of(arn: &str) -> String {
 /// exactly the attachments and the boundary the declaration named.
 #[tokio::test]
 async fn a_stack_declared_role_carries_the_published_policies_it_named() {
-    for row in ROWS.iter().filter(|row| row.published) {
+    for row in ROWS.iter().filter(|row| row.unresolved.is_none()) {
         // A router of its own per row: each row deploys into the one account its engine holds,
         // and every role here carries the same name.
         let router = router();
@@ -289,7 +330,7 @@ async fn a_stack_declared_role_carries_the_published_policies_it_named() {
 /// the deployment supplied no value for is reported with the template's `Default`.
 #[tokio::test]
 async fn a_stack_reports_the_declared_default_of_a_parameter_it_was_not_given() {
-    for row in ROWS.iter().filter(|row| row.published) {
+    for row in ROWS.iter().filter(|row| row.unresolved.is_none()) {
         let router = router();
         let case = row.case;
         let described = deploy(&router, row).await;
@@ -313,24 +354,45 @@ async fn a_stack_reports_the_declared_default_of_a_parameter_it_was_not_given() 
 
 /// RULE: a declaration naming an ARN that resolves to no policy fails that resource with IAM's
 /// own refusal, so the deployment does not complete reporting a role that never carried what it
-/// declared.
+/// declared — and the stack settles `ROLLBACK_COMPLETE` having left nothing behind: the role the
+/// failed create had already minted is gone from IAM, whichever namespace the unresolved ARN
+/// was in.
 #[tokio::test]
 async fn a_role_naming_a_policy_that_resolves_to_nothing_fails_the_resource() {
-    for row in ROWS.iter().filter(|row| !row.published) {
+    for (row, unresolved) in ROWS
+        .iter()
+        .filter_map(|row| row.unresolved.map(|unresolved| (row, unresolved)))
+    {
         let router = router();
         let case = row.case;
         let described = deploy(&router, row).await;
-        assert_ne!(
+        assert_eq!(
             xml_text(&described, "StackStatus").as_deref(),
-            Some(status::CREATE_COMPLETE),
-            "case {case:?}: a declaration naming no policy must not complete: {described}"
+            Some(status::ROLLBACK_COMPLETE),
+            "case {case:?}: a declaration naming no policy must be rolled back, got {described}"
         );
 
         let events = stack_events(&router, row).await;
         assert!(
-            events.contains(UNRESOLVED_POLICY) && events.contains(NOT_ATTACHABLE),
+            events.contains(unresolved) && events.contains(NOT_ATTACHABLE),
             "case {case:?}: the failed resource's reason must carry IAM's refusal of \
-             {UNRESOLVED_POLICY:?}, got {events}"
+             {unresolved:?}, got {events}"
+        );
+
+        // Nothing a rolled-back stack created survives it: the role the create had already
+        // minted before the attach was refused is gone from the service that owns it, so the
+        // same deployment can be retried under the same name.
+        let name = role_name();
+        let (http_status, fetched) = iam(&router, "GetRole", &[("RoleName", &name)]).await;
+        assert_eq!(
+            http_status, 404,
+            "case {case:?}: the rolled-back stack must leave no role {name:?}, got \
+             {http_status} {fetched}"
+        );
+        assert_eq!(
+            xml_text(&fetched, "Code").as_deref(),
+            Some("NoSuchEntity"),
+            "case {case:?}: IAM must report the role as a missing entity, got {fetched}"
         );
     }
 }

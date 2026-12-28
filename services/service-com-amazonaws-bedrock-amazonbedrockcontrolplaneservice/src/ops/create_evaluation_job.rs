@@ -291,10 +291,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(identifier) = unresolved {
             // An identifier that resolves to no model of any of those families is refused as
             // the spelling it IS — the one reading every model-identifying member of this
-            // service shares ([`crate::state::unresolved_model`]).
+            // service shares ([`crate::state::unresolved_model`]) — and an un-readable spelling
+            // is worded as the class it is, with nothing of the request in it
+            // ([`crate::state::EVALUATION_MODEL_IDENTIFIER_INVALID_MESSAGE`]).
             let refusal =
                 crate::state::unresolved_model(&identifier, crate::state::EVALUATION_MODEL_RESOURCES);
-            let message = Some(refusal.message(&identifier));
+            let message = Some(if refusal.missing_resource() {
+                refusal.message(&identifier)
+            } else {
+                crate::state::EVALUATION_MODEL_IDENTIFIER_INVALID_MESSAGE.to_string()
+            });
             return Err(if refusal.missing_resource() {
                 CreateEvaluationJobErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException { message },
@@ -391,6 +397,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The key this job's output IS encrypted under, resolved once and before this
+        // service's own store is locked: the key ARN the request named — an alias is a
+        // question for AWS KMS — or the service's own key where it named none
+        // ([`crate::state::SERVICE_OWNED_ENCRYPTION_KEY`]). It is what this create's
+        // `@idempotencyToken` is bound to below.
+        let encryption_key = crate::state::kms_key_arn(
+            &*self.engine,
+            input.customer_encryption_key_id.as_deref(),
+            &region,
+        )
+        .unwrap_or_else(|| crate::state::SERVICE_OWNED_ENCRYPTION_KEY.to_string());
+
         // Everything this create WRITES is written under ONE guard, and that guard is given
         // up again before the run below: the run makes in-process calls into the object
         // store and the inference surface, and this service's store is never held across
@@ -403,7 +421,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // below: a removed job holds neither its name nor its place under that bound.
             store.expire_deleted_evaluation_jobs(now);
 
-            // `@idempotencyToken`: a replay answers with what the first request minted.
+            // The request this `@idempotencyToken` is bound to, as its own members
+            // ([`crate::state::create_request_bindings`]).
+            //
+            // The key this job's output is encrypted under is compared as the key the job
+            // USES — the key ARN the request named, resolved once, or the service's own key
+            // where it named none ([`crate::state::SERVICE_OWNED_ENCRYPTION_KEY`]) — so the
+            // four spellings `KmsKeyId` admits for one key are one value here and a replay
+            // naming that key by any of them restates it. The member is named `KmsKeyId`, the
+            // name this API's own answer reports it under.
+            let bound_members = vec![
+                crate::state::token_member("jobName", &input.job_name),
+                crate::state::token_member("jobDescription", &input.job_description),
+                crate::state::token_member("roleArn", &input.role_arn),
+                crate::state::token_member("KmsKeyId", &encryption_key),
+                crate::state::token_member("jobTags", &input.job_tags),
+                crate::state::token_member("applicationType", &input.application_type),
+                crate::state::token_member("evaluationConfig", &input.evaluation_config),
+                crate::state::token_member("inferenceConfig", &input.inference_config),
+                crate::state::token_member("outputDataConfig", &input.output_data_config),
+            ];
+
+            // A token already bound to ANOTHER request asks for work this token has not been
+            // used for, so it is refused rather than answered with the job the first request
+            // minted; a token whose job is gone names none, so it is bound to nothing and
+            // mints again.
+            //
+            // `@idempotencyToken`: a replay of the request the token was bound to answers with
+            // what the first request minted.
             let replayed = input
                 .client_request_token
                 .as_ref()
@@ -414,6 +459,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .cloned();
             if let Some(minted) = replayed {
+                if store.evaluation_jobs.contains_key(&minted) {
+                    if let Some(changed) = store.create_request_bindings.changed_members(
+                        Self::NAME,
+                        &region,
+                        input.client_request_token.as_deref(),
+                        &bound_members,
+                    ) {
+                        return Err(CreateEvaluationJobErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::token_bound_to_another_request_message(
+                                        Self::NAME,
+                                        &changed,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
+                }
                 if let Some(job) = store.evaluation_job(&minted, now) {
                     return Ok(CreateEvaluationJobOutput {
                         job_arn: job.arn.clone(),
@@ -503,7 +568,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(token) = input.client_request_token {
                 store
                     .evaluation_job_create_tokens
-                    .insert((region, token), arn.clone());
+                    .insert((region.clone(), token.clone()), arn.clone());
+                // And the request that token now answers for, so a later create carrying it
+                // with other content is told the token is already bound.
+                store.create_request_bindings.bind(
+                    Self::NAME,
+                    &region,
+                    Some(&token),
+                    bound_members,
+                );
             }
             store.evaluation_jobs.insert(arn.clone(), job);
 

@@ -232,17 +232,26 @@ async fn the_asset_types_requirement_is_the_handlers_and_not_the_published_shape
          got {body}"
     );
     // The handler's own sentence, in the modelled error's own `Message` member — not the
-    // request-boundary refusal of a missing required member, which this surface answers in the
-    // lowercase `message` member instead.
+    // request-boundary refusal of a missing required member, whose clause is the validation
+    // envelope's.
     assert_eq!(
         error_message(&body),
         ASSET_TYPE_IDENTIFIER_REQUIRED,
         "case \"no asset type under either member name\": expected the handler's refusal, \
          got {body}"
     );
+    // The front end serving this surface carries that sentence out beside it, so the member an
+    // SDK reads an error's text from states the handler's sentence too — and neither member
+    // carries the boundary's own validation clause, which is what a published `@required`
+    // member would have earned.
     assert_eq!(
         constraint_message(&body),
-        "<no message>",
+        ASSET_TYPE_IDENTIFIER_REQUIRED,
+        "case \"no asset type under either member name\": expected the handler's refusal to be \
+         carried out as the surface's front end carries one, got {body}"
+    );
+    assert!(
+        !error_message(&body).contains("validation error detected"),
         "case \"no asset type under either member name\": the published member carries no \
          @required, so the boundary must not refuse the request, got {body}"
     );

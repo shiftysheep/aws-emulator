@@ -283,10 +283,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "User-provided idempotency token": a retry of one create reports the window that
         // create already minted, and the same token carrying different members is another
-        // call rather than a retry.
-        if let Some(token) = record.client_token.clone() {
-            if let Some(held) = store.maintenance_window_with_client_token(&region, &token) {
-                if held.creation_fingerprint() != record.creation_fingerprint() {
+        // call rather than a retry. The token is the SERVICE's memory of the call it was
+        // admitted under rather than a property of the window it minted, so a reuse is judged
+        // against it however that call ended and even once that window is deleted
+        // ([`crate::state::idempotency`]).
+        let client_token = crate::state::non_empty(record.client_token.as_deref())
+            .map(str::to_string);
+        let fingerprint = record.creation_fingerprint();
+        if let Some(token) = client_token.as_deref() {
+            let admitted = store
+                .idempotent_call(&region, Self::NAME, token)
+                .map(|held| (held.fingerprint.clone(), held.resource_id.clone()));
+            match admitted {
+                Some((held, _)) if held != fingerprint => {
                     // The modelled shape's `Message` is optional and this service states
                     // this refusal through its error code alone — the code IS the whole of
                     // what it says, the way `InvalidResourceId` is in this crate — so no
@@ -298,9 +307,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
-                return Ok(CreateMaintenanceWindowOutput {
-                    window_id: Some(held.window_id.clone()),
-                });
+                // The call this token ran minted a window, so this one is a retry of it.
+                Some((_, Some(window_id))) => {
+                    return Ok(CreateMaintenanceWindowOutput {
+                        window_id: Some(window_id),
+                    })
+                }
+                // It asked for the same thing and minted nothing, so this call runs the
+                // create the first one did not complete.
+                Some((_, None)) => {}
+                None => store.remember_idempotent_call(
+                    &region,
+                    Self::NAME,
+                    token,
+                    fingerprint.clone(),
+                    None,
+                    now,
+                ),
             }
         }
 
@@ -326,6 +349,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.created_sequence = store.maintenance_window_sequence;
         let window_id = record.window_id.clone();
         store.insert_maintenance_window(record);
+        // The id this create minted, recorded against the token this call was admitted under,
+        // so a later call carrying it is answered as a retry of THIS create.
+        if let Some(token) = client_token.as_deref() {
+            store.remember_idempotent_call(
+                &region,
+                Self::NAME,
+                token,
+                fingerprint,
+                Some(window_id.clone()),
+                now,
+            );
+        }
 
         // "The ID of the created maintenance window": the id this call minted, which is
         // the key the window is now held under.

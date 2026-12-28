@@ -293,10 +293,12 @@ async fn drive_durable(
     }
 }
 
-/// RULE: a `DurableExecutionArn` is read as a request first — an ARN of another Region
-/// addresses no execution here and is the parameter violation it is — and the not-found that
-/// follows names the resource that is really missing: the FUNCTION when the identifier's
-/// function does not resolve, the EXECUTION only when it does.
+/// RULE: a `DurableExecutionArn` is read as a request first — a value that does not read as
+/// the identifier (a Region field naming no Region among them), or one that addresses another
+/// partition, is the parameter violation it is — and the not-found that follows names the
+/// resource that is really missing: the FUNCTION when the identifier's function does not resolve
+/// (another Region of the catalog included, since a function is a resource of the Region it
+/// lives in), the EXECUTION only when it does.
 #[tokio::test]
 async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -333,16 +335,20 @@ async fn a_durable_execution_identifier_is_classified_before_the_lookup() {
         under_id(&"x".repeat(id_width))
     };
     let rows = vec![
-        // The Region field: a durable execution is a resource of the Region its ARN names,
-        // so every spelling other than the one this endpoint serves addresses nothing here —
-        // another real Region, a token that is no Region at all, and this Region's own name
-        // in another case. The Region is read off the handle's own text, so each draws the
-        // refusal that quotes the handle back (recorded: corpus `simparity-wire-aws-v1`,
-        // fixture `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`).
+        // The Region field is read in TWO steps, because two different things can be wrong with
+        // it. A token that names no Region of AWS's published catalog is part of no handle this
+        // endpoint could have minted, so the value does not read as the identifier and is quoted
+        // back (recorded: corpus `simparity-wire-aws-v1`, fixture
+        // `lambda-get-durable-execution-well-formed-arn-refusals`, step `task#3`) — a token
+        // shaped like a Region but naming none, and this Region's own name in another case,
+        // among them. A token that DOES name a Region and is not this endpoint's own names a
+        // function of THAT Region, which this endpoint does not hold, so the missing resource is
+        // the function (recorded: corpus `simparity-behavioral-aws-v1`, trace
+        // `lambda.durable-execution-arn-naming-another-region-rejected`).
         IdentifierRow {
             case: "an ARN of another Region",
             arn: handle.replace(REGION, "us-west-2"),
-            unresolvable: Unresolvable::Unreadable,
+            unresolvable: Unresolvable::Function,
         },
         IdentifierRow {
             case: "an ARN whose Region token names no Region",

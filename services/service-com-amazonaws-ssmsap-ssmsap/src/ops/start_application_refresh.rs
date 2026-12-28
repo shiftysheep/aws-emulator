@@ -189,21 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.settle(now);
 
-        let Some(mut application) = state
+        // The application this call acts on, registered in THIS Region — an id that names
+        // none being the `ResourceNotFoundException` this operation models, decided and
+        // worded in the one place this service answers that condition from. Cloned, since
+        // the call goes on to change it.
+        let mut application = state
             .region(&region)
-            .applications
-            .get(&input.application_id)
+            .existing_application(&input.application_id)
             .cloned()
-        else {
-            return Err(
-                StartApplicationRefreshErrorModeled::ResourceNotFoundException(
-                    crate::state::not_found(crate::state::application_not_found_message(
-                        &input.application_id,
-                    )),
-                )
-                .into(),
-            );
-        };
+            .map_err(StartApplicationRefreshErrorModeled::ResourceNotFoundException)?;
 
         // A refresh RE-RUNS the discovery of an application the service already
         // discovered, so an application whose registration has not completed

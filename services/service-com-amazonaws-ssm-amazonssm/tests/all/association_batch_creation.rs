@@ -5,12 +5,16 @@
 //!
 //! RULE: a batch creates each of its entries exactly as a single create creates one — the
 //! document resolved against the store, the version it names selected from that document,
-//! the parameters held to the ones that version declares — reporting every association it
-//! persisted in `Successful` and every entry it could not create in `Failed` with that
-//! entry, a description of the failure and its source, while a fault of the REQUEST as a
-//! whole (an entry naming a document this endpoint holds none of, a managed node named by
-//! more than one entry, a batch that would take the Region past the documented association
-//! limit) refuses the call and persists nothing.
+//! the parameters held to the ones that version declares — and it ADMITS every entry before
+//! it creates the first one: an entry the REQUEST is at fault for (a document version, a
+//! parameter set, a schedule, a target map or an output location the service does not take)
+//! could never be created whatever the store held, so the call is refused in whole with the
+//! modelled error for it and nothing is persisted, while an entry that could not be created
+//! because of what the store already HOLDS is reported in `Failed` with that entry, a
+//! description of the failure and its source, beside the associations the same call did
+//! create. A fault of the REQUEST as a whole (an entry naming a document this endpoint holds
+//! none of, a managed node named by more than one entry, a batch that would take the Region
+//! past the documented association limit) refuses the call and persists nothing too.
 //!
 //! Every case goes through the front door a client uses, over the dispatch
 //! [`crate::state_manager_associations`] publishes, so this suite shares one calling
@@ -271,8 +275,8 @@ fn assert_entry_echoed(sent: &Value, echoed: &Value, case: &str) {
 }
 
 /// One entry a batch cannot create: what prepares the store for it, the entry, the
-/// description the failure carries, and the error a single create of that same entry is
-/// refused with.
+/// description the failure carries, the error a single create of that same entry is
+/// refused with, and whether that class of refusal is a property of the REQUEST.
 struct FailureRow {
     case: &'static str,
     /// A `CreateAssociation` to make first, for a refusal that is about what the store
@@ -280,16 +284,20 @@ struct FailureRow {
     prepared: Option<Value>,
     entry: Value,
     message: String,
-    /// The modelled error the same entry is refused with when it is created on its own —
-    /// which is the class of refusal the batch reports instead of throwing.
+    /// The modelled error the same entry is refused with when it is created on its own.
     code: &'static str,
+    /// Whether the refusal is a fault of the REQUEST, which the batch answers with that same
+    /// modelled error — leaving `Failed` for an entry the STORE could not take.
+    refuses_the_request: bool,
 }
 
-/// The table of refusals: one row per class of failure an entry can run into.
+/// The table of refusals: one row per class of failure an entry can run into, each marked
+/// with whether it is a property of the REQUEST (which refuses the call in whole) or of what
+/// the store already HOLDS (which is reported in `Failed`).
 ///
 /// A document the endpoint holds none of is NOT one of them: the batch is all-or-nothing
 /// about the documents its entries name, so that one refuses the whole call
-/// (`all/association_batch_document_refusal.rs`) rather than being reported per entry.
+/// (`all/association_batch_document_refusal.rs`) rather than being read through the create.
 fn failure_rows() -> Vec<FailureRow> {
     vec![
         FailureRow {
@@ -298,6 +306,7 @@ fn failure_rows() -> Vec<FailureRow> {
             entry: json!({"Name": AGENT, "DocumentVersion": "2"}),
             message: association_create::invalid_document_version("2", 1),
             code: "InvalidDocumentVersion",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "a parameter the document doesn't declare",
@@ -305,6 +314,7 @@ fn failure_rows() -> Vec<FailureRow> {
             entry: json!({"Name": AGENT, "Parameters": {"nope": ["x"]}}),
             message: commands::parameter_is_not_defined("nope"),
             code: "InvalidParameters",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "a required parameter left out",
@@ -314,6 +324,7 @@ fn failure_rows() -> Vec<FailureRow> {
             // supply a value for it (`state::PUBLISHED_DOCUMENTS`).
             message: commands::parameter_requires_a_value("commands"),
             code: "InvalidParameters",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "a schedule claiming none of the forms a schedule is written in",
@@ -321,6 +332,15 @@ fn failure_rows() -> Vec<FailureRow> {
             entry: json!({"Name": AGENT, "ScheduleExpression": "every 5 minutes"}),
             message: associations::UNSUPPORTED_SCHEDULE_FORM.to_string(),
             code: "InvalidSchedule",
+            refuses_the_request: true,
+        },
+        FailureRow {
+            case: "a rate schedule below the interval an association is applied on",
+            prepared: None,
+            entry: json!({"Name": AGENT, "ScheduleExpression": "rate(29 minutes)"}),
+            message: associations::rate_below_minimum_message("rate(29 minutes)"),
+            code: "InvalidSchedule",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "an output location naming no bucket",
@@ -331,6 +351,7 @@ fn failure_rows() -> Vec<FailureRow> {
             }),
             message: association_create::INVALID_OUTPUT_LOCATION.to_string(),
             code: "InvalidOutputLocation",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "target maps named for a command document",
@@ -341,6 +362,7 @@ fn failure_rows() -> Vec<FailureRow> {
             }),
             message: associations::TARGET_MAPS_ONLY_IN_AUTOMATION.to_string(),
             code: "InvalidParameters",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "targets and target maps together, on a runbook that takes maps",
@@ -353,6 +375,7 @@ fn failure_rows() -> Vec<FailureRow> {
             }),
             message: associations::TARGETS_AND_TARGET_MAPS.to_string(),
             code: "InvalidTargetMaps",
+            refuses_the_request: true,
         },
         FailureRow {
             case: "a node already carrying that document's association",
@@ -360,20 +383,25 @@ fn failure_rows() -> Vec<FailureRow> {
             entry: json!({"Name": AGENT, "InstanceId": NODE}),
             message: association_create::ASSOCIATION_ALREADY_EXISTS.to_string(),
             code: "AssociationAlreadyExists",
+            // What the store already HOLDS rather than a property of the entry: the batch
+            // reports it beside the associations the same call created.
+            refuses_the_request: false,
         },
     ]
 }
 
-/// An entry a batch cannot create is REPORTED rather than refusing the call: the entries
-/// beside it are created, and the failure carries the entry, a description and its source.
+/// An entry the REQUEST is at fault for refuses the whole call with that refusal's modelled
+/// error and persists nothing; an entry the STORE could not take is reported in `Failed`
+/// instead, beside the associations the same call created.
 #[tokio::test]
-async fn an_entry_that_cannot_be_created_is_reported_in_failed() {
+async fn an_entry_that_cannot_be_created_refuses_the_call_or_is_reported_in_failed() {
     for FailureRow {
         case,
         prepared,
         entry,
         message,
         code,
+        refuses_the_request,
     } in failure_rows()
     {
         let (router, engine) = service();
@@ -383,48 +411,79 @@ async fn an_entry_that_cannot_be_created_is_reported_in_failed() {
             held += 1;
         }
 
-        // The failing entry travels beside a sound one, which the batch still creates.
+        // The failing entry travels beside a sound one, which the batch creates only when the
+        // failure is no fault of the request.
         let sound = json!({"Name": AGENT, "InstanceId": OTHER_NODE});
-        let response = batched(
+        let (status, response) = batch(
             &router,
-            case,
             &json!({"Entries": [entry.clone(), sound.clone()]}),
         )
         .await;
 
-        let successful = reported(&response, "Successful");
-        let failed = reported(&response, "Failed");
-        assert_eq!(
-            (successful.len(), failed.len()),
-            (1, 1),
-            "case {case:?}: expected the sound entry created and the other reported failed, \
-             got {response:?}"
-        );
-        assert_eq!(
-            text(&successful[0], "InstanceId"),
-            OTHER_NODE,
-            "case {case:?}: the association created is the sound entry's, got {response:?}"
-        );
-        assert_entry_echoed(&entry, &failed[0]["Entry"], case);
-        assert_eq!(
-            text(&failed[0], "Message"),
-            message,
-            "case {case:?}: expected the failure's own description, got {response:?}"
-        );
-        assert_eq!(
-            text(&failed[0], "Fault"),
-            "Client",
-            "case {case:?}: the entry is what the failure is a property of, got {response:?}"
-        );
-        assert_eq!(
-            stored_associations(&engine),
-            held + 1,
-            "case {case:?}: the failed entry persists nothing and the sound one persists one \
-             association, got {response:?}"
-        );
+        if refuses_the_request {
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, code),
+                "case {case:?}: expected the call refused with {code}, got {status} with \
+                 {response:?}"
+            );
+            // The modelled `InvalidOutputLocation` declares no message member, so that class
+            // states its error code alone; every other class states the refusal's own
+            // description, which is the sentence the batch would have reported for the entry.
+            if response.get("Message").is_some() {
+                assert_eq!(
+                    text(&response, "Message"),
+                    message,
+                    "case {case:?}: expected the refusal's own description, got {response:?}"
+                );
+            }
+            assert_eq!(
+                stored_associations(&engine),
+                held,
+                "case {case:?}: a refused batch persists nothing, not even the sound entry \
+                 beside the one at fault, got {response:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 from CreateAssociationBatch, got {status} \
+                 with {response:?}"
+            );
+            let successful = reported(&response, "Successful");
+            let failed = reported(&response, "Failed");
+            assert_eq!(
+                (successful.len(), failed.len()),
+                (1, 1),
+                "case {case:?}: expected the sound entry created and the other reported \
+                 failed, got {response:?}"
+            );
+            assert_eq!(
+                text(&successful[0], "InstanceId"),
+                OTHER_NODE,
+                "case {case:?}: the association created is the sound entry's, got {response:?}"
+            );
+            assert_entry_echoed(&entry, &failed[0]["Entry"], case);
+            assert_eq!(
+                text(&failed[0], "Message"),
+                message,
+                "case {case:?}: expected the failure's own description, got {response:?}"
+            );
+            assert_eq!(
+                text(&failed[0], "Fault"),
+                "Client",
+                "case {case:?}: the entry is what the failure is a property of, got \
+                 {response:?}"
+            );
+            assert_eq!(
+                stored_associations(&engine),
+                held + 1,
+                "case {case:?}: the failed entry persists nothing and the sound one persists \
+                 one association, got {response:?}"
+            );
+        }
 
         // The same entry on its own is refused with the modelled error of that class, which
-        // is the refusal the batch reports instead of throwing.
+        // is the refusal the batch answers with or reports.
         let (status, parsed) = call(&router, "CreateAssociation", &entry).await;
         assert_eq!(
             (status, error_code(&parsed).as_str()),

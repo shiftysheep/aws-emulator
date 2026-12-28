@@ -43,6 +43,10 @@ html-escape = "0.2"
 # carries: one path segment of the value this process minted over the record the address
 # names (`state::media_address`).
 hex = { workspace = true }
+# Civil dates, for the date each catalog record STATES its product became available for
+# fulfillment: a date literal checked when the crate compiles, turned into the instant the
+# record stores, rather than an epoch number written out by hand.
+time = { version = "0.3.55", default-features = false, features = ["macros"] }
 # AES-256-GCM, SHA-256 and the system randomness behind the sealed pagination cursor every
 # `@paginated` read of this service hands out (`state::page_cursor`).
 ring = "0.17"

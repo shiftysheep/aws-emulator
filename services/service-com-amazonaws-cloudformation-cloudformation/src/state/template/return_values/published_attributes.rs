@@ -35,6 +35,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
     {
         return names;
     }
+    // Amazon Translate's two types each publish the languages that service read off the file
+    // the resource was imported from, with the import's own status beside them for a parallel
+    // data resource and the file's format for a custom terminology. Each type's `Ref` returns
+    // the resource's ARN rather than a name, so the ARN is the physical id rather than an
+    // attribute. Resolved ahead of the table for the reason the family above it is.
+    if let Some(names) =
+        crate::state::provisioner::translate_resources::translate_attribute_names(resource_type)
+    {
+        return names;
+    }
     match resource_type {
         // The newer Lake Formation permission type publishes the two halves of its composite
         // primary identifier, and nothing else: the principal the grant was made to and the
@@ -998,6 +1008,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // section names: the ARN that service minted for the registration, the catalogue living
         // beside the arms that read it off that service's own answer.
         appflow_connectors::APPFLOW_CONNECTOR => appflow_connectors::CONNECTOR_ATTRIBUTE_NAMES,
+        // An Amazon CloudWatch Internet Monitor monitor publishes the five values its own "Return
+        // values" section names, beside the `Ref` that carries the monitor's own name.
+        internetmonitor_monitors::INTERNETMONITOR_MONITOR => {
+            internetmonitor_monitors::MONITOR_ATTRIBUTE_NAMES
+        }
         // An Amazon AppIntegrations data integration publishes the ARN that service built
         // around the id it minted and that id itself, the catalogue living beside the arms
         // that read both off that service's own answer.
@@ -1095,6 +1110,17 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         CLOUDFRONT_ORIGIN_ACCESS_IDENTITY => &["Id", "S3CanonicalUserId"],
         CLOUDFRONT_CACHE_POLICY => &["Id", "LastModifiedTime"],
         CLOUDFRONT_ORIGIN_REQUEST_POLICY => &["Id", "LastModifiedTime"],
+        // An Amazon AppStream 2.0 APP BLOCK and APPLICATION each publish the ARN that service
+        // builds around their name — what either type's `Ref` returns as well — and the instant
+        // it was created. An ENTITLEMENT publishes the two instants of its clock and nothing
+        // else, there being no ARN for one.
+        crate::state::provisioner::appstream_estate::APPSTREAM_APP_BLOCK
+        | crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION => {
+            &["Arn", "CreatedTime"]
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT => {
+            &["CreatedTime", "LastModifiedTime"]
+        }
         CLOUDFRONT_RESPONSE_HEADERS_POLICY => &["Id", "LastModifiedTime"],
         // A function publishes the ARN a cache behaviour names it by — under the two spellings
         // the type carries it — and the stage it is in.

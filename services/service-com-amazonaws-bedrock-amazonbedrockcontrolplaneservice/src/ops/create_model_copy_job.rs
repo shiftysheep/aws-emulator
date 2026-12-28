@@ -202,7 +202,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a submission of this
+        // copy acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("sourceModelArn", &input.source_model_arn),
+            crate::state::token_member("targetModelName", &input.target_model_name),
+            crate::state::token_member("modelKmsKeyId", &input.model_kms_key_id),
+            crate::state::token_member("targetModelTags", &tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for a copy this token has not been
+        // used for, so it is refused rather than answered with the job the first request
+        // submitted; a token whose job is gone names none, so it is bound to nothing and
+        // submits again. This operation models neither `ConflictException` nor
+        // `ValidationException` (`smithy_query(query="operation",operation="CreateModelCopyJob")`),
+        // so the refusal goes through the service's own validation channel, worded about the
+        // token as `CreatePromptRouter` words it
+        // ([`crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS`]) — the same channel this
+        // operation's other request refusals use.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         let replayed = input
             .client_request_token
             .as_ref()
@@ -214,6 +235,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         if let Some(minted) = replayed {
             if store.model_copy_jobs.contains_key(&minted) {
+                if store
+                    .create_request_bindings
+                    .changed_members(
+                        Self::NAME,
+                        &region,
+                        input.client_request_token.as_deref(),
+                        &bound_members,
+                    )
+                    .is_some()
+                {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS.to_string(),
+                    ));
+                }
                 return Ok(CreateModelCopyJobOutput { job_arn: minted });
             }
         }
@@ -306,7 +341,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .model_copy_job_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later submission carrying it
+            // with other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store.model_copy_jobs.insert(arn.clone(), record);
 

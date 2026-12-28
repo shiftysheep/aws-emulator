@@ -573,7 +573,7 @@ async fn a_mocked_result_runs_through_the_state_s_own_filters() {
         },
         MockedResultCase {
             case: "a Map state's iterations are the mocked result",
-            definition: r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"ResultPath":"$.seen","Next":"After"}"#,
+            definition: r#"{"Type":"Map","ItemProcessor":{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"ItemsPath":"$.items","ResultPath":"$.seen","Next":"After"}"#,
             result: r#"["one","two"]"#,
             // A `Map` state calls no API, so there is no result schema its mocked
             // iterations are judged against at any mode.

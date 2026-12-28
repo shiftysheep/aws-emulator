@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutControlStatusOverride
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutControlStatusOverride`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutControlStatusOverride::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Declares, or removes, the decision that a control of an enabled framework version — or one
+//! of its requirements — does not apply to a project. The decision is held under the project it
+//! was declared for ([`crate::state::control_decisions`]), so `GetControlStatus` reports what
+//! this call wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -177,20 +173,168 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutControlStatusOverride` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutControlStatusOverrideErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutControlStatusOverride"))
+        use crate::state::control_decisions as decisions;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutControlStatusOverrideErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::no_store_message(),
+                },
+            )
+        })?;
+
+        let refused = |message: String| -> PutControlStatusOverrideError {
+            PutControlStatusOverrideErrorModeled::ValidationException(ValidationException {
+                message,
+            })
+            .into()
+        };
+
+        // The REASON is what the decision is kept as evidence for, so whether the request
+        // carries one is judged before anything is resolved: "Required when type is
+        // NOT_APPLICABLE, and must contain 1–1,024 characters that aren't all whitespace. Omit
+        // it when type is NONE" (`PutControlStatusOverrideInput$justification`). The declared
+        // length is applied before this handler runs, so what is left is the whitespace rule and
+        // which of the two decisions a reason belongs to.
+        let removing = input.r#type == decisions::TYPE_NONE;
+        let justification = match (&input.justification, removing) {
+            (Some(_), true) => return Err(refused(decisions::justification_not_allowed_message())),
+            (None, false) => return Err(refused(decisions::justification_required_message())),
+            (Some(supplied), false) => {
+                if decisions::justification_is_blank(supplied) {
+                    return Err(refused(decisions::justification_blank_message()));
+                }
+                Some(supplied.clone())
+            }
+            (None, true) => None,
+        };
+
+        let declared_at = crate::state::now();
+        let declared_by = ::service_common::caller_principal::ambient_user_arn();
+        let mut store = state.lock();
+
+        // A decision belongs to a control of a framework version, declared for a project of an
+        // environment, so each owner is resolved before the decision is written: there is
+        // nothing to declare it on otherwise.
+        let environment = store.environment_mut(&input.environment_arn).ok_or_else(|| {
+            PutControlStatusOverrideErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                },
+            )
+        })?;
+
+        // "The control must exist in the framework version"
+        // (`PutControlStatusOverrideInput$controlId`), and the requirement a decision is about
+        // has to be one of that control's — both read out of the framework version before the
+        // project is reached for the write.
+        let framework = environment
+            .framework(&input.framework, &input.framework_version)
+            .ok_or_else(|| {
+                PutControlStatusOverrideErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::framework_version_not_found_message(
+                            &input.framework,
+                            &input.framework_version,
+                        ),
+                    },
+                )
+            })?;
+        let control = framework.controls.get(&input.control_id).ok_or_else(|| {
+            PutControlStatusOverrideErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::control_not_found_message(
+                        &input.framework,
+                        &input.control_id,
+                    ),
+                },
+            )
+        })?;
+        if let Some(requirement_id) = &input.requirement_id {
+            let belongs = control.requirements.as_ref().is_some_and(|requirements| {
+                requirements
+                    .iter()
+                    .any(|requirement| &requirement.id == requirement_id)
+            });
+            if !belongs {
+                return Err(refused(decisions::requirement_not_in_control_message(
+                    requirement_id,
+                    &input.control_id,
+                )));
+            }
+        }
+
+        let project = environment.projects.get_mut(&input.project).ok_or_else(|| {
+            PutControlStatusOverrideErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::project_not_found_message(&input.project),
+                },
+            )
+        })?;
+        // The decision "applies only to the specified project and framework version, which must
+        // be enabled in the project", so a version this project does not assess against carries
+        // no decision of its own.
+        if !project.enables(&input.framework, &input.framework_version) {
+            return Err(refused(decisions::framework_not_enabled_message(
+                &input.framework,
+                &input.framework_version,
+                &input.project,
+            )));
+        }
+
+        let key = decisions::control_key(
+            &input.framework,
+            &input.framework_version,
+            &input.control_id,
+        );
+        let held = project.control_decisions.entry(key.clone()).or_default();
+
+        let declared = match justification {
+            // NOT_APPLICABLE: "If a decision already exists, the new justification replaces it,
+            // and AWS Assurance updates declaredBy and declaredAt", so a redeclaration rewrites
+            // the one record this control or requirement holds rather than appending a second.
+            Some(justification) => {
+                let decision = decisions::Decision {
+                    justification,
+                    declared_by,
+                    declared_at,
+                };
+                let reported = decision.reported();
+                match &input.requirement_id {
+                    Some(requirement_id) => {
+                        held.requirements.insert(requirement_id.clone(), decision);
+                    }
+                    None => held.control = Some(decision),
+                }
+                Some(reported)
+            }
+            // NONE: "Removes the current decision on the specified control or requirement. If you
+            // remove the decision on a control, the decisions on its individual requirements stay
+            // in place" — so only the record the request addressed is removed, and the output
+            // carries no decision because none now applies.
+            None => {
+                match &input.requirement_id {
+                    Some(requirement_id) => {
+                        held.requirements.remove(requirement_id);
+                    }
+                    None => held.control = None,
+                }
+                None
+            }
+        };
+        // A control whose last decision was removed holds nothing, so the project keeps no
+        // record for it: what a later read reports is the same either way.
+        if held.holds_nothing() {
+            project.control_decisions.remove(&key);
+        }
+
+        // What now applies to the control or requirement the request addressed — absent when the
+        // call removed the decision (`PutControlStatusOverrideOutput$statusOverride`: "Absent
+        // when type is NONE").
+        Ok(PutControlStatusOverrideOutput {
+            status_override: declared,
+        })
     }
 }

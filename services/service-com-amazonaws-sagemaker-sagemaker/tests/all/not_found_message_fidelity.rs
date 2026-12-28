@@ -16,10 +16,10 @@
 //!    identifier the REQUEST carried; a CREATE resolving a reference of that family adds
 //!    ` for this account`, and a DELETE relays the inner service's rendering of it;
 //! 3. the cluster reader and delete say `Cluster with name <identifier> not found` for a
-//!    NAME — no quoting, no closing period — and, for an ARN, the ARN lookup's own class in
-//!    front of the condition, `ClusterNotExistsException: Specified cluster not found`, which
-//!    echoes the identifier nowhere (the `cluster_lookup_refusal_sentence` suite is the table
-//!    for both forms);
+//!    NAME — no quoting, no closing period — and, for an ARN, a sentence that echoes the
+//!    identifier nowhere: `ClusterNotExistsException: Specified cluster not found` from the
+//!    reader, the condition alone from the delete (the `cluster_lookup_refusal_sentence` suite
+//!    is the table for both forms);
 //! 4. the model-group policy read and delete say
 //!    `Cannot find resource policy for: <group arn>` — a bare ARN, no closing period.
 //!
@@ -593,11 +593,12 @@ async fn a_missing_ai_resource_is_relayed_with_the_inner_service_tail() {
 
 /// RULE: the operations whose subject IS a HyperPod cluster refuse an identifier the
 /// account holds no cluster under with the modelled `ResourceNotFound` (HTTP 400), worded
-/// by the lookup the identifier's FORM selects: a `ClusterName` that is a name is resolved
+/// by the FORM the identifier arrived in and by the operation that answered: a `ClusterName`
+/// that is a name is resolved
 /// in the control plane's directory, which names that identifier as the request carried it
-/// — unquoted, and with no closing period — while one that is an ARN is answered by the lookup
-/// for the cluster RESOURCE, which names no identifier at all and states its own class in
-/// front of the condition's fixed sentence.
+/// — unquoted, and with no closing period — while one that is an ARN names no identifier at
+/// all, and carries the class that answers for the fact where the cluster's own REPORT is
+/// what refuses.
 #[tokio::test]
 async fn a_missing_cluster_is_reported_by_the_identifier_the_request_carried() {
     // Rows differ along the operation (read, delete), the identifier's form (a bare name,
@@ -651,12 +652,15 @@ async fn a_missing_cluster_is_reported_by_the_identifier_the_request_carried() {
             (400, "ResourceNotFound"),
             "case {case:?}: expected 400 ResourceNotFound, got {status} with {refused:?}"
         );
-        // The ARN form echoes no identifier back: the ARN lookup answers with its own class
-        // in front of the condition's fixed sentence.
-        let expected = if identifier.starts_with("arn:") {
+        // The ARN form echoes no identifier back: the cluster's own REPORT names the class
+        // that answers for the fact in front of the condition, while the delete states the
+        // condition alone.
+        let expected = if !identifier.starts_with("arn:") {
+            format!("Cluster with name {identifier} not found")
+        } else if operation == "DescribeCluster" {
             "ClusterNotExistsException: Specified cluster not found".to_string()
         } else {
-            format!("Cluster with name {identifier} not found")
+            "Specified cluster not found".to_string()
         };
         assert_eq!(
             message(&refused),

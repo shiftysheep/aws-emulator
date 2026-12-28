@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetAssetInput")]
+// `skip_validation = ["Identifier"]`: an `AssetId` is RESOLVED by this surface and not
+// constraint-checked on the wire, so the member is taken off the centralized boundary walk and
+// an identifier of any shape reaches the handler, which answers the asset it addresses or this
+// surface's own miss for one it holds nothing under. `skip_validation` drops only this member's
+// constraint traits; its `@required` trait is untouched, so a request that supplies no
+// identifier is refused exactly as it was.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GetAssetInput",
+    skip_validation = ["Identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetAssetInput {
     pub identifier: String,

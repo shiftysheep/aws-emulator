@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchQueues
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchQueues`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchQueues::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Searching the queues of one instance: the criteria and the tag filter narrow the instance's
+//! own records ([`crate::state::InstanceRecord::searched_queues`], which reads them the way
+//! every control-plane search of this service reads its own criteria —
+//! `crate::state::criteria_admits_typed`), the matches are reported in ascending identifier
+//! order, and `ApproximateTotalCount` is how many of them matched rather than how many this
+//! page carries.
+//!
+//! The page size is judged by this operation rather than at the request boundary: a value
+//! outside the `@range` its member's target shape declares is refused with the modelled
+//! `InvalidParameterException` naming the member and the bound it broke
+//! (`crate::state::value_above_maximum`), where the boundary would answer the framework's
+//! `ValidationException`, which this operation does not model.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +164,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchQueues` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchQueuesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchQueues"))
+        let _ = ctx;
+        // The instance this search is scoped to is checked BEFORE any state is resolved: a
+        // label the service could never have minted is a client-input fault, so it is
+        // answered as one (`InvalidParameterException`, HTTP 400) whatever the store holds.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter_member("InstanceId"));
+        }
+        // The page size is judged from the request alone, before anything is resolved: a value
+        // outside the bound its target shape declares is refused with this service's own
+        // modelled error naming the member and the bound it broke, not with the framework's
+        // validation envelope — the constraint comes off the request boundary for this
+        // (`skip_validation` in `super::types::search_queues_types`).
+        if let Some(requested) = input.max_results {
+            if requested > crate::state::MAX_RESULT_500_MAXIMUM {
+                return Err(SearchQueuesErrorModeled::InvalidParameterException(
+                    crate::state::value_above_maximum(
+                        crate::state::MAX_RESULTS_PARAMETER,
+                        crate::state::MAX_RESULT_500_MAXIMUM,
+                    ),
+                )
+                .into());
+            }
+            if requested < crate::state::MAX_RESULT_500_MINIMUM {
+                return Err(SearchQueuesErrorModeled::InvalidParameterException(
+                    crate::state::value_below_minimum(
+                        crate::state::MAX_RESULTS_PARAMETER,
+                        crate::state::MAX_RESULT_500_MINIMUM,
+                    ),
+                )
+                .into());
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchQueuesErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service did not issue names no position in the scan, so the page is
+        // refused rather than answered from the start of the collection.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => {
+                Some(crate::state::decode_page_token(token).ok_or_else(invalid_next_token)?)
+            }
+            None => None,
+        };
+
+        let store = state.lock();
+        // The instance is resolved first, so a search naming an instance this account does
+        // not hold is refused rather than answered with an empty page. The instance is the
+        // CONTAINER here rather than the addressed resource, so the refusal is this service's
+        // fixed not-found sentence (`crate::state::resource_not_found`).
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            SearchQueuesErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        })?;
+        let matched = instance.searched_queues(
+            input.search_criteria.as_ref(),
+            input
+                .search_filter
+                .as_ref()
+                .and_then(|filter| filter.tag_filter.as_ref()),
+        );
+        drop(store);
+
+        // Every queue that matched, counted before the page is cut: the output member is "the
+        // total number of queues which matched your search query", which is not the number
+        // this page carries.
+        let approximate_total_count = i64::try_from(matched.len()).unwrap_or(i64::MAX);
+        let (queues, next_token) = crate::state::paginate(
+            matched,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::SEARCH_QUEUES_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(SearchQueuesOutput {
+            queues: Some(queues),
+            next_token,
+            approximate_total_count: Some(approximate_total_count),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept is
+/// refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter_member(member: &str) -> SearchQueuesError {
+    SearchQueuesErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
+}
+
+/// The same modelled refusal for a page cursor that names no position in this scan, in the one
+/// sentence every paginated operation of this service states for one
+/// ([`crate::state::invalid_next_token`]).
+fn invalid_next_token() -> SearchQueuesError {
+    SearchQueuesErrorModeled::InvalidParameterException(crate::state::invalid_next_token()).into()
 }

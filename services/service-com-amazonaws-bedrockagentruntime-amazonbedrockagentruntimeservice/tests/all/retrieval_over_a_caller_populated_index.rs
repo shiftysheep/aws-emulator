@@ -17,6 +17,10 @@
 //! The rows span what that rule generalises over: how many vectors the index holds, which of
 //! them the query is nearest, how many of them carry no chunk text, and which provenance each
 //! vector records (none, an object-store source, a custom document id).
+//!
+//! The same answer's PAGINATION is checked over this store too: the whole answer fits one
+//! response, so no `nextToken` is handed out and a request carrying one this service never
+//! issued is answered exactly as the tokenless request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -281,14 +285,25 @@ impl Emulator {
         }
     }
 
-    /// Retrieve from `identifier` with `query`, asserting the call succeeded and handed out
-    /// no token, and answer the `retrievalResults` list.
-    async fn results(&self, case: &str, identifier: &str, query: &str) -> Vec<Value> {
+    /// Retrieve from `identifier` with `query`, carrying `next_token` where a row names one,
+    /// and answer the whole response document once the call is known to have succeeded and
+    /// handed out no token of its own.
+    async fn answer(
+        &self,
+        case: &str,
+        identifier: &str,
+        query: &str,
+        next_token: Option<&str>,
+    ) -> Value {
+        let mut body = json!({ "retrievalQuery": { "text": query } });
+        if let Some(token) = next_token {
+            body["nextToken"] = json!(token);
+        }
         let (status, answer) = call(
             &self.router,
             "POST",
             &format!("/knowledgebases/{identifier}/retrieve"),
-            json!({ "retrievalQuery": { "text": query } }),
+            body,
         )
         .await;
         assert_eq!(
@@ -296,9 +311,16 @@ impl Emulator {
             "case {case:?}: expected Retrieve to answer 200, got {status} {answer:?}"
         );
         assert!(
-            answer.get("nextToken").is_none(),
+            answer.get("nextToken").is_none_or(Value::is_null),
             "case {case:?}: a complete answer hands out no nextToken, got {answer:?}"
         );
+        answer
+    }
+
+    /// Retrieve from `identifier` with `query`, asserting the call succeeded and handed out
+    /// no token, and answer the `retrievalResults` list.
+    async fn results(&self, case: &str, identifier: &str, query: &str) -> Vec<Value> {
+        let answer = self.answer(case, identifier, query, None).await;
         answer["retrievalResults"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: no retrievalResults in {answer:?}"))
@@ -600,5 +622,56 @@ async fn a_chunk_is_cited_only_where_the_stored_vector_records_its_provenance() 
                 );
             }
         }
+    }
+}
+
+/// RULE (the pagination half of the same answer): a retrieval whose whole answer fits one
+/// response hands out no `nextToken`, so a request carrying a well-formed token this service
+/// never issued is answered exactly as the same request without one — every chunk of the
+/// bound index, in the same order, and no `nextToken` of its own. The chunks of a
+/// caller-populated index are reported from the index itself, so this leg is checked over
+/// that store too and not only over the one an ingestion of this emulator wrote.
+///
+/// The token forms are the ones the suite that checks this rule on the other store spans
+/// (`tests/all/unissued_pagination_token.rs`): a cached base64 cursor, the published minimum
+/// and maximum `NextToken` lengths, and the punctuation a cursor of another service spells
+/// (`smithy_query(query="operation",operation="Retrieve")` -> nextToken length 1..2048,
+/// pattern `^\S*$`).
+#[tokio::test]
+async fn an_unissued_token_is_answered_as_the_tokenless_retrieval_of_the_bound_index() {
+    let case = "three caller-written chunks";
+    let emulator = Emulator::new();
+    let bucket = "unissued-token-vectors";
+    let index = "unissued-token-index";
+    let index_arn = emulator.index(case, bucket, index).await;
+    for (key, text) in [
+        ("lighthouse", LIGHTHOUSE),
+        ("ferry", FERRY),
+        ("soup", SOUP),
+    ] {
+        emulator
+            .put_vector(case, bucket, index, key, text, text_metadata(text))
+            .await;
+    }
+    let knowledge_base = emulator
+        .knowledge_base(case, "unissued-token-kb", &index_arn)
+        .await;
+
+    let baseline = emulator.answer(case, &knowledge_base, QUERY, None).await;
+    assert_eq!(
+        baseline["retrievalResults"].as_array().map(Vec::len),
+        Some(3),
+        "case {case:?}: expected the three chunks the bound index holds, got {baseline:?}"
+    );
+
+    for (token_case, token) in crate::unissued_pagination_token::unissued_tokens() {
+        let answered = emulator
+            .answer(token_case, &knowledge_base, QUERY, Some(&token))
+            .await;
+        assert_eq!(
+            answered, baseline,
+            "case {token_case:?}: expected the answer the tokenless retrieval gives, got \
+             {answered:?}"
+        );
     }
 }

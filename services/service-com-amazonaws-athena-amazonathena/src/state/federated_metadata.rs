@@ -114,14 +114,12 @@ const PAGE_SIZE_MEMBER: &str = "pageSize";
 /// hold nothing back.
 const UNLIMITED_PAGE_SIZE: i64 = -1;
 
-/// The members Lambda's own error document carries for a run that RAISED: the class of the
-/// error and its message (`Invoke`: "if present, indicates that an error occurred during
-/// function execution. Details about the error are included in the response payload").
-const ERROR_TYPE_MEMBER: &str = "errorType";
+/// The member Lambda's own error document carries the message of a run that RAISED under
+/// (`Invoke`: "if present, indicates that an error occurred during function execution. Details
+/// about the error are included in the response payload"). The class the document names beside
+/// it is the function's OWN, internal to the run, and is not what the failure is relayed as
+/// ([`LAMBDA_FUNCTION_EXCEPTION`]).
 const ERROR_MESSAGE_MEMBER: &str = "errorMessage";
-
-/// What a relayed failure names as the class of an error that came back without one.
-const UNKNOWN_EXCEPTION: &str = "Unknown";
 
 /// How many bytes of Arrow schema one table's answer may carry.
 ///
@@ -411,11 +409,7 @@ impl ConnectorMetadata {
                 let detail = error.message().map(str::to_string).unwrap_or_else(|| {
                     ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string()
                 });
-                return Err(relayed_failure(
-                    &self.connector.function,
-                    error.code().unwrap_or(UNKNOWN_EXCEPTION),
-                    &detail,
-                ));
+                return Err(relayed_failure(&service_exception(error.code()), &detail));
             }
         };
         let payload = output
@@ -431,28 +425,15 @@ impl ConnectorMetadata {
             .as_deref()
             .is_some_and(|signal| !signal.trim().is_empty())
         {
-            let raised = document.as_ref();
-            let exception = raised
-                .and_then(|document| document.get(ERROR_TYPE_MEMBER))
-                .and_then(|value| value.as_str())
-                .unwrap_or_default();
-            let message = raised
+            let message = document
+                .as_ref()
                 .and_then(|document| document.get(ERROR_MESSAGE_MEMBER))
                 .and_then(|value| value.as_str())
                 .unwrap_or_default();
-            return Err(relayed_failure(
-                &self.connector.function,
-                relayed_exception(exception),
-                message,
-            ));
+            return Err(relayed_failure(LAMBDA_FUNCTION_EXCEPTION, message));
         }
-        document.ok_or_else(|| {
-            relayed_failure(
-                &self.connector.function,
-                UNKNOWN_EXCEPTION,
-                NO_DOCUMENT_ANSWERED,
-            )
-        })
+        document
+            .ok_or_else(|| relayed_failure(LAMBDA_SERIALIZATION_EXCEPTION, NO_DOCUMENT_ANSWERED))
     }
 
     /// The Lambda client one hop is made with: the emulator's own in-process transport, so
@@ -562,8 +543,7 @@ impl ConnectorMetadata {
     /// function answered, so this is the connector's own doing, relayed as such.
     fn unreadable_answer(&self, request: &str) -> String {
         relayed_failure(
-            &self.connector.function,
-            UNKNOWN_EXCEPTION,
+            LAMBDA_SERIALIZATION_EXCEPTION,
             &format!("{request} was not answered with a response this request can read"),
         )
     }
@@ -689,31 +669,58 @@ const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// What a relayed failure states as the message of an answer that carried no document at all.
 const NO_DOCUMENT_ANSWERED: &str = "no response document";
 
-/// The failure a metadata read of a connector-served catalog reports, as Athena relays the
-/// exception the connector's own invocation ended in: the class of the exception, the function
-/// it came from, the step of the read it happened in, and the message it carried.
+/// The fixed text a relayed failure opens with, before the exception the invocation ended in.
 ///
-/// The wording is Athena's own for a federated metadata read, not a sentence written here, so
-/// a client reading the `MetadataException` reads its own connector's error. Every variable
-/// part is taken from the answer: the exception class and message are the ones the function or
-/// AWS Lambda reported, and the function is the one the catalog's parameters name.
+/// RECORDED BEHAVIOUR: a metadata read whose connector invocation ended in an exception is
+/// reported as that exception and nothing else — this text, then the exception as the Java SDK
+/// Athena invokes a connector through states one, its fully qualified class followed by its own
+/// message after a colon. Nothing about the invoked function is part of it.
+const RELAY_PREFIX: &str = "Failed to invoke lambda function due to ";
+
+/// The class a RUN THAT RAISED is relayed as: the exception the Lambda invoker raises for an
+/// invocation whose run reported an error, carrying that run's own message. Whatever the
+/// handler raised INSIDE the function is the function's own class and stays there, so no
+/// connector-internal class is reported.
+const LAMBDA_FUNCTION_EXCEPTION: &str =
+    "com.amazonaws.services.lambda.invoke.LambdaFunctionException";
+
+/// The class an ANSWER THE REQUEST CANNOT READ is relayed as: the invoker's own exception for a
+/// payload it cannot read as the response the request asks for.
+const LAMBDA_SERIALIZATION_EXCEPTION: &str =
+    "com.amazonaws.services.lambda.invoke.LambdaSerializationException";
+
+/// Where each AWS Lambda SERVICE exception class lives in that same SDK — the model package of
+/// the Lambda client, which holds one class per error code `Invoke` answers with — and the
+/// client's base exception class, which is what a refusal naming no code at all is.
+const LAMBDA_MODEL_PACKAGE: &str = "com.amazonaws.services.lambda.model.";
+const LAMBDA_SERVICE_EXCEPTION: &str = "com.amazonaws.services.lambda.model.AWSLambdaException";
+
+/// The failure a metadata read of a connector-served catalog reports, as Athena relays the
+/// exception the connector's own invocation ended in: the class of that exception and the
+/// message it carried.
+///
+/// The wording is Athena's own for a federated metadata read, not a sentence written here, so a
+/// client reading the `MetadataException` reads its own connector's error. The variable part is
+/// taken from the answer: the message is the one the function or AWS Lambda reported, and the
+/// class is the one the hop ended in. An exception carrying no message at all is stated by its
+/// class alone, the way such an exception states itself.
 #[must_use]
-pub fn relayed_failure(function: &str, exception: &str, message: &str) -> String {
-    format!(
-        "GENERIC_USER_ERROR: Encountered an exception[{exception}] from your \
-         LambdaFunction[{function}] executed in context[retrieving meta-data] with \
-         message[{message}]"
-    )
+pub fn relayed_failure(exception: &str, message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        format!("{RELAY_PREFIX}{exception}")
+    } else {
+        format!("{RELAY_PREFIX}{exception}: {message}")
+    }
 }
 
-/// The class a relayed failure names for a run that raised: the one its own error document
-/// names, and [`UNKNOWN_EXCEPTION`] for an answer that named none — a run that failed without
-/// saying what it failed with.
-fn relayed_exception(error_type: &str) -> &str {
-    if error_type.is_empty() {
-        UNKNOWN_EXCEPTION
-    } else {
-        error_type
+/// The class an invocation AWS LAMBDA ITSELF REFUSED is relayed as: the service exception of
+/// the error code it answered with, and the client's base exception for a refusal that named no
+/// code.
+fn service_exception(code: Option<&str>) -> String {
+    match code.map(str::trim).filter(|code| !code.is_empty()) {
+        Some(code) => format!("{LAMBDA_MODEL_PACKAGE}{code}"),
+        None => LAMBDA_SERVICE_EXCEPTION.to_string(),
     }
 }
 
@@ -1083,8 +1090,110 @@ mod tests {
         }
     }
 
+    /// RULE: a metadata read whose connector invocation ended in an exception reports that
+    /// exception and nothing else — the fixed relay text, the exception's own class, and its own
+    /// message — so nothing about the invoked function appears in what the client reads.
+    #[test]
+    fn a_relayed_failure_states_the_exception_the_invocation_ended_in() {
+        // The rows differ along the exception a hop can end in and the message it carries: a run
+        // that raised, with and without a message of its own; an invocation AWS Lambda refused,
+        // under a code it names and under none; and an answer the request cannot read.
+        let rows: [(&str, String, &str); 6] = [
+            (
+                "a run that raised",
+                LAMBDA_FUNCTION_EXCEPTION.to_string(),
+                "no table warehouse.bins",
+            ),
+            (
+                "a run that raised without a message",
+                LAMBDA_FUNCTION_EXCEPTION.to_string(),
+                "",
+            ),
+            (
+                "an invocation refused for a function Lambda does not hold",
+                service_exception(Some("ResourceNotFoundException")),
+                "Function not found: parts",
+            ),
+            (
+                "an invocation refused for too many requests",
+                service_exception(Some("TooManyRequestsException")),
+                "Rate exceeded",
+            ),
+            (
+                "an invocation refused under no code at all",
+                service_exception(None),
+                "the invocation did not complete",
+            ),
+            (
+                "an answer the request cannot read",
+                LAMBDA_SERIALIZATION_EXCEPTION.to_string(),
+                NO_DOCUMENT_ANSWERED,
+            ),
+        ];
+        for (case, exception, message) in rows {
+            let expected = if message.is_empty() {
+                format!("Failed to invoke lambda function due to {exception}")
+            } else {
+                format!("Failed to invoke lambda function due to {exception}: {message}")
+            };
+            let actual = relayed_failure(&exception, message);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            assert!(
+                !actual.contains("LambdaFunction[") && !actual.contains("GENERIC_USER_ERROR"),
+                "case {case:?}: the relay must state only the exception, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the service exception class a refused invocation is relayed as is the Lambda
+    /// client's own class for the code the refusal named, and its base class for a refusal that
+    /// named none.
+    #[test]
+    fn a_refused_invocation_names_the_lambda_client_exception_class() {
+        // The rows differ along the code the refusal named: codes `Invoke` documents as its
+        // errors (`Invoke` → Errors: ResourceNotFoundException, InvalidRequestContentException,
+        // TooManyRequestsException), and the forms that name no code at all.
+        let rows: [(&str, Option<&str>, &str); 5] = [
+            (
+                "a function Lambda does not hold",
+                Some("ResourceNotFoundException"),
+                "com.amazonaws.services.lambda.model.ResourceNotFoundException",
+            ),
+            (
+                "a request body Lambda would not take",
+                Some("InvalidRequestContentException"),
+                "com.amazonaws.services.lambda.model.InvalidRequestContentException",
+            ),
+            (
+                "a throttled invocation",
+                Some("TooManyRequestsException"),
+                "com.amazonaws.services.lambda.model.TooManyRequestsException",
+            ),
+            (
+                "a refusal naming no code",
+                None,
+                "com.amazonaws.services.lambda.model.AWSLambdaException",
+            ),
+            (
+                "a refusal whose code is blank",
+                Some("   "),
+                "com.amazonaws.services.lambda.model.AWSLambdaException",
+            ),
+        ];
+        for (case, code, expected) in rows {
+            let actual = service_exception(code);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
     /// RULE: an answer that is not the response the request asks for is reported as the
-    /// connector's own failure, naming the function it came from — never as metadata.
+    /// exception the invoker ended in — never as metadata.
     #[test]
     fn an_answer_that_describes_no_table_is_a_relayed_failure() {
         let rows: [(&str, ::serde_json::Value); 5] = [
@@ -1119,9 +1228,9 @@ mod tests {
                 panic!("case {case:?}: expected a relayed failure, got {reported:?}");
             };
             assert!(
-                message.contains("LambdaFunction[arn:aws:lambda:us-east-1:000000000000:function:parts]")
-                    && message.contains("executed in context[retrieving meta-data]"),
-                "case {case:?}: expected the connector's own failure, got {message:?}"
+                message.starts_with("Failed to invoke lambda function due to ")
+                    && message.contains(LAMBDA_SERIALIZATION_EXCEPTION),
+                "case {case:?}: expected the exception the invoker ended in, got {message:?}"
             );
         }
     }

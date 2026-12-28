@@ -176,20 +176,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // other status has nothing left to stop, so asking again is refused.
         //
         // The refusal is the modelled `ValidationException` rather than the
-        // `ConflictException` this operation also models, and its message reports that the
-        // job is already stopped: that is what this service answers for a stop of a job of
-        // its own that is already stopped (`ops/stop_evaluation_job.rs`, which the corpus
-        // records). The two non-running statuses reachable here are the two a stop itself
-        // produces (`Stopping` and `Stopped`), so that is what every refusal this branch
-        // words is about.
+        // `ConflictException` this operation also models, and its message is the
+        // status-transition sentence this family answers with
+        // ([`crate::state::advanced_prompt_optimization_job_not_stoppable`]): it names the
+        // job's OWN ARN and the status the store holds it in, so a caller matching the
+        // transition reads which state refused it.
         if !job.is_in_progress() {
+            let message =
+                crate::state::advanced_prompt_optimization_job_not_stoppable(&job.arn, job.status);
             return Err(
                 StopAdvancedPromptOptimizationJobErrorModeled::ValidationException(
                     ValidationException {
-                        message: Some(format!(
-                            "Advanced prompt optimization job: {} is already in a stopped state.",
-                            input.job_identifier
-                        )),
+                        message: Some(message),
                     },
                 )
                 .into(),

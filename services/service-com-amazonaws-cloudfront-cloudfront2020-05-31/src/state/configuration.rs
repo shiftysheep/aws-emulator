@@ -2819,6 +2819,30 @@ pub fn connection_group_already_exists() -> EntityAlreadyExists {
     }
 }
 
+/// The sentence CloudFront refuses an update that would switch the account's DEFAULT
+/// connection group off with, on the wire.
+///
+/// The WHOLE sentence is fixed: what the refusal states is that the group the request
+/// addressed is the default one, which is a property of the account's own routing rather
+/// than of the request, so neither the group's id nor its name is any part of it. Recorded
+/// behaviour.
+pub const CANNOT_DISABLE_DEFAULT_CONNECTION_GROUP_MESSAGE: &str =
+    "You cannot disable the default connection group.";
+
+/// The modelled `InvalidArgument` (HTTP 400) for an update asking the account's default
+/// connection group to stop answering — "An argument is invalid."
+///
+/// "When you first create a distribution tenant and you don't specify a connection group,
+/// CloudFront will automatically create a default connection group for you": that group is
+/// what every tenant naming no group of its own is routed through, so `Enabled` `false` on it
+/// describes an account whose default routing answers nothing, and the write is refused with
+/// the sentence above before the group is touched.
+pub fn cannot_disable_default_connection_group() -> crate::ops::types::InvalidArgument {
+    crate::ops::types::InvalidArgument {
+        message: Some(CANNOT_DISABLE_DEFAULT_CONNECTION_GROUP_MESSAGE.to_string()),
+    }
+}
+
 /// The message CloudFront answers an `AssociationFilter` whose id it cannot use with, on
 /// the wire: one CONSTANT sentence for the condition, carrying nothing from the request —
 /// the recorded `ListConnectionGroups` contract pins this text, and it is a property of
@@ -3774,12 +3798,13 @@ pub fn public_key_name_illegal_characters_message() -> String {
 /// ([`public_key_id_is_resolvable`]): WHICH identifier was ever issued is a property
 /// of the STORE rather than of the value, so the key is simply not there. A value no public key
 /// could ever have answered to — one claiming a namespace of this mint a public key does not own,
-/// or one this account really holds another kind's record under, which is how an
+/// or one written as the UUID this service's OTHER mint keys its records by, which is how an
 /// identifier CloudFront issued for another of this service's kinds (a key group's UUID, a
 /// distribution's entity id) arrives on such a route — is the identifier the route reports it
 /// cannot READ instead
 /// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), under this same
-/// code and status. A public key id borne by a
+/// code and status, whether or not this account holds that other kind's record. A public key id
+/// borne by a
 /// submitted DOCUMENT rather than by the request's path addresses nothing, and is resolved
 /// against the store alone.
 pub fn no_such_public_key() -> crate::ops::types::NoSuchPublicKey {
@@ -4138,9 +4163,22 @@ pub fn too_many_field_level_encryption_query_arg_profiles(
     }
 }
 
-/// `TooManyFieldLevelEncryptionQueryArgProfiles`'s message, as the model documents the shape.
+/// `TooManyFieldLevelEncryptionQueryArgProfiles`'s message, on the wire.
+///
+/// The WIRE text — what the recorded service answers this code with — which differs from the
+/// sentence the MODEL's documentation of the shape uses ("The maximum number of query arg
+/// profiles for field-level encryption have been created."): that one documents the
+/// condition, this one states what processing the request would do to the account's quota,
+/// which is what is served. The service words the resource "query arg profiles" in "a field
+/// level encryption config", as [`FIELD_LEVEL_ENCRYPTION_CONFIG_ALREADY_EXISTS_MESSAGE`]
+/// words the same resource. Do not "correct" this constant to the documentation sentence.
+///
+/// The WHOLE sentence is fixed: the quota is a property of the service
+/// ([`MAX_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES`]) rather than of the request, so
+/// neither the number of mappings submitted nor the quota itself is any part of the text.
 pub const TOO_MANY_FIELD_LEVEL_ENCRYPTION_QUERY_ARG_PROFILES_MESSAGE: &str =
-    "The maximum number of query arg profiles for field-level encryption have been created.";
+    "Processing your request will cause you to exceed the maximum number of query arg \
+     profiles allowed in a field level encryption config.";
 
 /// The modelled `TooManyFieldLevelEncryptionContentTypeProfiles` (HTTP 400) for a
 /// configuration naming more content type-profile mappings than

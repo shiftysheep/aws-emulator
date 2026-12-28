@@ -7,15 +7,16 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be placed for names no position at all: this read, which refuses no token,
-//! IGNORES it and answers the FIRST page of the selection its other members describe
-//! (`crate::unresumable_page_token`). The alarm KIND is no part of that decision:
+//! enumeration can be placed for names no position INSIDE it: this read, which refuses no token,
+//! answers the END of the enumeration its other members describe — the three reported lists present
+//! and EMPTY with no token (`crate::unresumable_page_token`). The alarm KIND is no part of that
+//! decision:
 //! one enumeration carries the alarms of every type the request asked for
 //! (`DescribeAlarmsInput$AlarmTypes`), so one page is cut out of it and one position is resumed
 //! from however the three reported lists divide it up.
 //!
-//! What a client gets from it: a paginator that passes a stale or foreign token through is served
-//! the alarms its request selects rather than an answer saying there are none.
+//! What a client gets from it: a paginator that passes a stale or foreign token through is told
+//! its walk is over rather than being handed the alarms it has already seen.
 //!
 //! The rows span what the rule generalises over: which alarm TYPES the request selects (the
 //! default, each type on its own, two together, all three, and all three narrowed by a name prefix
@@ -26,7 +27,7 @@
 //! a character cut off, and one with text appended). Beside them, the empty member, which is no
 //! token at all and asks for the first page, and a cursor this listing really minted, which still
 //! resumes where it points across a selection holding all three kinds — which is what makes those
-//! first pages an answer to the UNREADABLE value and not to every token.
+//! empty pages an answer to the UNREADABLE value and not to every token.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -105,9 +106,18 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 /// The page a selection's FIRST position delivers — what a client is answered with no token at
-/// all, and so what the EMPTY member and a value carrying no cursor are answered too.
+/// all, and so what the EMPTY member is answered too.
 fn the_first_page(described: &Value) -> (Vec<(&'static str, Vec<String>)>, Option<String>) {
     page(described)
+}
+
+/// The page the END of an enumeration delivers: every list this read reports present and empty,
+/// and no token for a page after it — what a value carrying no cursor of this listing asks for.
+fn the_end_of_the_enumeration() -> (Vec<(&'static str, Vec<String>)>, Option<String>) {
+    (
+        KINDS.iter().map(|kind| (kind.member(), vec![])).collect(),
+        None,
+    )
 }
 
 /// Two alarms of each kind, every one of them with its actions off so no reading of the listing
@@ -137,7 +147,7 @@ fn request(types: Option<&[&str]>, max_records: Option<i64>, extra: &Value) -> V
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_is_ignored_for_every_alarm_type() {
+async fn a_next_token_this_listing_cannot_place_ends_the_walk_for_every_alarm_type() {
     let router = build_router();
     given_alarms_of_every_kind(&router).await;
 
@@ -232,13 +242,12 @@ async fn a_next_token_this_listing_cannot_place_is_ignored_for_every_alarm_type(
                         "case {case:?}: expected {member} present, got {answered}"
                     );
                 }
-                // The value names no position of this selection, so it is read as an absent
-                // member: the FIRST page of that selection, the token it owes included.
+                // The value names no position inside this selection, so it asks for the END of
+                // the enumeration: every list empty, and no token.
                 assert_eq!(
                     page(&answered),
-                    expected,
-                    "case {case:?}: expected the first page of that selection {expected:?}, got \
-                     {answered}"
+                    the_end_of_the_enumeration(),
+                    "case {case:?}: expected the empty page that ends the walk, got {answered}"
                 );
                 // Nothing was consumed: the same request answers the same page again, and the
                 // selection is still there to be read without a token.
@@ -269,8 +278,8 @@ async fn a_next_token_this_listing_cannot_place_is_ignored_for_every_alarm_type(
 #[tokio::test]
 async fn a_cursor_this_listing_minted_resumes_across_the_alarm_types_it_reports() {
     // The other half of the rule: a token that IS readable names a position, so a walk over a
-    // selection holding all three kinds advances through it rather than restarting — which is
-    // what makes the first pages above an answer to the UNREADABLE value and not to every
+    // selection holding all three kinds advances through it rather than ending early — which is
+    // what makes the empty pages above an answer to the UNREADABLE value and not to every
     // token. Rows differ along the page size the walk uses.
     let router = build_router();
     given_alarms_of_every_kind(&router).await;

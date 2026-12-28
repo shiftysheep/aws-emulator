@@ -37,9 +37,6 @@ pub const PRODUCT_PAGE_NOT_FOUND_MESSAGE: &str = "ProductPage not found";
 /// navigation order references.
 pub const PRODUCT_API_PAGE_NOT_FOUND_MESSAGE: &str = "ProductApiPage not found";
 
-/// The same sentence for an ARN that names no resource kind this service holds.
-pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
-
 /// The `productPageId` for the `sequence`-th product page this store minted.
 ///
 /// `ProductPageId` is `@length(min: 10, max: 30)` with pattern `^[a-z0-9]+$`

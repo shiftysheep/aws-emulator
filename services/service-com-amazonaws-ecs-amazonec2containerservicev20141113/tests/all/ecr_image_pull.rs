@@ -131,7 +131,8 @@ const CANNOT_PULL_CLASSIFIER: &str = "CannotPullContainerError: ";
 /// from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// Create the IAM role `name`, trusted by Amazon ECS, carrying `policy` as its one inline
@@ -1634,6 +1635,7 @@ async fn a_task_whose_role_cannot_get_the_registry_token_fails_the_resource_retr
 const SECOND_MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}],"#,
     r#""annotations":{"org.opencontainers.image.title":"second"}}"#
 );
 

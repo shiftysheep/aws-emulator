@@ -34,18 +34,22 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The add-on under test: the one whose published document declares a replica count,
 /// so a client can ask for another one.
-const ADDON: &str = "metrics-server";
+pub(crate) const ADDON: &str = "metrics-server";
 
 /// The namespace Amazon EKS installs it into, which is where its workload is read.
-const KUBE_SYSTEM: &str = "kube-system";
+pub(crate) const KUBE_SYSTEM: &str = "kube-system";
 
 /// The path the add-on's Deployment is addressed at on the cluster's API server.
-fn deployment_path() -> String {
+pub(crate) fn deployment_path() -> String {
     format!("/apis/apps/v1/namespaces/{KUBE_SYSTEM}/deployments/{ADDON}")
 }
 
 /// `UpdateAddon` over its modelled route.
-async fn update_addon(router: &MultiServiceRouter, cluster: &str, body: &Value) -> Answer {
+pub(crate) async fn update_addon(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    body: &Value,
+) -> Answer {
     call(
         router,
         REGION,
@@ -87,7 +91,7 @@ pub(crate) fn shipped_replicas(case: &str, document: &Value) -> (String, u64) {
 }
 
 /// Read the add-on's Deployment until `holds` is true of it, or the deadline passes.
-async fn deployment_until<Holds>(
+pub(crate) async fn deployment_until<Holds>(
     config: &Kubeconfig,
     case: &str,
     what: &str,
@@ -112,7 +116,7 @@ where
 }
 
 /// `DescribeAddon` until `holds` is true of it, or the deadline passes.
-async fn addon_until<Holds>(
+pub(crate) async fn addon_until<Holds>(
     router: &MultiServiceRouter,
     cluster: &str,
     case: &str,

@@ -75,6 +75,19 @@ enum Refusal {
     InstanceId,
 }
 
+/// Every sentence class this service's instance-scoped 404s are drawn from, so the
+/// census can be checked for COMPLETENESS and not only for wording: a class the crate
+/// holds and no operation here answers, or two classes that say the same thing, is the
+/// drift `every_sentence_class_the_crate_holds_is_stated_by_operations_of_its_own`
+/// fails on.
+const ALL_REFUSALS: [Refusal; 5] = [
+    Refusal::Config,
+    Refusal::Instance,
+    Refusal::NotOnboarded,
+    Refusal::Job,
+    Refusal::InstanceId,
+];
+
 impl Refusal {
     /// The message this sentence states for `instance`, spelled out HERE rather than
     /// taken from the crate, so the assertion pins the wording and not merely the fact
@@ -377,6 +390,70 @@ async fn every_instance_scoped_refusal_carries_its_resources_one_text() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_sentence_class_the_crate_holds_is_stated_by_operations_of_its_own() {
+    // The membership rule itself, rather than one class's wording: each sentence class
+    // the crate holds is really what some operation's OWN wire states, and no two
+    // classes state the same text — so the set of them has as many members as there are
+    // classes, and a reader cannot take one class's sentence for another's.
+    let instance = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    // An id Amazon Connect holds no instance under: the one state every class reports
+    // on, so one setup drives all of them, and the two rows that would WRITE refuse
+    // before writing anything.
+    let router = set_up(Setup::Unknown, instance).await;
+    let mut observed: BTreeMap<Refusal, (&'static str, String)> = BTreeMap::new();
+
+    for refusal in ALL_REFUSALS {
+        let op = instance_scoped_operations(instance)
+            .into_iter()
+            .find(|op| op.refusal == refusal)
+            .unwrap_or_else(|| {
+                panic!("case {refusal:?}: no operation of this class is censused at all")
+            });
+        assert!(
+            refusal.refuses(Setup::Unknown),
+            "case {refusal:?}: expected every class to report on an unregistered instance"
+        );
+        let (status, body) = call(&router, REGION, op.method, &op.path, &op.body).await;
+        let case = format!("{refusal:?} / {}", op.name);
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404 for an instance Amazon Connect does not \
+             hold, got {status} {body}"
+        );
+        let message = body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("<no message>")
+            .to_string();
+        assert_eq!(
+            message,
+            refusal.message(instance),
+            "case {case:?}: expected this class's own text, got {message:?}"
+        );
+        observed.insert(refusal, (op.name, message));
+    }
+
+    assert_eq!(
+        observed.len(),
+        ALL_REFUSALS.len(),
+        "expected every declared class to be answered by an operation of its own, got {:?}",
+        observed.keys().collect::<Vec<_>>()
+    );
+    for (refusal, (op_name, message)) in &observed {
+        for (other, (other_op, other_message)) in &observed {
+            if refusal == other {
+                continue;
+            }
+            assert_ne!(
+                message, other_message,
+                "case {refusal:?}: {op_name} and {other_op} answer different classes, so \
+                 they must not state the same text: both said {message:?}"
+            );
         }
     }
 }

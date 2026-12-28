@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH layer refuses a constrained leaf that arrives behind a union member, driven end to
-//! end through one operation of every handler of this service that checks one.
+//! end through every operation of this service that makes such a check.
 //!
 //! The service states that rule in ONE place — the union section of its `state` module — and
 //! every handler that calls one of the union-borne checks names which side of it its own check
@@ -13,9 +13,10 @@
 //!   that structure's own generated schema, so a leaf of it is stated in the SAME refusal as a
 //!   violation of another member of the request — and the handler's own check over it is a
 //!   BACKSTOP;
-//! * where the union member is a bare STRING, and for a map KEY wherever one arrives, no walk
-//!   weighed the leaf, so it is stated only once every member the walk does reach is
-//!   admissible — the handler's check is the FIRST and only line of defence.
+//! * where the union member is a bare STRING, where the union member's own `@length` is what
+//!   bounds a list, and for a map KEY wherever one arrives, no walk weighed the leaf, so it is
+//!   stated only once every member the walk does reach is admissible — the handler's check is
+//!   the FIRST and only line of defence.
 //!
 //! Each row below sends the same union-borne offender twice: alone, and beside a violation of
 //! another member of the same request (the campaign name, the campaign id, the client token or
@@ -23,6 +24,10 @@
 //! is what tells the two classes apart.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
+    COMMUNICATION_LIMIT_TIME_UNIT_VALUES, DAY_OF_WEEK_VALUES,
+};
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::MAX_COMMUNICATION_LIMITS;
 
 use super::common::{call, error_code, error_message, onboard_instance, router, Harness};
 
@@ -62,6 +67,11 @@ const BAD_CAMPAIGN_ID: &str = "bad!id";
 /// A `connectInstanceId` outside `InstanceId`'s `@pattern` (`^[-_.a-zA-Z0-9]+$`).
 const BAD_INSTANCE_ID: &str = "bad!instance";
 
+/// A `dailyHours` key outside the model's `DayOfWeek` catalog; the key inside it every
+/// admissible request carries is read from the catalog itself (source: `DAY_OF_WEEK_VALUES` in
+/// this crate's `ops::types`).
+const BAD_DAY_OF_WEEK: &str = "NOT_A_DAY_OF_WEEK";
+
 /// The instant every outbound request below expires at — far enough ahead that no row is about
 /// expiry.
 const FAR_FUTURE: &str = "2099-01-01T00:00:00Z";
@@ -76,15 +86,45 @@ enum Class {
     BareString,
     /// A map's KEY, which no walk validates wherever it arrives.
     MapKey,
+    /// The union member's own `@length` is what bounds the LIST behind it, and a union's
+    /// generated member schemas carry no constraint traits, so no walk weighed that length
+    /// either — the elements behind it arrive checked, the length does not.
+    UnionMemberLength,
 }
 
 impl Class {
+    /// Every class the union section of `src/state.rs` names, so a class the service's one
+    /// statement of the rule gains cannot go uncensused by the table below.
+    const EVERY: [Class; 4] = [
+        Class::Structure,
+        Class::BareString,
+        Class::MapKey,
+        Class::UnionMemberLength,
+    ];
+
     /// Whether the centralized walk reaches this leaf, and so states it beside a violation of
     /// another member of the same request.
     fn reached_by_the_walk(self) -> bool {
         matches!(self, Class::Structure)
     }
 }
+
+/// Every operation of this service that makes a union-borne check, which the table below has to
+/// cover for its census to be one (source: the call sites, in `src/ops`, of the union-borne
+/// checks `crate::state` holds — `source_violation`,
+/// `channel_subtype_parameters_violation`, `integration_config_violation`,
+/// `integration_identifier_violation`, `communication_limits_violation` and
+/// `communication_time_violation`).
+const EVERY_OPERATION_THAT_CHECKS_ONE: &[&str] = &[
+    "CreateCampaign",
+    "UpdateCampaignSource",
+    "PutOutboundRequestBatch",
+    "PutConnectInstanceIntegration",
+    "DeleteConnectInstanceIntegration",
+    "UpdateCampaignCommunicationLimits",
+    "PutInstanceCommunicationLimits",
+    "UpdateCampaignCommunicationTime",
+];
 
 /// One request to drive.
 struct Request {
@@ -121,6 +161,49 @@ async fn drive(router: &Harness, request: &Request) -> (u16, Value) {
     .await
 }
 
+/// `body` with `member` set to `value`, for a request whose union-borne leaf sits in a member
+/// the body builders above do not carry.
+fn with_member(mut body: Value, member: &str, value: Value) -> Value {
+    body[member] = value;
+    body
+}
+
+/// The member path a refusal names the offending `dailyHours` key of `member`'s telephony
+/// window by: the window's own path, then the entry, spelled the way the boundary walk's path
+/// builder spells a map entry.
+fn daily_hours_leaf(member: &str) -> String {
+    format!("{member}.telephony.openHours.dailyHours.{BAD_DAY_OF_WEEK}.member")
+}
+
+/// A `CommunicationLimits` union whose `communicationLimitsList` holds `count` entries, each
+/// inside `CommunicationLimit`'s own modelled bounds (`maxCountPerRecipient` at least 1,
+/// `frequency` in 1..30, `unit` from the `CommunicationLimitTimeUnit` catalog), so the only
+/// thing a row carrying one turns on is the union member's own `@length`.
+fn limits_of(count: usize) -> Value {
+    let entries: Vec<Value> = (0..count)
+        .map(|index| {
+            json!({
+                "maxCountPerRecipient": index as i64 + 1,
+                "frequency": 1,
+                "unit": COMMUNICATION_LIMIT_TIME_UNIT_VALUES[0],
+            })
+        })
+        .collect();
+    json!({"allChannelSubtypes": {"communicationLimitsList": entries}})
+}
+
+/// A `communicationTimeConfig` whose telephony window opens `day`, beside the
+/// `localTimeZoneConfig` the model makes required — so the only union-borne leaf a row carrying
+/// one turns on is the `dailyHours` KEY.
+fn time_config(day: &str) -> Value {
+    json!({
+        "localTimeZoneConfig": {"defaultTimeZone": "UTC"},
+        "telephony": {"openHours": {"dailyHours": {
+            day: [{"startTime": "T09:00", "endTime": "T17:00"}],
+        }}},
+    })
+}
+
 /// A `CreateCampaign` body for `instance` under `name`, sourced from `source`.
 fn create_body(instance: &str, name: &str, source: Value) -> Value {
     json!({
@@ -155,15 +238,27 @@ fn outbound_request(token: &str, template_arn: Option<&str>, keys: &[&str]) -> V
     })
 }
 
-/// Every union-borne check this service makes, one row per leaf CLASS of each: the three
-/// `Source` and `ChannelSubtypeParameters` call sites the rule is stated for, and the
-/// `IntegrationConfig` / `IntegrationIdentifier` ones beside them.
+/// Every union-borne check this service makes, at every operation that makes it, one row per
+/// leaf CLASS of each: the `Source` and `ChannelSubtypeParameters` call sites the rule is
+/// stated for, the `IntegrationConfig` / `IntegrationIdentifier` ones beside them, the
+/// `CommunicationLimits` union member's own `@length` at each of its three call sites, and the
+/// `dailyHours` KEY behind the `OpenHours` union at both of its.
+///
+/// What each of those checks then WORDS, and what a refused request leaves stored, is its own
+/// suite's subject — `communication_limits_refusal_wording` for the list length and
+/// `campaign_communication_time_update` for the day key — while which LAYER weighed the leaf,
+/// the one property every row below measures, is this suite's.
 fn rows(instance: &str, campaign: &str) -> Vec<Row> {
     let campaigns = "/v2/campaigns".to_string();
     let source_path = |id: &str| format!("/v2/campaigns/{id}/source");
     let batch_path = |id: &str| format!("/v2/campaigns/{id}/outbound-requests");
+    let limits_path = |id: &str| format!("/v2/campaigns/{id}/communication-limits");
+    let time_path = |id: &str| format!("/v2/campaigns/{id}/communication-time");
     let integrations = format!("/v2/connect-instance/{instance}/integrations");
     let bad_integrations = format!("/v2/connect-instance/{BAD_INSTANCE_ID}/integrations");
+    let instance_limits = format!("/v2/connect-instance/{instance}/communication-limits");
+    let bad_instance_limits =
+        format!("/v2/connect-instance/{BAD_INSTANCE_ID}/communication-limits");
     let event_trigger = |arn: &str| json!({"eventTrigger": {"customerProfilesDomainArn": arn}});
     let segment = |arn: &str| json!({"customerProfilesSegmentArn": arn});
     let profiles = |key: &str| {
@@ -398,6 +493,151 @@ fn rows(instance: &str, campaign: &str) -> Vec<Row> {
             leaf: "integrationIdentifier.lambda.functionArn".to_string(),
             other: "connectInstanceId",
         },
+        Row {
+            operation: "CreateCampaign",
+            class: Class::UnionMemberLength,
+            alone: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "limits-length-arm", segment(GOOD_ARN)),
+                    "communicationLimitsOverride",
+                    limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                ),
+            },
+            beside: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "", segment(GOOD_ARN)),
+                    "communicationLimitsOverride",
+                    limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                ),
+            },
+            admissible: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "limits-length-arm-admitted", segment(GOOD_ARN)),
+                    "communicationLimitsOverride",
+                    limits_of(MAX_COMMUNICATION_LIMITS),
+                ),
+            },
+            leaf: "communicationLimitsOverride.allChannelSubtypes.communicationLimitsList"
+                .to_string(),
+            other: "name",
+        },
+        Row {
+            operation: "UpdateCampaignCommunicationLimits",
+            class: Class::UnionMemberLength,
+            alone: Request {
+                method: "POST",
+                path: limits_path(campaign),
+                body: json!({
+                    "communicationLimitsOverride": limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                }),
+            },
+            beside: Request {
+                method: "POST",
+                path: limits_path(BAD_CAMPAIGN_ID),
+                body: json!({
+                    "communicationLimitsOverride": limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                }),
+            },
+            admissible: Request {
+                method: "POST",
+                path: limits_path(campaign),
+                body: json!({
+                    "communicationLimitsOverride": limits_of(MAX_COMMUNICATION_LIMITS),
+                }),
+            },
+            leaf: "communicationLimitsOverride.allChannelSubtypes.communicationLimitsList"
+                .to_string(),
+            other: "id",
+        },
+        Row {
+            operation: "PutInstanceCommunicationLimits",
+            class: Class::UnionMemberLength,
+            alone: Request {
+                method: "PUT",
+                path: instance_limits.clone(),
+                body: json!({
+                    "communicationLimitsConfig": limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                }),
+            },
+            beside: Request {
+                method: "PUT",
+                path: bad_instance_limits.clone(),
+                body: json!({
+                    "communicationLimitsConfig": limits_of(MAX_COMMUNICATION_LIMITS + 1),
+                }),
+            },
+            admissible: Request {
+                method: "PUT",
+                path: instance_limits.clone(),
+                body: json!({
+                    "communicationLimitsConfig": limits_of(MAX_COMMUNICATION_LIMITS),
+                }),
+            },
+            // The same requirement, reported at this operation's own request member.
+            leaf: "communicationLimitsConfig.allChannelSubtypes.communicationLimitsList"
+                .to_string(),
+            other: "connectInstanceId",
+        },
+        Row {
+            operation: "CreateCampaign",
+            class: Class::MapKey,
+            alone: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "daily-hours-key", segment(GOOD_ARN)),
+                    "communicationTimeConfig",
+                    time_config(BAD_DAY_OF_WEEK),
+                ),
+            },
+            beside: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "", segment(GOOD_ARN)),
+                    "communicationTimeConfig",
+                    time_config(BAD_DAY_OF_WEEK),
+                ),
+            },
+            admissible: Request {
+                method: "PUT",
+                path: campaigns.clone(),
+                body: with_member(
+                    create_body(instance, "daily-hours-key-admitted", segment(GOOD_ARN)),
+                    "communicationTimeConfig",
+                    time_config(DAY_OF_WEEK_VALUES[0]),
+                ),
+            },
+            leaf: daily_hours_leaf("communicationTimeConfig"),
+            other: "name",
+        },
+        Row {
+            operation: "UpdateCampaignCommunicationTime",
+            class: Class::MapKey,
+            alone: Request {
+                method: "POST",
+                path: time_path(campaign),
+                body: json!({"communicationTimeConfig": time_config(BAD_DAY_OF_WEEK)}),
+            },
+            beside: Request {
+                method: "POST",
+                path: time_path(BAD_CAMPAIGN_ID),
+                body: json!({"communicationTimeConfig": time_config(BAD_DAY_OF_WEEK)}),
+            },
+            admissible: Request {
+                method: "POST",
+                path: time_path(campaign),
+                body: json!({"communicationTimeConfig": time_config(DAY_OF_WEEK_VALUES[0])}),
+            },
+            leaf: daily_hours_leaf("communicationTimeConfig"),
+            other: "id",
+        },
     ]
 }
 
@@ -430,8 +670,11 @@ async fn create_campaign(router: &Harness, instance: &str, name: &str) -> String
 }
 
 /// Every union-borne check stands on the side of the rule its own class gives it: a leaf behind
-/// a STRUCTURE arm is stated beside another member's violation, a bare-string arm's value and a
-/// map key are not.
+/// a STRUCTURE arm is stated beside another member's violation, while a bare-string arm's value,
+/// a list bounded by the union member's own `@length` and a map key are not.
+///
+/// The table is also asserted to BE the census it claims: after the rows, every class the rule
+/// names and every operation that makes such a check is one the loop drove.
 #[tokio::test]
 async fn each_union_borne_check_is_the_line_of_defence_the_one_rule_gives_it() {
     let router = router();
@@ -439,8 +682,13 @@ async fn each_union_borne_check_is_the_line_of_defence_the_one_rule_gives_it() {
     onboard_instance(&router, REGION, instance).await;
     let campaign = create_campaign(&router, instance, "union-borne-campaign").await;
 
+    // What the loop below actually drove, so the census this table claims to be is asserted
+    // rather than only intended.
+    let mut driven: Vec<(&'static str, Class)> = Vec::new();
+
     for row in rows(instance, &campaign) {
         let case = format!("{} / {:?}", row.operation, row.class);
+        driven.push((row.operation, row.class));
 
         // The offender on its own: refused as a bad request, naming the leaf — whichever layer
         // stated it.
@@ -496,6 +744,23 @@ async fn each_union_borne_check_is_the_line_of_defence_the_one_rule_gives_it() {
             status, 400,
             "case {case:?}: expected the admissible value to clear both layers, got \
              {status} {body}"
+        );
+    }
+
+    // The census itself: every class of union-borne leaf the one rule names was driven, and so
+    // was every operation that makes such a check — nothing the rule covers is left to no row.
+    for class in Class::EVERY {
+        assert!(
+            driven.iter().any(|(_, driven)| *driven == class),
+            "case {class:?}: expected the table to hold a row of that class, got rows for \
+             {driven:?}"
+        );
+    }
+    for operation in EVERY_OPERATION_THAT_CHECKS_ONE {
+        assert!(
+            driven.iter().any(|(driven, _)| driven == operation),
+            "case {operation:?}: expected the table to drive that operation, got rows for \
+             {driven:?}"
         );
     }
 }

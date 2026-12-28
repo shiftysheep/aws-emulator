@@ -143,6 +143,48 @@ pub fn service_registry_refusal(
         .then_some(SERVICE_REGISTRY_NOT_FOUND_MESSAGE)
 }
 
+/// `InvalidParameterException$message` for a `serviceRegistries` entry attached to a revision
+/// that gives its tasks no network of their own at all, worded in the frame the record-type
+/// refusal carries: what is not supported, the `networkMode` it is not supported under, what
+/// to change it to, and the registry the entry named.
+pub fn service_registry_network_mode_message(registry_arn: &str) -> String {
+    format!(
+        "The specified serviceRegistries value is not supported when specifying \
+         '{NETWORK_MODE_NONE}' for networkMode. Change to '{NETWORK_MODE_AWSVPC}', \
+         '{NETWORK_MODE_HOST}' or '{NETWORK_MODE_BRIDGE}' for networkMode, which are the \
+         supported network modes for service discovery. Registry: {registry_arn}"
+    )
+}
+
+/// The refusal `registries` earn against a revision running in `network_mode` for the MODE
+/// alone, or `None` when that mode reaches the tasks at an address or a port a Cloud Map
+/// record can publish.
+///
+/// A task of a revision whose `networkMode` is [`NETWORK_MODE_NONE`] is on no network — the
+/// `networkMode` doc: "If the network mode is set to `none`, you cannot specify port mappings
+/// in your container definitions, and the task's containers do not have external
+/// connectivity" — so it owns no address of its own and publishes no port on the instance
+/// running it, and a registration of it would resolve to nothing whatever DNS record type the
+/// registry publishes and whatever the entry names. Every other mode reaches the task either
+/// at its own interface or at the container instance's, so each is decided by the record type
+/// instead ([`service_registry_binding_violation`]).
+///
+/// Separate from the rest of the binding rules because it is the one of them that depends on
+/// the mode ALONE: an update that moves a service onto another revision is re-checked against
+/// the registries it already holds, the same way its load-balancer attachments are
+/// ([`classic_load_balancer_mode_refusal`]).
+pub fn service_registry_network_mode_refusal(
+    network_mode: &str,
+    registries: &[ServiceRegistry],
+) -> Option<String> {
+    if network_mode != NETWORK_MODE_NONE {
+        return None;
+    }
+    registries.first().map(|registry| {
+        service_registry_network_mode_message(registry.registry_arn.as_deref().unwrap_or_default())
+    })
+}
+
 /// The refusal a `serviceRegistries` list earns against the revision whose tasks it would
 /// register, or `None` when every entry names what that revision and its registry need.
 ///
@@ -151,6 +193,12 @@ pub fn service_registry_refusal(
 /// revision's `networkMode`, because between them they fix how a task of that revision is
 /// reached.
 ///
+/// * A revision whose `networkMode` leaves its tasks off every network
+///   ([`NETWORK_MODE_NONE`] — "If the network mode is set to `none`, you cannot specify port
+///   mappings in your container definitions, and the task's containers do not have external
+///   connectivity") publishes neither an address of its own nor a port on the instance, so
+///   there is nothing a Cloud Map record of ANY type could resolve to: every entry against
+///   such a revision is refused, whatever else it names, before the record type is weighed.
 /// * `ServiceRegistry$containerName` is "The container name value ... It's already specified
 ///   in the task definition", so a name none of the revision's `containerDefinitions`
 ///   carries names no container to register and is refused first, whatever the record type.
@@ -189,6 +237,9 @@ pub fn service_registry_binding_violation(
     let definition = definition?;
     let mode = definition.network_mode.as_str();
     let on_the_host_network = mode == NETWORK_MODE_HOST || mode == NETWORK_MODE_BRIDGE;
+    if let Some(message) = service_registry_network_mode_refusal(mode, registries) {
+        return Some(message);
+    }
     for registry in registries {
         let registry_arn = registry.registry_arn.as_deref().unwrap_or_default();
         let record_types = dns_records

@@ -20,7 +20,8 @@
 //! bounds (at the minimum, in the middle, at the maximum, one past it and far past it)
 //! and the two operations that store a `FileDetail` (`CreateBenefitApplication` and
 //! `UpdateBenefitApplication`). The `FileType` derived from the same segment is asserted
-//! beside the name, since it is reported only when the name is.
+//! beside the name: it follows that segment's extension whether or not the name itself
+//! fits the bound, so this bound decides only whether the NAME is reported.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
@@ -70,29 +71,27 @@ fn assert_derived(case: &str, file: &Value, uri: &str, name: &str, inside: bool)
         json!(uri),
         "case {case:?}: the URI must round-trip, got {file:?}"
     );
-    if !inside {
+    if inside {
+        assert_eq!(
+            file["FileName"],
+            json!(name),
+            "case {case:?}: expected the last path segment as the FileName, got {file:?}"
+        );
+        let stored = text(case, file, "FileName");
+        assert_eq!(
+            stored.chars().count(),
+            name.chars().count(),
+            "case {case:?}: expected {} stored characters, got {stored:?}",
+            name.chars().count()
+        );
+    } else {
         assert!(
             file.get("FileName").is_none_or(Value::is_null),
             "case {case:?}: a name outside the bound carries none, got {file:?}"
         );
-        assert!(
-            file.get("FileType").is_none_or(Value::is_null),
-            "case {case:?}: no type is derived without a name, got {file:?}"
-        );
-        return;
     }
-    assert_eq!(
-        file["FileName"],
-        json!(name),
-        "case {case:?}: expected the last path segment as the FileName, got {file:?}"
-    );
-    let stored = text(case, file, "FileName");
-    assert_eq!(
-        stored.chars().count(),
-        name.chars().count(),
-        "case {case:?}: expected {} stored characters, got {stored:?}",
-        name.chars().count()
-    );
+    // The type is the media type the segment's extension names, so it is reported for a
+    // segment this bound keeps out of `FileName` too.
     if name.ends_with(EXTENSION) {
         assert_eq!(
             file["FileType"],

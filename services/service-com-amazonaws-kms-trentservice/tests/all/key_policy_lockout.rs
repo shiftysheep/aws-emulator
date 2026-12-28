@@ -170,9 +170,13 @@ fn rows(key_arn: &str, other_key_arn: &str) -> Vec<Row> {
         // Leaves no path: the action, the resource, the principal or the condition
         // excludes a later policy write by this caller.
         (
+            // A principal that is not the caller and not its account. It is an identity of
+            // ANOTHER account, whose records this emulator does not hold, so the document
+            // is one KMS reads and resolves — what closes the path is who it grants to
+            // (`super::key_policy_principal_resolution` spans the resolution itself).
             "every KMS action, to another principal entirely",
             policy(json!([allow(
-                json!({"AWS": format!("arn:aws:iam::{}:user/Someone", engine::emulator_account_id())}),
+                json!({"AWS": "arn:aws:iam::999999999999:user/Someone"}),
                 json!("kms:*"),
                 json!("*"),
                 Value::Null
@@ -264,12 +268,16 @@ async fn stored_policy(
 
 /// `PutKeyPolicy` attaches a document that keeps the policy path open and refuses one
 /// that closes it — leaving, on a refusal, exactly the document the key already had.
+///
+/// Each row gets its own key, because the bypassing write at the end of a refused row is
+/// what the safety check exists to prevent: the document it attaches leaves the caller no
+/// path to a later `PutKeyPolicy`, so on THAT key there is no putting the opening document
+/// back — "required permissions: kms:PutKeyPolicy (key policy)"
+/// (`smithy_query(query="doc",shape="PutKeyPolicy")`) is a permission the key's own policy
+/// grants, and the bypassed document grants it to nobody.
 #[tokio::test]
 async fn put_key_policy_refuses_a_document_that_locks_the_caller_out() {
     let router = router();
-    let under_test = create_key(&router, &json!({"Description": "lockout"})).await;
-    let key_id = text("setup", &under_test, "KeyId");
-    let key_arn = text("setup", &under_test, "Arn");
     let other = create_key(&router, &json!({"Description": "another key"})).await;
     let other_arn = text("setup", &other, "Arn");
 
@@ -280,15 +288,31 @@ async fn put_key_policy_refuses_a_document_that_locks_the_caller_out() {
         json!("*"),
         Value::Null
     )]));
-    let answer = ok(
-        &router,
-        "PutKeyPolicy",
-        &json!({"KeyId": &key_id, "Policy": &kept}),
-    )
-    .await;
-    assert_empty("setup", "PutKeyPolicy", &answer);
 
-    for (case, document, reaches_caller) in rows(&key_arn, &other_arn) {
+    for (case, document, reaches_caller) in rows("", &other_arn) {
+        // The key this row is about, with the opening document already in force. The row
+        // scoped to THIS key names its ARN, so it is rebuilt here for the key at hand.
+        let under_test = create_key(&router, &json!({"Description": case})).await;
+        let key_id = text(case, &under_test, "KeyId");
+        let key_arn = text(case, &under_test, "Arn");
+        let document = if case == "a Resource naming this key rather than a wildcard" {
+            policy(json!([allow(
+                json!({"AWS": account_root()}),
+                json!("kms:*"),
+                json!(key_arn),
+                Value::Null
+            )]))
+        } else {
+            document
+        };
+        let answer = ok(
+            &router,
+            "PutKeyPolicy",
+            &json!({"KeyId": &key_id, "Policy": &kept}),
+        )
+        .await;
+        assert_empty("setup", "PutKeyPolicy", &answer);
+
         let request = json!({"KeyId": &key_id, "Policy": &document});
         if reaches_caller {
             let answer = ok(&router, "PutKeyPolicy", &request).await;
@@ -298,13 +322,6 @@ async fn put_key_policy_refuses_a_document_that_locks_the_caller_out() {
                 reported_policy(&document),
                 "case {case:?}: the attached document must be the one served back"
             );
-            // Put the opening document back, so the next row starts from the same place.
-            ok(
-                &router,
-                "PutKeyPolicy",
-                &json!({"KeyId": &key_id, "Policy": &kept}),
-            )
-            .await;
             continue;
         }
 
@@ -338,12 +355,28 @@ async fn put_key_policy_refuses_a_document_that_locks_the_caller_out() {
             reported_policy(&document),
             "case {case:?}: a bypassing write must attach the document"
         );
-        ok(
+
+        // And what the safety check was there to prevent has happened: the key now carries
+        // a document that grants the caller no `kms:PutKeyPolicy`, so the opening document
+        // cannot be put back and the key keeps the one it was locked with.
+        let (status, code, _) = refused(
             &router,
+            REGION,
             "PutKeyPolicy",
             &json!({"KeyId": &key_id, "Policy": &kept}),
         )
         .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "AccessDeniedException"),
+            "case {case:?}: a bypassed lockout leaves no path to a later PutKeyPolicy, got \
+             {status} ({code})"
+        );
+        assert_eq!(
+            stored_policy(&router, case, &key_id).await,
+            reported_policy(&document),
+            "case {case:?}: the locked-out key keeps the document it was locked with"
+        );
     }
 }
 

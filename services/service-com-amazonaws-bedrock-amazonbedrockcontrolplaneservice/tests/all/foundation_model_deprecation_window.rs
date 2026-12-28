@@ -35,8 +35,9 @@
 //! DeepSeek, Meta, Mistral AI, Stability AI, TwelveLabs, Writer), what the model answers (a
 //! written turn and an image), the offering its id is published under (on demand, reserved
 //! capacity under a qualified id, and a cross-region inference profile) and whether extended
-//! access is published for it. The available rows span a model AWS publishes itself, a
-//! third-party model reached through a profile and a freshly offered one.
+//! access is published for it. The available rows span a model AWS publishes itself, one whose
+//! qualified id is sold with reserved capacity, a third-party model reached through a profile
+//! and a freshly offered one.
 
 use serde_json::Value;
 
@@ -83,12 +84,12 @@ const DEPRECATED: &[Deprecated] = &[
         extended_access: false,
     },
     Deprecated {
-        model_id: "meta.llama3-1-70b-instruct-v1:0",
+        model_id: "meta.llama3-3-70b-instruct-v1:0",
         note: "a model whose qualified id is sold with reserved capacity",
         extended_access: false,
     },
     Deprecated {
-        model_id: "meta.llama3-1-70b-instruct-v1:0:128k",
+        model_id: "meta.llama3-3-70b-instruct-v1:0:128k",
         note: "that qualified id itself, which names the same published model",
         extended_access: false,
     },
@@ -124,10 +125,15 @@ const DEPRECATED: &[Deprecated] = &[
     },
 ];
 
-/// The available models the second table reads: a model AWS publishes itself, a third-party
-/// model reached through a profile, and a freshly offered one.
+/// The available models the second table reads: a model AWS publishes itself, one whose
+/// qualified id is sold with reserved capacity, a third-party model reached through a profile,
+/// and a freshly offered one.
 const AVAILABLE: &[(&str, &str)] = &[
     ("amazon.nova-pro-v1:0", "a model AWS publishes itself"),
+    (
+        "meta.llama3-1-70b-instruct-v1:0",
+        "a model still in life whose qualified id is sold with reserved capacity",
+    ),
     (
         "anthropic.claude-opus-4-6-v1",
         "the generation that succeeds a deprecated one",
@@ -396,7 +402,7 @@ async fn every_published_id_of_one_model_reports_the_same_point_of_life() {
 /// state goes on reporting what the catalogue publishes for it.
 const KEPT_CAPABILITIES: &[(&str, bool, bool, bool)] = &[
     ("anthropic.claude-opus-4-5-20251101-v1:0", true, false, true),
-    ("meta.llama3-1-70b-instruct-v1:0", false, true, true),
+    ("deepseek.r1-v1:0", false, true, true),
     ("writer.palmyra-x4-v1:0", false, true, false),
 ];
 

@@ -21,9 +21,11 @@
 //! client, a table optimizer or an Iceberg-destination consumer can actually open. That write is
 //! made with the CALLER's own credentials, and after the catalog's own pre-conditions are settled
 //! but BEFORE the row is registered ([`crate::state::iceberg_metadata_write_authorization`]), so a
-//! create whose metadata file the object store would not write registers NO table and is refused
-//! with `InvalidInputException` carrying that store's own answer — the write it refused as
-//! unauthorized and the location naming a bucket it holds none of alike. A
+//! create whose metadata file the object store would not write registers NO table: a write that
+//! store does not PERMIT the caller is refused with `AccessDeniedException` and the fixed sentence
+//! for a metadata file access was denied it, and a write it could not make for any other reason —
+//! a location naming a bucket it holds none of — with `InvalidInputException` carrying that
+//! store's own answer. A
 //! `TableInput` carrying a `ViewDefinition` still answers 501: a Glue view's dialect
 //! representations are a layer this slice does not keep.
 //!
@@ -550,10 +552,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .await
             {
                 match answered {
-                    // The object store ANSWERED the write it did not make, so the metadata file
-                    // of this table is not there and no table is registered: the create is
-                    // refused with the sentence this service states for a metadata file it
-                    // could not write, quoting that answer.
+                    // The store answered that it does not PERMIT this write: the metadata file
+                    // the table IS was not written because the CALLER may not write it, so what
+                    // the create failed on is an authorization decision and it is refused as
+                    // one — the service's fixed sentence for a metadata file access was denied
+                    // it, carrying nothing of the principal, the bucket, the key or the request.
+                    crate::state::MetadataWriteRefusal::Denied(denied) => {
+                        ::tracing::warn!(
+                            operation = "CreateTable",
+                            table = %folded_table,
+                            %denied,
+                            "the object store did not permit this caller the write of the \
+                             Iceberg metadata object"
+                        );
+                        return Err(CreateTableErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(
+                                    crate::state::messages::ICEBERG_METADATA_ACCESS_DENIED
+                                        .to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
+                    // The object store ANSWERED the write it did not make for another reason, so
+                    // the metadata file of this table is not there and no table is registered:
+                    // the create is refused with the sentence this service states for a metadata
+                    // file it could not write, quoting that answer.
                     crate::state::MetadataWriteRefusal::NotWritten(refused) => {
                         return Err(CreateTableErrorModeled::InvalidInputException(
                             InvalidInputException {

@@ -269,11 +269,12 @@ async fn an_extended_statistic_outside_the_grammar_is_refused_as_a_parameter_val
     // the percentile taken "between p0.0 and p100"
     // (`smithy_query(query="doc",shape="GetMetricStatisticsInput",member="ExtendedStatistics")`).
     // The refused rows differ along how the name misses the grammar: past the upper bound of the
-    // percentile range (by a whole step and by a fraction), below its lower bound, the
+    // percentile range by a WHOLE percent (a percentile runs to the whole number 100 and every
+    // fraction after it, so `p100.5` is the same end of the same distribution while `p101` is a
+    // percent past it), below its lower bound, the
     // percentile form mis-cased, a family prefix that names none, and a name of no form at all.
-    let refused: [(&str, &str); 7] = [
+    let refused: [(&str, &str); 6] = [
         ("one whole step past the top of the percentile range", "p101"),
-        ("a fraction past the top of it", "p100.5"),
         ("far past the top of it", "p1000"),
         ("below the bottom of it", "p-1"),
         ("the percentile form spelled with an upper-case p", "P90"),
@@ -300,13 +301,15 @@ async fn an_extended_statistic_outside_the_grammar_is_refused_as_a_parameter_val
     }
 
     // The accepted rows span the grammar's forms: both bounds of the percentile range, a
-    // fractional percentile inside it, each bare trimming family the member's documentation
+    // fractional percentile inside it, a fraction PAST the top whole number (the same end of the
+    // same distribution), each bare trimming family the member's documentation
     // lists, the interquartile mean under its own name, and both span forms.
-    let accepted: [&str; 10] = [
+    let accepted: [&str; 11] = [
         "p0",
         "p50",
         "p99.9",
         "p100",
+        "p100.5",
         "tm90",
         "tc90",
         "ts90",
@@ -637,7 +640,7 @@ async fn a_comparison_operator_outside_the_enum_is_refused_quoting_the_value_it_
                     },
                     {
                         "Id": "band",
-                        "ReturnData": false,
+                        "ReturnData": true,
                         "Expression": "ANOMALY_DETECTION_BAND(m1, 2)",
                     },
                 ]),

@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 /// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
 /// find (`crate::state::ResourceKind::DataProduct`).
-const DATA_PRODUCT_NOT_FOUND: &str = "Data product not found";
+const DATA_PRODUCT_NOT_FOUND: &str = "Requested dataProduct cannot be found in domain";
 
 /// The `ResourceNotFoundException` message DataZone answers for a data asset it cannot find
 /// — fixed text naming the KIND and never the requested identifier

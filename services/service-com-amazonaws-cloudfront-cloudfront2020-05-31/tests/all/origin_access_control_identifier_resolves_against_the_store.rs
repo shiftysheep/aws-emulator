@@ -46,7 +46,12 @@ use crate::announced_location_uri::origin_access_identity_xml;
 use crate::distribution_lifecycle::{
     call, config, create_distribution, emulator, Answer, API_VERSION,
 };
-use crate::origin_access_control_lifecycle::{create_control, get_control, table, Control};
+// The alphabet check and the re-casing are the crate's, beside the create helper and the
+// configuration table: one predicate and one re-casing for every suite that reads the form of
+// an origin access control `Id`.
+use crate::origin_access_control_lifecycle::{
+    create_control, get_control, in_the_identifier_alphabet, mixed_case, table, Control,
+};
 use crate::public_key_lifecycle::{create_key, pem, Key};
 
 /// The sentence these routes state "the account holds no control under this id" in, written out
@@ -330,15 +335,6 @@ fn names_another_kinds_record(held: &Held) -> Vec<(String, String)> {
     ]
 }
 
-/// Whether `value` is written in the characters CloudFront writes an entity identifier in:
-/// decimal digits and uppercase ASCII letters, and nothing else.
-fn in_the_identifier_alphabet(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
-}
-
 /// The sentence `route` owes an `Id` the account holds no control under: the control reported
 /// ABSENT for a value written in the identifier alphabet, which could have been issued, and — on
 /// the routes that read a form — the identifier they cannot READ for one written outside it,
@@ -349,30 +345,6 @@ fn expected_for(route: Route, id: &str) -> &'static str {
     } else {
         route.cannot_read()
     }
-}
-
-/// `value` with every other LETTER lower-cased — an alphabet no identifier of this mint is
-/// written in, built from one this account really issued.
-///
-/// The count runs over the letters rather than over every character: an identifier whose
-/// letters all happen to sit at even positions would come back unchanged from a per-character
-/// count, and the row would then submit the LIVE control's own identifier and assert a refusal
-/// the service rightly does not give. Every identifier of this mint carries a letter, so
-/// lower-casing the first of them always leaves the alphabet.
-fn mixed_case(value: &str) -> String {
-    let mut letters = 0_usize;
-    value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphabetic() {
-                letters += 1;
-                if letters % 2 == 1 {
-                    return character.to_ascii_lowercase();
-                }
-            }
-            character
-        })
-        .collect()
 }
 
 /// Assert one refusal: the status, the code, the sentence the rule owes, that the OTHER sentence

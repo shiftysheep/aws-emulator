@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         let Some(session) = store.session(&input.session_uri) else {
-            return Err(session_not_found(&input.session_uri));
+            return Err(malformed_session_handle());
         };
         // "A replayed session is rejected by CompleteOAuthSessionBinding with
         // SESSION_STATE_CONFLICT": only a session still waiting to be bound can be bound,
@@ -270,15 +270,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The grant a consent session grants, which is what the token it obtains is held under.
 const CONSENT_GRANT: &str = "AUTHORIZATION_CODE";
 
-/// A `sessionUri` this emulator holds no consent session for: the modelled 404, echoing the
-/// identifier from the request.
-fn session_not_found(session_uri: &str) -> CompleteOAuthSessionBindingError {
-    CompleteOAuthSessionBindingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::session_not_found_message(session_uri),
-        resource_id: Some(session_uri.to_string()),
-        resource_type: None,
-    })
-    .into()
+/// A `sessionUri` this emulator holds no consent session for: the modelled 400, stating that
+/// the handle cannot be used and carrying NOTHING from the request.
+///
+/// The handle this call is given is a bearer-grade value relayed from the end user's browser,
+/// so one no session is held under is a handle that cannot be used rather than a resource the
+/// caller may learn the existence of: the refusal is the modelled `ValidationException`, whose
+/// `reason` says a single field's value is the problem, and its text names neither the handle
+/// nor whether a session under it ever existed.
+///
+/// The ANSWER is the refusal envelope of this protocol — HTTP 400 under the error code
+/// `ValidationException`, carrying the one sentence and nothing else. The modelled shape is not
+/// used for it: that shape declares a `reason` a client branches on, and this refusal has no
+/// per-field finding to branch on — it is about the handle the request carried as a whole, and
+/// naming a field would say which check rejected it.
+fn malformed_session_handle() -> CompleteOAuthSessionBindingError {
+    crate::scaffolded::Scaffolded::validation(crate::state::MALFORMED_SESSION_HANDLE)
 }
 
 /// The provider a stored session was started for is no longer registered: the modelled 404

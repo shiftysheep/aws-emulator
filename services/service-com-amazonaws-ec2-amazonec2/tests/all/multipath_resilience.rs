@@ -37,6 +37,12 @@ use super::wire::{Param, child, child_text, document, param};
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
 
+/// The Region the ACCEPTER VPC of an inter-Region peering sits in: "multipath resilience is
+/// supported only for inter-Region VPC peering connections"
+/// (`CreatePeeringConnectionOptionsRequest$AllowMultipathResilience`), so a connection whose
+/// requester's end allows it is one whose two VPCs are in different Regions.
+const PEER_REGION: &str = "us-west-2";
+
 /// The deadline the polls below give up at: a large multiple of the service's own transition
 /// span, so an assertion is about the state the clock owes and never about how fast the host
 /// runs.
@@ -56,10 +62,23 @@ fn emulator() -> MultiServiceRouter {
 
 /// One successful call of `action`, as its body.
 async fn ok_body(case: &str, router: &MultiServiceRouter, action: &str, params: &[Param]) -> String {
-    let (status, body) = call(router, REGION, action, params).await;
+    ok_body_in(case, router, REGION, action, params).await
+}
+
+/// The same, for a call that has to be signed for another Region — a side of an inter-Region
+/// peering is acted on from the Region of that side's own VPC.
+async fn ok_body_in(
+    case: &str,
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: &[Param],
+) -> String {
+    let (status, body) = call(router, region, action, params).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: expected HTTP 200 from {action}, got {status} with body {body}"
+        "case {case:?}: expected HTTP 200 from {action} in {region}, got {status} with body \
+         {body}"
     );
     body
 }
@@ -509,6 +528,15 @@ async fn a_vpc_peering_derives_the_status_from_the_requesters_choice_and_the_acc
         )
         .unwrap_or_else(|| panic!("case {case:?}: CreateVpc answered no id"));
         let mut params = vec![param("VpcId", &vpc), param("PeerVpcId", &peer)];
+        // Which Region the ACCEPTER VPC sits in: a row whose requester allows multipath
+        // resilience asks for the inter-Region connection that option is supported on, and a row
+        // that allows none peers two VPCs of the one Region the call was made in.
+        let peer_region = if requester_allows == "true" {
+            PEER_REGION
+        } else {
+            REGION
+        };
+        params.push(param("PeerRegion", peer_region));
         params.extend(asked.iter().map(|(key, value)| param(key, value)));
         let body = ok_body(case, &router, "CreateVpcPeeringConnection", &params).await;
         let id = element(&body, "vpcPeeringConnectionId")
@@ -540,9 +568,14 @@ async fn a_vpc_peering_derives_the_status_from_the_requesters_choice_and_the_acc
             VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE,
         )
         .await;
-        ok_body(
+        // The acceptance is made in the Region of the ACCEPTER VPC — "for an inter-Region VPC
+        // peering connection request, you must accept the VPC peering connection in the Region
+        // of the accepter VPC" (`AcceptVpcPeeringConnection`) — which is the Region this row
+        // asked the connection's other end for.
+        ok_body_in(
             case,
             &router,
+            peer_region,
             "AcceptVpcPeeringConnection",
             &[param("VpcPeeringConnectionId", &id)],
         )
@@ -654,12 +687,17 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
     )
     .unwrap_or_else(|| panic!("case {case:?}: CreateVpc answered no id"));
 
-    // A connection neither side allows it on: `disabled`.
+    // A connection neither side allows it on: `disabled`. Inter-Region, because that is the
+    // only kind of VPC peering connection multipath resilience can be allowed on at all.
     let created = ok_body(
         case,
         &router,
         "CreateVpcPeeringConnection",
-        &[param("VpcId", &vpc), param("PeerVpcId", &peer)],
+        &[
+            param("VpcId", &vpc),
+            param("PeerVpcId", &peer),
+            param("PeerRegion", PEER_REGION),
+        ],
     )
     .await;
     let id = element(&created, "vpcPeeringConnectionId")
@@ -678,6 +716,8 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
         row: &'static str,
         /// The request structure the step's options travel under.
         side: &'static str,
+        /// The Region that side's own VPC is in, which its options are changed from.
+        region: &'static str,
         /// The multipath-resilience members it names inside that structure.
         asked: Asked,
         /// The status the connection reports once the step has been applied.
@@ -688,12 +728,14 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
         Step {
             row: "the requester starts allowing it",
             side: "RequesterPeeringConnectionOptions",
+            region: REGION,
             asked: vec![("AllowMultipathResilience", "true")],
             status: MULTIPATH_RESILIENCE_STATUS_PENDING,
         },
         Step {
             row: "the accepter follows, naming the mode",
             side: "AccepterPeeringConnectionOptions",
+            region: PEER_REGION,
             asked: vec![
                 ("AllowMultipathResilience", "true"),
                 ("MultipathResilienceMode", mode),
@@ -703,12 +745,14 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
         Step {
             row: "the accepter stops allowing it",
             side: "AccepterPeeringConnectionOptions",
+            region: PEER_REGION,
             asked: vec![("AllowMultipathResilience", "false")],
             status: MULTIPATH_RESILIENCE_STATUS_PENDING,
         },
         Step {
             row: "the requester stops too",
             side: "RequesterPeeringConnectionOptions",
+            region: REGION,
             asked: vec![("AllowMultipathResilience", "false")],
             status: MULTIPATH_RESILIENCE_STATUS_DISABLED,
         },
@@ -717,6 +761,7 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
     for Step {
         row,
         side,
+        region,
         asked,
         status,
     } in rows
@@ -728,7 +773,14 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
                 .iter()
                 .map(|(member, value)| param(&format!("{side}.{member}"), value)),
         );
-        let answered = ok_body(&row, &router, "ModifyVpcPeeringConnectionOptions", &params).await;
+        let answered = ok_body_in(
+            &row,
+            &router,
+            region,
+            "ModifyVpcPeeringConnectionOptions",
+            &params,
+        )
+        .await;
         // The answer carries BOTH sides' options — it describes the connection, not the
         // request — so each assertion reads the block of the side this step NAMED rather than
         // whichever block the answer writes first.

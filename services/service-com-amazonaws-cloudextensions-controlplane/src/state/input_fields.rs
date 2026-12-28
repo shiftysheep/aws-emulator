@@ -325,6 +325,16 @@ pub const EXECUTION_ROLE: FieldRule = FieldRule::new(
     Some(ROLE_ARN_PATTERN),
 );
 
+/// The `executionRole` an entry UPDATE sets (`ClearableRoleArn`), which admits the empty
+/// string that removes the entry's own role — "so the profile's default applies" — and
+/// otherwise holds a role ARN's own bound.
+pub const CLEARABLE_EXECUTION_ROLE: FieldRule = FieldRule::new(
+    "executionRole",
+    Some(LengthBound { min: 20, max: 1011 }),
+    Some(ROLE_ARN_PATTERN),
+)
+.clearable();
+
 /// The `extensionDefaults.executionRole` a profile sets (`ClearableRoleArn`), which admits
 /// the empty string that removes the stored default and otherwise holds a role ARN's own
 /// bound.

@@ -44,6 +44,9 @@
 //!    mount whose engine holds no store for this service answers
 //!    `UnsupportedOperationException` with the sentence the model documents for that
 //!    shape, and states nothing of its own about what serves the operation there.
+//! 10. An explicit `Deny` in the policy attached to a channel refuses the ingest whichever
+//!     account owns that channel: the account boundary bounds only whether a GRANT from that
+//!     policy is needed, never whether a deny in it is read.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -1275,6 +1278,319 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
          got {:?}",
         harness.ingest_log(&own)
     );
+}
+
+/// The clause IAM's refusal closes with when the decision rested on an explicit `Deny` in
+/// the policy attached to the resource — the document the caller is told to go and change.
+const AN_EXPLICIT_RESOURCE_DENY: &str = "with an explicit deny in a resource-based policy";
+
+/// The unconditioned grant of the ingest to every principal, which every row below but the
+/// deny-only one carries beside the statement under test: with it, a row whose deny does NOT
+/// cover this call is carried past the account boundary, so the two sides of that boundary
+/// differ only in what the SERVICE then says about the channel's owner.
+fn grant_everyone(arn: &str) -> serde_json::Value {
+    serde_json::json!({
+        "Sid": "ChannelPolicy",
+        "Effect": "Allow",
+        "Principal": "*",
+        "Action": INGEST_ACTION,
+        "Resource": arn,
+    })
+}
+
+/// One `Deny` statement, with the elements a row varies written over the broad defaults.
+fn deny(arn: &str, overrides: serde_json::Value) -> serde_json::Value {
+    let mut statement = serde_json::json!({
+        "Sid": "ChannelPolicyDeny",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": INGEST_ACTION,
+        "Resource": arn,
+    });
+    for (element, value) in overrides.as_object().expect("the overrides are an object") {
+        statement[element.as_str()] = value.clone();
+    }
+    statement
+}
+
+/// An account root principal, the spelling a resource policy names a whole account by.
+fn account_root(account: &str) -> serde_json::Value {
+    serde_json::json!({ "AWS": format!("arn:aws:iam::{account}:root") })
+}
+
+/// One attached document to decide an ingest against, written for the channel ARN of the
+/// side being driven.
+struct AttachedDeny {
+    case: &'static str,
+    /// The statements the channel's policy carries, written for its own ARN.
+    statements: fn(&str) -> serde_json::Value,
+    /// The external id the request presents, which a `Condition` is decided against.
+    external_id: Option<&'static str>,
+    /// Whether a statement of that document DENIES this very call.
+    denies: bool,
+}
+
+/// THE RULE: an explicit `Deny` in the resource-based policy attached to the channel a
+/// request names refuses that request — "an explicit deny in any policy overrides any allow"
+/// — WHICHEVER account owns the channel, since a resource-based policy is a document the
+/// emulator can read and a deny in a readable document is never lifted by a grant. Only the
+/// requirement that the attached policy ALLOW the call is bounded by the account boundary:
+/// within one account the identity-based grant already carries the call, so a document
+/// stating nothing about it, or one whose deny does not cover it, leaves the answer to the
+/// service.
+///
+/// Every row is driven TWICE over one document — on a channel of the caller's OWN account and
+/// on a channel of another account — holding everything but the ARN's account segment fixed,
+/// so a document decided one way on one side and another way on the other is a failure. The
+/// rows differ along what a `Deny` statement can name: the action (this service's own, every
+/// action of its namespace, the CloudTrail control plane's same-named action), the principal
+/// (every one, the caller's own account root, another account's), the resource (this channel,
+/// the wildcard, another channel), whether a `Condition` over the external id holds for what
+/// the request carried, and whether a grant stands beside the deny at all.
+#[tokio::test]
+async fn an_explicit_deny_in_a_channel_policy_refuses_whichever_account_owns_it() {
+    let rows: Vec<AttachedDeny> = vec![
+        AttachedDeny {
+            case: "a deny of this action beside the grant",
+            statements: |arn| {
+                serde_json::json!([grant_everyone(arn), deny(arn, serde_json::json!({}))])
+            },
+            external_id: None,
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny of every action of this service's namespace",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(arn, serde_json::json!({ "Action": "cloudtrail-data:*" })),
+                ])
+            },
+            external_id: None,
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny whose resource is the wildcard",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(arn, serde_json::json!({ "Resource": "*" })),
+                ])
+            },
+            external_id: None,
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny naming the caller's own account root",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(
+                        arn,
+                        serde_json::json!({
+                            "Principal": account_root(engine::emulator_account_id()),
+                        }),
+                    ),
+                ])
+            },
+            external_id: None,
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny conditioned on the external id the request carries",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(
+                        arn,
+                        serde_json::json!({
+                            "Condition": {
+                                "StringEquals": {
+                                    EXTERNAL_ID_CONDITION_KEY: REQUIRED_EXTERNAL_ID,
+                                },
+                            },
+                        }),
+                    ),
+                ])
+            },
+            external_id: Some(REQUIRED_EXTERNAL_ID),
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny with no grant beside it at all",
+            statements: |arn| serde_json::json!([deny(arn, serde_json::json!({}))]),
+            external_id: None,
+            denies: true,
+        },
+        AttachedDeny {
+            case: "a deny conditioned on an external id the request does not carry",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(
+                        arn,
+                        serde_json::json!({
+                            "Condition": {
+                                "StringEquals": {
+                                    EXTERNAL_ID_CONDITION_KEY: REQUIRED_EXTERNAL_ID,
+                                },
+                            },
+                        }),
+                    ),
+                ])
+            },
+            external_id: None,
+            denies: false,
+        },
+        AttachedDeny {
+            case: "a deny of the control plane's same-named action",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(
+                        arn,
+                        serde_json::json!({ "Action": "cloudtrail:PutAuditEvents" }),
+                    ),
+                ])
+            },
+            external_id: None,
+            denies: false,
+        },
+        AttachedDeny {
+            case: "a deny naming another account's root",
+            statements: |arn| {
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(
+                        arn,
+                        serde_json::json!({ "Principal": account_root("999988887777") }),
+                    ),
+                ])
+            },
+            external_id: None,
+            denies: false,
+        },
+        AttachedDeny {
+            case: "a deny scoped to another channel of the same account",
+            statements: |arn| {
+                // The same account and Region, another channel id.
+                let other = format!(
+                    "{}channel/0f1e2d3c-4b5a-4968-8776-65544332211a",
+                    arn.split_once("channel/").expect("a channel ARN").0
+                );
+                serde_json::json!([
+                    grant_everyone(arn),
+                    deny(arn, serde_json::json!({ "Resource": other })),
+                ])
+            },
+            external_id: None,
+            denies: false,
+        },
+    ];
+
+    // The channel id is held fixed across a row's two sides, so nothing but the ARN's
+    // ACCOUNT segment differs between them.
+    const CHANNEL_ID: &str = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff";
+    const ANOTHER_ACCOUNT: &str = "111122223333";
+    assert_ne!(
+        ANOTHER_ACCOUNT,
+        engine::emulator_account_id(),
+        "case \"the table's foreign account\": it must not be the caller's own"
+    );
+
+    for row in &rows {
+        for owned_here in [true, false] {
+            let case = format!(
+                "{} on a channel of {}",
+                row.case,
+                if owned_here {
+                    "the caller's own account"
+                } else {
+                    "another account"
+                }
+            );
+            // A fresh engine per side: no side can pass on the other's write.
+            let harness = Harness::new();
+            let arn = if owned_here {
+                channel_arn(CHANNEL_ID)
+            } else {
+                format!("arn:aws:cloudtrail:{REGION}:{ANOTHER_ACCOUNT}:channel/{CHANNEL_ID}")
+            };
+            harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+            let document = policy_of((row.statements)(&arn));
+            assert_eq!(
+                set_channel_resource_policy(&**harness.engine(), &arn, Some(document.as_str())),
+                Some(true),
+                "case {case:?}: the row's policy must be attached to its channel"
+            );
+
+            let reply = harness
+                .put(&arn, row.external_id, &[ev("evt-1", GOOD_EVENT)])
+                .await;
+            let stated = message_of(&reply);
+            if row.denies {
+                // The deny decides it on BOTH sides: IAM's refusal, closed by the clause
+                // naming the document the deny stands in.
+                assert_eq!(
+                    (reply.status, reply.error_code().as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?}: expected (403, \"AccessDeniedException\"), got {} with \
+                     body {}",
+                    reply.status,
+                    reply.body
+                );
+                assert!(
+                    stated.ends_with(AN_EXPLICIT_RESOURCE_DENY),
+                    "case {case:?}: the denial must close with \
+                     {AN_EXPLICIT_RESOURCE_DENY:?}, got {stated:?}"
+                );
+                for named in [INGEST_ACTION, arn.as_str()] {
+                    assert!(
+                        stated.contains(named),
+                        "case {case:?}: the denial must name {named:?}, got {stated:?}"
+                    );
+                }
+                assert!(
+                    reply.body.get("successful").is_none() && reply.body.get("failed").is_none(),
+                    "case {case:?}: a refused call reports no per-event outcome, got {}",
+                    reply.body
+                );
+            } else if owned_here {
+                // Nothing in the document covers this call, and within ONE account the
+                // identity-based grant is grant enough: the service serves it.
+                assert_eq!(
+                    reply.status, 200,
+                    "case {case:?}: expected HTTP 200, got {} with body {}",
+                    reply.status, reply.body
+                );
+            } else {
+                // Past the account boundary on the document's own grant, so the answer is
+                // the service's own modelled verdict about the channel's owner.
+                assert_eq!(
+                    (reply.status, reply.error_code().as_str()),
+                    (400, "ChannelInsufficientPermission"),
+                    "case {case:?}: expected (400, \"ChannelInsufficientPermission\"), got {} \
+                     with body {}",
+                    reply.status,
+                    reply.body
+                );
+                assert_eq!(
+                    stated, CHANNEL_INSUFFICIENT_PERMISSION,
+                    "case {case:?}: expected the sentence the model documents \
+                     ({CHANNEL_INSUFFICIENT_PERMISSION:?}), got {stated:?}"
+                );
+            }
+            // What a later caller reads: the batch is in the ingest log only where the call
+            // was served.
+            let expected_log = usize::from(!row.denies && owned_here);
+            let log = harness.ingest_log(&arn);
+            assert_eq!(
+                log.len(),
+                expected_log,
+                "case {case:?}: expected {expected_log} event(s) in the ingest log, got {log:?}"
+            );
+        }
+    }
 }
 
 /// One spelling of "this value names no channel of this service".

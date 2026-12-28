@@ -13,7 +13,9 @@ use super::{
     aws_validation_refusal_over_elements,
     aws_validation_refusal_over_elements_stating_withholding, aws_validation_refusal_with,
     aws_validation_refusal_withholding, aws_validation_refusal_withholding_violations,
-    aws_validation_refusal_withholding_with, element_set_requirement, enum_membership_clause,
+    aws_validation_refusal_restating_with, aws_validation_refusal_withholding_with,
+    element_set_requirement, enum_membership_clause,
+    enum_validity_clause,
     enum_value_bucket,
     enum_value_not_found,
     envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
@@ -2194,6 +2196,190 @@ fn an_enum_membership_clause_states_the_set_was_missed_and_not_the_set() {
             }
         }
     }
+}
+
+/// RULE: where a service reports an enumerated type's violation as VALIDITY alone, the
+/// clause keeps the framework's member path, value half and constraint marker and states
+/// only that the member has to hold a valid value of its type — never the values the type
+/// admits — and no other constraint class is restated.
+///
+/// The rows span what that generalises over: how many values the type declares, where the
+/// member sits (a top-level member, one nested in a structure, one inside a list element), a
+/// value the walk WITHHELD, an ABSENT member, and the other classes the rendering must leave
+/// alone.
+#[test]
+fn an_enum_validity_clause_states_the_requirement_and_not_the_set() {
+    // (case, the violation, the clause expected)
+    let rows: Vec<(&str, Violation, Option<&str>)> = vec![
+        (
+            "a single-value type, at a top-level member",
+            violation(
+                "status",
+                ViolationKind::EnumValue(vec!["PENDING".to_owned()]),
+                "FINISHED",
+            ),
+            Some(
+                "Value 'FINISHED' at 'status' failed to satisfy constraint: Member must be a \
+                 valid enum value",
+            ),
+        ),
+        (
+            "a many-value type, nested in a structure",
+            violation(
+                "backupPolicy.status",
+                ViolationKind::EnumValue(
+                    ["ENABLED", "ENABLING", "DISABLED", "DISABLING"]
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
+                ),
+                "PAUSED",
+            ),
+            Some(
+                "Value 'PAUSED' at 'backupPolicy.status' failed to satisfy constraint: Member \
+                 must be a valid enum value",
+            ),
+        ),
+        (
+            "a member of a structure inside a list element, which keeps its position",
+            violation(
+                "lifecyclePolicies.2.member.transitionToArchive",
+                ViolationKind::EnumValue(
+                    ["AFTER_1_DAY", "AFTER_7_DAYS"]
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
+                ),
+                "AFTER_45_DAYS",
+            ),
+            Some(
+                "Value 'AFTER_45_DAYS' at 'lifecyclePolicies.2.member.transitionToArchive' \
+                 failed to satisfy constraint: Member must be a valid enum value",
+            ),
+        ),
+        (
+            "a value the walk withheld",
+            Violation {
+                sensitive: true,
+                value: None,
+                ..violation(
+                    "secretKind",
+                    ViolationKind::EnumValue(vec!["PLAIN".to_owned()]),
+                    "",
+                )
+            },
+            Some(
+                "Value at 'secretKind' failed to satisfy constraint: Member must be a valid \
+                 enum value",
+            ),
+        ),
+        (
+            "an absent member",
+            Violation {
+                value: None,
+                ..violation(
+                    "type",
+                    ViolationKind::EnumValue(vec!["LIST".to_owned()]),
+                    "",
+                )
+            },
+            Some(
+                "Value null at 'type' failed to satisfy constraint: Member must be a valid \
+                 enum value",
+            ),
+        ),
+        (
+            "a length floor, which is another class",
+            violation("names", ViolationKind::MinLength(1), "[]"),
+            None,
+        ),
+        (
+            "a pattern, which is another class",
+            violation("id", ViolationKind::Pattern("^[0-9a-f]+$".to_owned()), "zz"),
+            None,
+        ),
+        (
+            "an absent required member, which is another class",
+            Violation {
+                value: None,
+                ..violation("names", ViolationKind::MissingRequiredMember, "")
+            },
+            None,
+        ),
+    ];
+
+    for (case, reported, expected) in rows {
+        let stated = enum_validity_clause(&reported);
+        assert_eq!(
+            stated.as_deref(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        if let Some(stated) = stated {
+            let ViolationKind::EnumValue(declared) = &reported.kind else {
+                unreachable!("only an enumerated type's violation is restated")
+            };
+            for value in declared {
+                assert!(
+                    !stated.contains(value.as_str()),
+                    "case {case:?}: the clause must not publish the admissible value \
+                     {value:?}, got {stated:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE: the whole-refusal envelope a service states with a restated class keeps every other
+/// clause, the member path, the value half and the `N validation error(s) detected: `
+/// envelope exactly as the framework renders them — only the class the caller restates is
+/// reworded, whatever else one request broke.
+#[test]
+fn a_restated_class_leaves_every_other_clause_as_the_framework_states_it() {
+    let refusal = Refusal::Invalid(vec![
+        violation(
+            "throughputMode",
+            ViolationKind::EnumValue(
+                ["bursting", "provisioned", "elastic"]
+                    .iter()
+                    .map(|value| (*value).to_owned())
+                    .collect(),
+            ),
+            "unlimited",
+        ),
+        violation("tags.1.member.key", ViolationKind::MinLength(1), ""),
+    ]);
+
+    let stated = aws_validation_refusal_restating_with(
+        &refusal,
+        |pattern: &str| pattern.to_owned(),
+        enum_validity_clause,
+    )
+    .expect("a constraint refusal is restated");
+    assert_eq!(
+        stated.message,
+        "2 validation errors detected: Value 'unlimited' at 'throughputMode' failed to satisfy \
+         constraint: Member must be a valid enum value; Value '' at 'tags.1.member.key' failed \
+         to satisfy constraint: Member must have length greater than or equal to 1",
+        "the enum class is restated and the length class is the framework's, got {:?}",
+        stated.message
+    );
+
+    // A caller that restates nothing gets the framework's own sentence for the same refusal.
+    let framework = aws_validation_refusal_restating_with(
+        &refusal,
+        |pattern: &str| pattern.to_owned(),
+        |_| None,
+    )
+    .expect("a constraint refusal is restated");
+    assert_eq!(
+        framework.message,
+        aws_validation_refusal_with(&refusal, |pattern: &str| pattern.to_owned())
+            .expect("a constraint refusal is restated")
+            .message,
+        "restating nothing must state what every other entry point states, got {:?}",
+        framework.message
+    );
 }
 
 /// RULE: a MAP member over its `@length` maximum is stated as the schema layer's

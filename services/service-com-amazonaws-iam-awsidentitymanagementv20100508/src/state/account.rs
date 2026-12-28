@@ -1376,24 +1376,23 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// Unique and stable for the same reason [`next_user_id`](Self::next_user_id) is: the
     /// counter is bijectively mixed into the value, and the id is minted once and then
     /// stored with the provider, so nothing of the request the provider was created from
-    /// enters it. It carries no entity-type prefix — `privateKeyIdType` publishes none — so
-    /// the whole value is [`opaque_id`] over that type's own alphabet, at the width a uuid
-    /// is spelled in ([`SAML_PROVIDER_UUID_CHARACTERS`]).
+    /// enters it. The member names the value a uuid, so it is one: the 32 hex digits of 128
+    /// bits, upper-cased and with the separators its type's `^[A-Z0-9]+$` admits none of
+    /// dropped ([`uuid_hex_from_counter`]). It carries no entity-type prefix —
+    /// `privateKeyIdType` publishes none.
     pub fn next_saml_provider_uuid(&mut self) -> String {
         self.saml_provider_uuid_seq += 1;
-        opaque_id(
-            SAML_PROVIDER_UUID_FAMILY_KEY,
-            self.saml_provider_uuid_seq,
-            SAML_PROVIDER_UUID_CHARACTERS,
-        )
+        uuid_hex_from_counter(SAML_PROVIDER_UUID_FAMILY_KEY, self.saml_provider_uuid_seq)
     }
 
     /// Mint the next uploaded SAML private key's `KeyId`.
     ///
-    /// The same opaque id family as
+    /// The same id TYPE as
     /// [`next_saml_provider_uuid`](Self::next_saml_provider_uuid) — both members target
-    /// `privateKeyIdType` — drawn from its own counter under its own family key, so a key
-    /// id is never a provider uuid.
+    /// `privateKeyIdType` — but its own family: the member names the value nothing but a
+    /// unique identifier, so it is an [`opaque_id`] over the type's own alphabet rather than
+    /// a uuid, drawn from its own counter under its own family key, so a key id is never a
+    /// provider uuid.
     pub fn next_saml_private_key_id(&mut self) -> String {
         self.saml_private_key_id_seq += 1;
         opaque_id(

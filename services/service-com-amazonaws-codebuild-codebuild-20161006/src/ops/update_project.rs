@@ -457,6 +457,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The same discipline for the resulting CACHE: a cache held in the account's object
+        // store has to name the bucket it is held in
+        // (`crate::state::cache_location_violation`, the rule `CreateProject` applies to the
+        // cache a project is stored with), so an update that would leave the project with a
+        // cache no build could resolve an object for is refused and the project keeps the
+        // cache it had. The member replaces the stored cache WHOLE, so the merged record IS
+        // the cache this update would leave behind.
+        if let Some(message) = project
+            .cache
+            .as_ref()
+            .and_then(crate::state::cache_location_violation)
+        {
+            drop(guard);
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // The same discipline for the resulting SECONDARY destinations: each is addressed by
         // its own `artifactIdentifier` (`crate::state::secondary_artifacts_violation`), so an
         // update that would leave the project with a destination no build could address is

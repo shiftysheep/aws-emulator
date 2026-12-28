@@ -338,6 +338,14 @@ mod repeated_output;
 /// with, the statuses they leave and how it reports what it found.
 mod probe_programs;
 
+/// The STANDARD STREAMS the session WRITES on: what its program writes on each, and how a
+/// write reaches the container's log driver.
+mod streams;
+
+/// The ARITHMETIC a program performs as the `let` command, over the expressions its words
+/// carry.
+mod arithmetic_commands;
+
 /// The programs performed out of the catalogs this workspace SHARES — the text filters, the
 /// `awk` language — and the two CLIENTS this container's environment provides.
 mod provided_programs;
@@ -520,22 +528,26 @@ const WAIT_FLOOR_WORK_SPANS: u32 = 1;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 ///
-/// NINE, the fewest whole spans the LOWER of the two bounds it has to sit between allows.
+/// TEN, the fewest whole spans the LOWER of the two bounds it has to sit between allows.
 ///
-/// Below it is the OTHER bound of this emulator a waiting container is read beside. The slowest
-/// verdict a launch of this service reaches is the one a placement with no path to its registry
-/// earns: nothing answers that fetch, so the agent spends
-/// [`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`] on it before the task is stopped. A client
+/// Below it is the client that WATCHES what a waiting container holds — the task `RUNNING`, the
+/// AWS Batch job placed as it, the capacity or the quantity that job holds — and then acts on what
+/// it read. Such a client does not learn that the container is up at the instant it is: it finds
+/// that out on a read of its OWN cadence, which is the seconds to tens of seconds a waiter polls
+/// at, and only THEN starts sampling the hold, half a dozen reads a few seconds apart, with a round
+/// trip of its own after them. So the wall clock one wait may spend has to cover the time that
+/// client takes to FIND the hold plus the window it then samples it over — a cap sized for the
+/// window alone runs out one read short of a client that polls at the slower end of that cadence,
+/// and reports the capacity free, and every claimant of it admitted, while the client is still
+/// watching one of them hold the single unit. The same span covers the other bound of this emulator
+/// a waiting container is read beside: the slowest verdict a launch of this service reaches is the
+/// one a placement with no path to its registry earns, so the agent spends
+/// [`super::image_pull::FAILED_IMAGE_FETCH_TIMEOUT`] on it before the task is stopped, and a client
 /// comparing two placements of one revision — a task placed where the registry is reachable beside
-/// one placed where it is not, which is how a client tells a networking failure from an
-/// application exit — has to wait that verdict out before it can read the first of them at all,
-/// and it reads it with round trips of its own on top. A cap at that verdict left the two spans
-/// equal, so which of them the comparison caught was decided by the calls the client happened to
-/// make in between: the waiting task's program would be given up on, its container reported exited
-/// and the task stopped as one whose essential container ended, at about the instant the other leg
-/// reached its own stop. Twice the verdict leaves the waiting container up for the whole of it and
-/// as long again for those reads, which the assertion below holds this constant to — nine spans
-/// being the fewest whole spans that clear it.
+/// one placed where it is not, which is how a client tells a networking failure from an application
+/// exit — has to wait that verdict out before it can read the waiting leg at all. Twice that
+/// verdict leaves the waiting container up for the whole of it and as long again for those reads,
+/// which the assertion below holds this constant to.
 ///
 /// Above it is the client whose work is SERIALISED behind such containers: it pays this cap once
 /// per link and still has to reach the whole chain's last verdict inside a budget of its own, and
@@ -546,7 +558,7 @@ const WAIT_FLOOR_WORK_SPANS: u32 = 1;
 /// get: a cap of a whole minute apiece was spent on that link alone, and each further span is one
 /// the last verdict of a capped pair arrives later by. So the cap sits ON the lower bound rather
 /// than anywhere above it.
-const WAIT_CEILING_WORK_SPANS: u32 = 9;
+const WAIT_CEILING_WORK_SPANS: u32 = 10;
 
 /// The relation the cap above exists to keep: one wait of a long-lived program outlasts the
 /// slowest launch verdict this emulator makes a client wait out, with as much again for the
@@ -747,8 +759,18 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     MACHINE_REPORT_COMMANDS[0],
     MACHINE_REPORT_COMMANDS[1],
     REPEAT_COMMAND,
+    ARITHMETIC_COMMAND,
     redirected_compounds::READ_COMMAND,
 ];
+
+/// The command of [`BUILT_IN_COMMANDS`] that EVALUATES ARITHMETIC: "`let arg [arg …]` … each arg
+/// is an arithmetic expression to be evaluated", the other form of the arithmetic command
+/// ([`arithmetic_commands`]).
+const ARITHMETIC_COMMAND: &str = "let";
+
+/// The `set` option that names the POSITIONAL PARAMETERS rather than a shell option: "`set [--]
+/// [argument…]` … set the positional parameters to the arguments" (POSIX, `set`).
+const POSITIONAL_PARAMETERS_OPTION: &str = "--";
 
 /// The command of [`BUILT_IN_COMMANDS`] that lists the PROCESSES this container can see:
 /// "the `ps` utility shall write information about processes".
@@ -1579,6 +1601,12 @@ pub struct ContainerShell {
     /// for the session performing its program. `None` until it is put there, and for a session
     /// whose namespace was already holding as many processes as it may.
     pid_entry: Option<ProcessEntry>,
+    /// The process that STARTED this session's own: the INIT PROCESS of a container whose
+    /// definition asked for one ([`Self::in_pid_namespace_under`]), and
+    /// [`OUTSIDE_PARENT_PID`] for a session whose process is the first one of its container,
+    /// whose parent is the runtime outside the namespace. It is what the `PPid` of the status
+    /// this session publishes names ([`Self::publish_process_status`]).
+    parent_pid: i64,
     /// The NAME of the program this session's own process is running, as `/proc/[pid]/comm`
     /// holds it ([`super::container_pid_namespace::process_name`]) — empty until the session is
     /// given a command line. It is what the status this session publishes about itself names
@@ -1681,6 +1709,9 @@ impl ContainerShell {
             redirected: Vec::new(),
             pid_namespace: ContainerPidNamespace::default(),
             pid_entry: None,
+            // Until the session is put in a namespace under an init process, its own process is
+            // the first of its container and its parent is outside that namespace.
+            parent_pid: OUTSIDE_PARENT_PID,
             process_name: String::new(),
             functions: functions::ShellFunctions::default(),
             function_depth: 0,
@@ -1708,15 +1739,24 @@ impl ContainerShell {
         let status = ProcessStatus {
             name: self.process_name.clone(),
             pid: self.pid_entry.as_ref().map(ProcessEntry::pid),
-            // The session's own process is the first one of its container: what started it is
-            // the runtime outside the namespace.
-            parent_pid: OUTSIDE_PARENT_PID,
+            // What started this session's process: the INIT PROCESS of a container that runs
+            // one ([`Self::in_pid_namespace_under`]), and otherwise the runtime outside the
+            // namespace, this process being the first one of its container.
+            parent_pid: self.parent_pid,
             user_id: self.process.user_id(),
             group_id: self.process.group_id(),
             capabilities: self.process.capabilities(),
         };
-        self.filesystem
-            .publish(PROC_SELF_STATUS_PATH, process_status_file(&status));
+        let published = process_status_file(&status);
+        // `/proc/self` resolves to the reading process's own directory, and that directory is
+        // the one its process id names — "there is a numerical subdirectory for each running
+        // process" (proc(5)) — so a program that reads its status through either path reads the
+        // one file.
+        if let Some(pid) = status.pid {
+            self.filesystem
+                .publish(&process_status_path(pid), published.clone());
+        }
+        self.filesystem.publish(PROC_SELF_STATUS_PATH, published);
     }
 
     /// This session running in the PROCESS NAMESPACE `namespace`, as a process whose command
@@ -1726,12 +1766,30 @@ impl ContainerShell {
     /// sharing it, and lists theirs. A session built without it is in a namespace of its own,
     /// which is what a container of a definition stating no `pidMode` has.
     #[must_use]
-    pub fn in_pid_namespace(mut self, namespace: ContainerPidNamespace, command_line: &str) -> Self {
-        self.pid_entry = namespace.start_container_process(command_line);
+    pub fn in_pid_namespace(self, namespace: ContainerPidNamespace, command_line: &str) -> Self {
+        self.in_pid_namespace_under(namespace, command_line, None)
+    }
+
+    /// The same, for a session whose process is a CHILD of `parent_pid` rather than the first
+    /// process of `namespace`: a container that runs an init process runs its own program beside
+    /// that init, so the program is one the init forked ([`super::container_runtime`]), and
+    /// `None` is a session whose program IS that first process.
+    #[must_use]
+    pub fn in_pid_namespace_under(
+        mut self,
+        namespace: ContainerPidNamespace,
+        command_line: &str,
+        parent_pid: Option<i64>,
+    ) -> Self {
+        self.pid_entry = match parent_pid {
+            Some(parent_pid) => namespace.fork(command_line, parent_pid),
+            None => namespace.start_container_process(command_line),
+        };
+        self.parent_pid = parent_pid.unwrap_or(OUTSIDE_PARENT_PID);
         self.pid_namespace = namespace;
         self.process_name = process_name(command_line);
-        // The id that process was given, and the program it runs, are what its own status
-        // names ([`Self::publish_process_status`]).
+        // The id that process was given, the program it runs and the process that started it
+        // are what its own status names ([`Self::publish_process_status`]).
         self.publish_process_status();
         self
     }
@@ -3934,6 +3992,9 @@ impl ContainerShell {
                 // "yes — output a string repeatedly until killed": the pattern a program
                 // generates a block of a stated size out of ([`repeated_output`]).
                 REPEAT_COMMAND => self.run_repeat(arguments, redirections).await,
+                // `let ARG...`: each argument evaluated as an arithmetic expression, whose
+                // value states the status ([`arithmetic_commands`]).
+                ARITHMETIC_COMMAND => self.run_let(arguments).await,
                 _ => self.declined(),
             }
         })
@@ -4280,9 +4341,23 @@ impl ContainerShell {
     /// listing of the session's variables, which this writes none of, and the other options
     /// change how the shell itself behaves in ways nothing here implements — so a program
     /// asking for one did not run rather than running without it.
+    ///
+    /// The one invocation that names no option at all and IS performed is `set -- WORD...`,
+    /// which sets the POSITIONAL PARAMETERS ([`POSITIONAL_PARAMETERS_OPTION`]).
     fn run_set(&mut self, arguments: &[String]) -> i32 {
         if arguments.is_empty() {
             return self.declined();
+        }
+        // `set -- WORD...`: "set the positional parameters to the arguments" (POSIX), which is
+        // how a program splits a line into fields with the shell alone. The name the program was
+        // invoked under is not one of them, so it is kept
+        // ([`Self::expand_parameter`] reads `$0` off it).
+        if arguments.first().is_some_and(|word| word == POSITIONAL_PARAMETERS_OPTION) {
+            let name = self.positional.first().cloned().unwrap_or_default();
+            self.positional = ::std::iter::once(name)
+                .chain(arguments.iter().skip(1).cloned())
+                .collect();
+            return EXIT_SUCCESS;
         }
         let mut words = arguments.iter();
         while let Some(argument) = words.next() {
@@ -4389,129 +4464,6 @@ impl ContainerShell {
             return EXIT_SIGNAL_BASE + SIGTERM_NUMBER;
         }
         EXIT_SUCCESS
-    }
-
-    /// Write `text` to the container's output as written on `source`, delivering every
-    /// COMPLETE line in it.
-    ///
-    /// The `awslogs` driver delivers one log event per line, so a write that does not end a
-    /// line waits for the write that does — up to [`MAX_PENDING_LINE_BYTES`], past which
-    /// what has been written is delivered as the line it is. A write on the other stream
-    /// delivers the pending line first ([`Self::pending_source`]).
-    async fn write_output(&mut self, text: &str, source: ContainerStream) {
-        if source != self.pending_source {
-            self.flush_pending_line().await;
-            self.pending_source = source;
-        }
-        for character in text.chars() {
-            if character == '\n' {
-                self.flush_pending_line().await;
-                continue;
-            }
-            self.pending_line.push(character);
-            if self.pending_line.len() >= MAX_PENDING_LINE_BYTES {
-                self.flush_pending_line().await;
-            }
-        }
-    }
-
-    /// Deliver the line being assembled, if there is one.
-    async fn flush_pending_line(&mut self) {
-        if self.pending_line.is_empty() {
-            return;
-        }
-        let line = ::std::mem::take(&mut self.pending_line);
-        self.output.write_line(&line, self.pending_source).await;
-    }
-
-    /// Write `text` to the standard OUTPUT of the command being performed: to the file a
-    /// redirection names, to the capture an open substitution or pipeline stage is
-    /// collecting, or — when neither — to the container's own output.
-    ///
-    /// `false` is a write that did not happen, which is the failure the command performing it
-    /// reports: a write the filesystem refused, or a capture past its bound.
-    async fn write_stdout(&mut self, text: &str, redirections: &Redirections) -> bool {
-        if redirections.out_to_error {
-            // `1>&2`: this command's output goes where its diagnostics go.
-            return self.write_error_stream(text, redirections).await;
-        }
-        self.write_stream(redirections.out.clone(), text, redirections)
-            .await
-    }
-
-    /// Write `text` to the standard ERROR of the command being performed, which is where a
-    /// command reports what it could not do.
-    ///
-    /// With a redirection of its own it goes to the file that names. With none it is
-    /// DELIVERED to the container's output: the log driver "sends container logs" — both of
-    /// the streams a container writes — so a diagnostic reaches the container's log stream
-    /// exactly as its output does. What it is never part of is a command SUBSTITUTION's
-    /// value, which captures standard output alone.
-    async fn write_stderr(&mut self, text: &str, redirections: &Redirections) -> bool {
-        if redirections.error_to_out {
-            // `2>&1`: this command's diagnostics go where its output goes, so they are what
-            // a redirection takes and what a substitution captures. WHERE that is depends on
-            // the order the command's redirections were written in: a duplication written
-            // after a redirection of standard output points at that file, and one written
-            // before it points at the stream standard output pointed at then — what a
-            // substitution captures, or the container's own output
-            // ([`Redirections::error_to_out_file`]).
-            let duplicated = match redirections.error_to_out_file {
-                true => redirections.out.clone(),
-                false => None,
-            };
-            return self.write_stream(duplicated, text, redirections).await;
-        }
-        self.write_error_stream(text, redirections).await
-    }
-
-    /// [`Self::write_stderr`]'s write to the ERROR stream itself, with no duplication
-    /// applied: the file a redirection of standard error names, and otherwise the container's
-    /// own output.
-    async fn write_error_stream(&mut self, text: &str, redirections: &Redirections) -> bool {
-        if let Some((path, _)) = redirections.error.clone() {
-            // The file was opened before the command ran, so each write ADDS to it.
-            if self.filesystem.write(&path, text, true).is_err() {
-                self.redirect_failed = true;
-                return false;
-            }
-            return true;
-        }
-        self.write_output(text, ContainerStream::StandardError).await;
-        true
-    }
-
-    /// [`Self::write_stdout`]'s and [`Self::write_stderr`]'s one write.
-    async fn write_stream(
-        &mut self,
-        target: Option<(String, bool)>,
-        text: &str,
-        redirections: &Redirections,
-    ) -> bool {
-        if let Some((path, _)) = target {
-            if let Err(refusal) = self.filesystem.write(&path, text, true) {
-                // The diagnostic cannot go through a duplication onto the very stream whose
-                // write just failed, so it is reported on the error stream itself.
-                let reported = format!(
-                    "{SHELL_NAME}: can't create {path}: {}\n",
-                    refusal.message()
-                );
-                self.write_error_stream(&reported, redirections).await;
-                self.redirect_failed = true;
-                return false;
-            }
-            return true;
-        }
-        if let Some(capture) = self.captures.last_mut() {
-            if capture.text.len().saturating_add(text.len()) > capture.limit {
-                capture.overflowed = true;
-                return false;
-            }
-            capture.text.push_str(text);
-            return true;
-        }
-        self.write_output(text, ContainerStream::StandardOutput).await;
-        true
     }
 
     /// What the command being performed reads from STANDARD INPUT, and `None` when there is

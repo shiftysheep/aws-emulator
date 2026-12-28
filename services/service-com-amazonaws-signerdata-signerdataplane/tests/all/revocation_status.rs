@@ -2236,6 +2236,131 @@ async fn the_records_of_an_unmounted_control_plane_are_absent_not_empty() {
     }
 }
 
+/// The crate's own README, compiled in, so what this test reads is the very text the
+/// crate ships rather than a second copy of it.
+const CRATE_README: &str = include_str!("../../README.md");
+
+/// RULE: this crate states ONCE which accessor reaches the revocation records — the one
+/// that reports whether the service that WRITES them is mounted on this engine — and
+/// every place that names the accessor names that one: a plain accessor cannot decide
+/// this read, because the engine creates a service's store on first touch, so it hands
+/// back a store nobody wrote and the read would report that nothing is revoked out of
+/// records nobody holds.
+///
+/// Three things in one test, because they are one rule: what the crate's state-access
+/// guidance prescribes, what the two accessors answer on an engine the writer was never
+/// mounted on, and what the operation then answers for a request over each of the two
+/// entities a revocation can be recorded on.
+#[tokio::test]
+async fn the_documented_state_access_is_the_accessor_this_read_is_decided_by() {
+    use service_com_amazonaws_signer_wallabyservice::state as signer_records;
+
+    // What the crate's state-access guidance prescribes: every accessor it names for
+    // these records is the one that reports whether their writer is mounted.
+    assert!(
+        CRATE_README.contains("mounted_service_state"),
+        "the crate's state-access guidance must name the accessor that reports whether \
+         the writer of these records is mounted on this engine"
+    );
+    for (number, line) in CRATE_README.lines().enumerate() {
+        for (offset, _) in line.match_indices("service_state") {
+            assert!(
+                line[..offset].ends_with("mounted_"),
+                "README line {}: these records are reached only through the accessor that \
+                 reports whether their writer is mounted, got {line:?}",
+                number + 1
+            );
+        }
+    }
+
+    // Why no other accessor can decide it: on an engine the writer was never mounted on,
+    // the plain one still hands back a store — the one the engine creates on first touch
+    // — so its answer cannot tell "nothing is revoked" from "no records at all".
+    let bare: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    assert!(
+        signer_records::service_state(&*bare).is_some(),
+        "an engine nothing is mounted on still answers with a store for the writer's \
+         type, which is why that answer cannot decide this read"
+    );
+    assert!(
+        signer_records::mounted_service_state(&*bare).is_none(),
+        "the accessor this crate prescribes must report the records of a writer nobody \
+         mounted as absent, and it answered with a reachable store"
+    );
+
+    // And what the operation answers through that accessor, on an engine carrying the
+    // writer and on one that carries none.
+    let mounted = Emulator::new();
+    let unmounted = NoControlPlane::new();
+
+    let profile = mounted.put_profile("documented_access", JOB_PLATFORM).await;
+    let job_id = mounted.start_job(&profile).await;
+    mounted
+        .revoke_profile(&profile, at_offset_millis(-1_000))
+        .await;
+    mounted.revoke_signature(&job_id).await;
+    let revoked_job = job_arn(&job_id);
+
+    // (case, profileVersionArn, jobArn, what an engine carrying the records reports) —
+    // one row per entity a revocation is recorded on, so each row reads a record the
+    // other row's request does not.
+    let rows: Vec<(&str, String, String, Vec<String>)> = vec![
+        (
+            "the revoked profile version the writer recorded",
+            profile.version_arn.clone(),
+            job_arn("documented_access_no_job"),
+            vec![profile.version_arn.clone()],
+        ),
+        (
+            "the revoked signature the writer recorded",
+            profile_version_arn("documented_access_no_profile"),
+            revoked_job.clone(),
+            vec![revoked_job.clone()],
+        ),
+    ];
+
+    for (case, version_arn, job, reported) in rows {
+        let request = params(
+            base_instant(),
+            PLATFORM,
+            &version_arn,
+            &job,
+            &[certificate_hash("documented-access")],
+        );
+
+        let (status, body) = mounted.get(&request).await;
+        assert_eq!(
+            revoked_entities(status, &body, case),
+            reported,
+            "case {case:?}: an engine carrying the writer must report its records, got \
+             {body}"
+        );
+
+        let (status, error_type, body) = unmounted.get_with_error_type(&request).await;
+        assert_eq!(
+            status, 500,
+            "case {case:?}: an engine carrying no writer of these records must answer \
+             HTTP 500, got {status} with {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("InternalServiceErrorException"),
+            "case {case:?}: expected the modelled InternalServiceErrorException, got \
+             {error_type:?} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            code, "InternalServiceErrorException",
+            "case {case:?}: expected the modelled error shape, got {body}"
+        );
+        assert_eq!(
+            message, NO_REVOCATION_RECORDS,
+            "case {case:?}: the 500 must say the revocation records are not on this \
+             engine, got {message:?}"
+        );
+    }
+}
+
 /// Whether `value` falls inside the character class the member publishes:
 /// `GetRevocationStatusRequest$platformId` is `@pattern("^[a-zA-Z0-9_-]+$")`
 /// (`smithy_query(query="operation", operation="GetRevocationStatus")`). A value outside
@@ -4004,5 +4129,419 @@ mod owner_mounted {
             "case {case:?}: the read must report the profile version the writer revoked, got \
              {body}"
         );
+    }
+}
+
+/// Which of the two emulated AWS Signer services claims a `GET /revocations`, with both
+/// mounted on one engine.
+///
+/// The rule is stated in ONE place, this crate's `Service::can_handle` (`src/service.rs`), and
+/// this module asks the code for it rather than restating it: a request is claimed by exactly
+/// one of the two services, the one whose own endpoint its resolved routing key names and whose
+/// own model publishes its first URI path segment. It needs BOTH services, because "how many
+/// services claim this request" cannot be asked of one — the condition the router turns into
+/// `500 AmbiguousService` — and both of them are this crate's own: the control plane is a
+/// dependency of this crate, and the harness above mounts the two on one engine exactly as
+/// `core/router/src/lib.rs` mounts them.
+///
+/// The rows vary what that rule generalises over: which signal resolves the routing key (a
+/// SigV4 credential scope, the `Host` label of an anonymous request), which endpoint host the
+/// request is addressed to, which service the key names (each endpoint prefix, and one
+/// neither owns), and whether the request's method and whole URI path are the ROUTE this
+/// model binds — not merely its first path segment, which a deeper path shares with it
+/// (`smithy_query(query="operation", operation="GetRevocationStatus",
+/// model_path="services/service-com-amazonaws-signerdata-signerdataplane/smithy-model/com-amazonaws-signerdata-signerdataplane.json")`
+/// binds the one route `GET /revocations`).
+///
+/// WHICH service claims a request is all this module asks. What either endpoint ANSWERS is one
+/// reading of one registry — the revocations the Signer CONTROL plane recorded, the only writer
+/// of one (`src/state.rs` says why this endpoint keeps none of its own) — so a revocation is
+/// reported at both endpoints alike, which the tables above are about.
+mod endpoint_claim {
+    use std::sync::Arc;
+
+    use serde_json::Value;
+    use smithy_server_runtime::{MultiServiceRouter, Service};
+
+    /// AWS Signer's control plane, and the data plane that publishes its own endpoint behind the
+    /// same signing name.
+    type ControlPlane =
+        service_com_amazonaws_signer_wallabyservice::EmulatedService<engine::InMemoryEngine>;
+    type DataPlane =
+        service_com_amazonaws_signerdata_signerdataplane::EmulatedService<engine::InMemoryEngine>;
+
+    /// One row of the claim table: the case, the endpoint host, the path-and-query, the service
+    /// the credential scope names (`None` for an anonymous request), and the services that must
+    /// claim it.
+    type ClaimRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Vec<&'static str>);
+
+    /// The region every request below is signed for and addressed to.
+    const REGION: &str = "us-east-1";
+
+    /// The SigV4 signing name both Signer models carry (`sigv4Name: signer` in each), and the
+    /// control plane's own endpoint prefix.
+    const SIGNING_NAME: &str = "signer";
+
+    /// The data plane's own endpoint prefix, as its model gives it (`endpointPrefix:
+    /// data-signer`) — the one key it claims.
+    const DATA_PLANE_KEY: &str = "data-signer";
+
+    /// The one URI path the data plane's model publishes, and two it does not: a path DEEPER
+    /// than that route (the route's own first segment, carrying a further segment no route of
+    /// the model binds) and the control plane's profile space. Both are for the rows that must
+    /// reach nobody.
+    const MODELLED_PATH: &str = "/revocations";
+    const DEEPER_PATH: &str = "/revocations/Claim_Probe";
+    const UNPUBLISHED_PATH: &str = "/signing-profiles/Claim_Probe";
+
+    /// The instant every request's `signatureTimestamp` names, in the ISO 8601 `date-time` form
+    /// an `@httpQuery`-bound timestamp travels in.
+    const SIGNATURE_TIMESTAMP: &str = "2023-11-14T22:13:20Z";
+
+    /// A platform id inside `PlatformId`'s own pattern (`^[a-zA-Z0-9_-]+$`).
+    const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
+
+    /// The signing profile every request's `profileVersionArn` names, and the version of it — the
+    /// two segments of [`profile_version_arn`].
+    const PROFILE_NAME: &str = "Claim_Probe";
+    const PROFILE_VERSION: &str = "v1";
+
+    /// The access key every signed row carries. No signature is verified: this router runs with
+    /// request authentication off, and a claim seam reads only the credential scope.
+    const ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
+
+    /// The endpoint host of the service `endpoint_prefix` names.
+    fn host(endpoint_prefix: &str) -> String {
+        format!("{endpoint_prefix}.{REGION}.amazonaws.com")
+    }
+
+    /// A SigV4 `Authorization` header whose credential scope names `signing_name`.
+    fn authorization(signing_name: &str) -> String {
+        format!(
+            "AWS4-HMAC-SHA256 Credential={ACCESS_KEY_ID}/20260101/{REGION}/{signing_name}/\
+             aws4_request, SignedHeaders=host, Signature=not-verified"
+        )
+    }
+
+    /// A signing-profile version ARN of this emulator's own account (`Arn`, length 20..2048),
+    /// shaped as the control plane writes one. These rows need a well-formed value and no resource
+    /// behind it: nothing of a claim decision reads the store.
+    fn profile_version_arn() -> String {
+        engine::emulator_arn(
+            "signer",
+            REGION,
+            &format!("/signing-profiles/{PROFILE_NAME}/{PROFILE_VERSION}"),
+        )
+    }
+
+    /// A signing-job ARN, in the same resource form.
+    fn job_arn() -> String {
+        engine::emulator_arn("signer", REGION, "/signing-jobs/claim-probe")
+    }
+
+    /// The `GET /revocations` query string: every one of the five `@required` `@httpQuery` members
+    /// of `GetRevocationStatus`.
+    fn revocations_query() -> String {
+        format!(
+            "{MODELLED_PATH}?signatureTimestamp={SIGNATURE_TIMESTAMP}&platformId={PLATFORM}\
+             &profileVersionArn={}&jobArn={}&certificateHashes={}",
+            profile_version_arn(),
+            job_arn(),
+            "ab".repeat(96),
+        )
+    }
+
+    /// One request: the host it is addressed to, its path-and-query, and the service its
+    /// credential scope names (`None` for an anonymous request, whose host label resolves the
+    /// key).
+    fn request(
+        endpoint_prefix: &str,
+        path_and_query: &str,
+        signed_for: Option<&str>,
+    ) -> http::Request<bytes::Bytes> {
+        let host = host(endpoint_prefix);
+        let mut builder = http::Request::builder()
+            .method("GET")
+            .uri(format!("https://{host}{path_and_query}"))
+            .header("host", &host);
+        if let Some(signing_name) = signed_for {
+            builder = builder.header("authorization", authorization(signing_name));
+        }
+        builder
+            .body(bytes::Bytes::new())
+            .expect("a well-formed request")
+    }
+
+    /// The two services, over one engine exactly as `core/router/src/lib.rs` mounts them.
+    fn signer_services(engine: &Arc<engine::InMemoryEngine>) -> (ControlPlane, DataPlane) {
+        (
+            service_com_amazonaws_signer_wallabyservice::EmulatedService::new(Arc::clone(engine)),
+            service_com_amazonaws_signerdata_signerdataplane::EmulatedService::new(Arc::clone(
+                engine,
+            )),
+        )
+    }
+
+    /// Which of the two services claim `request`, named for the assertion message. The claim
+    /// seam is asked DIRECTLY, because a router answers only "who served it".
+    fn claimants(
+        control_plane: &ControlPlane,
+        data_plane: &DataPlane,
+        request: http::Request<bytes::Bytes>,
+    ) -> Vec<&'static str> {
+        let (parts, _body) = request.into_parts();
+        [
+            ("the control plane", control_plane.can_handle(&parts)),
+            ("the data plane", data_plane.can_handle(&parts)),
+        ]
+        .into_iter()
+        .filter_map(|(name, claimed)| claimed.then_some(name))
+        .collect()
+    }
+
+    /// The status and JSON body of one dispatched request.
+    async fn answer(
+        router: &MultiServiceRouter,
+        request: http::Request<bytes::Bytes>,
+    ) -> (u16, Value) {
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        let body = if text.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        };
+        (status, body)
+    }
+
+    /// The `revokedEntities` of a 200 answer.
+    fn revoked_entities(status: u16, body: &Value, case: &str) -> Vec<String> {
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body}"
+        );
+        body["revokedEntities"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a revokedEntities list, got {body}"))
+            .iter()
+            .map(|entry| {
+                entry
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: expected every revoked entity to be a string, got \
+                             {body}"
+                        )
+                    })
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// RULE: the data plane claims the key of its own endpoint on the ROUTE its own model binds,
+    /// and the shared signing name's traffic belongs to the control plane — so no request of this
+    /// surface has two claimants and none has none.
+    #[test]
+    fn each_revocation_request_has_exactly_one_claimant() {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let (control_plane, data_plane) = signer_services(&engine);
+        let query = revocations_query();
+        let deeper_query = query.replacen(MODELLED_PATH, DEEPER_PATH, 1);
+
+        let rows: Vec<ClaimRow<'_>> = vec![
+            (
+                "signed for the shared name, at the control plane's host",
+                SIGNING_NAME,
+                query.as_str(),
+                Some(SIGNING_NAME),
+                vec!["the control plane"],
+            ),
+            (
+                "signed for the shared name, at the data plane's host",
+                DATA_PLANE_KEY,
+                query.as_str(),
+                Some(SIGNING_NAME),
+                vec!["the control plane"],
+            ),
+            (
+                "anonymous, addressed at the control plane's host",
+                SIGNING_NAME,
+                query.as_str(),
+                None,
+                vec!["the control plane"],
+            ),
+            (
+                "signed for the data plane's own endpoint",
+                DATA_PLANE_KEY,
+                query.as_str(),
+                Some(DATA_PLANE_KEY),
+                vec!["the data plane"],
+            ),
+            (
+                "anonymous, addressed at the data plane's host",
+                DATA_PLANE_KEY,
+                query.as_str(),
+                None,
+                vec!["the data plane"],
+            ),
+            (
+                // The data plane's key is narrowed to the ROUTE its model binds: a path it does
+                // not bind reaches the router's own 404 instead.
+                "the data plane's key on a path its model does not publish",
+                DATA_PLANE_KEY,
+                UNPUBLISHED_PATH,
+                Some(DATA_PLANE_KEY),
+                vec![],
+            ),
+            (
+                // Not the path space's FIRST SEGMENT but the whole route: a deeper path shares
+                // that segment with the one route and is no route this model binds, so it too
+                // is nobody's.
+                "the data plane's key on a path deeper than its one route",
+                DATA_PLANE_KEY,
+                DEEPER_PATH,
+                Some(DATA_PLANE_KEY),
+                vec![],
+            ),
+            (
+                "a deeper path carrying the route's own query string",
+                DATA_PLANE_KEY,
+                deeper_query.as_str(),
+                None,
+                vec![],
+            ),
+            (
+                "the data plane's key on the root path",
+                DATA_PLANE_KEY,
+                "/",
+                None,
+                vec![],
+            ),
+            (
+                // A key neither service owns: the request is nobody's, whichever path it names.
+                "the modelled path signed for another service entirely",
+                DATA_PLANE_KEY,
+                query.as_str(),
+                Some("s3"),
+                vec![],
+            ),
+        ];
+
+        for (case, endpoint_prefix, path_and_query, signed_for, expected) in rows {
+            let claimed = claimants(
+                &control_plane,
+                &data_plane,
+                request(endpoint_prefix, path_and_query, signed_for),
+            );
+            assert_eq!(
+                claimed, expected,
+                "case {case:?} (GET {path_and_query} at {}, signed for {signed_for:?}): expected \
+                 {expected:?} to claim it, got {claimed:?}",
+                host(endpoint_prefix)
+            );
+        }
+    }
+
+    /// And end to end through the router: every request a service claims is SERVED by it — the
+    /// one modelled read answers 200 with the `revokedEntities` list the Signer records hold (an
+    /// empty one while nothing is revoked, which the model documents as "Empty if no revocations
+    /// found") — while a request no service claims is the ROUTER's own 404 and not either
+    /// service's answer.
+    ///
+    /// What a recorded revocation makes that list carry is one reading of one registry, so it is
+    /// the same at both endpoints, which the tables above pin.
+    ///
+    /// The rows differ along the same signals the claim table varies: the endpoint host, and
+    /// whether the routing key comes from a credential scope or from the host label.
+    #[tokio::test]
+    async fn every_claimed_request_is_served_and_an_unclaimed_one_is_the_routers_own_404() {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let (control_plane, data_plane) = signer_services(&engine);
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(control_plane);
+        router.register_service(data_plane);
+
+        let query = revocations_query();
+
+        // (case, the endpoint host, the service the credential scope names)
+        let rows: Vec<(&str, &str, Option<&str>)> = vec![
+            (
+                "anonymous, addressed at the data plane's host",
+                DATA_PLANE_KEY,
+                None,
+            ),
+            (
+                "signed for the data plane's own endpoint",
+                DATA_PLANE_KEY,
+                Some(DATA_PLANE_KEY),
+            ),
+            (
+                "signed for the shared name, at the data plane's host",
+                DATA_PLANE_KEY,
+                Some(SIGNING_NAME),
+            ),
+            (
+                "signed for the shared name, at the control plane's host",
+                SIGNING_NAME,
+                Some(SIGNING_NAME),
+            ),
+            (
+                "anonymous, addressed at the control plane's host",
+                SIGNING_NAME,
+                None,
+            ),
+        ];
+
+        for (case, endpoint_prefix, signed_for) in rows {
+            let (status, body) =
+                answer(&router, request(endpoint_prefix, &query, signed_for)).await;
+            let reported = revoked_entities(status, &body, case);
+            assert_eq!(
+                reported,
+                Vec::<String>::new(),
+                "case {case:?}: nothing is revoked in these records, so the claiming service \
+                 answers an empty list, got {reported:?} ({body})"
+            );
+        }
+
+        // And a request neither service claims is the router's own refusal, not either
+        // service's: the data plane's key on a path its model does not publish, on a path
+        // DEEPER than its one route (with and without that route's own query string, which
+        // changes nothing about which route a request addresses), on the root path, and the
+        // modelled path signed for a service neither of them is.
+        let deeper_query = query.replacen(MODELLED_PATH, DEEPER_PATH, 1);
+        for (case, path_and_query, signed_for) in [
+            (
+                "the data plane's key on a path its model does not publish",
+                UNPUBLISHED_PATH,
+                Some(DATA_PLANE_KEY),
+            ),
+            (
+                "the data plane's key on a path deeper than its one route",
+                DEEPER_PATH,
+                Some(DATA_PLANE_KEY),
+            ),
+            (
+                "a path deeper than the route, carrying the route's own query string",
+                deeper_query.as_str(),
+                Some(DATA_PLANE_KEY),
+            ),
+            ("the data plane's key on the root path", "/", None),
+            (
+                "the modelled path signed for another service entirely",
+                query.as_str(),
+                Some("s3"),
+            ),
+        ] {
+            let (status, body) =
+                answer(&router, request(DATA_PLANE_KEY, path_and_query, signed_for)).await;
+            assert_eq!(
+                (status, body["__type"].as_str().unwrap_or_default()),
+                (404, "UnknownService"),
+                "case {case:?}: expected the router's 404 UnknownService, got {status} with {body}"
+            );
+        }
     }
 }

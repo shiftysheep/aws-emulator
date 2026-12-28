@@ -9,8 +9,9 @@
 //! profile — the measurements a finished ruleset evaluation run took of its dataset
 //! ([`crate::state::DataQualityProfileEntry`]) — so the read resolves the profile the
 //! `ProfileId` addresses, narrows it to one statistic where the request names one, and
-//! reports the training the clock has reached. A `ProfileId` no run minted, and a
-//! `StatisticId` the profile holds no datapoint of, resolve to no model result at all.
+//! reports the training the clock has reached. A `ProfileId` no run minted is a miss of the
+//! profile this read is addressed by, named in the refusal; a `StatisticId` the profile holds
+//! no datapoint of resolves to no model result at all.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -201,13 +202,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller sees is unchanged by this read.
         let store = state.lock();
         // `ProfileId` is `@required` with `length 1..255`, so reaching here the only question
-        // is whether any run of this account minted it.
+        // is whether any run of this account minted it. This read is addressed by the PROFILE —
+        // the `StatisticId` only narrows it — so an id the service never handed out is a miss of
+        // the profile itself and is reported as that, naming the profile that is missing, rather
+        // than as the model-result miss the narrowing below answers.
         let Some(profile) = store.data_quality_profile(&input.profile_id) else {
             return Err(GetDataQualityModelErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(
-                        crate::state::messages::DATA_QUALITY_MODEL_RESULT_NOT_FOUND.to_string(),
-                    ),
+                    message: Some(crate::state::messages::data_quality_model_profile_not_found(
+                        &input.profile_id,
+                    )),
                     from_federation_source: None,
                 },
             )

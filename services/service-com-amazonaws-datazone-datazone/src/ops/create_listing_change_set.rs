@@ -182,10 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, listing_glossary_terms, listing_name, now_ms, Listing, ListingRevision,
+            acting_identity_arn, listing_glossary_terms, listing_name, now_ms, Listing,
+            ListingRevision,
             ResourceKind, CHANGE_ACTION_PUBLISH, CHANGE_ACTION_UNPUBLISH, DOMAIN_STATUS_AVAILABLE,
             ENTITY_TYPE_ASSET, ENTITY_TYPE_DATA_PRODUCT, LIFECYCLE_SETTLE_MS,
             LISTING_STATUS_CREATING, LISTING_STATUS_INACTIVE, MAX_LISTINGS_PER_DOMAIN,
@@ -197,6 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the DataZone store is unavailable".to_string(),
             })
         })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -338,7 +342,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // snapshotted here rather than resolved on every later read.
             forms: entity_revision.forms.clone(),
             glossary_terms: listing_glossary_terms(domain, &entity_revision.glossary_terms),
-            created_by: caller_user_id(),
+            // Filled in at the write below, where the change is attributed to the DataZone
+            // user the acting principal is: resolving it may REGISTER that user's profile, so
+            // it is left until every refusal of this request is past.
+            created_by: String::new(),
             created_at_ms: now,
             client_token: input.client_token.clone(),
         };
@@ -385,6 +392,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
             let listing_id = listing.id.clone();
+            // The DataZone user this change is attributed to: the profile the domain holds for
+            // the principal making it, materialised now when it holds none for it yet.
+            let changed_by =
+                store.acting_user_id(&input.domain_identifier, &acting_identity, now);
             let Some(listing) = store
                 .domains
                 .get_mut(&input.domain_identifier)
@@ -402,7 +413,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             listing.status = LISTING_STATUS_INACTIVE.to_string();
             listing.status_due_ms = None;
             listing.updated_at_ms = now;
-            listing.updated_by = snapshot.created_by;
+            listing.updated_by = changed_by;
             listing.unpublish_client_token = input.client_token;
             // Built from the record that was actually stored, so the answer can never
             // report a change this call did not persist.
@@ -449,6 +460,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The DataZone user this change is attributed to: the profile the domain holds for the
+        // principal making it, materialised now when it holds none for it yet.
+        let changed_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The domain was proved present above, but the lookup is answered rather than
         // assumed: the response is built from the record that was actually stored, so
         // the answer can never report a listing this call did not persist.
@@ -460,7 +474,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let changed_by = snapshot.created_by.clone();
         let listing = domain.listings.entry(listing_id.clone()).or_insert(Listing {
             id: listing_id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -480,6 +493,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revision,
             ListingRevision {
                 revision,
+                created_by: changed_by.clone(),
                 ..snapshot
             },
         );

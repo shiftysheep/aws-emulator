@@ -34,11 +34,8 @@
 //! the start, because the classification under test is the front door's own.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -180,7 +177,7 @@ async fn call(router: &MultiServiceRouter, wire: Wire<'_>) -> (u16, Vec<u8>) {
         content_type,
         body,
     } = wire;
-    let mut request = http::Request::builder()
+    let built = http::Request::builder()
         .method(method)
         .uri(format!("https://{authority}{path}"))
         .header("host", authority.as_str())
@@ -188,40 +185,8 @@ async fn call(router: &MultiServiceRouter, wire: Wire<'_>) -> (u16, Vec<u8>) {
         .body(body)
         .expect("the test request builds");
     let (key_id, secret) = published();
-    let identity = Credentials::new(key_id, secret, None, None, "the published key pair").into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let fields: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        fields
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
+    let request =
+        crate::sigv4_request_signing::signed_request(built, signing_name, REGION, key_id, secret);
     let (parts, body) = request.into_parts();
     let response = router
         .dispatch(http::Request::from_parts(parts, bytes::Bytes::from(body)))

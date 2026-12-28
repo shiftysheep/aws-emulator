@@ -219,8 +219,9 @@ async fn an_enumerated_clause_lists_the_values_the_front_door_offers() {
 
 /// A value that breaks a BOUND and an expression at once is one refusal of two clauses, stated
 /// in the order the MEMBER a clause names is stated in — the expression first at most members,
-/// the bound first at an alias's target key — whichever bound it broke, and whether the
-/// expression is one the model declares or a class the front door publishes.
+/// the bound first at an alias's target key and at a key policy's name — whichever bound it
+/// broke, at whichever operation carries the member, and whether the expression is one the
+/// model declares or a class the front door publishes.
 #[tokio::test]
 async fn a_bound_and_an_expression_are_stated_in_the_members_own_order() {
     let router = router();
@@ -232,16 +233,47 @@ async fn a_bound_and_an_expression_are_stated_in_the_members_own_order() {
     let long_cluster_id = format!("cluster-{}", "1".repeat(17));
     // A key identifier past the 2048 its shape admits, carrying a character outside ASCII.
     let long_key_id = "\u{f6}".repeat(2049);
+    // A policy name one character past the 128 its shape admits
+    // (`smithy_query(query="shape",shape="PolicyNameType")`: `@length(1..128)`,
+    // `@pattern("^[\\w]+$")`), every character of which is outside that expression too, so it
+    // breaks the ceiling and the expression at once.
+    let long_policy_name = "-".repeat(129);
 
     // (case, the operation, the request, the clauses in the order the refusal states them)
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            "an empty policy name: the modelled expression, then the floor",
+            "an empty policy name: the floor, then the modelled expression",
             "GetKeyPolicy",
             json!({"KeyId": key_id, "PolicyName": ""}),
             vec![
-                pattern_clause("", "policyName", r"[\w]+"),
                 length_clause("", "policyName", "length greater than or equal to 1"),
+                pattern_clause("", "policyName", r"[\w]+"),
+            ],
+        ),
+        (
+            // The SAME member at the OTHER operation that carries it, which is what shows the
+            // order belongs to the member and not to one operation.
+            "an empty policy name on a policy put: the floor, then the modelled expression",
+            "PutKeyPolicy",
+            json!({"KeyId": key_id, "PolicyName": "", "Policy": "{}"}),
+            vec![
+                length_clause("", "policyName", "length greater than or equal to 1"),
+                pattern_clause("", "policyName", r"[\w]+"),
+            ],
+        ),
+        (
+            // ... and the CEILING of that member falls ahead of the expression as well, so the
+            // order is the member's and not the bound's.
+            "a policy name past its maximum: the ceiling, then the modelled expression",
+            "GetKeyPolicy",
+            json!({"KeyId": key_id, "PolicyName": &long_policy_name}),
+            vec![
+                length_clause(
+                    &long_policy_name,
+                    "policyName",
+                    "length less than or equal to 128",
+                ),
+                pattern_clause(&long_policy_name, "policyName", r"[\w]+"),
             ],
         ),
         (

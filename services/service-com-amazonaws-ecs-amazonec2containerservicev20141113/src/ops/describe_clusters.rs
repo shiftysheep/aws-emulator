@@ -168,12 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // One request names at most `MAX_DESCRIBE_BATCH` clusters, so the task-map
-        // scans each described cluster costs are bounded however long the list is.
+        // scans each described cluster costs are bounded however long the list is. The
+        // refusal is the sentence THIS read states that bound in: it counts the ELEMENTS of
+        // the list and names them as this operation's own refusal does
+        // ([`crate::state::more_than_elements_message`]).
         if requested.len() > crate::state::MAX_DESCRIBE_BATCH {
             return Err(DescribeClustersErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(crate::state::at_most_items_message(
-                        "clusters",
+                    message: Some(crate::state::more_than_elements_message(
+                        "Clusters",
                         crate::state::MAX_DESCRIBE_BATCH,
                     )),
                 },

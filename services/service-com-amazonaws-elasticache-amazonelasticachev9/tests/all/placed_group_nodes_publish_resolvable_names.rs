@@ -368,37 +368,25 @@ async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_v
                 row.case
             );
 
-            // What is PUBLISHED for a node AWS gives an endpoint of its own in the account's VPC
-            // — a member of a replication group — is the NAME that VPC's own resolver answers
-            // for it; a standalone Valkey or Redis OSS cluster is one socket whose pair every
-            // client of the cache is handed, and a cache in no VPC of the account is named by no
-            // resolver a client of it has, so both publish an address of this emulator's own.
+            // What is PUBLISHED for a node is an ADDRESS of this emulator's own, whether or not
+            // its cache was placed in a VPC of the account: a client dials exactly what it was
+            // handed, and the NAME that VPC's own resolver answers for the node stands beside it.
+            // (A node with a SOCKET of its own — a Memcached cluster's — publishes that name
+            // instead; every cache of this suite is served at one socket per cache.)
             {
-                let named = row.placed && row.group;
-                let parsed = address.parse::<::std::net::IpAddr>();
-                assert_eq!(
-                    parsed.is_err(),
-                    named,
-                    "case {:?}: {what} is {address:?}; a member of a group in a VPC of the \
-                     account publishes the DNS name that VPC resolves for the node, and every \
-                     other cache publishes an address of this emulator's own",
-                    row.case
-                );
-                assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(
-                        &address
-                    ),
-                    "case {:?}: {what} must be a host this emulator answers at, got {address:?}",
-                    row.case
-                );
-                if let Ok(parsed) = parsed {
-                    assert!(
-                        parsed.is_loopback(),
-                        "case {:?}: {what} must be on the interface this emulator's listeners are \
-                         bound on, got {address:?}",
+                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {:?}: {what} is {address:?}; a published endpoint is an address a \
+                         client dials",
                         row.case
-                    );
-                }
+                    )
+                });
+                assert!(
+                    parsed.is_loopback(),
+                    "case {:?}: {what} must be on the interface this emulator's listeners are \
+                     bound on, got {address:?}",
+                    row.case
+                );
             }
 
             // A member of a group placed in the account's VPC is NAMED there BESIDE that address:

@@ -52,9 +52,10 @@ pub(super) struct MachineFacts {
     /// The instruction set the function being served is configured for, as `Architectures`
     /// names it.
     architecture: String,
-    /// The name its execution environment answers to, which is that environment's own log
-    /// stream — the same reading the run's own operating-system module reports as the node name
-    /// ([`super::host_posix::install_environment_identity`]).
+    /// The name of the host it runs on, as the runtime that started the program stated it — the
+    /// same reading the run's own operating-system module reports as the node name
+    /// ([`super::host_posix::run_host_name`]), so a handler and a child it starts cannot name
+    /// two different hosts.
     node_name: String,
 }
 
@@ -68,10 +69,7 @@ impl MachineFacts {
     ) -> Self {
         Self {
             architecture: architecture.to_string(),
-            node_name: environment
-                .get(super::LOG_STREAM_VARIABLE)
-                .cloned()
-                .unwrap_or_default(),
+            node_name: super::host_posix::run_host_name(environment),
         }
     }
 

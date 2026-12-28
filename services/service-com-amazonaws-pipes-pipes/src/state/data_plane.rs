@@ -1535,13 +1535,15 @@ async fn deliver_records(
     )
     .await?;
 
-    // The target stage makes the same call on the same resource for every event of the
-    // batch, so the role is asked about it once for the batch — and only when there is an
-    // event to deliver, because a batch the enrichment emptied makes no target call at all.
+    // The target stage makes the same call for every event of the batch, so the role is
+    // asked about it once per RESOURCE those calls act on — and only when there is an event
+    // to deliver, because a batch the enrichment emptied makes no target call at all.
     if !events.is_empty() {
-        if let Some(detail) = record.refusal(decided.target.delivery_action(), &decided.target_arn)
-        {
-            return Err(FailedAttempt::withheld(Stage::Target, detail));
+        let action = decided.target.delivery_action();
+        for resource in decided.target.delivery_resources(&decided.target_arn, &events) {
+            if let Some(detail) = record.refusal(action, &resource) {
+                return Err(FailedAttempt::withheld(Stage::Target, detail));
+            }
         }
     }
 
@@ -1567,6 +1569,7 @@ async fn deliver_records(
         match deliver_batch(
             callback,
             clients,
+            record,
             &decided.target,
             &decided.target_arn,
             &payloads,
@@ -3506,9 +3509,15 @@ fn enrichment_events(returned: &[u8], arn: &str) -> Result<Vec<Value>, CallFailu
 /// delivery is attributed to ([`called_service`]), whichever form the call itself addresses
 /// that resource in — a queue is addressed by its url, and a client reading the record of a
 /// failed delivery is told the ARN it configured.
+///
+/// `record` is the pipe's live record, for a target whose delivery is made of MORE THAN ONE
+/// call and so asks about a call of its own: a log group's events go into a stream the
+/// delivery opens, which its role is granted separately from the put
+/// ([`log_group_target::put`]).
 async fn deliver_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    record: &LiveRecord<'_>,
     target: &Target,
     target_arn: &str,
     payloads: &[Delivery<'_>],
@@ -3664,7 +3673,7 @@ async fn deliver_batch(
             // nothing about the records of the batch: a call the group took is the whole batch
             // processed, and a call it refused fails the attempt
             // ([`log_group_target::put`]).
-            log_group_target::put(callback, clients, group, payloads).await?;
+            log_group_target::put(callback, clients, record, group, payloads).await?;
             Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
         }
         Target::BatchJob(job) => {
@@ -4041,6 +4050,21 @@ enum Target {
 }
 
 impl Target {
+    /// The RESOURCES the target stage's calls for `events` are authorized on: the resource
+    /// each call it makes ACTS ON.
+    ///
+    /// For every kind of target whose API acts on the configured resource itself, that is the
+    /// ARN the pipe named the target by — one resource for the whole batch, whatever the batch
+    /// carries. A log group's calls do not act on the group: `PutLogEvents` names the log
+    /// STREAM it writes into, so the resources are the streams this batch's events go into
+    /// ([`log_group_target::stream_resources`]).
+    fn delivery_resources(&self, target_arn: &str, events: &[Value]) -> Vec<String> {
+        match self {
+            Self::LogGroup(group) => log_group_target::stream_resources(group, events),
+            _ => vec![target_arn.to_string()],
+        }
+    }
+
     /// The IAM action the target stage's call is authorized under: the API call this kind
     /// of target takes its events by.
     fn delivery_action(&self) -> &'static str {
@@ -4402,6 +4426,7 @@ fn resolve_target(
                 arn,
                 parsed.region,
                 parameters.and_then(|p| p.cloud_watch_logs_parameters.as_ref()),
+                pipe_name,
             )?,
         )),
         (BATCH_NAMESPACE, batch_target::JOB_QUEUE_RESOURCE) => Ok(Target::BatchJob(

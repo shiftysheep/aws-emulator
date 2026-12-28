@@ -169,12 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, date_time, now_ms, validate_account_source,
+            acting_identity_arn, date_time, now_ms, validate_account_source,
             API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateAccountPoolErrorModeled::InternalServerException(InternalServerException {
@@ -239,8 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Derived from the caller's own credential scope, never from the request body.
-        let principal = caller_user_id();
+        // Derived from the caller's own credential scope, never from the request body: the
+        // profile the domain holds for the principal updating the pool, materialised now when
+        // it holds none for it yet.
+        let principal = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The pool was found under this same lock just above, so it is still there; an
         // impossible disappearance is reported as a server fault rather than answered as
         // though the update had been applied.

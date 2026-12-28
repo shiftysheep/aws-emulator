@@ -4,11 +4,13 @@
 //! file into an asset.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document` and the one member this service
-//! maintains in it — `mimeType` — is the generic media type of the FORM the content was stored
-//! in (text is the markdown
-//! this plane's assets are authored in, opaque bytes are a binary stream). Neither the NAME the
-//! file is stored under nor the syntax the
-//! content happens to parse as types it, and a media type the caller wrote into the
+//! maintains in it — `mimeType` — describes the file it is served for. What decides it is the
+//! asset's TYPE: an asset whose item IS the single file the caller supplied holds that
+//! caller's own file, so the media type the file's NAME publishes answers for it; an asset the
+//! plane AUTHORS as a set of files holds each of them in the form it was authored in, so the
+//! generic media type of the stored FORM answers (text is the markdown
+//! this plane's assets are authored in, opaque bytes are a binary stream). The syntax the
+//! content happens to parse as never types it, and a media type the caller wrote into the
 //! file's own metadata document is their declaration and is served unchanged.
 //!
 //! What this suite adds to the other media-type suites is the AXIS the rule has to hold over
@@ -16,7 +18,7 @@
 //! the content a `CreateAsset` carries, a `CreateAssetFile`, an `UpdateAssetFile` that rewrites
 //! one, the content an `UpdateAsset` replaces, and an entry of a zip bundle an asset's content
 //! arrived as — and every row stores it under a name whose suffix the IANA media-type registry
-//! publishes ANOTHER type for, so a write path that typed the file by its name could not pass.
+//! publishes a type for, so the two readings of a file can always be told apart.
 //! Each row is read back through `GetAssetFile` and through the
 //! `ListAssetFiles` summary, which must agree.
 
@@ -162,8 +164,8 @@ struct WriteRow {
     case: &'static str,
     written_by: WrittenBy,
     /// The path the file is stored at. Every one of them carries a suffix the IANA
-    /// media-type registry publishes a type for, and that type is what the row must NOT be
-    /// reported as unless the write declared it.
+    /// media-type registry publishes a type for, so what answers for the row — the name or
+    /// the stored form — is always visible in the value.
     path: &'static str,
     /// The `AssetFileBody` the content travels in.
     content: Value,
@@ -173,6 +175,26 @@ struct WriteRow {
     expected: &'static str,
 }
 
+/// The generic media type of the FORM an `AssetFileBody` carries its content in \u2014 the other
+/// reading of a stored file, written out here from the rule rather than read off the service.
+fn served_form_media_type(content: &Value) -> &'static str {
+    match (
+        content.get("text").and_then(Value::as_str),
+        content.get("bytes").and_then(Value::as_str),
+    ) {
+        (Some(_), _) => MEDIA_TYPE_MARKDOWN,
+        (None, Some(_)) => MEDIA_TYPE_OCTET_STREAM,
+        (None, None) => panic!("a file's content is text or bytes, got {content}"),
+    }
+}
+
+/// Whether the asset the row's write path stores its file into is one whose item IS that
+/// single file — an artifact, whose file is therefore typed by its own name — rather than a
+/// skill, whose files the plane holds in the form they were authored in.
+fn typed_by_name(written_by: &WrittenBy) -> bool {
+    matches!(written_by, WrittenBy::AssetCreate)
+}
+
 /// The rows this suite pins: one per write path, differing along the form the content arrived
 /// in (text, opaque bytes, the bytes of a bundle entry), what that content parses as (a JSON
 /// document, prose, nothing), the name it is stored under (`.json`, `.png`, `.md`, nested and
@@ -180,14 +202,15 @@ struct WriteRow {
 fn rows() -> Vec<WriteRow> {
     vec![
         WriteRow {
-            // The shape a recorded lifecycle stores: a one-file asset whose text content is a
-            // JSON document, stored at a name that names JSON, described with nothing.
+            // The shape a recorded artifact stores: a one-file asset whose text content is a
+            // JSON document, stored at a name that names JSON, described with nothing — and
+            // reported as what that name names, because the artifact IS that file.
             case: "the content a CreateAsset carries, as text at a JSON name",
             written_by: WrittenBy::AssetCreate,
             path: "data.json",
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            expected: MEDIA_TYPE_MARKDOWN,
+            expected: "application/json",
         },
         WriteRow {
             case: "the file plane's create, as text at a JSON name",
@@ -423,9 +446,10 @@ async fn create_skill_asset(router: &MultiServiceRouter, space: &str, case: &str
     minted_asset(case, &created)
 }
 
-/// RULE: the `mimeType` this service maintains for a stored asset file is the generic media
-/// type of the FORM its content was stored in — whatever its content parses as and whatever its
-/// own NAME publishes — and a
+/// RULE: the `mimeType` this service maintains for a stored asset file follows what an item
+/// of the asset's TYPE is — the file's own NAME where the item IS that single file, the
+/// generic media type of the FORM its content was stored in where the plane authors the
+/// item's files — whatever its content parses as, and a
 /// media type the caller declared in the file's own metadata document
 /// is served unchanged. The write a file arrived through does not change any of that.
 #[tokio::test]
@@ -435,21 +459,41 @@ async fn every_write_path_reports_the_media_type_of_the_form_it_stored() {
 
     for row in rows() {
         let case = row.case;
-        // The rows are discriminating along the OTHER axis these suites could be answered
-        // from: every row's name publishes a media type of its own, and no row is reported as
-        // that type, so a write path that typed the file by its name would fail the row.
+        // The rows are discriminating along the two readings a served value could come from:
+        // every row's name publishes a media type of its own, and that type is never the one
+        // the row's stored form answers with — so a row reported as the name's type cannot
+        // have been answered from the form, and a row reported as the form's type cannot have
+        // been answered from the name.
+        let published = registry_media_type_of_path(row.path);
         assert!(
-            registry_media_type_of_path(row.path).is_some(),
-            "case {case:?}: the name {:?} publishes no media type, so the row cannot show the \
-             name being ignored",
+            published.is_some(),
+            "case {case:?}: the name {:?} publishes no media type, so the row cannot tell the \
+             two readings apart",
             row.path
         );
-        assert_ne!(
-            Some(row.expected),
-            registry_media_type_of_path(row.path),
-            "case {case:?}: the row expects the very type its name publishes, so it cannot tell \
-             a name reader apart"
-        );
+        if row.described.is_some() {
+            // A declared type answers whatever either reading would say.
+        } else if typed_by_name(&row.written_by) {
+            assert_eq!(
+                Some(row.expected),
+                published,
+                "case {case:?}: an artifact's file must be reported as the type its name \
+                 publishes"
+            );
+            assert_ne!(
+                row.expected,
+                served_form_media_type(&row.content),
+                "case {case:?}: the row expects the very type its stored form answers with, so \
+                 it cannot tell a form reader apart"
+            );
+        } else {
+            assert_ne!(
+                Some(row.expected),
+                published,
+                "case {case:?}: the row expects the very type its name publishes, so it cannot \
+                 tell a name reader apart"
+            );
+        }
 
         let expected = expected_metadata(&row);
         let (asset, served) = store(&router, &space, &row).await;
@@ -487,7 +531,7 @@ async fn every_write_path_reports_the_media_type_of_the_form_it_stored() {
 
 /// The media type the IANA media-type registry publishes for the suffix of `path`, or `None`
 /// where it publishes none. Written out here from the registry rather than read off the
-/// service: it is what this suite's rows must NOT be answered with.
+/// service: it is one of the two readings this suite's rows tell apart.
 fn registry_media_type_of_path(path: &str) -> Option<&'static str> {
     let file_name = path.rsplit('/').next().unwrap_or(path);
     let (_, suffix) = file_name.rsplit_once('.')?;

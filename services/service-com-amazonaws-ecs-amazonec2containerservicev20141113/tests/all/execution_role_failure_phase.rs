@@ -70,7 +70,8 @@ const UPSTREAM_CREDENTIAL_ARN: &str =
 /// a denial fails the launch in, not which blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The log group every container below delivers through the `awslogs` driver to, created

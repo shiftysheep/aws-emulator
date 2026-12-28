@@ -1379,27 +1379,25 @@ impl StoredZone {
         }
     }
 
-    /// The `AcceleratedRecoveryStatus` EVERY projection of this zone reports: the status of
-    /// the accelerated-recovery setting the zone HOLDS, and nothing at all for a zone that
-    /// holds no setting of the feature.
+    /// The `AcceleratedRecoveryStatus` EVERY projection of this zone reports: the status the
+    /// accelerated-recovery feature is IN on this zone, which for a zone that holds no setting
+    /// of it is the off status — the feature exists on every zone that can carry it, so every
+    /// such zone reports where it stands.
     ///
     /// `HostedZoneFeatures$AcceleratedRecoveryStatus` is "the current status of accelerated
-    /// recovery for the hosted zone" and every member of that container is optional, so the
-    /// member reports a feature that has been CONFIGURED on the zone: it appears once an
-    /// `UpdateHostedZoneFeatures` has asked for a setting — moving while the zone moves to it
-    /// (`ENABLING`/`DISABLING`) and holding it afterwards (`ENABLED`/`DISABLED`) — and is
-    /// absent while nothing has configured the feature, which is what tells a caller a zone
-    /// has never had accelerated recovery configured from one that has it configured and off.
-    ///
-    /// Absence is NOT a third setting: the WRITE path reads a zone holding no setting as one
-    /// whose feature is off ([`StoredZone::accelerated_recovery_enabled`]), so a disable asked
-    /// for on such a zone changes nothing and is refused
+    /// recovery for the hosted zone", and a zone nobody has asked to enable it on is a zone
+    /// whose accelerated recovery is off: the status is reported from the zone's first moment,
+    /// `DISABLED` until an `UpdateHostedZoneFeatures` asks for a setting, then moving while the
+    /// zone moves to it (`ENABLING`/`DISABLING`) and holding it afterwards
+    /// (`ENABLED`/`DISABLED`). That is the same reading the WRITE path takes of a zone holding
+    /// no setting ([`StoredZone::accelerated_recovery_enabled`]), so a disable asked for on
+    /// such a zone changes nothing and is refused
     /// (`crate::ops::update_hosted_zone_features`).
     ///
-    /// A PRIVATE zone never carries the member either, for the stronger reason that the
-    /// update refuses to configure the feature on such a zone at all: it lets a caller "update
-    /// DNS records in your public hosted zone even when the us-east-1 region is unavailable"
-    /// (`UpdateHostedZoneFeatures`), so a private zone can never come to hold a setting of it.
+    /// A PRIVATE zone carries no status at all, because the feature does not exist on such a
+    /// zone: it lets a caller "update DNS records in your public hosted zone even when the
+    /// us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so the update refuses to
+    /// configure it on a private zone and that zone has no status of it to report.
     ///
     /// Derived from the setting the last accepted update left and the clock (see
     /// [`AcceleratedRecovery::status`]), so a zone still moving to its setting reports the
@@ -1412,9 +1410,11 @@ impl StoredZone {
         if self.private_zone {
             return None;
         }
-        self.accelerated_recovery
-            .as_ref()
-            .map(AcceleratedRecovery::status)
+        Some(
+            self.accelerated_recovery
+                .as_ref()
+                .map_or(ACCELERATED_RECOVERY_DISABLED, AcceleratedRecovery::status),
+        )
     }
 
     /// The change-guardrail statuses a projection reports for this zone: one
@@ -2126,8 +2126,8 @@ impl Default for ComAmazonawsRoute53Awsdnsv20130401State {
 }
 
 impl ComAmazonawsRoute53Awsdnsv20130401State {
-    /// Mint a hosted-zone id: `Z` plus 14 uppercase alphanumerics, the shape
-    /// Route 53 returns (`Z1D633PJN98FT9`). Retried until it is unused.
+    /// Mint a hosted-zone id: `Z` plus [`ID_BODY_LEN`] uppercase alphanumerics,
+    /// the shape Route 53 returns (`Z1D633PJN98FT9`). Retried until it is unused.
     pub fn mint_zone_id(&mut self) -> String {
         loop {
             let id = self.ids.mint('Z', ID_BODY_LEN);
@@ -2396,9 +2396,9 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
         }
     }
 
-    /// Mint a reusable delegation set id: `N` plus 14 uppercase alphanumerics,
-    /// the shape Route 53 returns (`N1PA6795SAMPLE`). Retried until it is
-    /// unused.
+    /// Mint a reusable delegation set id: `N` plus [`ID_BODY_LEN`] uppercase
+    /// alphanumerics, the shape Route 53 returns (`N1PA6795SAMPLE`). Retried
+    /// until it is unused.
     pub fn mint_delegation_set_id(&mut self) -> String {
         loop {
             let id = self.ids.mint('N', ID_BODY_LEN);
@@ -2582,8 +2582,8 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
     }
 
     /// Record a newly submitted change and return it, so the caller can render
-    /// the `ChangeInfo` it just persisted. The id is `C` plus 14 uppercase
-    /// alphanumerics, the shape Route 53 returns (`C2682N5HXP0BZ4`).
+    /// the `ChangeInfo` it just persisted. The id is `C` plus [`ID_BODY_LEN`]
+    /// uppercase alphanumerics, the shape Route 53 returns (`C2682N5HXP0BZ4`).
     pub fn submit_change(&mut self, comment: Option<String>) -> StoredChange {
         let id = loop {
             let id = self.ids.mint('C', ID_BODY_LEN);
@@ -2778,8 +2778,20 @@ impl ComAmazonawsRoute53Awsdnsv20130401State {
 }
 
 /// The number of characters after the single-letter prefix in a Route 53
-/// resource id (`Z1D633PJN98FT9`, `C2682N5HXP0BZ4`).
-const ID_BODY_LEN: usize = 14;
+/// resource id (`Z1D633PJN98FT9`, `C2682N5HXP0BZ4`), which is THIRTEEN: an id of
+/// this form is fourteen characters long, its prefix included.
+///
+/// SOURCE: the ids this API's own documentation reports — the hosted zone
+/// `CreateHostedZone` announces in its `Location` (`Z1PA6795UKMFR9`), the change
+/// a `ChangeInfo` carries (`C2682N5HXP0BZ4`) — and the ids of real Route 53
+/// zones this tree already holds as reference data
+/// (`::service_common::elb_hosted_zones::ELB_HOSTED_ZONES`: `Z268VQBMOI5EKX`,
+/// `Z3DQVH9N71FHZ0`, `ZS929ML54UICD`), none of them longer than that. The FIELD
+/// is wider — [`MAX_ZONE_ID_PAYLOAD`] is what this API still DECODES, read off
+/// its own refusals — but the ids it ISSUES carry this width, and a client that
+/// reads one out of a URL this service announces, or stores it to address the
+/// resource later, is handed an id of the issued form.
+const ID_BODY_LEN: usize = 13;
 
 /// A count or a quota as the `long` the count and limit shapes carry
 /// (`HealthCheckCount` and `HostedZoneCount` are `long`, `UsageCount` is

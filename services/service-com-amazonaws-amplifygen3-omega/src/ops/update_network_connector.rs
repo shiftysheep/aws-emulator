@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateNetworkConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateNetworkConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateNetworkConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: changes the network connector its `NetworkConnectorName` addresses in
+//! [`crate::state::ComAmazonawsAmplifygen3OmegaState::network_connectors`] — the members
+//! the request states replace the stored ones, the members it leaves out state no change,
+//! and the connector records the instant it was changed and reports `UPDATING` until the
+//! change has settled.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +154,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateNetworkConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateNetworkConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateNetworkConnector"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Every modeled constraint on this input — the name's length and pattern, each
+        // list's length, every subnet and security group id's own pattern and the role
+        // ARN's pattern — is already refused by the boundary validator before this handler
+        // runs, so reaching here means every member the request states is one the connector
+        // may carry.
+        let now = crate::state::now();
+        let mut store = state.lock();
+        // A write walks the connectors, so it is where the records of the deletes the clock
+        // has already settled are dropped; what remains afterwards is what this account
+        // still holds.
+        store.reclaim_deleted_network_connectors(now);
+
+        let Some(connector) = store.network_connector_mut(&input.network_connector_name, now)
+        else {
+            return Err(not_found(
+                crate::state::network_connector_not_found_message(&input.network_connector_name),
+            ));
+        };
+        // A connector a delete is already taking away is on its way out of this account, so
+        // a change to it conflicts with the state it is in rather than resurrecting it.
+        if connector.is_deleting() {
+            return Err(conflict(crate::state::network_connector_deleting_message(
+                &input.network_connector_name,
+            )));
+        }
+
+        connector.update(
+            input.subnet_ids,
+            input.security_group_ids,
+            input.network_connector_role_arn,
+            now,
+        );
+
+        // The status this call answers is the one the connector reports at the instant of
+        // the update, read off the record it just wrote rather than stated twice.
+        Ok(UpdateNetworkConnectorOutput {
+            status: connector.reported_status(now),
+        })
     }
+}
+
+/// The 404 for a name this account holds no network connector under — never created, or
+/// taken away by a delete.
+fn not_found(message: String) -> UpdateNetworkConnectorError {
+    UpdateNetworkConnectorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 409 for a change to a connector a delete is already taking away.
+fn conflict(message: String) -> UpdateNetworkConnectorError {
+    UpdateNetworkConnectorErrorModeled::ConflictException(ConflictException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> UpdateNetworkConnectorError {
+    UpdateNetworkConnectorErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

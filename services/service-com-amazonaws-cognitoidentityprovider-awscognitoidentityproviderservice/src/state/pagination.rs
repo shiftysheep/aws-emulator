@@ -79,6 +79,13 @@ pub const PAGINATION_TOKEN_INVALID_RETRY_MESSAGE: &str =
 /// stop. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
 pub const PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE: &str = "Invalid pagination token provided";
 
+/// The same refusal as the SESSION listings word it: the sentence that names the member
+/// the token arrived in and states what a usable one is — a token a PRIOR response of the
+/// listing returned. Fixed text in full, naming neither the token nor the user or pool
+/// whose sessions were listed. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
+pub const PAGINATION_TOKEN_NOT_FROM_A_PRIOR_RESPONSE_MESSAGE: &str =
+    "NextToken was invalid. Only include a token that was returned in a prior response.";
+
 /// The listing a device page token belongs to, as the refusal of a token that does not
 /// decode NAMES it ([`pagination_token_decode_failure_message`]): the device listing
 /// itself, which is the operation the administrative wrapper lists through as well.

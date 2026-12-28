@@ -471,16 +471,33 @@ fn alarm_identifier_eq(left: Option<&AlarmIdentifier>, right: Option<&AlarmIdent
     }
 }
 
-/// Whether a string member of a `HealthCheckConfig` carries a value at all.
+/// Whether a string member of a `HealthCheckConfig` NAMES something.
 ///
 /// Every one of those members is modelled with a minimum length of 0, so an
-/// empty (or whitespace-only) value reaches a handler; it names no endpoint, no
-/// path and no string to search for, so it counts as absent wherever a rule asks
-/// whether the member was given. The ONE predicate every health-check rule asks
-/// that question through, so the create that persists a configuration and the
-/// update that changes one cannot disagree about what "given" means.
+/// empty (or whitespace-only) value reaches a handler; it names no endpoint and
+/// no address, so it answers no wherever a rule asks what the member names. The
+/// ONE predicate every health-check rule asks that question through, so the
+/// create that persists a configuration and the update that changes one cannot
+/// disagree about what a member names. Whether the request SPECIFIED the member
+/// at all is a different question, asked through
+/// [`health_check_member_specified`].
 pub fn health_check_member_given(member: Option<&str>) -> bool {
     member.map(str::trim).is_some_and(|value| !value.is_empty())
+}
+
+/// Whether a request SPECIFIED a string member of a `HealthCheckConfig`.
+///
+/// A member whose string shape admits the empty string (`@length` minimum 0, which is
+/// what `SearchString`, `ResourcePath`, `FullyQualifiedDomainName` and `IPAddress`
+/// carry: `smithy_query(query="shape",shape="SearchString")`) carries the empty string
+/// as a VALUE, not as an absence — so what decides whether the request specified the
+/// member is whether it carried the member at all. The rules that ask whether a `Type`
+/// takes a member, and whether a `Type` that needs one was given it, ask THIS question;
+/// the rules about what a member's value NAMES — an endpoint a checker can reach —
+/// ask [`health_check_member_given`] instead, because an empty address names no
+/// endpoint whether or not it was specified.
+pub fn health_check_member_specified(member: Option<&str>) -> bool {
+    member.is_some()
 }
 
 /// `sentence` opened with the clause Route 53 puts in front of a refusal that is
@@ -609,6 +626,22 @@ fn only_this_type_message(only: &str, named: &str) -> String {
     ))
 }
 
+/// The noun phrase Route 53 reads `InsufficientDataHealthStatus` out as when refusing a
+/// `Type` that has no insufficient-data behaviour at all.
+///
+/// The member names what to report "when CloudWatch has insufficient data about the
+/// metric to determine the alarm state", which only the alarm-reading type has — and
+/// Route 53 words the member by the FAMILY of check the sentence is about, exactly as it
+/// names the family itself ([`health_check_family_prose`]): a check whose health its own
+/// checkers observe is told about a health STATE, and one whose health is derived without
+/// any checker about a health STATUS.
+fn insufficient_data_member_prose(kind: &str) -> &'static str {
+    if ENDPOINT_HEALTH_CHECK_TYPES.contains(&kind) {
+        return "an insufficient data health state";
+    }
+    "an insufficient data health status"
+}
+
 /// One `HealthCheckConfig` member and the `Type`s whose behaviour it describes.
 ///
 /// `HealthCheckConfig` is ONE shape for every kind of health check, so most of its
@@ -660,7 +693,7 @@ fn health_check_list_given(members: Option<&Vec<String>>) -> bool {
 const TYPE_SCOPED_MEMBERS: &[TypeScopedMember] = &[
     TypeScopedMember {
         types: ENDPOINT_HEALTH_CHECK_TYPES,
-        carried: |config| health_check_member_given(config.ip_address.as_deref()),
+        carried: |config| health_check_member_specified(config.ip_address.as_deref()),
         message: |kind| member_not_taken_message(kind, "an IP address"),
     },
     TypeScopedMember {
@@ -677,17 +710,19 @@ const TYPE_SCOPED_MEMBERS: &[TypeScopedMember] = &[
     },
     TypeScopedMember {
         types: &["HTTP", "HTTPS", "HTTP_STR_MATCH", "HTTPS_STR_MATCH"],
-        carried: |config| health_check_member_given(config.resource_path.as_deref()),
+        carried: |config| health_check_member_specified(config.resource_path.as_deref()),
         message: |kind| member_not_taken_message(kind, "a resource path"),
     },
     TypeScopedMember {
         types: ENDPOINT_HEALTH_CHECK_TYPES,
-        carried: |config| health_check_member_given(config.fully_qualified_domain_name.as_deref()),
+        carried: |config| {
+            health_check_member_specified(config.fully_qualified_domain_name.as_deref())
+        },
         message: |kind| member_not_taken_message(kind, "a fully qualified domain name"),
     },
     TypeScopedMember {
         types: STRING_MATCH_HEALTH_CHECK_TYPES,
-        carried: |config| health_check_member_given(config.search_string.as_deref()),
+        carried: |config| health_check_member_specified(config.search_string.as_deref()),
         message: |kind| member_not_taken_message(kind, "a search string"),
     },
     TypeScopedMember {
@@ -727,18 +762,18 @@ const TYPE_SCOPED_MEMBERS: &[TypeScopedMember] = &[
     TypeScopedMember {
         types: &[HEALTH_CHECK_TYPE_CLOUDWATCH_METRIC],
         carried: |config| {
-            health_check_member_given(config.insufficient_data_health_status.as_deref())
+            health_check_member_specified(config.insufficient_data_health_status.as_deref())
         },
         message: |kind| {
             as_invalid_parameter(member_not_taken_message_for(
                 health_check_family_prose(kind),
-                "an insufficient data health state",
+                insufficient_data_member_prose(kind),
             ))
         },
     },
     TypeScopedMember {
         types: &[HEALTH_CHECK_TYPE_RECOVERY_CONTROL],
-        carried: |config| health_check_member_given(config.routing_control_arn.as_deref()),
+        carried: |config| health_check_member_specified(config.routing_control_arn.as_deref()),
         message: |_| only_this_type_message("recovery control", "a routing control ARN"),
     },
 ];
@@ -809,8 +844,13 @@ pub fn health_check_config_problem(config: &HealthCheckConfig) -> Option<String>
         }
         // `SearchString`: "If the value of Type is HTTP_STR_MATCH or
         // HTTPS_STR_MATCH, the string that you want Amazon Route 53 to search
-        // for in the response body".
-        if STRING_MATCH_HEALTH_CHECK_TYPES.contains(&kind) && !given(&config.search_string) {
+        // for in the response body" — so a type that searches a body has to be
+        // GIVEN the string, and the empty string is one of the strings its shape
+        // carries (`@length` minimum 0), so a request that carried the member is
+        // a request that specified it.
+        if STRING_MATCH_HEALTH_CHECK_TYPES.contains(&kind)
+            && !health_check_member_specified(config.search_string.as_deref())
+        {
             return Some(MISSING_SEARCH_STRING_MESSAGE.to_string());
         }
         return None;

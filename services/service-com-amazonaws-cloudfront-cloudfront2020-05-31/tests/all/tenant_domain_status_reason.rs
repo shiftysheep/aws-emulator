@@ -485,3 +485,152 @@ async fn a_managed_certificate_serves_the_domain_once_the_clock_issues_it() {
         ::tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
+
+/// RULE: a domain is `active` only while this account's CONTROL of the name is established,
+/// which is a property of the NAME and of nothing else — not of the certificate that would
+/// serve it, not of the connection group the record points at, and not of the tenant. The one
+/// proof anything here can read is this service's own DNS view, so a name it resolves to a
+/// CloudFront resource of the account is active and a name in a customer's zone is `inactive`
+/// with control over it not established, however the tenant is configured.
+///
+/// The rows span what the rule generalises over: WHICH CloudFront resource the name resolves to
+/// (the tenant's own connection group, another group the tenant is not routed through, a
+/// standard distribution's own published address) against a name nothing here resolves, and
+/// WHAT would serve it (a certificate of the tenant's own, or none at all) — one tenant holding
+/// every one of them at once, so the status is read per domain and not per tenant. The
+/// certificate a create asks CloudFront for is what ADMITS a claim on an unresolved name; it is
+/// asserted here not to make that name active.
+#[tokio::test]
+async fn control_of_the_name_decides_the_status_whatever_would_serve_it() {
+    let router = emulator();
+    let distribution = multi_tenant_distribution(&router, "control-of-the-name", false).await;
+    let (group, own_endpoint) = connection_group(&router, "control-own-group").await;
+    let (_, other_endpoint) = connection_group(&router, "control-other-group").await;
+    let standard_endpoint = {
+        let created = create_distribution(
+            &router,
+            &crate::distribution_lifecycle::config("the address a tenant claims", "control-std")
+                .xml(),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case the standard distribution: expected HTTP 201, got {} with {}",
+            created.status, created.raw
+        );
+        created
+            .root()
+            .find_text("DomainName")
+            .expect("the create carries a DomainName")
+            .to_string()
+    };
+    let unresolved = UNRESOLVED_DOMAIN.to_string();
+
+    // (case, the domain, whether this service resolves it to a CloudFront resource)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "the routing endpoint of the group the tenant is routed through",
+            own_endpoint,
+            true,
+        ),
+        (
+            "the routing endpoint of another group of the account",
+            other_endpoint,
+            true,
+        ),
+        (
+            "the published address of a standard distribution of the account",
+            standard_endpoint,
+            true,
+        ),
+        ("a name in a customer's zone", unresolved, false),
+    ];
+
+    // One tenant holding every row's domain, its claim on the unresolved one admitted by the
+    // certificate request the create carries.
+    let domains: String = rows
+        .iter()
+        .map(|(_, domain, _)| format!("<member><Domain>{}</Domain></member>", escape(domain)))
+        .collect();
+    let body = format!(
+        "<CreateDistributionTenantRequest \
+         xmlns=\"http://cloudfront.amazonaws.com/doc/{API_VERSION}/\">\
+         <DistributionId>{distribution}</DistributionId><Name>control-of-the-name</Name>\
+         <Domains>{domains}</Domains>\
+         <Parameters><member><Name>tenantName</Name><Value>control</Value></member></Parameters>\
+         <ConnectionGroupId>{group}</ConnectionGroupId>\
+         <Customizations><Certificate><Arn>{}</Arn></Certificate></Customizations>{}\
+         </CreateDistributionTenantRequest>",
+        escape(CUSTOMIZATION_CERTIFICATE_ARN),
+        managed_certificate_request()
+    );
+    let created = create_distribution_tenant(&router, &body).await;
+    assert_eq!(
+        created.status, 201,
+        "case the tenant holding every row: expected HTTP 201, got {} with {}",
+        created.status, created.raw
+    );
+    let id = created
+        .root()
+        .descendant("DistributionTenant")
+        .and_then(|tenant| tenant.text_at("Id"))
+        .expect("the create carries a tenant Id")
+        .to_string();
+
+    // The CONDITION the clock owes is the certificate's issuance, which is what the first row
+    // waits for; the statuses are then read off the one record, per domain.
+    let deadline = Instant::now() + READY_DEADLINE;
+    let read = loop {
+        let read = get_tenant(&router, &id).await;
+        let statuses = reported_statuses(&read);
+        if statuses.first().map(|(_, status)| status.as_str()) == Some(DOMAIN_STATUS_ACTIVE) {
+            break read;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case the tenant holding every row: the resolved domain never became \
+             {DOMAIN_STATUS_ACTIVE}, last answer {}",
+            read.raw
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    };
+
+    let reported = reported_statuses(&read);
+    for (index, (case, domain, resolves)) in rows.iter().enumerate() {
+        let expected = if *resolves {
+            DOMAIN_STATUS_ACTIVE
+        } else {
+            DOMAIN_STATUS_INACTIVE
+        };
+        let (reported_domain, status) = reported
+            .get(index)
+            .unwrap_or_else(|| panic!("case {case}: the read reports no domain at {index}"));
+        assert_eq!(
+            (reported_domain.as_str(), status.as_str()),
+            (domain.as_str(), expected),
+            "case {case}: expected {domain} to be {expected}, got {reported:?} in {}",
+            read.raw
+        );
+    }
+}
+
+/// Every `(Domain, Status)` a tenant document reports, in document order.
+fn reported_statuses(answer: &Answer) -> Vec<(String, String)> {
+    answer
+        .root()
+        .descendant("DistributionTenant")
+        .and_then(|tenant| tenant.child("Domains"))
+        .map(|domains| {
+            domains
+                .children_named("member")
+                .into_iter()
+                .map(|member| {
+                    (
+                        member.text_at("Domain").unwrap_or_default().to_string(),
+                        member.text_at("Status").unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}

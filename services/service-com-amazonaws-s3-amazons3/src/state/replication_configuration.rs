@@ -432,6 +432,11 @@ fn minutes_refusal(
 /// the destination, so the configuration has to name that key for the rule to be applicable at
 /// all. Which of those objects the rule then COPIES is the status's own question, read where
 /// the replication is carried out ([`super::replication`]).
+///
+/// And the requirement holds in BOTH directions: a destination naming the
+/// `EncryptionConfiguration` while the rule selects none of the KMS-encrypted objects states a
+/// key that would seal nothing, which is refused the same way
+/// ([`MISSING_SSE_KMS_ENCRYPTED_OBJECTS_MESSAGE`]).
 fn source_selection_refusal(
     rule: &ReplicationRule,
 ) -> Option<ReplicationConfigurationRefusal> {
@@ -439,8 +444,22 @@ fn source_selection_refusal(
         .source_selection_criteria
         .as_ref()
         .is_some_and(|criteria| criteria.sse_kms_encrypted_objects.is_some());
+    let names_encryption = rule.destination.encryption_configuration.is_some();
     if !opted_in {
-        return None;
+        // The requirement read the OTHER way: a destination carrying an
+        // `EncryptionConfiguration` states the key a replica of a KMS-ENCRYPTED object is
+        // sealed under, and the `SseKmsEncryptedObjects` beside it is what puts S3 in charge of
+        // those objects at all — "to replicate Amazon Web Services KMS-encrypted objects, add
+        // the following: `SourceSelectionCriteria`, `SseKmsEncryptedObjects`, `Status`,
+        // `EncryptionConfiguration`, and `ReplicaKmsKeyID`" names the five together. So a rule
+        // naming the container and selecting none of those objects asks for a key that seals
+        // nothing, which is a configuration S3 cannot carry out rather than a payload it cannot
+        // parse ([`MISSING_SSE_KMS_ENCRYPTED_OBJECTS_MESSAGE`], recorded behaviour).
+        return names_encryption.then(|| {
+            ReplicationConfigurationRefusal::invalid_request(
+                MISSING_SSE_KMS_ENCRYPTED_OBJECTS_MESSAGE,
+            )
+        });
     }
     let names_key = rule
         .destination
@@ -893,6 +912,12 @@ pub const REPLICATION_METRICS_ELEMENT: &str = "ReplicationMetrics";
 pub const MISSING_REPLICA_KEY_MESSAGE: &str =
     "ReplicaKmsKeyID or UseSourceMultiRegionKey must be specified in EncryptionConfiguration \
      when SseKmsEncryptedObjects is enabled.";
+
+/// The `<Message>` S3 refuses the same requirement read the other way with — a destination that
+/// names the key and a rule that selects none of the objects sealed under it: the requirement
+/// itself, as fixed text naming the member the rule owes and the container that owes it.
+pub const MISSING_SSE_KMS_ENCRYPTED_OBJECTS_MESSAGE: &str =
+    "SseKmsEncryptedObjects must be specified if EncryptionConfiguration is present.";
 
 /// The `<Message>` S3 refuses a configuration two of whose rules cover overlapping prefixes
 /// with.

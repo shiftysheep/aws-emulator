@@ -209,30 +209,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // asked for is limited by the status the setting carries, which is the modelled
         // refusal for exactly that, stated by this service's shared sentence for it: the
         // status that refused the call is not disclosed.
-        let current = directory
+        let settled = directory
             .ldaps_settings
-            .get(&input.r#type)
-            .map(|setting| setting.status.clone());
-        if current.as_deref() != Some(crate::state::LDAPS_STATUS_ENABLED) {
+            .get_mut(&input.r#type)
+            .filter(|setting| setting.status == crate::state::LDAPS_STATUS_ENABLED);
+        let Some(setting) = settled else {
             return Err(DisableLDAPSErrorModeled::InvalidLDAPSStatusException(
                 crate::state::refusal(crate::state::invalid_ldaps_status(
                     crate::state::LDAPS_ACTION_DISABLE,
                 )),
             )
             .into());
-        }
+        };
 
         // The request is accepted. The deactivation is in force the instant this call
-        // answers, and nothing failed on the way, so there is no state change to describe
-        // in `LDAPSStatusReason`.
-        directory.ldaps_settings.insert(
-            input.r#type.clone(),
-            crate::state::LdapsSetting {
-                status: crate::state::LDAPS_STATUS_DISABLED.to_string(),
-                status_reason: None,
-                last_updated: now,
-            },
-        );
+        // answers, and that deactivation IS a state change `LDAPSStatusReason` describes,
+        // so the setting carries the sentence Directory Service words a completed
+        // deactivation with (`crate::state::LDAPS_DISABLED_REASON`) beside the off status
+        // it explains, in place of the one the activation worded.
+        setting.status = crate::state::LDAPS_STATUS_DISABLED.to_string();
+        setting.status_reason = Some(crate::state::LDAPS_DISABLED_REASON.to_string());
+        setting.last_updated = now;
 
         Ok(DisableLDAPSOutput {})
     }

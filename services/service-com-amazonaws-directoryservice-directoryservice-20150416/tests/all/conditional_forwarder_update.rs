@@ -73,11 +73,13 @@ fn forwarder_request(
 }
 
 /// What a request member holding `addrs` must come back as: the list in the order it was
-/// sent, or absent when the request named no address of that family.
+/// sent, and an EMPTY list where the request named no address of that family — the member
+/// is part of a forwarder's projection, so it is reported whether or not it holds an
+/// address.
 fn expected_list(addrs: &Option<Vec<&'static str>>) -> Value {
     match addrs {
-        Some(addrs) if !addrs.is_empty() => json!(addrs),
-        _ => Value::Null,
+        Some(addrs) => json!(addrs),
+        None => json!([]),
     }
 }
 

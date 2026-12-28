@@ -101,7 +101,7 @@ fn configuration(
 async fn a_directory_create_states_its_placement_and_its_redundancy() {
     let router = router();
 
-    let rows: [ConfigurationRow; 6] = [
+    let rows: [ConfigurationRow; 9] = [
         (
             "every element the placement needs",
             configuration(
@@ -151,6 +151,25 @@ async fn a_directory_create_states_its_placement_and_its_redundancy() {
             )),
         ),
         (
+            // The same two placements under a Region the model's own enum DOES publish: which
+            // Regions that enum names is no part of what a document states, so both are the
+            // one document fault. (`us-east-1` above is the Region
+            // `BucketLocationConstraint` publishes no value for, whose value is withheld from
+            // the codec, so the two rows together pin that the reading is enum-independent.)
+            "a published Region stated beside the zone",
+            configuration(
+                Some("eu-west-1"),
+                Some(ZONE),
+                Some("SingleAvailabilityZone"),
+                Some("Directory"),
+            ),
+            Some((
+                "MalformedXML",
+                "The XML you provided was not well-formed or did not validate against our \
+                 published schema",
+            )),
+        ),
+        (
             "another Region stated beside the zone",
             configuration(
                 Some("us-west-2"),
@@ -162,6 +181,38 @@ async fn a_directory_create_states_its_placement_and_its_redundancy() {
                 "MalformedXML",
                 "The XML you provided was not well-formed or did not validate against our \
                  published schema",
+            )),
+        ),
+        (
+            // The same Region with NO zone beside it: the document then states no placement a
+            // directory bucket can have at all, and the member at fault is the `Bucket`
+            // container's own `Type` — `BucketType` publishes the one value `Directory`, which
+            // is not a kind a create placing its bucket in a Region can make.
+            "a Region stated with no zone, beside the bucket kind",
+            configuration(
+                Some("us-west-2"),
+                None,
+                Some("SingleAvailabilityZone"),
+                Some("Directory"),
+            ),
+            Some((
+                "InvalidRequest",
+                "Invalid Bucket Type value for Bucket configuration.",
+            )),
+        ),
+        (
+            // And the same with a Region the model publishes no value for, whose value is
+            // withheld from the codec: what the caller spelled is still what it is judged by.
+            "an unpublished Region stated with no zone, beside the bucket kind",
+            configuration(
+                Some("us-east-1"),
+                None,
+                Some("SingleAvailabilityZone"),
+                Some("Directory"),
+            ),
+            Some((
+                "InvalidRequest",
+                "Invalid Bucket Type value for Bucket configuration.",
             )),
         ),
     ];

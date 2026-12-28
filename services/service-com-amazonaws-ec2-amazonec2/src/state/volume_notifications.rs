@@ -149,7 +149,17 @@ pub const VOLUME_CREATE_FAILED: &str = "failed";
 /// within a single transition span and far below the volumes this store holds at all
 /// ([`crate::state::MAX_STORED_VOLUMES`]), so an ordinary client never meets it and a flood
 /// of creates cannot grow this process without limit.
-pub const MAX_CONCURRENT_VOLUME_PUBLICATIONS: usize = 64;
+///
+/// The figure is a PER-PROCESS one while the creates that earn these outcomes arrive PER STORE, so
+/// it is set for the many stores one process can hold — one emulator serving several callers, and
+/// this crate's own test suite, whose volume creates run side by side — rather than for the creates
+/// of a single one, which is what 64 was: with that figure the suite itself could fill the slots and
+/// an owed outcome went unpublished. The figure is therefore sized for the stores a process holds
+/// rather than read off anything the service publishes, and the right shape for it is a slot per
+/// STORE, which is a change to make across every notification of this crate rather than here. An
+/// outcome that finds no slot is still dropped rather than delayed, which is what keeps the work in
+/// flight bounded.
+pub const MAX_CONCURRENT_VOLUME_PUBLICATIONS: usize = 512;
 
 /// The slots those publications take, one each, held until the publication ends.
 static PUBLICATION_SLOTS: ::tokio::sync::Semaphore =

@@ -1608,6 +1608,74 @@ mod tests {
         }
     }
 
+    /// Where the service's clock may sit relative to the window being resolved:
+    /// long before it, inside the period its requested end falls in, on that
+    /// end's own instant, a few seconds past it, and long after it. The end
+    /// bound is read off the REQUEST, so none of these may move it.
+    const CLOCK_PLACEMENTS: &[(&str, i64)] = &[
+        ("a clock a week before the requested end", -7 * 86_400),
+        ("a clock a second before the requested end", -1),
+        ("a clock at the requested end", 0),
+        ("a clock twenty-three seconds past the requested end", 23),
+        ("a clock a week past the requested end", 7 * 86_400),
+    ];
+
+    /// RULE: the reported end bound is a function of the REQUEST alone — the
+    /// requested `EndTime` raised to the next boundary of the effective period —
+    /// so the same window resolved against any clock reports the same bound, and
+    /// that bound is never more than one period past the end the caller asked
+    /// for. A bound drawn from the clock instead (its period's floor, or that
+    /// floor plus a period) would move with the clock and could name a boundary
+    /// many periods away from the requested end.
+    #[test]
+    fn the_end_bound_follows_the_requested_end_and_not_the_clock() {
+        for row in ROWS {
+            for &period in PERIODS {
+                let end = CLOCK + row.end_offset;
+                let start = end - 10 * period;
+                // Both an end the caller aligned and ends carrying a sub-second
+                // remainder, which is the shape of an end read off a client's own
+                // clock.
+                for nanos in [0_u32, 1_000, 508_235_000, 999_999_999] {
+                    let requested = DateTime::from_secs_and_nanos(end, nanos);
+                    let expected = ceil_to(end + i64::from(nanos > 0), period);
+                    for (clock_case, offset) in CLOCK_PLACEMENTS {
+                        let window =
+                            aligned_window(at(start), requested, Some(period as i32), at(end + offset))
+                                .unwrap_or_else(|why| {
+                                    panic!(
+                                        "case {:?} / {clock_case} / nanos={nanos} / period={period}: \
+                                         expected a window, got {why}",
+                                        row.case
+                                    )
+                                });
+                        assert_eq!(
+                            window.end, expected,
+                            "case {:?} / {clock_case} / nanos={nanos} / period={period}: expected \
+                             the end bound at {expected}, the boundary at or after the requested \
+                             end, got {}",
+                            row.case, window.end
+                        );
+                        assert!(
+                            window.end >= end,
+                            "case {:?} / {clock_case} / nanos={nanos} / period={period}: expected \
+                             an end bound at or after the requested end {end}, got {}",
+                            row.case,
+                            window.end
+                        );
+                        assert!(
+                            window.end <= end + period,
+                            "case {:?} / {clock_case} / nanos={nanos} / period={period}: expected \
+                             an end bound within one period of the requested end {end}, got {}",
+                            row.case,
+                            window.end
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// RULE: the SERIES over the window stops at the end of the period the
     /// service's clock is inside, so no data point is reported for a period the
     /// clock has not entered — however far out the reported end bound lies.

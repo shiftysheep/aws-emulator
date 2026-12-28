@@ -448,7 +448,9 @@ async fn a_lock_request_the_service_cannot_serve_is_refused() {
             "a report asked for a page below the smallest the member publishes",
             "DescribeLockedSnapshots",
             vec![p("MaxResults", "1")],
-            "InvalidMaxResults",
+            // This read is refused at AWS's MODEL layer, whose validation clause names the page
+            // size by the name that layer gives it, under EC2's generic invalid-request code.
+            "InvalidRequest",
             String::new(),
         ),
         (

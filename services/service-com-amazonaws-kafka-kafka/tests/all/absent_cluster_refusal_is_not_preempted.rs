@@ -19,15 +19,13 @@
 //! the error code is told to create or re-resolve the cluster rather than sent to
 //! correct a body member or to remediate a policy.
 //!
-//! The one thing decided AHEAD of the absence is what the REQUEST ALONE
-//! decides, which names no resource to resolve: the SHAPE of a reference the
-//! request carries. A body member an operation reads as an ARN of a particular
-//! kind — `BatchAssociateScramSecret`'s `SecretArnList` — is judged on its own
-//! shape before the cluster the request is addressed to is resolved, because no
-//! cluster the caller could provision would make such a value readable
-//! (`scram_secret_reference_order.rs` carries that table). The association
-//! appears here with a READABLE list, so the absence is the only thing left for
-//! its rows to be answered on, and the exception is pinned once at the end.
+//! The things decided AHEAD of the absence are the SHAPE of the reference that
+//! names the cluster itself, which resolves nowhere when it is no cluster ARN at
+//! all (`cluster_arn_refusal.rs`), and the readability of
+//! `BatchAssociateScramSecret`'s `SecretArnList`, whose entries reference secrets
+//! of another service and so are read from the request alone
+//! (`scram_secret_reference_order.rs` carries the table for them). Everything else
+//! the request BODY carries is judged after the cluster.
 //!
 //! The rows span what the rule generalises over: which operation answers and how
 //! it is addressed (a path label on a POST under `/v1/clusters/{ClusterArn}`, and
@@ -133,10 +131,12 @@ fn rows() -> Vec<Row> {
             vec![secret_arn("orders-1a2b3c")],
             None,
         ),
-        // And the same operation with an entry it CANNOT read is NOT a row: a
-        // reference of that shape names no secret whichever cluster the batch is
-        // addressed to, so it is judged before anything is resolved. That
-        // exception is pinned at the end of this test.
+        // The same operation with an entry it CANNOT read is NOT a row of this
+        // table: those entries reference secrets of another service and are read
+        // from the request alone, ahead of the cluster
+        // (`scram_secret_reference_order.rs`), so such a request is answered about
+        // the entry rather than about the cluster. The control at the end of this
+        // test pins that answer.
         // And the body-addressed half, one unusable member at a time.
         connection(
             "a vpcId that is no EC2 VPC id",
@@ -318,15 +318,14 @@ async fn an_absent_cluster_is_answered_before_every_other_gate() {
         }
     }
 
-    // The ONE gate ahead of the absence, pinned here so the rule above is bounded
-    // rather than absolute: a `SecretArnList` entry this operation cannot read as
-    // a Secrets Manager secret reference is a fault of the request alone, so it
-    // answers even for a cluster this endpoint holds no record of
-    // (`scram_secret_reference_order.rs` carries the table).
+    // The gate AHEAD of the absence, pinned here so the rule above is bounded
+    // rather than absolute: a `SecretArnList` entry this operation cannot read as a
+    // Secrets Manager secret reference is what answers, whatever cluster the batch
+    // names (`scram_secret_reference_order.rs` carries the table).
     let unreadable = emulator
         .call(
             "POST",
-            &format!("/v1/clusters/{}/scram-secrets", pct(&never)),
+            &format!("/v1/clusters/{}/scram-secrets", pct(&scram_live)),
             Some(json!({ "secretArnList": ["arn:aws:s3:::a-bucket/a-key"] })),
         )
         .await;
@@ -337,8 +336,8 @@ async fn an_absent_cluster_is_answered_before_every_other_gate() {
             unreadable.at("/invalidParameter").as_str()
         ),
         (400, "BadRequestException", Some("secretArnList")),
-        "an entry this operation cannot read is a fault of the request alone, so it answers ahead \
-         of the absent cluster, got {} {}",
+        "an entry this operation cannot read answers whatever cluster it is addressed to, \
+         got {} {}",
         unreadable.status,
         unreadable.body
     );

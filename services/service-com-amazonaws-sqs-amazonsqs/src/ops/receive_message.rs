@@ -4,8 +4,9 @@
 //! IMPLEMENTED: this operation hands out the queue's currently visible messages from
 //! [`crate::state`], makes each one invisible for the effective visibility timeout and
 //! mints a receipt handle per delivery. On a FIFO queue it hands a message group's
-//! messages over in strict send order, one group member in flight at a time, and a
-//! receive carrying a `ReceiveRequestAttemptId` is idempotent: a retry under the same
+//! messages over in strict send order, as one contiguous run per group, and serves nothing
+//! of a group while one of its messages is in flight; a receive carrying a
+//! `ReceiveRequestAttemptId` is idempotent: a retry under the same
 //! token hands the identical batch and receipt handles back. It is the ONLY file to
 //! touch for `ReceiveMessage`.
 //!
@@ -920,8 +921,9 @@ fn system_attributes(
         }
     }
     // The three a FIFO send records. "The MessageDeduplicationId is available to the
-    // consumer of the message", and a consumer of several interleaved streams needs the
-    // group each message belongs to.
+    // consumer of the message" — the token the send was deduplicated under, whether the
+    // producer named it or the queue derived it from the body — and a consumer of several
+    // interleaved streams needs the group each message belongs to.
     if let Some(group_id) = &message.message_group_id {
         offer("MessageGroupId", group_id.clone());
     }

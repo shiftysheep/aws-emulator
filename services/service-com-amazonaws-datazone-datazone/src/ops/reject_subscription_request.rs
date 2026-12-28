@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_principal_arn, caller_user_id, cannot_reject_message, now_ms, ResourceKind,
+            acting_identity_of, caller_principal_arn, cannot_reject_message, now_ms, ResourceKind,
             SUBSCRIPTION_REQUEST_STATUS_REJECTED,
         };
 
@@ -221,6 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this service's store is locked: the lookup takes the locks of the stores
         // that own the answer (the token service's sessions and the account's IAM records).
         let principal_arn = caller_principal_arn(&*self.engine, ctx);
+        // The DataZone user that principal ACTS AS, which is the user of the role behind an
+        // assumed-role session; resolved before the store is locked for the same reason.
+        let acting_identity = acting_identity_of(&*self.engine, principal_arn.clone());
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -301,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Derived from the caller's own credential scope, never from the request body:
         // the reviewer of a decision is whoever took it.
-        let reviewer = caller_user_id();
+        let reviewer = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // The request was found under this same lock just above, so it is still there; an
         // impossible disappearance is reported as a server fault rather than answered as
         // though the decision had been recorded.

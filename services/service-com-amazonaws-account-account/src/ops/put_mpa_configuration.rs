@@ -236,6 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::PUT_MPA_CONFIGURATION_OPERATION,
                 token,
                 Some(&requested_team),
+                input.requester_comment.as_deref(),
             ) {
                 return Ok(PutMpaConfigurationOutput {
                     current_team_session_arn: request.current_team_session_arn.clone(),
@@ -289,6 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requested_team,
             account.mpa.team.as_ref(),
             input.client_token.clone(),
+            input.requester_comment.clone(),
             now,
         );
         let answer = PutMpaConfigurationOutput {

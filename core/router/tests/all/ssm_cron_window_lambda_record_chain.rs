@@ -117,10 +117,6 @@ const POLL_DEADLINE: Duration = Duration::from_secs(120);
 /// How long one look waits before looking again.
 const POLL_PAUSE: Duration = Duration::from_millis(100);
 
-/// How many times a row that expects NO run looks again: a run opened by the READING rather than
-/// by the clock shows up as a later look answering differently.
-const FRESH_LOOKS: usize = 4;
-
 /// The `MaintenanceWindowExecutionStatus` values a record this surface reports has to be one of.
 const EXECUTION_STATUSES: [&str; 8] = [
     "PENDING",
@@ -540,20 +536,30 @@ fn a_cron_window_lambda_task_records_a_linked_execution_chain() {
 /// a thread of its own. Assembling the router costs stack, so the suite is driven on an
 /// explicitly sized thread.
 fn driven(name: &str, body: impl ::std::future::Future<Output = ()> + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
-            let runtime = ::tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_stack_size(WORKER_STACK_SIZE)
-                .build()
-                .expect("a multi-thread runtime");
-            runtime.block_on(body);
-        })
-        .expect("the sized thread spawns")
-        .join()
-        .expect("the suite thread runs to completion");
+    // The body is pinned onto the heap and handed to a non-generic inner driver, so the thread,
+    // the runtime and the wait are compiled ONCE for this test target rather than once per
+    // caller: this target links every service crate and its compiled code has to stay inside the
+    // link budget.
+    fn running(
+        name: &str,
+        body: ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ()> + Send>>,
+    ) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(|| {
+                let runtime = ::tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .thread_stack_size(WORKER_STACK_SIZE)
+                    .build()
+                    .expect("a multi-thread runtime");
+                runtime.block_on(body);
+            })
+            .expect("the sized thread spawns")
+            .join()
+            .expect("the suite thread runs to completion");
+    }
+    running(name, Box::pin(body));
 }
 
 /// The rows: one window each, differing along the cron expression's form and interval, how long
@@ -942,8 +948,8 @@ async fn chain_of(router: &MultiServiceRouter, case: &str, run_id: &str) -> Chai
 struct FreshRow {
     /// What a failing assertion calls this row.
     case: &'static str,
-    /// The recurring `cron(...)` expression the window is scheduled on, whose next occurrence
-    /// stands far enough ahead of the clock that the window is still one a client is waiting for.
+    /// The `cron(...)` expression the window is scheduled on, whose first occurrence stands far
+    /// enough ahead of the clock that the run the window opens is the brought-forward first one.
     schedule: String,
     /// "The duration of the maintenance window in hours".
     duration: i64,
@@ -953,6 +959,9 @@ struct FreshRow {
     /// Whether the register STATES a `ServiceRoleArn`, rather than leaving the task to the
     /// account's service-linked role.
     names_role: bool,
+    /// Whether the expression names any occurrence AFTER the first one, which is what the window
+    /// reports as its upcoming executions once that first one has been run.
+    runs_again: bool,
 }
 
 /// How far the clock stands from the epoch, in whole seconds — what the two bodies below read
@@ -983,20 +992,21 @@ fn weekly_cron_days_ahead() -> String {
 }
 
 /// RULE: a client that has just created a window on a recurring `cron(...)` schedule and
-/// registered a targetless `LAMBDA` task with it reads that window's own run history and finds it
-/// EMPTY — the create and the register start no occurrence of the window, so nothing has been
-/// dispatched and the function the task names has not been invoked, which is observable where that
-/// invocation's own effect would be. What the client is waiting for is reported where the model
-/// puts it: the occurrences ahead of the clock, as `DescribeMaintenanceWindowSchedule`'s
+/// registered a targetless `LAMBDA` task with it is waiting for that window's FIRST run, and the
+/// window opens it as soon as it has the work to run — the gap between the create and the first
+/// instant the schedule names is the provisioning span of that work, which this emulator
+/// compresses, so the dispatch really invokes the function the task names, observable where that
+/// invocation's own effect is. The occurrences the window will run at AFTER that first one are
+/// reported where the model puts them: `DescribeMaintenanceWindowSchedule`'s
 /// `ScheduledWindowExecutions`.
 ///
 /// Nothing of these rows is moved, which is what makes them the reading a client takes of a window
-/// it has only just created; the suite above pins the chain such a window records once an
-/// occurrence HAS come round. The rows differ along the interval the cron expression states, how
+/// it has only just created; the suite above pins the same chain for a window whose occurrence has
+/// come round while it stood. The rows differ along the interval the cron expression states, how
 /// long the window is open for, how much of its end stops scheduling, and whether the register
 /// states a service role at all.
 #[test]
-fn a_fresh_cron_window_has_run_nothing_before_an_occurrence_of_it() {
+fn a_fresh_cron_window_runs_its_first_occurrence() {
     driven("the fresh cron-window lambda rows", drive_fresh_rows());
 }
 
@@ -1007,10 +1017,10 @@ async fn drive_fresh_rows() {
     let function_arn = deployed_function(&router, setup).await;
     let role_arn = window_service_role(&router, setup, "fresh-cron-window-lambda-role").await;
 
-    // Every row's schedule names its next occurrence hours or more ahead, so no occurrence of it
-    // can come round while the row is being read: what the rows are about is the window a client
-    // is still WAITING for. The daily and weekly bodies name the hour and the weekday against the
-    // clock the row runs at, so the instant they name is far ahead whenever that is.
+    // Every row's schedule names its next occurrence hours or more ahead, so the only occurrence
+    // of it a row can be about is the FIRST one, whose lead-in this emulator compresses. The daily
+    // and weekly bodies name the hour and the weekday against the clock the row runs at, so the
+    // instant they name is far ahead whenever that is.
     let rows = [
         FreshRow {
             case: "a daily cron at a fixed hour, no service role stated",
@@ -1018,6 +1028,7 @@ async fn drive_fresh_rows() {
             duration: 1,
             cutoff: 0,
             names_role: false,
+            runs_again: true,
         },
         FreshRow {
             case: "a weekly cron on one weekday, no service role stated",
@@ -1025,6 +1036,7 @@ async fn drive_fresh_rows() {
             duration: 2,
             cutoff: 1,
             names_role: false,
+            runs_again: true,
         },
         FreshRow {
             case: "a dialect cron naming one instant years ahead, the window's own service role \
@@ -1033,6 +1045,7 @@ async fn drive_fresh_rows() {
             duration: 24,
             cutoff: 23,
             names_role: true,
+            runs_again: false,
         },
     ];
 
@@ -1115,29 +1128,26 @@ async fn drive_fresh_rows() {
             "case {case:?}: the registered task reports the role it would run as, got {held}"
         );
 
-        // Nothing is moved and nothing else is called: the window's own run history is read, and
-        // it is empty — however often it is read, because a run opened by the READING rather than
-        // by the clock shows up as a later look answering differently.
-        for look in 0..FRESH_LOOKS {
-            let listed = runs(&router, case, &window_id).await;
-            assert!(
-                listed.is_empty(),
-                "case {case:?}: look {look} expected no execution of a window whose occurrence \
-                 has not come round, got {listed:?}"
-            );
-            ::tokio::time::sleep(POLL_PAUSE).await;
-        }
-
-        // Nothing was dispatched, in the reading that cannot be faked: the function the task
-        // names was never invoked, so the parameter its own run would have written is not held.
-        assert!(
-            !parameter_held(&router, case, &marker).await,
-            "case {case:?}: no occurrence has come round, so nothing invoked the function and \
-             {marker} was never written"
+        // The window's first run is owed from the instant it had work to run, so it opens with
+        // nothing but the clock running and settles on what the dispatch came to.
+        let settled = settled_run(&router, case, &window_id).await;
+        assert_eq!(
+            status_of(&settled),
+            "SUCCESS",
+            "case {case:?}: the run reports what the function its task invoked came to, got \
+             {settled}"
         );
 
-        // What the client IS waiting for is reported where the model puts it: the occurrences
-        // ahead of the clock, as the window's upcoming executions.
+        // The dispatch really invoked the function, in the reading that cannot be faked: the
+        // parameter the function's own run writes is held.
+        assert!(
+            parameter_held(&router, case, &marker).await,
+            "case {case:?}: the window's first run invoked the function, so {marker} was written"
+        );
+
+        // What the client waits for NEXT is reported where the model puts it: the occurrences the
+        // window will still run at, as its upcoming executions — the series PAST the occurrence the
+        // first run was opened for, which a body naming one instant has none of.
         let scheduled = ssm(
             &router,
             case,
@@ -1149,13 +1159,16 @@ async fn drive_fresh_rows() {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        assert_eq!(
+            !upcoming.is_empty(),
+            row.runs_again,
+            "case {case:?}: expected the occurrences the window will still run at, got {scheduled}"
+        );
         assert!(
-            !upcoming.is_empty()
-                && upcoming
-                    .iter()
-                    .all(|at| at["ExecutionTime"].as_str().is_some()),
-            "case {case:?}: the occurrences the window will run at are reported as its upcoming \
-             executions, got {scheduled}"
+            upcoming
+                .iter()
+                .all(|at| at["ExecutionTime"].as_str().is_some()),
+            "case {case:?}: every reported occurrence states when it is, got {scheduled}"
         );
     }
 }

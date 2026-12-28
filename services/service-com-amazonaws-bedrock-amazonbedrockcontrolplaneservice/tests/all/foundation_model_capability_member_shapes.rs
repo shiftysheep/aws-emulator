@@ -866,14 +866,26 @@ const CLAUDE_REQUEST_FIELDS_SCHEMA: Option<&str> = Some(concat!(
 /// EMPTY schema: the entry was written and the model adds no field of its provider's own.
 const EMPTY_REQUEST_FIELDS_SCHEMA: Option<&str> = Some("{}");
 
+/// The field set the Claude generation published with an EFFORT control carries instead of its
+/// line's: the effort an answer is produced under, and the line's sampling parameter marked as
+/// one a client is not to present.
+const CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA: Option<&str> = Some(concat!(
+    r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+    r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
+));
+
+/// A model whose published entry states no schema DOCUMENT carries the empty string: the
+/// member is reported, and what it reports is not a schema.
+const UNSPECIFIED_REQUEST_FIELDS_SCHEMA: Option<&str> = Some("");
+
 /// A model whose published entry states no schema at all carries no such member.
 const NO_REQUEST_FIELDS_SCHEMA: Option<&str> = None;
 
 /// The table: the rows differ along what the catalogue publishes for the model and its line
-/// — an entry with a provider-specific request field, one with the empty schema and one with
-/// no schema at all, an entry that states a halt set and one that does not, a model with a
-/// ceiling of its own and one that reads its line's, a provider that publishes neither, and a
-/// line published with document input.
+/// — an entry with a provider-specific request field, one with the empty schema, one with the
+/// empty string and one with no schema at all, an entry that states a halt set and one that
+/// does not, a model with a ceiling of its own and one that reads its line's, a provider that
+/// publishes neither, and a line published with document input.
 const REQUEST_METADATA_CASES: &[RequestMetadataCase] = &[
     RequestMetadataCase {
         model_id: "openai.gpt-6-astra",
@@ -903,13 +915,31 @@ const REQUEST_METADATA_CASES: &[RequestMetadataCase] = &[
         documents: PUBLISHED_EVERY_DOCUMENT_FORMAT,
     },
     RequestMetadataCase {
-        model_id: "anthropic.claude-opus-4-6-v1",
+        model_id: "anthropic.claude-opus-4-5-20251101-v1:0",
         note: "an entry that states a halt set and reads its LINE's field set, on the line \
                published with document input and a ceiling of its own",
         schema: CLAUDE_REQUEST_FIELDS_SCHEMA,
         states_a_halt_set: true,
         max_tokens_maximum: Some(64_000),
         documents: &["pdf"],
+    },
+    RequestMetadataCase {
+        model_id: "anthropic.claude-opus-5-5",
+        note: "an entry of the same line that states an EFFORT control of its own, with the \
+               larger ceiling that generation is published at",
+        schema: CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+        states_a_halt_set: true,
+        max_tokens_maximum: Some(128_000),
+        documents: &["pdf"],
+    },
+    RequestMetadataCase {
+        model_id: "qwen.qwen3-32b-v1:0",
+        note: "an entry that states no schema DOCUMENT, reported as the empty string, on a \
+               line that publishes no ceiling",
+        schema: UNSPECIFIED_REQUEST_FIELDS_SCHEMA,
+        states_a_halt_set: true,
+        max_tokens_maximum: None,
+        documents: &[],
     },
     RequestMetadataCase {
         model_id: "zai.glm-4.7",
@@ -949,7 +979,9 @@ async fn what_a_request_may_carry_and_ask_is_answered_for_every_model_converse_r
              {schema:?}",
             case.schema
         );
-        if let Some(schema) = schema {
+        // A schema DOCUMENT is parsed; the empty string an entry that states none carries is
+        // not one.
+        if let Some(schema) = schema.filter(|schema| !schema.is_empty()) {
             let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
                 panic!(
                     "case {name:?} ({note}): converse.additionalRequestFieldsSchema carries a \
@@ -1053,7 +1085,10 @@ async fn every_model_converse_reaches_reports_the_request_members_its_line_publi
              own published entry carries one ({model_publishes_a_schema:?}) and for no other, \
              got {converse:?}"
         );
-        if let Some(schema) = schema {
+        // The member is a JSON schema DOCUMENT wherever the entry states one; an entry that
+        // states no document at all carries the empty string, which is a published value of its
+        // own rather than a schema to parse.
+        if let Some(schema) = schema.filter(|schema| !schema.is_empty()) {
             let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
                 panic!(
                     "case {name:?}: converse.additionalRequestFieldsSchema carries a JSON schema, \

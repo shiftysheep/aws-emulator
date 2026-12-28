@@ -199,7 +199,9 @@ impl ContainerShell {
     /// invocation gave nothing at expands to nothing, the way an unset parameter does. The
     /// SPECIAL parameters a session answers about itself are resolved too: `$?`, "the decimal
     /// exit status of the most recent pipeline", `$0`, "the name of the shell or shell script",
-    /// `$#`, "the number of positional parameters", and `$@`/`$*`, those parameters — joined by
+    /// `$#`, "the number of positional parameters", `$$`, "the decimal process ID of the invoked
+    /// shell" — this session's own process in the container's namespace
+    /// ([`ContainerShell::own_pid`]) — and `$@`/`$*`, those parameters — joined by
     /// one space, which is what `$*` states ("the first character of the value of the IFS
     /// variable" between them); the two forms expand alike here, so an unquoted `$@` comes to
     /// one field per operand through the splitting every unquoted expansion is subject to
@@ -273,6 +275,20 @@ impl ContainerShell {
                         .cloned()
                         .unwrap_or_default(),
                 )
+            }
+            ::brush_parser::word::ParameterExpr::Parameter {
+                parameter:
+                    ::brush_parser::word::Parameter::Special(
+                        ::brush_parser::word::SpecialParameter::ProcessId,
+                    ),
+                indirect: false,
+            } => {
+                // "$: Expands to the decimal process ID of the invoked shell", which for a
+                // container's own program is its process id in the container's process namespace
+                // ([`super::super::container_pid_namespace`]) — PID 1 for the program a container
+                // was exec'd with, and the id the init process forked it under for a container
+                // that runs one ([`super::super::container_runtime`]).
+                Some(self.own_pid().to_string())
             }
             ::brush_parser::word::ParameterExpr::Parameter {
                 parameter:
@@ -375,6 +391,9 @@ impl ContainerShell {
             ::brush_parser::word::Parameter::Special(
                 ::brush_parser::word::SpecialParameter::PositionalParameterCount,
             ) => Some(Some(self.positional.len().saturating_sub(1).to_string())),
+            ::brush_parser::word::Parameter::Special(
+                ::brush_parser::word::SpecialParameter::ProcessId,
+            ) => Some(Some(self.own_pid().to_string())),
             ::brush_parser::word::Parameter::Special(
                 ::brush_parser::word::SpecialParameter::AllPositionalParameters { .. },
             ) => Some(Some(

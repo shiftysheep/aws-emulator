@@ -16,16 +16,17 @@
 //!    modelled member name and the submitted country code quoted — with reason
 //!    `fieldValidationFailed` and a one-entry `fieldList` naming that member and
 //!    carrying the same sentence.
-//! 2. A `RegionName` the partition turns on for every account is not a Region-opt
-//!    target, so both opt operations refuse it 400 `ValidationException` with the
-//!    sentence `<RegionName> is not a valid region for opt-in or opt-out.`, reason
+//! 2. A `RegionName` that names nothing an opt call can act on — a Region the
+//!    partition turns on for every account, or a value no Region of the partition
+//!    carries — is refused 400 `ValidationException` with the sentence
+//!    `<RegionName> is not a valid region for opt-in or opt-out.`, reason
 //!    `fieldValidationFailed` and a one-entry `fieldList` naming `RegionName`
 //!    with that same sentence.
 //!
 //! Both are instances of one payload rule: a refusal this service decides on the
 //! value of a single input member reports `fieldValidationFailed` and names that
-//! member in `fieldList` with the sentence the `message` carries, so two refusals
-//! of the same member are told apart by the sentence alone. The tables differ
+//! member in `fieldList` with the sentence the `message` carries, so a client
+//! reading either member reads one statement. The tables differ
 //! along what the rules generalise over — rule 1 over every country its
 //! documentation names, rule 2 over Regions from five geographies and both opt
 //! operations — and each rule carries its counter-cases, so neither collapses
@@ -94,8 +95,9 @@ const DEFAULT_ENABLED: [&str; 5] = [
 /// target, so neither refusal reaches it.
 const OPT_IN: [&str; 2] = ["af-south-1", "il-central-1"];
 
-/// Values that are no Region code of this partition at all: the OTHER refusal of
-/// the same member, which reports the same reason with a different sentence.
+/// Values that are no Region code of this partition at all: the other way the
+/// same member fails to name something an opt call can act on, which earns the
+/// same sentence.
 const NOT_REGION_CODES: [&str; 2] = ["zz-nowhere-1", "somewhere"];
 
 /// The two operations that decide by the Region-opt-target rule, as the name this
@@ -331,11 +333,11 @@ async fn a_region_that_is_not_an_opt_target_is_refused_naming_the_region_member(
 }
 
 /// The counter-cases for rule 2: a Region that IS an opt target is not refused
-/// at all, and a value that is no Region code earns the OTHER refusal of the
-/// same member — the same reason and the same named member, a different
-/// sentence.
+/// at all — while a value that is no Region code of the partition names nothing
+/// an opt call can act on either, so it earns the SAME sentence, with its own
+/// value interpolated.
 #[tokio::test]
-async fn an_opt_target_and_a_value_that_is_no_region_code_do_not_get_that_sentence() {
+async fn an_opt_target_is_accepted_and_a_value_that_is_no_region_code_earns_that_sentence() {
     let router = emulator();
 
     for region in OPT_IN {
@@ -352,36 +354,7 @@ async fn an_opt_target_and_a_value_that_is_no_region_code_do_not_get_that_senten
         for (operation, uri) in OPT_OPERATIONS {
             let case = format!("{operation} on {value}");
             let answer = call(&router, uri, json!({ "RegionName": value })).await;
-            assert_eq!(
-                answer.status, VALIDATION_STATUS,
-                "case {case:?}: a value that is no Region code must answer \
-                 {VALIDATION_STATUS}, got {} with {:?}",
-                answer.status, answer.body
-            );
-            assert_eq!(
-                answer.member("reason"),
-                FIELD_VALIDATION_FAILED,
-                "case {case:?}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
-                answer.body
-            );
-            let named: Vec<String> = answer
-                .field_list()
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect();
-            assert_eq!(
-                named,
-                vec!["RegionName".to_string()],
-                "case {case:?}: fieldList must name RegionName, got {:?}",
-                answer.body
-            );
-            assert_ne!(
-                answer.message(),
-                not_an_opt_target(value),
-                "case {case:?}: a value that is no Region code must not be reported as a \
-                 Region that cannot be opted into, got {:?}",
-                answer.body
-            );
+            assert_member_refusal(&case, &answer, "RegionName", &not_an_opt_target(value));
         }
     }
 }

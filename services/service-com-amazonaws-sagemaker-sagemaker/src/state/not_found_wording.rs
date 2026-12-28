@@ -488,31 +488,45 @@ pub fn tuning_job_not_stoppable(name: &str) -> String {
 /// never supplied or a name it can only match against its own input. Stated once here so
 /// every refusal of this fact words it the same way.
 ///
-/// It is the WHOLE message where the cluster is merely a request PARAMETER of an operation
-/// that models no not-found of its own — an unresolvable cluster fails that operation's
-/// documented precondition and is refused 400 `ValidationException`. Every operation that
-/// answers the modelled not-found because the ARN it was handed resolves to no cluster states
-/// this condition with the cluster lookup's own class in front of it
-/// ([`arn_cluster_not_found`]), whichever operation resolved the ARN.
+/// It is the whole message wherever an unresolvable cluster is refused through the shared
+/// lookup: where the cluster is
+/// merely a request PARAMETER of an operation that models no not-found of its own, an
+/// unresolvable cluster fails that operation's documented precondition and is refused 400
+/// `ValidationException` with this sentence, and the node inventory, the node batches and
+/// the delete answer it for an ARN that resolves to no cluster
+/// ([`arn_cluster_not_found`]). Two operations word the same fact with the raising class in
+/// front of it ([`cluster_not_exists`]), which is theirs to state rather than this lookup's.
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
-/// The class the ARN-addressed HyperPod cluster lookup states in front of
-/// [`CLUSTER_NOT_FOUND`], as that lookup words its own refusal (`<class>: <condition>`).
-///
-/// The one place in this service's cluster wording where a class is part of the MESSAGE:
-/// everywhere else an error's class travels in the response's error-code field alone, which
-/// is why neither the by-name arm nor the node lookup's sentence carries one.
-pub(super) const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
-
-/// How the ARN-addressed cluster lookup words a cluster this account does not hold: its own
-/// class, a colon and a space, then [`CLUSTER_NOT_FOUND`].
+/// How the ARN-addressed cluster lookup words a cluster this account does not hold: the
+/// CONDITION alone ([`CLUSTER_NOT_FOUND`]), with no raising class named in front of it.
 ///
 /// Fixed text end to end — the ARN is echoed nowhere, since a cluster's ARN carries the
 /// minted cluster id rather than a name anyone chose, so there is nothing in it to report
 /// back that the caller did not already send.
 pub fn arn_cluster_not_found() -> String {
+    CLUSTER_NOT_FOUND.to_string()
+}
+
+/// How the two operations that address ONE cluster to act on it — the cluster's own report
+/// and the attachment of a volume to a node of it — word a cluster this account does not
+/// hold: the class that answers for the fact, then the condition ([`CLUSTER_NOT_FOUND`]).
+///
+/// The wording of this fact is not uniform across the surface: the node inventory, the node
+/// batches and the delete state the condition alone ([`arn_cluster_not_found`]), while these
+/// two name the class in the message as well as in the response's error-code field. Stated
+/// here beside the bare sentence so the difference between them is one decision rather than
+/// two spellings, and so the class token is written once.
+///
+/// Fixed text end to end: no ARN, name, node id or volume id is echoed into it. The NODE
+/// lookup's sentence ([`CLUSTER_NODE_NOT_FOUND`]) names no class, which is what keeps the
+/// two arms of the one not-found code distinct under either wording.
+pub fn cluster_not_exists() -> String {
     format!("{CLUSTER_NOT_EXISTS_CLASS}: {CLUSTER_NOT_FOUND}")
 }
+
+/// The class [`cluster_not_exists`] names in front of its sentence.
+pub const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
 
 /// How SageMaker words a HyperPod cluster this account does not hold, for every operation
 /// that answers the modelled not-found because the identifier it was handed resolves to no
@@ -529,8 +543,8 @@ pub fn arn_cluster_not_found() -> String {
 ///   identifier nobody supplied, and carrying no class, which travels in the error code;
 ///
 /// * an ARN is resolved by the cluster lookup that answers for a cluster addressed by the id
-///   it was minted with, and that lookup words its refusal with its own class in front of the
-///   condition ([`arn_cluster_not_found`]) — the sentence belongs to that LOOKUP, so an
+///   it was minted with, and that lookup words its refusal as the condition alone
+///   ([`arn_cluster_not_found`]) — the sentence belongs to that LOOKUP, so an
 ///   operation that resolves the same ARN only to reach something inside the cluster states
 ///   it too, and what stays distinct under the one not-found code is the NODE lookup's
 ///   sentence ([`CLUSTER_NODE_NOT_FOUND`]).
@@ -624,11 +638,12 @@ mod tests {
 
     /// RULE: a HyperPod cluster identifier this account holds no cluster under is worded by the
     /// lookup the identifier's FORM selects: an ARN is resolved by the cluster lookup that
-    /// answers for a cluster addressed by its minted id, which states its own class in front of
-    /// the fixed condition, and a NAME is resolved in the control plane's directory, which
-    /// states the identifier the request carried and no class. The sentence belongs to the
-    /// lookup, not to the operation that called it, and the node lookup's own sentence is what
-    /// stays distinct under the one not-found code.
+    /// answers for a cluster addressed by its minted id, which states the fixed condition
+    /// alone, and a NAME is resolved in the control plane's directory, which states the
+    /// identifier the request carried. NEITHER sentence names a raising class — a refusal's
+    /// class travels in the error-code field. The sentence belongs to the lookup, not to the
+    /// operation that called it, and the node lookup's own sentence is what stays distinct
+    /// under the one not-found code.
     ///
     /// The rows differ along the identifier's form and shape over `ClusterNameOrArn`
     /// (`^((arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:cluster/[a-z0-9]{12})|([a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}))$`,
@@ -637,7 +652,7 @@ mod tests {
     /// the 63-character maximum. The sentences are spelled out here rather than read from the
     /// constants under test, so a changed constant fails these rows instead of following them.
     #[test]
-    fn the_arn_cluster_lookup_states_its_class_in_the_sentence() {
+    fn the_arn_cluster_lookup_states_the_condition_alone() {
         let arns = [
             "arn:aws:sagemaker:us-east-1:000000000000:cluster/0123456789ab",
             "arn:aws:sagemaker:eu-west-1:123456789012:cluster/abcdef012345",
@@ -645,12 +660,16 @@ mod tests {
         for identifier in arns {
             let reported = cluster_not_found(identifier);
             assert_eq!(
-                reported, "ClusterNotExistsException: Specified cluster not found",
+                reported, "Specified cluster not found",
                 "case {identifier:?} resolved by the ARN lookup: got {reported:?}"
             );
             assert!(
                 !reported.contains(identifier),
                 "case {identifier:?}: the sentence echoes no ARN, got {reported:?}"
+            );
+            assert!(
+                !reported.contains("Exception"),
+                "case {identifier:?}: the lookup states no class, got {reported:?}"
             );
             assert_ne!(
                 reported, CLUSTER_NODE_NOT_FOUND,

@@ -8,12 +8,16 @@
 //! — and never by the framework's constraint boundary.
 //!
 //! WHICH SENTENCE that refusal carries is PER MEMBER, because the text is recorded
-//! behaviour and the recordings show two: a member that ADDRESSES AN APPROVAL TEAM is
+//! behaviour and the recordings show three: a member that ADDRESSES AN APPROVAL TEAM is
 //! answered the standard constraint-violation report, which names the member and the
-//! expression its value had to satisfy ([`malformed_approval_team_arn`]), while every
-//! other ARN-valued member of this service is answered the one fixed sentence it words
-//! the class with ([`super::invalid_arn`]), which names neither. The two have to stay
-//! distinguishable by their text, so neither is stated for the other.
+//! expression its value had to satisfy ([`malformed_approval_team_arn`]); a member that
+//! ADDRESSES AN IDENTITY SOURCE is answered the sentence that names the member it
+//! rejected ([`super::invalid_identity_source_arn`], the one both operations that take an
+//! `IdentitySourceArn` word that class with); and every other ARN-valued member of this
+//! service is answered the one fixed sentence it words the rest of the class with
+//! ([`super::invalid_arn`]), which names neither. The three have to stay distinguishable
+//! by their text, so none of them is stated for another — the whole census of this
+//! service's refusal wordings is in [`super`].
 //!
 //! WHY THE OPERATION AND NOT THE BOUNDARY. Status, error code and sentence are the same
 //! either way, but only a modelled error is serialized through the error SHAPE, so only it
@@ -23,11 +27,11 @@
 //! boundary is rendered by the protocol's pre-handler envelope instead, which writes the
 //! message under a key of its own that is not a member of the shape at all: a client
 //! deserializing the refusal against `ValidationException` then finds its one required
-//! member absent and reads no message. So every member that carries an ARN is taken OFF
-//! the boundary — `skip_validation` for that member on its input shape in
-//! `crate::ops::types` — and judged here, which also makes the malformed-ARN class ONE
-//! rule for the whole service: the members the model gives an ARN `@pattern` are now
-//! refused exactly where the members it gives none always were
+//! member absent and reads no message. So every member the model gives an ARN `@pattern`
+//! is taken OFF the boundary — `skip_validation` for that member on its input shape in
+//! `crate::ops::types` — and judged here, which makes WHERE the malformed-ARN class is
+//! decided ONE rule for the whole service: those members are now
+//! refused exactly where the members the model gives no ARN grammar always were
 //! ([`super::screen_resource_arn`] for `ResourceArn`,
 //! [`super::screen_identity_source_arn`] for the member that addresses an identity source,
 //! [`super::malformed_approver_identity_source`] for an approver's identity source).

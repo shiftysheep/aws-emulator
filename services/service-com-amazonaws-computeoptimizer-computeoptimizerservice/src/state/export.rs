@@ -72,7 +72,7 @@ use std::sync::Arc;
 use ::service_com_amazonaws_s3_amazons3 as s3;
 
 use super::{
-    external_metric_status, idle_look_back_period, look_back_period_in_days, parse_resource_arn,
+    external_metric_status, idle_look_back_period, look_back_period_in_days,
     percentage_of, reported_idle, round_hundredths, stated_architectures, AnalysedResource, AnalyzedAutoScalingGroup,
     ComAmazonawsComputeoptimizerComputeoptimizerserviceState, EffectivePreferences, ExportJob,
     GroupConfiguration, IdleResourceAnalysis, InstanceConfiguration, ObservedFunction,
@@ -1311,10 +1311,15 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         let mut rows: Vec<ExportRow> = Vec::new();
         for group in groups {
             let arn = group.arn_in(region);
-            let Some(parsed) = parse_resource_arn(&arn) else {
-                continue;
-            };
-            let preferences = self.effective_preferences(&arn, parsed);
+            // The preferences in force for THIS group: resolved for the account that owns it,
+            // the same resolution the reader of these recommendations performs
+            // ([`Self::effective_preferences_for`]), so an export and a read of one group
+            // cannot be generated under different preferences.
+            let preferences = self.effective_preferences_for(
+                &arn,
+                RESOURCE_TYPE_AUTO_SCALING_GROUP,
+                &group.account_id,
+            );
             // The options the exported recommendation consists of, and "the CPU vendor and
             // architecture for an instance or Auto Scaling group recommendations" they then
             // consist of: the crate's one selection of the candidate configurations the

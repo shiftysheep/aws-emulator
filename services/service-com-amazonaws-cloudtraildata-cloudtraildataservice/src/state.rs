@@ -58,11 +58,20 @@ pub const MAX_REQUEST_EVENT_DATA_BYTES: usize = 1024 * 1024;
 /// the channel's policy is evaluated ([`Channel::accepts_external_id`]).
 pub const EXTERNAL_ID_CONDITION_KEY: &str = "sts:ExternalId";
 
-/// The operation a channel's resource policy authorizes, whose `externalId` that policy's
-/// condition narrows. The ACTION is spelled by this service's own namespace statement
-/// ([`crate::service::authorization::action_for`]), so the policy is evaluated against the
-/// same action a grant of this operation is written with.
-const INGEST_OPERATION: &str = "PutAuditEvents";
+/// The IAM action a channel's resource policy grants the ingest under, and whose
+/// `externalId` that policy's condition narrows.
+///
+/// Built from the ONE name this crate holds for that operation
+/// ([`crate::ops::put_audit_events::OPERATION_NAME`]) — the very constant the
+/// authorization gate in front of it builds the action it judges from
+/// ([`crate::service`]) — and spelled by this service's own namespace statement
+/// ([`crate::service::authorization::action_for`]). So the action a channel's policy is
+/// evaluated against here and the action a grant of this operation is written with are
+/// the same string by construction, and no second spelling of the operation name can
+/// drift from the one the gate judges.
+fn ingest_action() -> String {
+    crate::service::authorization::action_for(crate::ops::put_audit_events::OPERATION_NAME)
+}
 
 /// The parts of a CloudTrail Lake channel ARN:
 /// `arn:<partition>:cloudtrail:<region>:<account-id>:channel/<channel-id>`.
@@ -320,7 +329,7 @@ impl Channel {
                 "Sid": "ChannelPolicy",
                 "Effect": "Allow",
                 "Principal": "*",
-                "Action": crate::service::authorization::action_for(INGEST_OPERATION),
+                "Action": ingest_action(),
                 "Resource": self.arn.clone(),
                 "Condition": {
                     "StringEquals": { EXTERNAL_ID_CONDITION_KEY: external_id.into() },
@@ -349,7 +358,7 @@ impl Channel {
         };
         ::service_common::iam_authorization::key_value_satisfies_grants(
             document,
-            &crate::service::authorization::action_for(INGEST_OPERATION),
+            &ingest_action(),
             EXTERNAL_ID_CONDITION_KEY,
             supplied,
         )

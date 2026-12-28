@@ -594,10 +594,31 @@ pub fn expected_additional_request_fields_schema(
     /// carries: an object with no property in it, which says the model takes no field of its
     /// provider's own beside what the Converse request declares.
     const NO_REQUEST_FIELD: &str = "{}";
+    /// The schema a published entry that states NO schema document at all carries: the empty
+    /// string, a published value distinct from the empty object above.
+    const UNSPECIFIED_REQUEST_FIELDS: &str = "";
+    /// The output-configuration effort control the Claude generation published with one
+    /// carries INSTEAD of its line's sampling cut-off and reasoning budget.
+    const CLAUDE_EFFORT: &str = concat!(
+        r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+        r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
+    );
     /// The schema each model's own published entry carries, by `modelId`, in `modelId`
     /// order; a model in no row has no published entry to report one from.
     const PUBLISHED_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
         ("amazon.nova-2-lite-v1:0", NO_REQUEST_FIELD),
+        ("anthropic.claude-fable-5", CLAUDE_EFFORT),
+        ("anthropic.claude-fable-5-1", CLAUDE_EFFORT),
+        ("anthropic.claude-fable-5-2", CLAUDE_EFFORT),
+        ("anthropic.claude-haiku-5-5", CLAUDE_EFFORT),
+        ("anthropic.claude-opus-4-6-v1", CLAUDE_EFFORT),
+        ("anthropic.claude-opus-4-7", CLAUDE_EFFORT),
+        ("anthropic.claude-opus-4-8", CLAUDE_EFFORT),
+        ("anthropic.claude-opus-5", CLAUDE_EFFORT),
+        ("anthropic.claude-opus-5-5", CLAUDE_EFFORT),
+        ("anthropic.claude-sonnet-4-6", CLAUDE_EFFORT),
+        ("anthropic.claude-sonnet-5", CLAUDE_EFFORT),
+        ("anthropic.claude-sonnet-5-5", CLAUDE_EFFORT),
         ("deepseek.v3-v1:0", NO_REQUEST_FIELD),
         ("mistral.devstral-2-123b", NO_REQUEST_FIELD),
         ("mistral.ministral-3-14b-instruct", NO_REQUEST_FIELD),
@@ -616,10 +637,12 @@ pub fn expected_additional_request_fields_schema(
         ("openai.gpt-6-luna", REASONING_EFFORT_WITH_NONE),
         ("openai.gpt-6-sol", REASONING_EFFORT_WITH_NONE),
         ("openai.gpt-6.1-sol", REASONING_EFFORT),
-        ("qwen.qwen3-235b-a22b-2507-v1:0", NO_REQUEST_FIELD),
-        ("qwen.qwen3-32b-v1:0", NO_REQUEST_FIELD),
-        ("qwen.qwen3-coder-30b-a3b-v1:0", NO_REQUEST_FIELD),
-        ("qwen.qwen3-coder-480b-a35b-v1:0", NO_REQUEST_FIELD),
+        ("qwen.qwen3-235b-a22b-2507-v1:0", UNSPECIFIED_REQUEST_FIELDS),
+        ("qwen.qwen3-32b-v1:0", UNSPECIFIED_REQUEST_FIELDS),
+        ("qwen.qwen3-coder-30b-a3b-v1:0", UNSPECIFIED_REQUEST_FIELDS),
+        ("qwen.qwen3-coder-480b-a35b-v1:0", UNSPECIFIED_REQUEST_FIELDS),
+        ("qwen.qwen3-next-80b-a3b", UNSPECIFIED_REQUEST_FIELDS),
+        ("qwen.qwen3-vl-235b-a22b", UNSPECIFIED_REQUEST_FIELDS),
         ("writer.palmyra-vision-7b", NO_REQUEST_FIELD),
     ];
     PUBLISHED_REQUEST_FIELD_SCHEMAS
@@ -802,7 +825,19 @@ pub fn expected_max_output_tokens(model: &bedrock::state::FoundationModel) -> Op
         ("anthropic.claude-3-5-sonnet-20241022-v2:0", 8192),
         ("anthropic.claude-3-haiku-20240307-v1:0", 4096),
         ("anthropic.claude-3-sonnet-20240229-v1:0", 4096),
+        ("anthropic.claude-fable-5", 128_000),
+        ("anthropic.claude-fable-5-1", 128_000),
+        ("anthropic.claude-fable-5-2", 128_000),
+        ("anthropic.claude-haiku-5-5", 128_000),
         ("anthropic.claude-opus-4-1-20250805-v1:0", 32_000),
+        ("anthropic.claude-opus-4-6-v1", 128_000),
+        ("anthropic.claude-opus-4-7", 128_000),
+        ("anthropic.claude-opus-4-8", 128_000),
+        ("anthropic.claude-opus-5", 128_000),
+        ("anthropic.claude-opus-5-5", 128_000),
+        ("anthropic.claude-sonnet-4-6", 128_000),
+        ("anthropic.claude-sonnet-5", 128_000),
+        ("anthropic.claude-sonnet-5-5", 128_000),
         ("cohere.command-light-text-v14", 4096),
         ("cohere.command-text-v14", 4096),
         ("meta.llama3-1-70b-instruct-v1:0", 2048),
@@ -821,8 +856,12 @@ pub fn expected_max_output_tokens(model: &bedrock::state::FoundationModel) -> Op
     ];
     /// The ceiling each provider publishes for the LINE this catalogue carries its other
     /// models under: a model the per-model table does not name reads its line's figure.
-    const PUBLISHED_LINE_MAX_OUTPUT_TOKENS: &[(&str, i32)] =
-        &[("Anthropic", 64_000), ("NVIDIA", 131_072), ("OpenAI", 131_072)];
+    const PUBLISHED_LINE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
+        ("Anthropic", 64_000),
+        ("Moonshot AI", 262_144),
+        ("NVIDIA", 131_072),
+        ("OpenAI", 131_072),
+    ];
     PUBLISHED_MAX_OUTPUT_TOKENS
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
@@ -835,17 +874,39 @@ pub fn expected_max_output_tokens(model: &bedrock::state::FoundationModel) -> Op
         })
 }
 
-/// The size of the answer the row's line generates when a Converse request asks for none
-/// (`maxTokensDefault`), or `None` for a line that publishes no such figure — stated HERE for
-/// the same reason as the ceiling above.
+/// The size of the answer the row generates when a Converse request asks for none
+/// (`maxTokensDefault`), or `None` for an entry and a line that publish no such figure —
+/// stated HERE for the same reason as the ceiling above.
 ///
-/// Published for the LINE a provider serves its models under rather than per model: of the
-/// lines this catalogue carries it is the Anthropic Claude line that publishes a default
-/// answer size, and it publishes it AT the model's own ceiling — a request that names no size
-/// is answered up to as much as the model may be asked for.
+/// Published with the model's own entry where that entry departs from its line and per LINE
+/// otherwise: the Claude generation published with an effort control answers at a small default
+/// under a far larger ceiling, while the rest of the Claude line publishes the default AT the
+/// model's own ceiling — a request that names no size is answered up to as much as the model
+/// may be asked for.
 pub fn expected_max_tokens_default(model: &bedrock::state::FoundationModel) -> Option<i32> {
+    /// The default answer size each model's own published entry states, by `modelId`.
+    const PUBLISHED_MAX_TOKENS_DEFAULT: &[(&str, i32)] = &[
+        ("anthropic.claude-fable-5", 4096),
+        ("anthropic.claude-fable-5-1", 4096),
+        ("anthropic.claude-fable-5-2", 4096),
+        ("anthropic.claude-haiku-5-5", 4096),
+        ("anthropic.claude-opus-4-6-v1", 4096),
+        ("anthropic.claude-opus-4-7", 4096),
+        ("anthropic.claude-opus-4-8", 4096),
+        ("anthropic.claude-opus-5", 4096),
+        ("anthropic.claude-opus-5-5", 4096),
+        ("anthropic.claude-sonnet-4-6", 4096),
+        ("anthropic.claude-sonnet-5", 4096),
+        ("anthropic.claude-sonnet-5-5", 4096),
+    ];
     /// The provider lines whose published default answer size is the model's own ceiling.
     const DEFAULT_AT_CEILING_LINES: &[&str] = &["Anthropic"];
+    if let Some((_, published)) = PUBLISHED_MAX_TOKENS_DEFAULT
+        .iter()
+        .find(|(model_id, _)| *model_id == model.model_id)
+    {
+        return Some(*published);
+    }
     if !DEFAULT_AT_CEILING_LINES.contains(&model.provider_name) {
         return None;
     }

@@ -242,13 +242,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|target| (target.id.clone(), target.port.or(group.port)))
                 .collect();
             check_quota(group, &requested)?;
-            (
-                group.target_type.clone(),
-                group.vpc_id.clone(),
-                group.ip_address_type.clone(),
-                group.protocol.clone(),
-                requested,
-            )
+            let target_type = group.target_type.clone();
+            let group_port = group.port;
+            let vpc_id = group.vpc_id.clone();
+            let ip_address_type = group.ip_address_type.clone();
+            let protocol = group.protocol.clone();
+            // A LOAD BALANCER target is reached only at a port one of its OWN listeners
+            // holds: "if the target type is `alb`, the targeted Application Load Balancer
+            // must have at least one listener whose port matches the target group port"
+            // (`TargetDescription$Port`). The group's port and the target's listeners are
+            // both this service's own records, so the rule is read under this one guard —
+            // before anything is resolved or stored, so a refused request registers nothing
+            // ([`crate::state::load_balancer_targets`]).
+            if target_type == crate::state::LOAD_BALANCER_TARGET_TYPE {
+                crate::state::check_load_balancer_targets(
+                    &guard,
+                    group_port,
+                    input.targets.iter().map(|target| target.id.as_str()),
+                )
+                .map_err(|refusal| {
+                    crate::scaffolded::Scaffolded::validation_error(refusal.message())
+                })?;
+            }
+            (target_type, vpc_id, ip_address_type, protocol, requested)
         };
 
         // A registration's port is bounded by the group's PROTOCOL just as the port the

@@ -692,6 +692,12 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
     ),
     (
         "aws:ec2:instances",
+        "SpotAllocationStrategy",
+        "Strategy the Auto Scaling group allocates the Spot Instances it launches by across \
+         the instance types the environment allows.",
+    ),
+    (
+        "aws:ec2:instances",
         "SpotFleetOnDemandBase",
         "Minimum number of On-Demand Instances the Auto Scaling group launches before it \
          launches any Spot Instances.",

@@ -216,7 +216,7 @@ pub(crate) async fn call_signed_with_headers(
 /// Percent-encode one `application/x-www-form-urlencoded` component, leaving only
 /// RFC 3986's unreserved characters literal. Every other byte of the UTF-8 form
 /// is escaped, so a non-ASCII value survives the round trip.
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {

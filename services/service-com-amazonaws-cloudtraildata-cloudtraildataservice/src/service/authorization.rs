@@ -6,12 +6,13 @@
 //!
 //! Two halves, both decided here because both are decided ahead of the service: whether the
 //! CALLER's own identity-based policies grant the action, and whether the resource the
-//! request named is one this caller can reach ACROSS AN ACCOUNT BOUNDARY — a resource of
-//! ANOTHER account is reachable from no identity-based document of this one, so the only
-//! grant that can carry the call is the policy ATTACHED TO THAT RESOURCE
-//! ([`foreign_account_denial`]). A request the resource's own policy does allow crosses that
-//! boundary and is served, so what this SERVICE says about such a resource — its own
-//! modelled refusals included — is the answer the caller then meets.
+//! request named is one the policy ATTACHED TO THAT RESOURCE lets it reach
+//! ([`attached_policy_refusal`]) — an explicit `Deny` in that policy refuses the call
+//! whichever account owns the resource, and a resource of ANOTHER account is reachable from
+//! no identity-based document of this one, so across that boundary the attached policy is
+//! also the only grant that can carry the call. A request that policy does not refuse is
+//! served, so what this SERVICE says about such a resource — its own modelled refusals
+//! included — is the answer the caller then meets.
 //!
 //! A signed call is decided by IAM ahead of the service, so a principal whose policies
 //! grant none of this service's actions is told it is not authorized whatever reference it
@@ -336,10 +337,11 @@ fn denied_response(protocol: &dyn ServerHttpProtocol, denial: &str) -> RtRespons
 /// explicit deny in it — so the refusal names the one the decision rested on, in the order
 /// IAM reads them.
 ///
-/// A call the identity-based half allows is then asked the SECOND question, the one about the
-/// account boundary ([`foreign_account_denial`]), which is where the policy attached to the
-/// resource is read — `external_id` is the value a condition of that policy is decided
-/// against, as the request bound it.
+/// A call the identity-based half allows is then asked the SECOND question, the one the
+/// policy ATTACHED to the resource answers ([`attached_policy_refusal`]): whether a statement
+/// of it DENIES the call — which refuses whichever account owns the channel — and, across an
+/// account boundary, whether it grants the call at all. `external_id` is the value a condition
+/// of that policy is decided against, as the request bound it.
 ///
 /// Asked before the request's own channel reference is resolved, and with NO store guard of
 /// this service held: the attached policy is read, and released, inside that question.
@@ -385,11 +387,12 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         _ => Decision::Allowed,
     };
     if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
-        // A caller its own account allows is still outside a resource ANOTHER account
-        // owns: no identity-based document of this account reaches it, so the grant the call
-        // would need is one attached to the resource itself — which is what that question
-        // reads, and what that refusal names when it allows nothing.
-        return foreign_account_denial(engine, &caller, &action, resource, external_id);
+        // What the policy ATTACHED to the channel says. Two things come out of it: an
+        // explicit `Deny` in it refuses whoever owns the channel, since an explicit deny in
+        // any readable policy overrides any allow; and, for a resource ANOTHER account owns,
+        // it is the only document that can carry the grant at all, because no identity-based
+        // document of this account reaches across that boundary.
+        return attached_policy_refusal(engine, &caller, &action, resource, external_id);
     }
     // An explicit deny is a fact about the document that carries it, so the refusal names
     // that document; otherwise the refusal names the document that WITHHELD the grant — the
@@ -416,33 +419,48 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// `Some(sentence)` when `resource` names a channel of ANOTHER ACCOUNT that the policy
-/// ATTACHED to it allows this caller nothing on — the authorization refusal such a request
-/// earns — and `None` for a resource of this account, a value that names no account at all,
-/// and a resource whose own policy DOES allow the call.
+/// `Some(sentence)` when the policy ATTACHED to the channel `resource` names refuses this
+/// caller the action — because a statement of it DENIES the call outright, or because the
+/// channel belongs to ANOTHER ACCOUNT and nothing attached to it allows the call — and
+/// `None` when that policy leaves the call to the service: a value that names no account at
+/// all, and a channel of THIS account the attached policy does not deny.
 ///
-/// An identity-based document of the calling account cannot reach another account's
-/// resource, whatever resources its statements name, so the only document that can allow the
-/// call across that boundary is the one ATTACHED TO THE RESOURCE in the owning account —
-/// which is why a refusal here is IAM's sentence closed by the clause naming THAT document
-/// ([`iam::not_authorized_by_resource_policy`]), where the same-account refusal [`refusal`]
-/// states names the identity-based one. The sentence names the principal that signed, the
-/// action asked for and the resource the request carried, and never a verdict about whether
-/// that resource exists or who owns it, which is not this caller's to observe.
+/// Two different questions, both decided from the one document attached to the channel
+/// ([`attached_policy_decision`]), and only the second of them bounded by the account the ARN
+/// names:
 ///
-/// So the attached policy is what decides it ([`attached_policy_decision`]): a request that
-/// policy allows has the grant the boundary needs — the identity-based half has already
-/// allowed it by the time this is asked, and a cross-account call needs both — and is served,
-/// which leaves what the SERVICE says about such a resource to the service. One it allows
-/// nothing on, including every channel carrying no policy at all, is refused here, so a
-/// refusal states the same sentence whether or not a channel of that name is registered.
+/// 1. **An explicit `Deny` refuses, whoever owns the channel.** "An explicit deny in any
+///    policy overrides any allow", and a resource-based policy is a policy that CAN be read
+///    here, so a statement of it denying the call refuses the request whatever grant the
+///    principal carries — for a channel of this account exactly as for one of another. The
+///    refusal is IAM's sentence closed by the clause naming the document the deny stands in
+///    ([`iam::RESOURCE_POLICY_EXPLICIT_DENY`]), so the caller is told which policy to go and
+///    change.
+/// 2. **A grant from that policy is needed only ACROSS the account boundary.** An
+///    identity-based document of the calling account cannot reach another account's
+///    resource, whatever resources its statements name, so the only document that can allow
+///    the call across that boundary is the one ATTACHED TO THE RESOURCE in the owning account
+///    — which is why such a refusal is IAM's sentence closed by the clause naming THAT
+///    document ([`iam::not_authorized_by_resource_policy`]), where the same-account refusal
+///    [`refusal`] states names the identity-based one. Within ONE account the identity-based
+///    half that has already allowed the call is grant enough, so a channel of this account
+///    carrying no policy, or one whose policy states nothing about this call, is left to the
+///    service.
+///
+/// Either sentence names the principal that signed, the action asked for and the resource the
+/// request carried, and never a verdict about whether that resource exists or who owns it,
+/// which is not this caller's to observe — so a refusal states the same sentence whether or
+/// not a channel of that name is registered.
+///
+/// A request the attached policy does not refuse is served, which leaves what the SERVICE
+/// says about the channel — its own modelled refusals included — to the service.
 ///
 /// The ARN is read through the SAME reading the handler resolves a channel reference with
 /// ([`crate::state::parse_channel_ref`]), so a reference the gate judges and one the handler
 /// resolves cannot disagree about which account a value names. A bare channel id names no
 /// account, so it carries no such refusal: what the registration it resolves to is owned by
 /// is a fact of the store, answered by the operation's own modelled refusal.
-fn foreign_account_denial<Eng: Send + Sync + 'static>(
+fn attached_policy_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     caller: &Caller,
     action: &str,
@@ -452,21 +470,23 @@ fn foreign_account_denial<Eng: Send + Sync + 'static>(
     let crate::state::ChannelRef::Arn(arn) = crate::state::parse_channel_ref(resource)? else {
         return None;
     };
-    if arn.account_id == ::engine::emulator_account_id() {
-        return None;
-    }
+    let owned_here = arn.account_id == ::engine::emulator_account_id();
     match attached_policy_decision(engine, &arn, caller, action, external_id) {
-        // The resource's own policy grants the call: the boundary is crossed, and the answer
-        // is the service's own to state.
-        Decision::Allowed => None,
-        // A statement of that policy denies it outright, which no grant lifts.
+        // A statement of that policy denies it outright, which no grant lifts and no account
+        // boundary bounds.
         Decision::Denied => Some(iam::not_authorized_by_identity_policy(
             &caller.arn,
             action,
             resource,
             iam::RESOURCE_POLICY_EXPLICIT_DENY,
         )),
-        // Nothing attached to the resource allows it.
+        // The resource's own policy grants the call: the boundary is crossed, and the answer
+        // is the service's own to state.
+        Decision::Allowed => None,
+        // Nothing attached to the resource allows it: the grant it would have carried is
+        // needed only to cross the account boundary, which a channel of this account does
+        // not stand behind.
+        _ if owned_here => None,
         _ => Some(iam::not_authorized_by_resource_policy(
             &caller.arn,
             action,

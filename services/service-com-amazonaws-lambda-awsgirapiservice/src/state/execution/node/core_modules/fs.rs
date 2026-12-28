@@ -583,6 +583,144 @@ function realpathSync(path) {
     return resolved;
 }
 
+// ---------------------------------------------------------------- the file streams
+
+// How many bytes a read stream hands over at a time when the caller asks for no size, which
+// is the default "highWaterMark" of a stream reading a file: 64 KiB.
+var FILE_CHUNK_BYTES = 64 * 1024;
+
+// The stream object model the two file streams are built on, which is the one every other
+// stream of this runtime is: a file stream IS a readable or a writable stream, so a program
+// pipes one, iterates one and checks one against its class exactly as it does any other.
+var Stream = require('stream');
+
+// The options one of the two file streams was opened with, in the one form the rest of the
+// code reads: a string argument is the encoding alone, which is how both calls take one.
+function streamOptions(options) {
+    if (typeof options === 'string') {
+        return { encoding: options };
+    }
+    return options === undefined || options === null ? {} : options;
+}
+
+// The encoding a file stream was opened with, or `null` for one handing over the bytes
+// themselves.
+function streamEncoding(held) {
+    return held.encoding === undefined || held.encoding === null
+        ? null
+        : String(held.encoding);
+}
+
+// The bytes of one written chunk: a byte container is written as it is, and text is written
+// as the encoding states — the chunk's own, else the stream's, else UTF-8.
+function chunkBytes(chunk, encoding, fallback) {
+    if (chunk === null || chunk === undefined) {
+        return Buffer.alloc(0);
+    }
+    if (typeof chunk === 'string') {
+        return Buffer.from(chunk, encoding || fallback || 'utf8');
+    }
+    return Buffer.from(chunk);
+}
+
+// "ReadStream": the file's bytes, handed over in chunks, as a readable stream. The file is
+// read through the same lookup every other read of this filesystem goes through, so a path
+// naming nothing fails with the `ENOENT` it fails with everywhere else — reported on the
+// stream's own `error` event, which is where a stream reports a failure.
+function ReadStream(path, options) {
+    Stream.Readable.call(this);
+    var held = streamOptions(options);
+    var size = Number(held.highWaterMark);
+    var chunk = Math.floor(size);
+    var at = Number(held.start);
+    var to = Number(held.end);
+    this.path = normalize(path);
+    this.bytesRead = 0;
+    this._fileEncoding = streamEncoding(held);
+    // At least ONE byte: the size a stream hands over at a time is how far each step of the
+    // read advances, so a size under one byte would be no step at all. A caller asking for one
+    // is asking for nothing a stream can do, and reads the default instead.
+    this._chunkBytes = isFinite(chunk) && chunk >= 1 ? chunk : FILE_CHUNK_BYTES;
+    this._from = isFinite(at) && at > 0 ? Math.floor(at) : 0;
+    this._until = isFinite(to) && to >= 0 ? Math.floor(to) + 1 : null;
+    this._opened = false;
+}
+
+ReadStream.prototype = Object.create(Stream.Readable.prototype);
+ReadStream.prototype.constructor = ReadStream;
+
+ReadStream.prototype._read = function () {
+    if (this._opened) {
+        return;
+    }
+    this._opened = true;
+    var bytes;
+    try {
+        bytes = fileBytes(this.path, 'open');
+    } catch (error) {
+        this.emit('error', error);
+        return;
+    }
+    this.emit('open', 0);
+    this.emit('ready');
+    var end = this._until === null ? bytes.length : Math.min(this._until, bytes.length);
+    for (var cut = this._from; cut < end; cut += this._chunkBytes) {
+        var slice = Buffer.from(bytes.slice(cut, Math.min(cut + this._chunkBytes, end)));
+        this.bytesRead += slice.length;
+        this.push(this._fileEncoding === null ? slice : slice.toString(this._fileEncoding));
+    }
+    this.push(null);
+};
+
+// "WriteStream": a writable stream whose every write lands in the file, in order. The writes
+// go through this filesystem's own `appendFileSync`, so the one writable directory, the
+// storage ceiling and the read-only mounts bound a stream exactly as they bound a direct
+// write — a stream opened on a read-only path fails with `EROFS`.
+function WriteStream(path, options) {
+    Stream.Writable.call(this, {});
+    var held = streamOptions(options);
+    var flags = held.flags === undefined || held.flags === null ? 'w' : String(held.flags);
+    this.path = normalize(path);
+    this.bytesWritten = 0;
+    this._fileEncoding = streamEncoding(held);
+    // "'a': Open file for appending" — every other flag a write stream is opened with starts
+    // the file empty, which is what truncating it on open means. A file opened for appending
+    // that is not there yet is created, as opening one for appending does.
+    if (flags.charAt(0) !== 'a' || entryKind(this.path) === null) {
+        writeFileSync(this.path, Buffer.alloc(0));
+    }
+    var self = this;
+    Promise.resolve().then(function () {
+        self.emit('open', 0);
+        self.emit('ready');
+    });
+}
+
+WriteStream.prototype = Object.create(Stream.Writable.prototype);
+WriteStream.prototype.constructor = WriteStream;
+
+WriteStream.prototype._write = function (chunk, encoding, done) {
+    var bytes = chunkBytes(chunk, encoding, this._fileEncoding);
+    try {
+        appendFileSync(this.path, bytes);
+    } catch (error) {
+        done(error);
+        return;
+    }
+    this.bytesWritten += bytes.length;
+    done();
+};
+
+// "Returns a new ReadStream object" / "Returns a new WriteStream object": the two calls a
+// program opens one of those streams with.
+function createReadStream(path, options) {
+    return new ReadStream(path, options);
+}
+
+function createWriteStream(path, options) {
+    return new WriteStream(path, options);
+}
+
 // Every synchronous operation above, as the one table the callback and promise forms are
 // derived from: the behaviour is written once and the three shapes Node offers it under are
 // the same call.
@@ -665,6 +803,10 @@ exports.accessSync = accessSync;
 exports.realpathSync = realpathSync;
 exports.chmodSync = function (path) { writable(normalize(path), 'chmod'); };
 exports.utimesSync = function (path) { writable(normalize(path), 'utimes'); };
+exports.createReadStream = createReadStream;
+exports.createWriteStream = createWriteStream;
+exports.ReadStream = ReadStream;
+exports.WriteStream = WriteStream;
 
 var promises = {};
 var names = Object.keys(OPERATIONS);

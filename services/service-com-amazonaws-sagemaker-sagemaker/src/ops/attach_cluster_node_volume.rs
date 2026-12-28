@@ -196,15 +196,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The `ClusterArn` says WHERE to attach, and it is resolved next.
         // An ARN this account holds no cluster for is the operation's modelled
-        // `ResourceNotFound` carrying the cluster lookup's own sentence
-        // (`store.cluster_not_found`): the class, then the condition, with the ARN echoed
-        // nowhere — the sentence belongs to the LOOKUP that answered, so it is the one every
-        // operation that resolves a cluster ARN states. The node's own refusal below states a
-        // DIFFERENT sentence under the same code, so a caller tells an unknown cluster from an
-        // unknown node by the message.
+        // `ResourceNotFound` carrying the sentence THIS operation words the fact with
+        // ([`crate::state::cluster_not_exists`]): the class that answers for it, then the
+        // condition, with the ARN echoed
+        // nowhere — the class travels in the message as well as in the error-code field,
+        // which the cluster's own report states the same way while the node inventory, the
+        // node batches and the delete state the condition alone. The node's own refusal below
+        // states a DIFFERENT sentence under the same code, so a caller tells an unknown
+        // cluster from an unknown node by the message.
         let Some(cluster) = store.cluster_by_arn_mut(&input.cluster_arn) else {
             return Err(AttachClusterNodeVolumeErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(store.cluster_not_found(&input.cluster_arn)),
+                message: Some(crate::state::cluster_not_exists()),
             })
             .into());
         };

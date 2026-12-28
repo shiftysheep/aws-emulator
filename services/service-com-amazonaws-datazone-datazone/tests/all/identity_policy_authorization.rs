@@ -107,7 +107,7 @@ fn trust_policy() -> String {
 
 /// The text of the first `<name>` element of an awsQuery answer, read with the maintained XML
 /// reader this workspace already reads an awsQuery answer with.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let mut reader = quick_xml::Reader::from_str(body);
     let mut inside = false;
     let mut text = String::new();
@@ -137,7 +137,7 @@ fn xml_element(body: &str, name: &str) -> Option<String> {
 }
 
 /// The `<name>` element an answer that must carry one holds.
-fn element(case: &str, body: &str, name: &str) -> String {
+pub(crate) fn element(case: &str, body: &str, name: &str) -> String {
     xml_element(body, name)
         .unwrap_or_else(|| panic!("case {case:?}: the answer must carry <{name}>, got {body}"))
 }

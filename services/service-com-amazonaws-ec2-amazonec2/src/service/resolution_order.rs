@@ -131,6 +131,11 @@ const ADDRESSED_RESOURCES: &[AddressedResource] = &[
         field: "IpamPoolId",
         resolve: resolve_ipam_pool,
     },
+    AddressedResource {
+        operation: "AssociateNetworkingFlexCostAllocationPolicy",
+        field: "FcaPolicyId",
+        resolve: resolve_flex_cost_allocation_policy,
+    },
 ];
 
 /// Resolve ONE instance the request names, through the reading that tells a value outside the
@@ -235,6 +240,34 @@ fn resolve_ipam_pool(store: &Ec2State, region: &str, ids: &[String]) -> Result<(
     let _ = region;
     for ipam_pool_id in ids {
         crate::state::require_known_ipam_pool(store, ipam_pool_id)?;
+    }
+    Ok(())
+}
+
+/// Resolve the flex cost allocation policy an association is OF: the FORM of its id, which is
+/// read where the id is read — a value outside the form
+/// `FlexCostAllocationPolicyId`'s own pattern publishes names no policy this account was ever
+/// issued, so it is answered with that id kind's own `Malformed` code whatever else the request
+/// got wrong (`crate::state::flex_cost_allocation_policy_id_is_well_formed`).
+///
+/// Whether the account HOLDS a policy under a well-formed id is left to the operation's own
+/// handler: the recorded refusals of this operation answer a request whose other parameters break
+/// a rule of the model with THAT parameter's refusal, so the store is only reached for a request
+/// the model admits.
+fn resolve_flex_cost_allocation_policy(
+    store: &Ec2State,
+    region: &str,
+    ids: &[String],
+) -> Result<(), Scaffolded<()>> {
+    // A policy belongs to the account rather than to one Region of it, the Region it was created
+    // in being carried by its own ARN, so neither the Region nor the store decides anything here.
+    let _ = (region, store);
+    for fca_policy_id in ids {
+        if !crate::state::flex_cost_allocation_policy_id_is_well_formed(fca_policy_id) {
+            return Err(crate::state::invalid_flex_cost_allocation_policy_id(
+                fca_policy_id,
+            ));
+        }
     }
     Ok(())
 }

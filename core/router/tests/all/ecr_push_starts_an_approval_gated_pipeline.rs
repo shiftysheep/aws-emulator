@@ -760,12 +760,19 @@ fn the_target_roles_grant_decides_whether_a_matched_push_starts_the_pipeline() {
 }
 
 /// Run `body` on a thread with the stack the whole-router assembly needs.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(body: impl FnOnce() + Send + 'static) {
-    let handle = std::thread::Builder::new()
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(body)
-        .expect("a sized thread");
-    if let Err(panic) = handle.join() {
-        std::panic::resume_unwind(panic);
+    fn driven(body: Box<dyn FnOnce() + Send + 'static>) {
+        let handle = std::thread::Builder::new()
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(body)
+            .expect("a sized thread");
+        if let Err(panic) = handle.join() {
+            std::panic::resume_unwind(panic);
+        }
     }
+    driven(Box::new(body));
 }

@@ -58,7 +58,8 @@ const ECR_READ_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSFargatePodExecut
 /// built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The repository the rows pull from, and the tag it holds.

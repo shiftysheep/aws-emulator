@@ -188,17 +188,20 @@ async fn publishing_a_status_leaves_the_state_the_build_settled_on() {
     }
 }
 
-/// One row of the pointer table below: what a failing assertion calls it, the version the
+/// One row of the table below: what a failing assertion calls it, the version the
 /// publication addresses, the availability it publishes, the image's expected
 /// `latestActiveImageVersion` afterwards, and the availability each of the image's two
 /// generations then carries.
 type PointerRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, [&'a str; 2]);
 
-/// RULE: publishing a status is what moves the image's `latestActiveImageVersion`: the
-/// version just published ACTIVE becomes the latest active one, and publishing INACTIVE on
-/// the version the pointer names leaves the image with no active version. The image itself
-/// settles `UPDATED`, because publishing a status is an update of it — and no OTHER
-/// version's availability is written, so a generation that was never blocked stays ACTIVE.
+/// RULE: publishing a status changes WHICH versions an image serves, and
+/// `latestActiveImageVersion` is the LATEST of those: publishing ACTIVE adds the addressed
+/// version to them, so an older version published available again leaves a newer served
+/// version the latest one; blocking a version removes it, so an image still serving
+/// another reports that one and an image left serving none reports no active version at
+/// all. The image itself settles `UPDATED`, because publishing a status is an update of
+/// it — and no OTHER version's availability is written, so a generation that was never
+/// blocked stays ACTIVE.
 #[tokio::test]
 async fn publishing_a_status_moves_the_images_active_version() {
     let router = emulator();
@@ -244,18 +247,25 @@ async fn publishing_a_status_moves_the_images_active_version() {
             [VERSION_STATUS_ACTIVE, VERSION_STATUS_ACTIVE],
         ),
         (
-            "publishing the older version makes it the latest active one",
+            "publishing the older version available again leaves the newer one the latest",
             FIRST_IMAGE_VERSION,
             VERSION_STATUS_ACTIVE,
-            Some(FIRST_IMAGE_VERSION),
+            Some(second.as_str()),
             [VERSION_STATUS_ACTIVE, VERSION_STATUS_ACTIVE],
         ),
         (
-            "blocking the version the pointer names leaves the image with none",
+            "blocking the newest version leaves the image serving the older one",
+            second.as_str(),
+            VERSION_STATUS_INACTIVE,
+            Some(FIRST_IMAGE_VERSION),
+            [VERSION_STATUS_ACTIVE, VERSION_STATUS_INACTIVE],
+        ),
+        (
+            "blocking the last version it serves leaves the image with none",
             FIRST_IMAGE_VERSION,
             VERSION_STATUS_INACTIVE,
             None,
-            [VERSION_STATUS_INACTIVE, VERSION_STATUS_ACTIVE],
+            [VERSION_STATUS_INACTIVE, VERSION_STATUS_INACTIVE],
         ),
         (
             "publishing the newer version again",

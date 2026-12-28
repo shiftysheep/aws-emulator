@@ -14,9 +14,10 @@
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the account-data classification, anti-malware, anti-phishing,
 //! application-and-system-account, audit-log-protection, automated-audit-log-review,
-//! cardholder-data-encryption-scope, CDE-segmentation-scope-minimization and
-//! CDE-segmentation-traffic-control requirements below — the last of which the corpus now
-//! quotes through to its close).
+//! cardholder-data-encryption-scope, CDE-segmentation-scope-minimization,
+//! CDE-segmentation-traffic-control and CDE-scope-documentation requirements below — the
+//! last of which the corpus quotes on its opening inventory and on the review cadence that
+//! closes it).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! should-statement about what the workload, its components or its accounts have to do,
 //! opening "Workloads that ... should ...", "Workload system components should ...", "The
@@ -250,19 +251,19 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "cde-scope-documentation-and-data-flow-validation",
-        description: "Workloads that operate a cardholder data environment should \
-                      document its scope and validate that scope against how account data \
-                      actually flows. The architecture should record the people, \
-                      processes, and technology in scope and the account data flows \
-                      between them, including the flows to and from third-party service \
-                      providers and the components that could affect the security of the \
-                      environment without storing account data themselves. Periodic \
-                      validation should confirm that no undocumented flow or store exists \
-                      and that the scope record still matches the deployed environment. \
-                      Scope that is documented but never validated understates the \
-                      environment the controls have to cover, leaving components that \
-                      handle account data outside every control the assessment \
-                      examined.",
+        description: "Workloads that store, process, or transmit cardholder data should \
+                      maintain comprehensive documentation of their Cardholder Data \
+                      Environment (CDE) scope. This includes an up-to-date inventory of \
+                      all in-scope system components, the people and processes that \
+                      interact with account data, and the account data flows between them, \
+                      together with the connected-to and security-impacting components \
+                      that can affect the security of the CDE without storing account data \
+                      themselves. The documented scope should be validated against the \
+                      deployed environment so that no undocumented account data flow or \
+                      store exists outside it, and the scope documentation should be \
+                      reviewed and confirmed at least annually (or every six months for \
+                      service providers) and upon any significant change to the in-scope \
+                      environment.",
         domain: "InformationSecurityPolicy",
         evaluation: "Check that the scope record covers people, processes and technology \
                      with their account data flows, and that a periodic validation looks \

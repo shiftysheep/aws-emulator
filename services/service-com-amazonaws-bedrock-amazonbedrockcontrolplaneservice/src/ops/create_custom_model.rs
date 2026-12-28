@@ -219,11 +219,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@idempotencyToken`: "If this token matches a previous request, Amazon Bedrock
         // ignores the request, but does not return an error" — so a replay answers with
         // what the first request minted, ahead of every check that request already passed.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // model acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("modelName", &input.model_name),
+            crate::state::token_member("modelSourceConfig", &input.model_source_config),
+            crate::state::token_member("customModelDataSource", &input.custom_model_data_source),
+            crate::state::token_member("modelKmsKeyArn", &input.model_kms_key_arn),
+            crate::state::token_member("roleArn", &input.role_arn),
+            crate::state::token_member("modelTags", &input.model_tags),
+        ];
+
         // The store is read in a scope of its own: nothing below this holds the lock, and
         // the pre-condition further down asks another service.
         let replayed = {
             let store = state.lock();
-            input
+            let minted = input
                 .client_request_token
                 .as_ref()
                 .and_then(|token| {
@@ -232,7 +244,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .get(&(region.clone(), token.clone()))
                 })
                 .filter(|minted| store.custom_models.contains_key(*minted))
-                .cloned()
+                .cloned();
+            // A token already bound to ANOTHER request asks for a model this token has not
+            // been used for, so it is refused rather than answered with the model the first
+            // request minted; a token whose model is gone names none, so it is bound to
+            // nothing and mints again.
+            if minted.is_some() {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &region,
+                    input.client_request_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(CreateCustomModelErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::token_bound_to_another_request_message(
+                                Self::NAME,
+                                &changed,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+            }
+            minted
         };
         if let Some(minted) = replayed {
             return Ok(CreateCustomModelOutput { model_arn: minted });
@@ -386,7 +421,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .custom_model_create_tokens
-                .insert((region.clone(), token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store
             .custom_model_names

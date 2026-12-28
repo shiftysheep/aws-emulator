@@ -16,7 +16,7 @@
 //!    none, where the whole modelled `InstanceType` catalog is offered), its Availability
 //!    Zones for `availability-zone`, their AZ IDs for `availability-zone-id`, and nothing
 //!    for `outpost`, because no operation of this emulator creates an Outpost. Not every
-//!    zone offers every type — the Region's last zone offers only the previous generations
+//!    zone offers every type — the Region's newest zone offers only the current generations
 //!    — which is why the describe reports per location at all. A `LocationType` outside the
 //!    modelled enum is refused.
 //! 2. `Filters` (`instance-type`, `location`) are ANDed with one another and ORed over
@@ -162,33 +162,76 @@ fn location_type(value: &str) -> Vec<(String, String)> {
 /// (`smithy_query(query="shape",shape="InstanceType")`) used as the narrowing filter in
 /// the location tests. None of them is cited by the issue this suite closes, and they
 /// span four generations and three architectures — and every one of them is CURRENT
-/// generation, so the zones that offer them are the ones
-/// [`zones_offering_current_generation`] names.
+/// generation, so every zone of a Region offers them ([`every_zone`]).
 const CATALOG_SAMPLE: [&str; 4] = ["t2.nano", "m5.large", "c6g.medium", "r7iz.32xlarge"];
 
-/// The zones of `region` that offer the current-generation instance types: every zone that
-/// Region PUBLISHES except its last.
-///
-/// AWS does not offer every instance type in every Availability Zone, which is why a
-/// `LocationType` of `availability-zone` reports per zone at all; this emulator places that
-/// boundary at the LAST zone of a Region, which offers only the previous generations
-/// (`crate::state::location_offers_instance_type`). So a Region publishing three zones
-/// offers the current generation in two of them, and one publishing six offers it in five.
-fn zones_offering_current_generation(region: &str) -> BTreeSet<String> {
-    let letters = service_common::aws_availability_zones::zone_letters(region);
-    letters
+/// The Availability Zone NAMES `region` publishes, in the order it publishes them — the
+/// last of them being the Region's NEWEST zone.
+fn zone_names_in_zone_order(region: &str) -> Vec<String> {
+    service_common::aws_availability_zones::zone_letters(region)
         .iter()
-        .take(letters.len().saturating_sub(1))
         .map(|letter| format!("{region}{letter}"))
         .collect()
 }
 
-/// The AZ-IDs matching [`zones_offering_current_generation`] — `<prefix>-az1` is the
-/// Region's first zone, so they are the indices from 1 up to that Region's zone count.
-fn zone_ids_offering_current_generation(region: &str, prefix: &str) -> BTreeSet<String> {
+/// This account's AZ IDs for `region`, in the order of its published zone NAMES.
+///
+/// A zone name is mapped onto a zone id per account ("Regions and Zones"), so the order of
+/// the ids is not the order of the names: the mapping recorded for this account puts
+/// `us-west-2`'s first zone name on its SECOND zone id (the `account_availability_zone_ids`
+/// suite pins the whole mapping), while the other Regions here map name `n` onto id `n`.
+fn zone_ids_in_zone_order(region: &str) -> Vec<String> {
     let count = service_common::aws_availability_zones::zone_letters(region).len();
-    (1..count)
-        .map(|index| format!("{prefix}-az{index}"))
+    let (prefix, numbers): (&str, Vec<usize>) = match region {
+        "us-west-2" => ("usw2", vec![2, 1, 3, 4]),
+        "us-east-1" => ("use1", (1..=count).collect()),
+        "eu-west-1" => ("euw1", (1..=count).collect()),
+        "ap-northeast-2" => ("apne2", (1..=count).collect()),
+        other => panic!("no account zone-id mapping pinned for {other:?}"),
+    };
+    assert_eq!(
+        numbers.len(),
+        count,
+        "case {region}: the pinned zone-id mapping must cover every published zone"
+    );
+    numbers
+        .iter()
+        .map(|number| format!("{prefix}-az{number}"))
+        .collect()
+}
+
+/// Every Availability Zone `region` publishes, by name.
+///
+/// The current-generation types are offered in all of them: AWS installs current hardware
+/// wherever a Region has capacity, so no zone of a Region lacks a current generation
+/// (`crate::state::location_offers_instance_type`).
+fn every_zone(region: &str) -> BTreeSet<String> {
+    zone_names_in_zone_order(region).into_iter().collect()
+}
+
+/// The zones of `region` that offer the PREVIOUS-generation instance types: every zone that
+/// Region publishes except its NEWEST, the last one it publishes.
+///
+/// AWS does not offer every instance type in every Availability Zone, which is why a
+/// `LocationType` of `availability-zone` reports per zone at all: a family AWS has retired
+/// was never installed in a zone built after that retirement, so the Region's newest zone
+/// offers only the current generations. A Region publishing three zones therefore offers a
+/// previous generation in two of them, and one publishing six offers it in five.
+fn zones_offering_previous_generation(region: &str) -> BTreeSet<String> {
+    all_but_the_newest(&zone_names_in_zone_order(region))
+}
+
+/// The AZ-IDs of every zone `region` publishes.
+fn every_zone_id(region: &str) -> BTreeSet<String> {
+    zone_ids_in_zone_order(region).into_iter().collect()
+}
+
+/// Every location of `in_zone_order` except the last — the Region's newest zone.
+fn all_but_the_newest(in_zone_order: &[String]) -> BTreeSet<String> {
+    in_zone_order
+        .iter()
+        .take(in_zone_order.len().saturating_sub(1))
+        .cloned()
         .collect()
 }
 
@@ -233,21 +276,12 @@ async fn each_location_type_reports_the_locations_of_its_own_kind() {
         (
             "availability-zone",
             location_type("availability-zone"),
-            zones_offering_current_generation,
+            every_zone,
         ),
         (
             "availability-zone-id",
             location_type("availability-zone-id"),
-            |region| {
-                // The Region's zone-id prefix, as `DescribeAvailabilityZones` reports
-                // it: `us-east-1` -> `use1`, `ap-northeast-2` -> `apne2`.
-                let prefix = match region {
-                    "us-east-1" => "use1",
-                    "ap-northeast-2" => "apne2",
-                    other => panic!("no zone-id prefix pinned for {other:?}"),
-                };
-                zone_ids_offering_current_generation(region, prefix)
-            },
+            every_zone_id,
         ),
         // An Outpost is hardware in a customer's own facility and no operation of this
         // emulator creates one, so a Region offers no instance type in an Outpost.
@@ -297,7 +331,8 @@ async fn each_location_type_reports_the_locations_of_its_own_kind() {
 /// both fail here. The whole-host sizes of the newest families, and the bare metal size of a
 /// previous generation storage optimized one, and the bare metal sizes of the High Memory
 /// family whose names state a memory size, are taken out by NAME, those being the types no
-/// Region's published offering set names — the rule
+/// Region's published offering set names — as is the NARROW size of the newest machine learning
+/// training family, whose published offering set names its whole-host size alone. The rule
 /// `region_restricted_instance_type_offerings` and
 /// `high_memory_instance_type_offerings` cover.
 /// `u-6tb1.112xlarge` and `x2gd.medium` are checked by name as entries the issue did not
@@ -308,11 +343,9 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
     let (router, _engine) = super::ec2_query::emulator();
     const REGION: &str = "eu-west-1";
     /// The types AWS publishes no Region for, so no Region offers them in any location.
-    const UNOFFERED_ANYWHERE: [&str; 36] = [
+    const UNOFFERED_ANYWHERE: [&str; 35] = [
         "c8gb.metal-24xl",
         "c8gb.metal-48xl",
-        "c8gn.metal-24xl",
-        "c8gn.metal-48xl",
         "c8ib.metal-48xl",
         "c8ib.metal-96xl",
         "i3.metal",
@@ -340,6 +373,7 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
         "r8idn.metal-96xl",
         "r8in.metal-48xl",
         "r8in.metal-96xl",
+        "trn2.3xlarge",
         "u-6tb1.metal",
         "u-9tb1.metal",
         "u-12tb1.metal",
@@ -381,6 +415,93 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
             "case region: expected {pinned:?} among the offerings, got {} types",
             reported.len()
         );
+    }
+}
+
+/// A Region's NEWEST Availability Zone — the last zone it publishes — offers only the
+/// CURRENT-generation instance types, while every zone built before it offers the previous
+/// generations as well.
+///
+/// A family AWS has retired was never installed in a zone added after that retirement, so the
+/// newest zone reports no offering of it: a client choosing a zone by the offerings reads one
+/// zone fewer for a retired family than for a current one. Both spellings of a zone answer the
+/// same, a zone id naming the same zone as its name, and the `region` location reports the
+/// type whichever generation it is, a Region offering a type wherever any of its zones does.
+///
+/// The rows span both sides of AWS's "Previous generation instances" list — five retired
+/// families and five current ones, across general purpose, compute optimized, burstable,
+/// storage optimized and accelerated families, x86 and Graviton, and sizes from `medium` to a
+/// whole host — none of them cited by the issue this test closes except as the class it names.
+/// Each row is asked of three Regions with three different zone counts, so the boundary
+/// cannot be a constant, and asked by zone NAME and by AZ ID, whose orders differ in
+/// `us-west-2`.
+#[tokio::test]
+async fn the_newest_zone_offers_only_the_current_generations() {
+    let (router, _engine) = super::ec2_query::emulator();
+    // (case, instance type, whether AWS still lists the family as current generation)
+    const TYPES: [(&str, &str, bool); 10] = [
+        ("retired general purpose", "m2.4xlarge", false),
+        ("retired compute optimized", "c1.medium", false),
+        ("retired burstable", "t1.micro", false),
+        ("retired storage optimized", "i2.8xlarge", false),
+        ("retired graviton whole host", "a1.metal", false),
+        ("current general purpose", "m5.large", true),
+        ("current storage optimized", "i4i.metal", true),
+        ("current accelerated", "inf1.24xlarge", true),
+        ("current graviton", "r6g.medium", true),
+        ("current whole host", "c7i.metal-48xl", true),
+    ];
+
+    for (row, instance_type, current_generation) in TYPES {
+        for region in ["eu-west-1", "us-west-2", "us-east-1"] {
+            let forms: [(&str, Vec<String>); 2] = [
+                ("availability-zone", zone_names_in_zone_order(region)),
+                ("availability-zone-id", zone_ids_in_zone_order(region)),
+            ];
+            for (form, in_zone_order) in forms {
+                let case = format!("{row} {instance_type} in {region} by {form}");
+                let expected: BTreeSet<String> = if current_generation {
+                    in_zone_order.iter().cloned().collect()
+                } else {
+                    all_but_the_newest(&in_zone_order)
+                };
+                let mut params = location_type(form);
+                params.extend(filters(&[("instance-type", &[instance_type])]));
+                let (status, body) = describe(&router, region, &params).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200, got {status} {body}"
+                );
+                let reported = locations(&case, &body);
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected offerings in {expected:?}, got {reported:?}"
+                );
+                let types = instance_types(&case, &body);
+                assert_eq!(
+                    types,
+                    owned(&[instance_type]),
+                    "case {case:?}: expected only the filtered type, got {types:?}"
+                );
+            }
+
+            // The Region itself offers the type whichever generation it is: a Region offers
+            // what any of its zones offers.
+            let case = format!("{row} {instance_type} in {region} by region");
+            let mut params = location_type("region");
+            params.extend(filters(&[("instance-type", &[instance_type])]));
+            let (status, body) = describe(&router, region, &params).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} {body}"
+            );
+            let reported = locations(&case, &body);
+            assert_eq!(
+                reported,
+                owned(&[region]),
+                "case {case:?}: expected the Region itself, got {reported:?}"
+            );
+        }
     }
 }
 
@@ -449,30 +570,30 @@ async fn an_unknown_location_type_is_refused() {
 /// expectation is computed from the modelled catalog, never written out by hand.
 ///
 /// The LOCATIONS a row reports follow the per-zone offerings: a row narrowed to
-/// current-generation types only reports the zones
-/// [`zones_offering_current_generation`] names, while one whose wildcard also matches a
-/// previous-generation family reports every zone of the Region, the previous generations
-/// being offered everywhere.
+/// current-generation types reports every zone of the Region ([`every_zone`]), while one
+/// narrowed to a previous-generation family reports only the zones
+/// [`zones_offering_previous_generation`] names, the Region's newest zone never having been
+/// installed with a retired family.
 #[tokio::test]
 async fn filters_and_over_names_and_or_over_values() {
     let (router, _engine) = super::ec2_query::emulator();
     let region = "eu-west-1";
-    let current_generation_zones = zones_offering_current_generation(region);
-    let every_zone = owned(&["eu-west-1a", "eu-west-1b", "eu-west-1c"]);
+    let all_zones = every_zone(region);
+    let previous_generation_zones = zones_offering_previous_generation(region);
     let catalog = ec2::ops::types::INSTANCE_TYPE_VALUES;
 
-    let cases: [FilterCase; 6] = [
+    let cases: [FilterCase; 7] = [
         (
             "one instance-type value",
             filters(&[("instance-type", &["m5.large"])]),
             owned(&["m5.large"]),
-            current_generation_zones.clone(),
+            all_zones.clone(),
         ),
         (
             "three instance-type values ORed",
             filters(&[("instance-type", &["m5.large", "t3.nano", "c6g.medium"])]),
             owned(&["m5.large", "t3.nano", "c6g.medium"]),
-            current_generation_zones.clone(),
+            all_zones.clone(),
         ),
         (
             "instance-type wildcard *",
@@ -482,11 +603,23 @@ async fn filters_and_over_names_and_or_over_values() {
                 .filter(|value| value.starts_with("m5d."))
                 .map(|value| (*value).to_string())
                 .collect(),
-            current_generation_zones.clone(),
+            all_zones.clone(),
         ),
         (
-            // `c?.large` matches previous-generation families too (`c3.large`), and those
-            // are offered in every zone of the Region.
+            // A previous-generation family (AWS's "Previous generation instances" page lists
+            // `m2`) is offered in every zone of the Region but its newest.
+            "instance-type wildcard * over a previous generation",
+            filters(&[("instance-type", &["m2.*"])]),
+            catalog
+                .iter()
+                .filter(|value| value.starts_with("m2."))
+                .map(|value| (*value).to_string())
+                .collect(),
+            previous_generation_zones,
+        ),
+        (
+            // `c?.large` matches a previous-generation family (`c3.large`) and current ones
+            // (`c5.large`, `c6.large`…), so the zones it reports are the union: every zone.
             "instance-type wildcard ?",
             filters(&[("instance-type", &["c?.large"])]),
             catalog
@@ -498,7 +631,7 @@ async fn filters_and_over_names_and_or_over_values() {
                 })
                 .map(|value| (*value).to_string())
                 .collect(),
-            every_zone,
+            all_zones.clone(),
         ),
         (
             "location ANDed with instance-type",

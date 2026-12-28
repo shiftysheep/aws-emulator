@@ -138,6 +138,17 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # generated client is needed, as the sibling apigatewayv2 service declares it for the same
 # hop.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The ENDPOINT-SPECIFIC name a private API is reached at
+# (`{api-id}-{vpce-id}.execute-api.{region}.amazonaws.com`) is a record this service publishes
+# POINTING AT one of those endpoints — "a list of VpcEndpointIds of an API (RestApi) against
+# which to create Route53 ALIASes" (`EndpointConfiguration$vpcEndpointIds`) — and what such a
+# record stands for is the endpoint's own network interfaces, which are Amazon EC2's records.
+# A resolver asks that question with no request to sign, so it is read straight off EC2's own
+# store on the shared engine (`state::execute_api_published_names`) rather than over the
+# in-process transport the control plane's own hops use; the sibling
+# `service-com-amazonaws-route53resolver-route53resolver` reads the same store for the names an
+# endpoint itself answers on.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # An `apiStages` entry of a usage plan names a stage of an API of the account, and not every
 # API of the account is a REST API: an HTTP or WebSocket API is the v2 service's record, so an
 # entry's `apiId` is resolved against that service over the in-process transport

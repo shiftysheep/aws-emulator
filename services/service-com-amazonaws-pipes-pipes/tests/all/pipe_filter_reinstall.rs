@@ -403,12 +403,12 @@ async fn re_installed_filter_criteria_decide_every_record_polled_after_them() {
 }
 
 /// The target kinds this one asserts over: a resource this emulator's data plane delivers
-/// nothing to, and the Amazon SQS queue an update puts in its place. A CloudWatch Logs log
-/// group is a `Target` the model admits (`Target` is an `Arn`, and `PipeTargetParameters`
-/// carries `CloudWatchLogsParameters` for it), and the configuration below carries NO
-/// `CloudWatchLogsParameters` at all — so it names no log stream for the events to go into
-/// and the pipe polls nothing while it stands.
-const UNSERVED_TARGET: &str = "arn:aws:logs:us-west-2:000000000000:log-group:re-install-unserved";
+/// nothing to, and the Amazon SQS queue an update puts in its place. A CloudWatch Logs ANOMALY
+/// DETECTOR is a `Target` the model admits (`Target` is an `Arn`), and it is no destination
+/// events go into — that service's log groups are the ones a pipe delivers to — so the pipe
+/// polls nothing while it stands.
+const UNSERVED_TARGET: &str =
+    "arn:aws:logs:us-west-2:000000000000:anomaly-detector:re-install-unserved";
 
 /// RULE: what a RUNNING pipe does is read from its record, so an `UpdatePipe` that leaves it
 /// a configuration this data plane serves has it polling under that configuration — the

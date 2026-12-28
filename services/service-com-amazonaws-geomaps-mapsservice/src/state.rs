@@ -550,22 +550,17 @@ pub struct FontRecord {
     pub cache_control: String,
 }
 
-/// The media type of a glyph range: `GetGlyphs` hands back the glyph protobuf
-/// ([`glyph_pbf`]), and `GetGlyphsResponse$ContentType` is the "header that
-/// represents the format of the response", so the format the body is encoded in
-/// is the type it is announced under.
-pub const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
-
-/// The media type of a sprite SHEET: `GetSpritesResponse$Blob` documents the
-/// body of a sheet file as `image/png`
-/// (`smithy_query(query="doc",shape="com.amazonaws.geomaps#GetSpritesResponse",member="Blob")`),
-/// and `ContentType` is the "header that represents the format of the
-/// response".
-pub const SPRITE_SHEET_MEDIA_TYPE: &str = "image/png";
-
-/// The media type of a sprite INDEX: the same `Blob` documentation names
-/// `application/json` for the JSON offset file of the pair.
-pub const SPRITE_INDEX_MEDIA_TYPE: &str = "application/json";
+/// The media type EVERY stored asset of the map-asset bucket is delivered
+/// under — a glyph range, a sprite sheet and the sprite index beside it alike.
+///
+/// The asset routes hand back objects of that bucket as the bucket stores them,
+/// so what the response announces is the bucket's generic object media type
+/// rather than the format of the document inside: the model pins no value for
+/// `GetGlyphsResponse$ContentType` or `GetSpritesResponse$ContentType` (both are
+/// only "the header that represents the format of the response"), and the
+/// format a body IS stays discoverable from the body — the PNG signature, the
+/// glyph protobuf, the JSON object.
+pub const ASSET_OBJECT_MEDIA_TYPE: &str = "binary/octet-stream";
 
 /// How the asset-delivery plane hands back a STORED map asset — a glyph range
 /// or a sprite file.
@@ -577,37 +572,19 @@ pub const SPRITE_INDEX_MEDIA_TYPE: &str = "application/json";
 /// the responses this service computes from the request — a style descriptor, a
 /// tile, a static map — carry none of that.
 ///
-/// The MEDIA TYPE belongs to this record too, one per KIND of document: a
-/// response announces the media type of the document it carries, so a glyph
-/// range — a protobuf document — is delivered under the protobuf media type
-/// ([`Self::glyph_content_type`]), a sprite sheet under the PNG media type and
-/// a sprite index under the JSON one ([`Self::sprite_content_type`]). The
-/// bodies this service builds from the request keep their own record's media
-/// type, which is the same rule read from the other side.
+/// The MEDIA TYPE belongs to this record too, and there is exactly ONE of it:
+/// every object the bucket hands back is delivered under its generic object
+/// media type ([`Self::object_content_type`]), whichever document the object is
+/// — a glyph range, a sprite sheet or the index paired with it. The bodies this
+/// service BUILDS from the request are not bucket objects, so each of those
+/// keeps the media type its own record states.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.
     pub server_side_encryption: String,
-    /// The media type the PNG sheet of a sprite pair is delivered with.
-    pub sprite_sheet_content_type: String,
-    /// The media type the JSON index of a sprite pair is delivered with.
-    pub sprite_index_content_type: String,
-    /// The media type a glyph range is delivered with: the protobuf document
-    /// `GetGlyphs` hands back is announced as the protobuf it is, whatever font
-    /// stack and range it was asked for.
-    pub glyph_content_type: String,
-}
-
-impl AssetDeliveryRecord {
-    /// The media type one of a sheet's two paired files is delivered under: the
-    /// format of the document that file IS, which is what the requested
-    /// `FileName` selects.
-    pub fn sprite_content_type(&self, kind: assets::SpriteFileKind) -> &str {
-        match kind {
-            assets::SpriteFileKind::Sheet => &self.sprite_sheet_content_type,
-            assets::SpriteFileKind::Index => &self.sprite_index_content_type,
-        }
-    }
+    /// The media type a stored object of the asset bucket is delivered with,
+    /// the same for every kind of asset the bucket serves.
+    pub object_content_type: String,
 }
 
 /// What `GetStaticMap` reports around the image it renders.
@@ -722,9 +699,7 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
         fallback_font: font_record("Standard Regular", 24, 18, 20),
         asset_delivery: AssetDeliveryRecord {
             server_side_encryption: "AES256".to_string(),
-            sprite_sheet_content_type: SPRITE_SHEET_MEDIA_TYPE.to_string(),
-            sprite_index_content_type: SPRITE_INDEX_MEDIA_TYPE.to_string(),
-            glyph_content_type: GLYPH_MEDIA_TYPE.to_string(),
+            object_content_type: ASSET_OBJECT_MEDIA_TYPE.to_string(),
         },
         static_maps: StaticMapRecord {
             // `GetStaticMapResponse$Blob` documents the body as a jpeg.

@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDirectoryConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDirectoryConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDirectoryConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: persists a [`crate::state::DirectoryConfigRecord`] in this service's store
+//! and returns the modelled `DirectoryConfig` rendered FROM that record, so a later
+//! `DescribeDirectoryConfigs` answers with the same organizational units, credentials and
+//! `CreatedTime`. A second create of the same `DirectoryName` answers
+//! `ResourceAlreadyExistsException` (HTTP 400).
 //!
 //! ## Shape of an operation
 //!
@@ -164,20 +160,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDirectoryConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDirectoryConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDirectoryConfig"))
+        // See `create_stack.rs` for why an engine without this service's store answers "not
+        // written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::not_implemented("CreateDirectoryConfig")
+        })?;
+        let mut state = state.lock();
+
+        // Every call that names a Directory Config object takes its `DirectoryName`, so that
+        // name is the record's identity: a second create of one already in the account asks
+        // for a name that is taken.
+        if state.directory_configs.contains_key(&input.directory_name) {
+            return Err(
+                CreateDirectoryConfigErrorModeled::ResourceAlreadyExistsException(
+                    ResourceAlreadyExistsException {
+                        message: Some(crate::state::resource_already_exists_message(
+                            crate::state::DIRECTORY_CONFIG_KIND,
+                            &input.directory_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The store must not grow per request without a ceiling.
+        if state.directory_configs.len() >= crate::state::MAX_RECORDS_PER_STORE {
+            return Err(CreateDirectoryConfigErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::limit_exceeded_message("directory configs")),
+                },
+            )
+            .into());
+        }
+
+        let record = crate::state::DirectoryConfigRecord {
+            directory_name: input.directory_name,
+            organizational_unit_distinguished_names: input.organizational_unit_distinguished_names,
+            service_account_credentials: input.service_account_credentials,
+            certificate_based_auth_properties: input.certificate_based_auth_properties,
+            created_time: crate::state::now(),
+        };
+        let directory_config = record.to_directory_config();
+        state
+            .directory_configs
+            .insert(record.directory_name.clone(), record);
+        Ok(CreateDirectoryConfigOutput {
+            directory_config: Some(directory_config),
+        })
     }
 }

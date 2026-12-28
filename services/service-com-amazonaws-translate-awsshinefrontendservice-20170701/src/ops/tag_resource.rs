@@ -142,24 +142,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // A tagging call addresses the resource by ARN, so the resource it tags
-        // is the stored one carrying that ARN.
-        let name = store
-            .terminology_name_for_arn(&input.resource_arn)
+        // is the stored one carrying that ARN — of either of this service's two
+        // taggable kinds.
+        let held = store
+            .tags_for_arn_mut(&input.resource_arn)
             .ok_or_else(|| WireRefusal::not_found(resource_not_found()))?;
-        let record = store.terminologies.get_mut(&name).ok_or_else(|| {
-            TagResourceErrorModeled::InternalServerException(InternalServerException {
-                message: Some("the tagged terminology could not be read back".to_string()),
-            })
-        })?;
 
         // "There can be a maximum of 50 tags (both existing and pending)
         // associated with a specific resource", so the limit applies to the set
         // the resource would be left holding: the tags it already carries, with
         // a key the request restates taking the request's value.
-        let mut merged = record.tags.clone();
+        let mut merged = held.clone();
         for tag in &input.tags {
-            match merged.iter_mut().find(|held| held.key == tag.key) {
-                Some(held) => held.value = tag.value.clone(),
+            match merged.iter_mut().find(|carried| carried.key == tag.key) {
+                Some(carried) => carried.value = tag.value.clone(),
                 None => merged.push(tag.clone()),
             }
         }
@@ -172,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        record.tags = merged;
+        *held = merged;
         Ok(TagResourceOutput {})
     }
 }

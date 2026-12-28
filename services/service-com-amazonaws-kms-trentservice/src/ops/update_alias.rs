@@ -225,6 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // Who the request speaks for, read BEFORE this service's store is locked: whether
+        // this caller may move a name onto the TARGET KEY is a decision about that key, and
+        // the stores that answer for a principal are other services'.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
         let region = crate::state::request_region(ctx);
         let mut state = state.lock();
 
@@ -264,6 +268,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         };
+
+        // Moving a name onto a key CHANGES that key's namespace, so it is administration of
+        // the key: on a key Amazon Web Services manages the account holds no permission for
+        // it and the alias stays where it was
+        // (`crate::state::authorization::authorize_key_administration`). Judged before the
+        // key state, exactly as `CreateAlias` judges the key it names.
+        crate::state::authorization::check_key_administration(&caller, target, Self::NAME)?;
 
         // "The KMS key that you use for this operation must be in a compatible key
         // state": a key whose deletion is scheduled is not, and stays as it is until

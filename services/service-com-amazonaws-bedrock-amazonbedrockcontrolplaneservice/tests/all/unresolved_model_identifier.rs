@@ -60,6 +60,12 @@ use crate::support::{emulator, foundation_model_arn, label, Reply, ACCOUNT, REGI
 /// the wording a client branches on.
 const INVALID_MODEL_IDENTIFIER: &str = "The provided model identifier is invalid.";
 
+/// The sentence the EVALUATION surface states for the same class: the same fixed text, because
+/// a value an evaluation cannot read as a model is the same class of failure as it is
+/// everywhere else and the identifier is not echoed back either. Named here so the rows that
+/// are about that surface say which sentence they mean.
+const EVALUATION_INVALID_MODEL_IDENTIFIER: &str = INVALID_MODEL_IDENTIFIER;
+
 /// The not-found sentence of a `custom-model`.
 const CUSTOM_MODEL_NOT_FOUND: &str = "Custom model not found.";
 
@@ -353,7 +359,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: EVALUATION_INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -378,7 +384,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: EVALUATION_INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",
@@ -464,11 +470,12 @@ async fn an_identifier_that_resolves_to_no_model_is_refused_as_the_spelling_it_i
     }
 }
 
-/// The sentence stated for a value this service cannot READ as a model is FIXED: it quotes no
-/// part of the request, so it is the same text whichever API read the member and whatever the
-/// caller sent. Asserted over every row of the table that is such a reading — five operations
-/// and every spelling the rule spans — rather than over a chosen one, because the sentence
-/// belongs to the class of failure and not to the surface that met it.
+/// The sentence stated for a value this service cannot READ as a model is FIXED on every
+/// surface, the EVALUATION one included: it quotes no part of the request, so it is the same
+/// text whichever API read the member and whatever the caller sent. Asserted over every row
+/// of the table that is such a reading — five operations and every spelling the rule spans —
+/// rather than over a chosen one, because the sentence belongs to the class of failure and not
+/// to one request.
 #[tokio::test]
 async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surface() {
     let emu = emulator();
@@ -483,20 +490,75 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
             .call(request.method, &request.path, request.body.clone())
             .await;
         let stated = message(&reply);
+        let expected = INVALID_MODEL_IDENTIFIER.to_string();
         assert_eq!(
-            stated, INVALID_MODEL_IDENTIFIER,
-            "case {:?} ({}): expected the fixed sentence {INVALID_MODEL_IDENTIFIER:?}, got {stated:?}",
+            stated, expected,
+            "case {:?} ({}): expected the sentence {expected:?}, got {stated:?}",
             case.case, case.identifier
         );
         assert!(
             !stated.contains(case.identifier.as_str()),
-            "case {:?}: the fixed sentence quotes no part of the request, got {stated:?}",
+            "case {:?}: expected no part of the request quoted back, got {stated:?}",
             case.case
         );
     }
     assert!(
         readings >= 5,
         "the table must span several surfaces reading an unresolvable identifier, got {readings}"
+    );
+}
+
+/// RULE: the sentence an EVALUATION states for a `modelIdentifier` it cannot read as a model has
+/// NO variable part — every spelling the member admits that resolves to no model earns the same
+/// bytes, and none of them is quoted back.
+///
+/// The rows differ along the spelling the inference configuration carried: a bare id of a
+/// provider namespace nothing publishes, a bare id of a model the catalogue once offered and
+/// offers no longer, an id whose provider segment is spelled differently, an id carrying a
+/// version qualifier, and an ARN of a namespace this member is not resolved against (an Amazon
+/// SageMaker endpoint, the one ARN form `EvaluationBedrockModelIdentifier`'s pattern admits that
+/// names no resource of this service). Every row satisfies the member's own `@pattern`, so each
+/// reaches the reading under test rather than the boundary. So what the test pins is the class of
+/// failure rather than one request's value.
+#[tokio::test]
+async fn an_evaluation_words_an_unreadable_identifier_the_same_way_whatever_it_spelled() {
+    let emu = emulator();
+    let spellings = [
+        "acme.not-a-model-v1".to_string(),
+        retired_catalogue_model().to_string(),
+        "acme-labs.not-a-model".to_string(),
+        "acme.not-a-model-v1:7".to_string(),
+        format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:endpoint/not-an-evaluation-model"),
+    ];
+    let mut stated: Vec<(String, String)> = Vec::new();
+    for identifier in &spellings {
+        let request = submit_evaluation_job(identifier);
+        let reply = emu
+            .call(request.method, &request.path, request.body.clone())
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {identifier:?}: expected the create refused, got {} {:?}",
+            reply.status, reply.body
+        );
+        let message = message(&reply);
+        assert_eq!(
+            message, INVALID_MODEL_IDENTIFIER,
+            "case {identifier:?}: expected {INVALID_MODEL_IDENTIFIER:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(identifier.as_str()),
+            "case {identifier:?}: expected the identifier not to be quoted back, got {message:?}"
+        );
+        stated.push((identifier.clone(), message));
+    }
+    let varied: Vec<&(String, String)> = stated
+        .iter()
+        .filter(|(_, message)| message != INVALID_MODEL_IDENTIFIER)
+        .collect();
+    assert!(
+        varied.is_empty(),
+        "expected one sentence for every spelling, got {varied:?}"
     );
 }
 

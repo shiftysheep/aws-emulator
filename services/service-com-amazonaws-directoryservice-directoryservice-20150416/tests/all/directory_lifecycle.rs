@@ -361,10 +361,14 @@ async fn a_created_directory_is_reported_from_persisted_state() {
             expect: vec![
                 ("NetworkType", json!("Dual-stack")),
                 (
+                    // The zones are reported from the subnets the create resolved against
+                    // the service that owns them, and this directory's resolve to none —
+                    // reported as the empty list the member is, never dropped.
                     "VpcSettings",
                     json!({
                         "VpcId": "vpc-0a1b2c3d",
-                        "SubnetIds": ["subnet-0a1b2c3d", "subnet-1a2b3c4d"]
+                        "SubnetIds": ["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+                        "AvailabilityZones": []
                     }),
                 ),
             ],

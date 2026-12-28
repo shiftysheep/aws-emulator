@@ -40,6 +40,7 @@ use crate::access_point_lifecycle::{
     assert_foreign_account_refused, Emulator, Reply, ACCOUNT, OTHER_ACCOUNT, REGION, XMLNS,
 };
 use crate::public_access_block::THIRD_ACCOUNT;
+use crate::unparsable_uri_echo::Reading;
 use crate::storage_lens_configuration::{
     document_xml, documents, get_configuration, get_tagging, leaf, put_configuration, put_tagging,
     sorted, sorted_leaves, tag, tags_xml, Leaf, NO_CONTENT,
@@ -629,24 +630,34 @@ async fn a_configuration_id_the_wire_cannot_address_is_refused_as_an_unparseable
             "MixedCase_Id-0123456789".to_string(),
         ),
     ];
-    let unaddressable: Vec<(&str, String)> = vec![
-        ("a dot between two labels", "reports.daily".to_string()),
-        ("a leading dot", ".daily".to_string()),
-        ("a trailing dot", "daily.".to_string()),
-        ("two dots in a row", "reports..daily".to_string()),
-        ("a dot at the published maximum length", format!("{}.", "c".repeat(63))),
-        ("a plus", "reports+daily".to_string()),
-        ("a colon", "reports:daily".to_string()),
-        ("an escaped character", "reports%20daily".to_string()),
-        ("a tilde", "reports~daily".to_string()),
+    // Each row says WHICH of the two readings leaves the id unaddressable, because
+    // the refusal echoes a different path for each: a segment too LONG to carry an
+    // id leaves the request target to fix, a segment carrying a character an id is
+    // not written in leaves the resource the caller named.
+    let unaddressable: Vec<(&str, String, Reading)> = vec![
+        ("a dot between two labels", "reports.daily".to_string(), Reading::Form),
+        ("a leading dot", ".daily".to_string(), Reading::Form),
+        ("a trailing dot", "daily.".to_string(), Reading::Form),
+        ("two dots in a row", "reports..daily".to_string(), Reading::Form),
+        (
+            "a dot at the published maximum length",
+            format!("{}.", "c".repeat(63)),
+            Reading::Form,
+        ),
+        ("a plus", "reports+daily".to_string(), Reading::Form),
+        ("a colon", "reports:daily".to_string(), Reading::Form),
+        ("an escaped character", "reports%20daily".to_string(), Reading::Form),
+        ("a tilde", "reports~daily".to_string(), Reading::Form),
         (
             "sixty-five characters, one past the published maximum",
             "d".repeat(65),
+            Reading::Length,
         ),
-        ("far past the published maximum", "e".repeat(200)),
+        ("far past the published maximum", "e".repeat(200), Reading::Length),
         (
             "past the published maximum, in characters the wire can carry",
             format!("{}-{}", "Reports_1".repeat(7), "0".repeat(2)),
+            Reading::Length,
         ),
     ];
 
@@ -660,7 +671,7 @@ async fn a_configuration_id_the_wire_cannot_address_is_refused_as_an_unparseable
         );
     }
 
-    for (case, config_id) in &unaddressable {
+    for (case, config_id, reading) in &unaddressable {
         // Every route that addresses a configuration by id is refused the same
         // way, and each names the resource path the request addressed.
         for (route, method, uri, body) in [
@@ -715,15 +726,13 @@ async fn a_configuration_id_the_wire_cannot_address_is_refused_as_an_unparseable
                 "case {case:?}: expected the unparseable-URI refusal, got {}",
                 refused.body
             );
-            // The `URI` member carries the resource path the request
-            // addressed, which is what the caller has to change.
-            let addressed = uri
-                .strip_prefix("/v20180820/")
-                .expect("every route of this service is under the API version segment");
+            // The `URI` member echoes the path the reading that refused the
+            // target leaves the caller to change.
+            let expected = reading.echoed(&uri);
             assert_eq!(
                 refused.text("URI").as_deref(),
-                Some(addressed),
-                "case {case:?}: expected the refusal to name the resource path addressed, got {}",
+                Some(expected.as_str()),
+                "case {case:?}: expected the refusal to echo {expected:?}, got {}",
                 refused.body
             );
         }

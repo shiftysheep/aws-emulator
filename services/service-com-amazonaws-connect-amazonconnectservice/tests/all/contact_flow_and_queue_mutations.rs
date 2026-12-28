@@ -1055,8 +1055,8 @@ async fn queue_capacity_and_hours_are_what_the_updates_committed() {
 
 /// RULE: a flow or queue mutation that cannot resolve what it addresses CHANGES NOTHING —
 /// an unknown `InstanceId` and an unknown child are both `ResourceNotFoundException` (404),
-/// the flow plane naming the flow it could not resolve and the queue plane stating this
-/// service's fixed sentence, and the live resources are untouched.
+/// the flow and queue planes naming the resource they could not resolve and the container
+/// instance stating this service's fixed sentence, and the live resources are untouched.
 #[tokio::test]
 async fn a_mutation_that_resolves_nothing_writes_nothing() {
     let connect = Connect::new();
@@ -1138,7 +1138,7 @@ async fn a_mutation_that_resolves_nothing_writes_nothing() {
             "POST",
             format!("/queues/{instance_id}/{ABSENT_ID}/max-contacts"),
             Some(json!({ "MaxContacts": 99 })),
-            "Resource not found".to_string(),
+            format!("Queue not found: {ABSENT_ID}"),
         ),
     ];
 

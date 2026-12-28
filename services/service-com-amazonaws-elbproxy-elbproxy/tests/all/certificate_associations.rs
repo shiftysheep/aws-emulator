@@ -28,6 +28,14 @@
 //! > as a resource using it — until the proxy is deleted and the reference it gave up falls
 //! > due.
 //!
+//! > **`DisassociateCertificate` takes away the association the proxy's own record holds**:
+//! > a proxy the account does not hold and a certificate the proxy does not present are both
+//! > refused 404 `ResourceNotFoundException` naming the identifier the request carried, and
+//! > the removal that is accepted is handed back on that same stored record with the clock
+//! > owing it `disassociated` a span later — after which the proxy presents the certificate
+//! > no more, neither in its own listing nor to the service that holds it, while every other
+//! > association of that proxy is untouched and the certificate can be associated afresh.
+//!
 //! The rows span what the rules generalise over: how the certificate came to be in
 //! Certificate Manager (requested of it, or imported by the client), which half of the pair
 //! the account does not hold, whether a proxy was never created or has been deleted, the
@@ -45,11 +53,12 @@ use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use service_com_amazonaws_elbproxy_elbproxy::ops::types::{
     AssociateCertificateInput, AssociateCertificateOutput, ConfigurationFile, CreateProxyInput,
-    CreateProxyOutput, DeleteProxyInput, ListCertificateAssociationsInput,
+    CreateProxyOutput, DeleteProxyInput, DisassociateCertificateInput,
+    DisassociateCertificateOutput, ListCertificateAssociationsInput,
     ListCertificateAssociationsOutput, ProxyConfiguration, ProxyIpAddressingConfiguration,
     ProxyIpConfiguration, ProxyNetworkUserConfiguration, ProxyVpcUserConfiguration,
     SecurityGroupDetails, SubnetDetails, ASSOCIATE_CERTIFICATE_INPUT_SCHEMA,
-    CREATE_PROXY_INPUT_SCHEMA, DELETE_PROXY_INPUT_SCHEMA,
+    CREATE_PROXY_INPUT_SCHEMA, DELETE_PROXY_INPUT_SCHEMA, DISASSOCIATE_CERTIFICATE_INPUT_SCHEMA,
     LIST_CERTIFICATE_ASSOCIATIONS_INPUT_SCHEMA,
 };
 use service_com_amazonaws_elbproxy_elbproxy::{state, EmulatedService};
@@ -209,6 +218,20 @@ impl Emulator {
             "AssociateCertificate",
             ASSOCIATE_CERTIFICATE_INPUT_SCHEMA,
             &AssociateCertificateInput {
+                proxy_identifier: proxy_identifier.to_string(),
+                certificate_identifier: certificate_identifier.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// Take the association of `certificate_identifier` away from the proxy
+    /// `proxy_identifier` names.
+    async fn disassociate(&self, proxy_identifier: &str, certificate_identifier: &str) -> Answer {
+        self.call(
+            "DisassociateCertificate",
+            DISASSOCIATE_CERTIFICATE_INPUT_SCHEMA,
+            &DisassociateCertificateInput {
                 proxy_identifier: proxy_identifier.to_string(),
                 certificate_identifier: certificate_identifier.to_string(),
             },
@@ -734,5 +757,367 @@ async fn an_association_is_stored_and_reported_from_the_record_it_made() {
              reported as used by {using:?}"
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// RULE: `DisassociateCertificate` takes away the association the PROXY'S OWN RECORD holds —
+/// a proxy the account does not hold and a certificate the proxy does not present are both a
+/// 404 naming the identifier the request carried, and the removal that is accepted is handed
+/// back on that stored record, with the clock owing it `disassociated` a span later; after
+/// that the proxy presents the certificate no more, in its own listing or to the service that
+/// holds the certificate, while its other associations are untouched.
+#[tokio::test]
+async fn a_disassociation_takes_away_the_association_the_record_holds() {
+    let case = "a disassociation";
+    let emulator = Emulator::new();
+    let proxy = emulator.proxy(case, "disassociating-proxy").await;
+    // Two certificates ON the proxy, so a removal has to leave the other one alone, and one
+    // the manager holds that the proxy was never associated with.
+    let presented = certificate(
+        &emulator,
+        case,
+        Issuance::RequestedOfTheManager,
+        "presented.example.com",
+    )
+    .await;
+    let kept = certificate(
+        &emulator,
+        case,
+        Issuance::ImportedByTheClient,
+        "kept.example.com",
+    )
+    .await;
+    let never_associated = certificate(
+        &emulator,
+        case,
+        Issuance::RequestedOfTheManager,
+        "never-associated.example.com",
+    )
+    .await;
+    let deleted_proxy = emulator.proxy(case, "disassociating-deleted").await;
+    assert_eq!(
+        emulator.associate(&deleted_proxy, &presented).await.status,
+        200,
+        "case {case:?}: the proxy to be deleted must hold an association first"
+    );
+    emulator.delete_proxy(case, &deleted_proxy).await;
+    let made: Vec<_> = {
+        let mut records = Vec::new();
+        for certificate_arn in [&presented, &kept] {
+            let answered = emulator.associate(&proxy, certificate_arn).await;
+            assert_eq!(
+                answered.status,
+                200,
+                "case {case:?}: AssociateCertificate expected 200, got {} with body {}",
+                answered.status,
+                answered.render()
+            );
+            records.push(
+                answered
+                    .output::<AssociateCertificateOutput>(case)
+                    .certificate_association,
+            );
+        }
+        records
+    };
+
+    // The rows span what a removal can name: a proxy nobody holds, a proxy that was deleted,
+    // a certificate the manager holds that this proxy does not present, a certificate
+    // nobody holds at all, and the pair the proxy really does hold.
+    let rows: Vec<(&str, &str, &str, Option<String>)> = vec![
+        (
+            "a proxy nobody holds",
+            PROXY_NOBODY_HOLDS,
+            &presented,
+            Some(state::proxy_not_found_message(PROXY_NOBODY_HOLDS)),
+        ),
+        (
+            "a deleted proxy",
+            &deleted_proxy,
+            &presented,
+            Some(state::proxy_not_found_message(&deleted_proxy)),
+        ),
+        (
+            "a certificate the proxy does not present",
+            &proxy,
+            &never_associated,
+            Some(state::certificate_not_found_message(&never_associated)),
+        ),
+        (
+            "a certificate nobody holds",
+            &proxy,
+            CERTIFICATE_NOBODY_HOLDS,
+            Some(state::certificate_not_found_message(
+                CERTIFICATE_NOBODY_HOLDS,
+            )),
+        ),
+        ("the association the proxy holds", &proxy, &presented, None),
+    ];
+    for (row, proxy_identifier, certificate_identifier, refused) in rows {
+        let answered = emulator
+            .disassociate(proxy_identifier, certificate_identifier)
+            .await;
+        let Some(message) = refused else {
+            assert_eq!(
+                answered.status,
+                200,
+                "case {row:?}: expected the removal to be accepted, got {} with body {}",
+                answered.status,
+                answered.render()
+            );
+            let removed = answered
+                .output::<DisassociateCertificateOutput>(row)
+                .certificate_association;
+            assert_eq!(
+                (removed.certificate_arn.as_str(), removed.created_at),
+                (presented.as_str(), made[0].created_at),
+                "case {row:?}: expected the stored record of the association it takes away, \
+                 got {removed:?}"
+            );
+            assert_eq!(
+                removed.status.code,
+                state::ASSOCIATION_DISASSOCIATE_IN_PROGRESS,
+                "case {row:?}: an accepted removal is handed back being taken away, got \
+                 {removed:?}"
+            );
+            assert!(
+                removed.status.reasons.is_empty(),
+                "case {row:?}: expected no status reason, got {:?}",
+                removed.status.reasons
+            );
+            continue;
+        };
+        assert_refusal(row, &answered, 404, "ResourceNotFoundException", &message);
+    }
+
+    // A refused removal took nothing away: the proxy still presents both certificates, and
+    // the one it never presented is used by nothing.
+    let mut still_held = vec![presented.clone(), kept.clone()];
+    still_held.sort();
+    assert!(
+        emulator
+            .in_use_by(case, &never_associated)
+            .await
+            .is_empty(),
+        "case {case:?}: a refused removal records nothing about a certificate the proxy never \
+         presented"
+    );
+
+    // The removal that WAS accepted is owed `disassociated`: the certificate drops out of
+    // the proxy's own listing once that falls due, and the certificate's holder stops
+    // reporting the proxy as using it. Looked at again until the clock has made both due,
+    // rather than sleeping for them.
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let listed = emulator.listed(case, &proxy, None).await;
+        let gone = !listed.iter().any(|(arn, _)| *arn == presented);
+        let released = !emulator
+            .in_use_by(case, &presented)
+            .await
+            .contains(&proxy.clone());
+        // Until it falls due the record is still reported, and reported as being taken away.
+        if !gone {
+            let reported = listed
+                .iter()
+                .find(|(arn, _)| *arn == presented)
+                .map(|(_, code)| code.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                reported,
+                state::ASSOCIATION_DISASSOCIATE_IN_PROGRESS,
+                "case {case:?}: a record still listed must be reported as being taken away, \
+                 got {reported:?}"
+            );
+        }
+        // The other association is untouched throughout, whatever the removal has reached.
+        assert!(
+            listed.iter().any(|(arn, _)| *arn == kept),
+            "case {case:?}: expected the proxy's other association to be untouched, got \
+             {listed:?}"
+        );
+        if gone && released {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the removal never fell due; the listing reports {listed:?} and the \
+             certificate is used by {:?}",
+            emulator.in_use_by(case, &presented).await
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+    // The certificate the proxy kept is still its own, and still reported as in use by it.
+    assert_eq!(
+        emulator.listed(case, &proxy, None).await.len(),
+        1,
+        "case {case:?}: expected only the association the proxy kept, got {:?}",
+        emulator.listed(case, &proxy, None).await
+    );
+    assert_eq!(
+        emulator.in_use_by(case, &kept).await,
+        vec![proxy.clone()],
+        "case {case:?}: expected the kept certificate to still be reported as used by the \
+         proxy, got {:?}",
+        emulator.in_use_by(case, &kept).await
+    );
+
+    // A certificate the proxy gave up can be associated afresh: a NEW record, still being
+    // put in place, rather than the one it gave up.
+    let answered = emulator.associate(&proxy, &presented).await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case {case:?}: expected the certificate to be associated again, got {} with body {}",
+        answered.status,
+        answered.render()
+    );
+    let afresh = answered
+        .output::<AssociateCertificateOutput>(case)
+        .certificate_association;
+    assert_eq!(
+        afresh.status.code,
+        state::ASSOCIATION_IN_PROGRESS,
+        "case {case:?}: expected a fresh association being put in place, got {afresh:?}"
+    );
+    assert!(
+        afresh.created_at.map(|at| at.secs()) >= made[0].created_at.map(|at| at.secs()),
+        "case {case:?}: expected the fresh association to be dated at the call that made it, \
+         got {afresh:?} against the record the proxy gave up {:?}",
+        made[0]
+    );
+    let reported: Vec<String> = emulator
+        .listed(case, &proxy, None)
+        .await
+        .into_iter()
+        .map(|(arn, _)| arn)
+        .collect();
+    assert_eq!(
+        reported, still_held,
+        "case {case:?}: expected the proxy to present both certificates again, got {reported:?}"
+    );
+}
+
+/// RULE: a listing reports the associations the proxy's OWN record holds, in
+/// certificate-ARN order and at most `maxResults` of them per page, each page resuming
+/// exactly where the one before it stopped and the page that reports the last record
+/// resuming nothing; a `nextToken` this service did not mint names no page to resume and is
+/// refused; and the listing is a read, so what it reports is unchanged by having been read.
+#[tokio::test]
+async fn a_listing_pages_the_stored_associations_and_changes_nothing() {
+    let case = "a paged listing";
+    let emulator = Emulator::new();
+    let proxy = emulator.proxy(case, "listing-proxy").await;
+
+    // Enough associations that a page can stop short of the end, each certificate minted
+    // through the service that HOLDS it — and both issuances are spanned, because an
+    // association is made against the ARN however the certificate came to be there.
+    let mut held = Vec::new();
+    for index in 0..5u32 {
+        let issuance = match index % 2 {
+            0 => Issuance::RequestedOfTheManager,
+            _ => Issuance::ImportedByTheClient,
+        };
+        let certificate_arn = certificate(
+            &emulator,
+            case,
+            issuance,
+            &format!("listed-{index}.example.com"),
+        )
+        .await;
+        let answered = emulator.associate(&proxy, &certificate_arn).await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: AssociateCertificate({certificate_arn}) expected 200, got {} with \
+             body {}",
+            answered.status,
+            answered.render()
+        );
+        held.push(certificate_arn);
+    }
+    held.sort();
+
+    // The rows span the page sizes a caller can ask for: one record per page, a size that
+    // divides the records evenly, one that does not, exactly as many as are held, the
+    // largest the model admits (`maxResults` range 1..100,
+    // `smithy_query(query="operation",operation="ListCertificateAssociations")`), and no
+    // `maxResults` at all.
+    for max_results in [Some(1), Some(2), Some(3), Some(5), Some(100), None] {
+        let page_case = format!("{case}, maxResults {max_results:?}");
+        let reported: Vec<String> = emulator
+            .listed(&page_case, &proxy, max_results)
+            .await
+            .into_iter()
+            .map(|(arn, _)| arn)
+            .collect();
+        assert_eq!(
+            reported, held,
+            "case {page_case:?}: expected every stored association once, in ARN order, got \
+             {reported:?}"
+        );
+    }
+
+    // Page by page: each one carries exactly the records that fit and resumes the rest,
+    // and the page that reports the last record resumes nothing.
+    let mut token = None;
+    let mut pages = Vec::new();
+    loop {
+        let answered = emulator.list(&proxy, Some(2), token.clone()).await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: ListCertificateAssociations expected 200, got {} with body {}",
+            answered.status,
+            answered.render()
+        );
+        let page = answered.output::<ListCertificateAssociationsOutput>(case);
+        pages.push((page.items.len(), page.next_token.is_some()));
+        match page.next_token {
+            Some(next) => token = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(
+        pages,
+        vec![(2, true), (2, true), (1, false)],
+        "case {case:?}: expected {} records over pages of two, got {pages:?}",
+        held.len()
+    );
+
+    // The rows span the ways a token can fail to be one this service minted: text that is
+    // no cursor at all, a cursor cut short, and bytes that decode to no text.
+    for (row, forged) in [
+        ("a nextToken that is no cursor", "not-a-token"),
+        ("a nextToken cut short", "abc"),
+        ("a nextToken that is no text", "ff"),
+    ] {
+        assert_refusal(
+            row,
+            &emulator.list(&proxy, None, Some(forged.to_string())).await,
+            400,
+            "ValidationException",
+            "The nextToken is not a pagination token this service issued.",
+        );
+    }
+
+    // Reading changed nothing a later caller sees: the same records are reported again, and
+    // the service that holds each certificate still reports the proxy as using it.
+    let again: Vec<String> = emulator
+        .listed(case, &proxy, None)
+        .await
+        .into_iter()
+        .map(|(arn, _)| arn)
+        .collect();
+    assert_eq!(
+        again, held,
+        "case {case:?}: expected a second listing to report the same records, got {again:?}"
+    );
+    for certificate_arn in &held {
+        let using = emulator.in_use_by(case, certificate_arn).await;
+        assert!(
+            using.contains(&proxy),
+            "case {case:?}: expected {certificate_arn} to still be reported as used by the \
+             proxy, got {using:?}"
+        );
     }
 }

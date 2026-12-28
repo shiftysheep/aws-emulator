@@ -2003,6 +2003,408 @@ async fn a_publisher_association_listing_is_authorized_against_the_publisher_it_
     }
 }
 
+/// Edit a registry record: the PATCH every member of `patch` is applied through.
+async fn patch_record(
+    router: &MultiServiceRouter,
+    registry_id: &str,
+    record_id: &str,
+    patch: Value,
+) -> Reply {
+    call(
+        router,
+        "PATCH",
+        &format!(
+            "/registries/{}/records/{}",
+            encode_label(registry_id),
+            encode_label(record_id)
+        ),
+        Some(patch),
+    )
+    .await
+}
+
+/// The summary `ListRegistryRecords` reports for one record of a registry.
+async fn listed_record(
+    router: &MultiServiceRouter,
+    case: &str,
+    registry_id: &str,
+    record_id: &str,
+) -> Value {
+    let listed = call(
+        router,
+        "POST",
+        &format!("/registries/{}/records-list", encode_label(registry_id)),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: ListRegistryRecords answers 200, got {} {:?} with {:?}",
+        listed.status, listed.code, listed.body
+    );
+    listed
+        .field("registryRecords")
+        .as_array()
+        .and_then(|records| {
+            records
+                .iter()
+                .find(|record| record["recordId"].as_str() == Some(record_id))
+        })
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The public identifier a record's association reports, in the record's own read, in its
+/// summary, and in the publisher surface's listing — the three paths that serve it, so a
+/// test asserts on all of them at once and they cannot drift apart.
+async fn reported_identifiers(
+    router: &MultiServiceRouter,
+    case: &str,
+    registry_id: &str,
+    record_arn: &str,
+) -> Vec<(&'static str, String)> {
+    let record_id = id_of(record_arn).to_string();
+    let read = call(
+        router,
+        "GET",
+        &format!(
+            "/registries/{}/records/{}",
+            encode_label(registry_id),
+            encode_label(&record_id)
+        ),
+        None,
+    )
+    .await;
+    let summary = listed_record(router, case, registry_id, &record_id).await;
+    let held = listed_associations(router, case, None)
+        .await
+        .into_iter()
+        .find(|association| association["recordArn"].as_str() == Some(record_arn))
+        .unwrap_or(Value::Null);
+    vec![
+        (
+            "GetRegistryRecord",
+            read.field("publisherAssociation")["publicIdentifier"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        (
+            "ListRegistryRecords",
+            summary["publisherAssociation"]["publicIdentifier"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        (
+            "ListPublisherAssociations",
+            held["publicIdentifier"].as_str().unwrap_or_default().to_string(),
+        ),
+    ]
+}
+
+/// One row of the table below: the record an association is made for, the placement it is
+/// made under, the edit applied to the record afterwards, and the identifier the record's
+/// association assigns it before and after that edit.
+struct RenameCase {
+    case: &'static str,
+    name: &'static str,
+    record_type: &'static str,
+    subdomain: Option<&'static str>,
+    categories: &'static [&'static str],
+    /// The edit, in the PATCH wrappers `UpdateRegistryRecord` declares.
+    patch: Value,
+    /// The name the record carries once the edit has settled.
+    settles_named: &'static str,
+    /// The identifier the association assigns the record as the association found it, and
+    /// the one it assigns the record the edit leaves behind.
+    before: String,
+    after: String,
+}
+
+#[tokio::test]
+async fn an_associated_records_public_identifier_follows_the_name_and_type_the_record_now_has() {
+    let case = "an edited record's public identifier";
+    let router = router();
+    let domain = "acme.example";
+    let registry_id = ready_registry(&router, case, "identifier-follows-the-record").await;
+    let publisher = active_publisher(&router, case, domain).await;
+
+    // The identity segment of a public identifier is "the registry record's name" and its
+    // kind segment is "derived from the record type" (`smithy_query(query="doc",
+    // shape="AssociatePublisherResponse", member="publicIdentifier")`), so both follow the
+    // record rather than the record as the association found it. The rows differ along WHICH
+    // of the two an edit changes — the name, the type, both, neither — and along the
+    // placement the association was made under, since the authority and the categories are
+    // the association's and an edit of the record changes neither.
+    let rows: Vec<RenameCase> = vec![
+        RenameCase {
+            case: "a rename with no subdomain and no categories",
+            name: "weather",
+            record_type: "MCP",
+            subdomain: None,
+            categories: &[],
+            patch: json!({ "name": "forecast" }),
+            settles_named: "forecast",
+            before: format!("urn:air:{domain}:weather;mcp"),
+            after: format!("urn:air:{domain}:forecast;mcp"),
+        },
+        RenameCase {
+            case: "a rename under a subdomain and two categories",
+            name: "finance-agent",
+            record_type: "AGENT",
+            subdomain: Some("agents"),
+            categories: &["financial", "money"],
+            patch: json!({ "name": "treasury-agent" }),
+            settles_named: "treasury-agent",
+            before: format!("urn:air:agents.{domain}:financial:money:finance-agent;agent"),
+            after: format!("urn:air:agents.{domain}:financial:money:treasury-agent;agent"),
+        },
+        RenameCase {
+            case: "a retype to a record type that carries no kind",
+            name: "atlas",
+            record_type: "MCP",
+            subdomain: None,
+            categories: &["tools"],
+            patch: json!({ "recordType": "GATEWAY" }),
+            settles_named: "atlas",
+            before: format!("urn:air:{domain}:tools:atlas;mcp"),
+            after: format!("urn:air:{domain}:tools:atlas"),
+        },
+        RenameCase {
+            case: "a rename and a retype in one edit",
+            name: "pdf-skill",
+            record_type: "SKILL",
+            subdomain: Some("skills"),
+            categories: &[],
+            patch: json!({ "name": "pdf.tools", "recordType": "CUSTOM" }),
+            settles_named: "pdf.tools",
+            before: format!("urn:air:skills.{domain}:pdf-skill;skill"),
+            after: format!("urn:air:skills.{domain}:pdf.tools;agent"),
+        },
+        RenameCase {
+            case: "an edit that changes neither leaves the identifier alone",
+            name: "crawler",
+            record_type: "WEB_BOT",
+            subdomain: None,
+            categories: &["search"],
+            patch: json!({ "description": { "optionalValue": "re-described" } }),
+            settles_named: "crawler",
+            before: format!("urn:air:{domain}:search:crawler;webbot"),
+            after: format!("urn:air:{domain}:search:crawler;webbot"),
+        },
+    ];
+
+    for RenameCase {
+        case: row,
+        name,
+        record_type,
+        subdomain,
+        categories,
+        patch,
+        settles_named,
+        before,
+        after,
+    } in rows
+    {
+        let record_arn = approved_record(&router, row, &registry_id, name, record_type).await;
+        let record_id = id_of(&record_arn).to_string();
+        let mut body = json!({ "recordArn": record_arn, "publisherArn": publisher });
+        if let Some(subdomain) = subdomain {
+            body["subdomain"] = json!(subdomain);
+        }
+        if !categories.is_empty() {
+            body["categories"] = json!(categories);
+        }
+        let associated = call(&router, "POST", "/associations", Some(body)).await;
+        assert_eq!(
+            (associated.status, associated.str_field("publicIdentifier")),
+            (201, before.as_str()),
+            "case {row:?}: the association mints the identifier of the record as it stands, got \
+             {} {:?} with {:?}",
+            associated.status,
+            associated.code,
+            associated.body
+        );
+
+        let edited = patch_record(&router, &registry_id, &record_id, patch).await;
+        assert_eq!(
+            edited.status, 202,
+            "case {row:?}: UpdateRegistryRecord answers 202, got {} {:?} with {:?}",
+            edited.status, edited.code, edited.body
+        );
+        // The edit takes the record out of the registry's approval workflow, so the status
+        // the clock owes it is `DRAFT`; the wait is on that condition.
+        let settled = record_reaching(&router, row, &registry_id, &record_id, "DRAFT").await;
+        assert_eq!(
+            settled.str_field("name"),
+            settles_named,
+            "case {row:?}: the edit is persisted on the record, got {:?}",
+            settled.body
+        );
+
+        for (path, reported) in reported_identifiers(&router, row, &registry_id, &record_arn).await
+        {
+            assert_eq!(
+                reported, after,
+                "case {row:?}: {path} reports the identifier the record as it now stands mints, \
+                 got {reported:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn renaming_an_associated_record_frees_its_identifier_and_is_held_to_their_uniqueness() {
+    let case = "an identifier a rename frees and takes";
+    let router = router();
+    let domain = "acme.example";
+    let registry_id = ready_registry(&router, case, "identifier-uniqueness-one").await;
+    // The namesake lives in ANOTHER registry: record names are unique within a registry, so
+    // only a record of another registry can hold the name an associated record left behind
+    // while that record is still there.
+    let other_registry = ready_registry(&router, case, "identifier-uniqueness-two").await;
+    let publisher = active_publisher(&router, case, domain).await;
+
+    let record_arn = approved_record(&router, case, &registry_id, "weather", "MCP").await;
+    let record_id = id_of(&record_arn).to_string();
+    let associated = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "recordArn": record_arn, "publisherArn": publisher })),
+    )
+    .await;
+    assert_eq!(
+        (associated.status, associated.str_field("publicIdentifier")),
+        (201, format!("urn:air:{domain}:weather;mcp").as_str()),
+        "case {case:?}: the association mints the identifier of the record as it stands, got {} \
+         {:?} with {:?}",
+        associated.status,
+        associated.code,
+        associated.body
+    );
+
+    // The rename moves the identifier with the record, which leaves the one the record held
+    // free: a record that genuinely carries that name can be associated under the same
+    // placement and is assigned it.
+    let renamed = patch_record(
+        &router,
+        &registry_id,
+        &record_id,
+        json!({ "name": "forecast" }),
+    )
+    .await;
+    assert_eq!(
+        renamed.status, 202,
+        "case {case:?}: the rename answers 202, got {} {:?} with {:?}",
+        renamed.status, renamed.code, renamed.body
+    );
+    record_reaching(&router, case, &registry_id, &record_id, "DRAFT").await;
+
+    let namesake = approved_record(&router, case, &other_registry, "weather", "MCP").await;
+    let takes_it = call(
+        &router,
+        "POST",
+        "/associations",
+        Some(json!({ "recordArn": namesake, "publisherArn": publisher })),
+    )
+    .await;
+    assert_eq!(
+        (takes_it.status, takes_it.str_field("publicIdentifier")),
+        (201, format!("urn:air:{domain}:weather;mcp").as_str()),
+        "case {case:?}: the identifier the renamed record no longer mints is free for the record \
+         that does, got {} {:?} with {:?}",
+        takes_it.status,
+        takes_it.code,
+        takes_it.body
+    );
+
+    // And the uniqueness holds the other way about: an edit whose identifier another record's
+    // association already holds is refused, with the sentence that states exactly that, and
+    // the record is left as the edit found it. The rows differ along what the edit would
+    // change — the name alone, the name together with another member — since the identifier
+    // is what decides either.
+    let refusals: Vec<(&str, Value)> = vec![
+        ("a rename onto the held identifier", json!({ "name": "weather" })),
+        (
+            "a rename carried with another member",
+            json!({ "name": "weather", "description": { "optionalValue": "renamed back" } }),
+        ),
+    ];
+    for (row, patch) in refusals {
+        let refused = patch_record(&router, &registry_id, &record_id, patch).await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.code.as_str(),
+                refused.str_field("message")
+            ),
+            (
+                409,
+                "ConflictException",
+                format!(
+                    "Public identifier urn:air:{domain}:weather;mcp is already held by registry \
+                     record {namesake}"
+                )
+                .as_str()
+            ),
+            "case {row:?}: the edit is refused for the identifier it would take, got {} {:?} with \
+             {:?}",
+            refused.status,
+            refused.code,
+            refused.body
+        );
+        let read = call(
+            &router,
+            "GET",
+            &format!(
+                "/registries/{}/records/{}",
+                encode_label(&registry_id),
+                encode_label(&record_id)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (
+                read.str_field("name"),
+                read.field("publisherAssociation")["publicIdentifier"]
+                    .as_str()
+                    .unwrap_or_default(),
+            ),
+            ("forecast", format!("urn:air:{domain}:forecast;mcp").as_str()),
+            "case {row:?}: the refused edit wrote nothing, got {:?}",
+            read.body
+        );
+    }
+
+    // Both associations are still exactly one each, and neither identifier moved.
+    let mut held: Vec<(String, String)> = listed_associations(&router, case, None)
+        .await
+        .into_iter()
+        .map(|association| {
+            (
+                association["recordArn"].as_str().unwrap_or_default().to_string(),
+                association["publicIdentifier"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    held.sort();
+    let mut wanted = vec![
+        (record_arn.clone(), format!("urn:air:{domain}:forecast;mcp")),
+        (namesake.clone(), format!("urn:air:{domain}:weather;mcp")),
+    ];
+    wanted.sort();
+    assert_eq!(
+        held, wanted,
+        "case {case:?}: each record holds the identifier its own name and type mint"
+    );
+}
+
 #[tokio::test]
 async fn a_decision_on_an_association_this_account_does_not_hold_is_denied_opaquely() {
     // "If the caller has no publisher association for the registry record, the request fails

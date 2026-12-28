@@ -136,22 +136,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // An untagging call addresses the resource by ARN, so the resource it
-        // untags is the stored one carrying that ARN.
-        let name = store
-            .terminology_name_for_arn(&input.resource_arn)
+        // untags is the stored one carrying that ARN — of either of this
+        // service's two taggable kinds.
+        let held = store
+            .tags_for_arn_mut(&input.resource_arn)
             .ok_or_else(|| WireRefusal::not_found(resource_not_found()))?;
-        let record = store.terminologies.get_mut(&name).ok_or_else(|| {
-            UntagResourceErrorModeled::InternalServerException(InternalServerException {
-                message: Some("the untagged terminology could not be read back".to_string()),
-            })
-        })?;
 
         // A tag is identified by its key, so the resource is left holding the
         // tags whose key the request did not list — in the order it held them.
         // A listed key the resource does not carry drops nothing, which is what
         // makes the call idempotent, and a request listing no key leaves the
         // whole tag set standing.
-        record.tags.retain(|held| !input.tag_keys.contains(&held.key));
+        held.retain(|carried| !input.tag_keys.contains(&carried.key));
 
         Ok(UntagResourceOutput {})
     }

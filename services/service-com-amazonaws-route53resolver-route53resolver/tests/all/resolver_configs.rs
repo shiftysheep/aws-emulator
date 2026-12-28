@@ -20,8 +20,8 @@ use service_com_amazonaws_route53resolver_route53resolver::state::{
     AUTODEFINED_REVERSE_ENABLING, AUTODEFINED_REVERSE_FLAG_DISABLE,
     AUTODEFINED_REVERSE_FLAG_ENABLE, AUTODEFINED_REVERSE_FLAG_USE_LOCAL_RESOURCE_SETTING,
     AUTODEFINED_REVERSE_UPDATING_TO_USE_LOCAL_RESOURCE_SETTING,
-    AUTODEFINED_REVERSE_USE_LOCAL_RESOURCE_SETTING, MAX_STORED_RESOLVER_CONFIGS,
-    MINTED_ID_HEX_DIGITS, PROVISIONING_DELAY,
+    AUTODEFINED_REVERSE_USE_LOCAL_RESOURCE_SETTING, CONFIGURATION_ID_HEX_DIGITS,
+    MAX_STORED_RESOLVER_CONFIGS, PROVISIONING_DELAY,
 };
 
 use super::harness::{call, error_type, expect_error, ok, string_member, Emulator, ACCOUNT};
@@ -93,9 +93,10 @@ fn assert_config(case: &str, reported: &Value, resource_id: &str, autodefined_re
         .strip_prefix("rslvr-rc-")
         .unwrap_or_else(|| panic!("case {case:?}: Id must be minted as rslvr-rc-<hex>, got {id:?}"));
     assert!(
-        hex.len() == MINTED_ID_HEX_DIGITS
+        hex.len() == CONFIGURATION_ID_HEX_DIGITS
             && hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-        "case {case:?}: Id must carry {MINTED_ID_HEX_DIGITS} lower-case hex characters, got {id:?}"
+        "case {case:?}: Id must carry {CONFIGURATION_ID_HEX_DIGITS} lower-case hex characters, \
+         got {id:?}"
     );
     // `ResolverConfig$Id` targets `ResourceId`, length 1..64.
     assert!(

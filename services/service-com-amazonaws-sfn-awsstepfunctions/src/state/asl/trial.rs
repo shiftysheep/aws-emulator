@@ -375,7 +375,17 @@ impl Interpreter<'_> {
         // The ITERATION side, which only a `Map` state has: the stages its items pass
         // through and the bounds it declared ([`Interpreter::map_inspection`]).
         let bounds = match state_type == MAP_STATE_TYPE {
-            true => self.map_inspection(test, language, &effective, &context, &mut inspection),
+            true => {
+                match self.map_inspection(test, language, &effective, &context, &mut inspection) {
+                    Ok(bounds) => bounds,
+                    // A member the state cannot be configured from is the state's own
+                    // run-time failure, reported exactly as every other failure of the
+                    // state under test is.
+                    Err(failure) => {
+                        return self.classify(test, language, raw, &context, failure, inspection)
+                    }
+                }
+            }
             false => MapBounds::none(),
         };
         // "The number of Map state iterations that failed during the Map state
@@ -389,6 +399,17 @@ impl Interpreter<'_> {
                     inspection,
                     MAP_ITERATION_FAILURES_PAST_ITERATIONS.to_string(),
                 );
+            }
+        }
+        // "A JSON string containing the mocked result of the state invocation": the
+        // invocation a `Map` state's mock stands in for is its ITERATIONS, whose results
+        // are the ARRAY the state puts out — one element per iteration of its own input
+        // array. So a mocked result array of another size describes no invocation of
+        // this state, and the request is refused for it rather than an outcome being
+        // computed from a result that fits none of its items.
+        if let (Some(iterations), Some(mocked)) = (bounds.iterations, mocked_results(test.mock)) {
+            if mocked != iterations {
+                return Trial::refusal(inspection, MOCK_RESULTS_NOT_ONE_PER_ITERATION.to_string());
             }
         }
         // And what that count says about the state: a `Map` state whose failed
@@ -514,7 +535,7 @@ impl Interpreter<'_> {
     /// `ItemsPath` (or its `Items`) selects them, its `ItemSelector` transforms each
     /// one and its `ItemBatcher` groups them — through the SAME readers an execution's
     /// `Map` state derives them with ([`Interpreter::map_items`],
-    /// [`Interpreter::batched_items`]), so what the stages report is the documents this
+    /// [`Interpreter::batches_of`]), so what the stages report is the documents this
     /// state's iterations would be handed.
     ///
     /// A state whose items are a DATASET its `ItemReader` names derives them from the
@@ -524,17 +545,25 @@ impl Interpreter<'_> {
     /// says the dataset is written ([`Interpreter::supplied_dataset_items`]). The data
     /// IS what the read delivered, so nothing is read for it.
     ///
-    /// Nothing is RUN for the items and nothing fails for them: the iteration itself is
-    /// the invocation the request's `mock` stands in for, so a state whose items are not
-    /// there to derive — one whose `ItemReader` names a dataset the request supplied
-    /// none of, one whose `ItemsPath` points at no array, one whose template cannot be
-    /// rendered — reports the stages it has and no more, rather than failing for a stage
-    /// nothing was iterated at.
+    /// Nothing is RUN for the items: the ITERATION itself is the invocation the request's
+    /// `mock` stands in for. What DERIVES them is the state's own data flow, so a state
+    /// whose items cannot be derived — one whose `ItemsPath` points at no array, one whose
+    /// template cannot be rendered, one whose supplied data its reader cannot read — FAILS
+    /// for that, exactly as an execution's `Map` state fails for it. The one case that is
+    /// not a failure is a reader the request supplied no data for: nothing was read, the
+    /// read being part of the invocation the mock stands in for, so the state reports the
+    /// stages it has and no more.
     ///
-    /// `afterItemsPointer` is reported for none of them: an `ItemsPointer` selects the
-    /// array to iterate inside the dataset an `ItemReader` names, and that selection is
-    /// part of the read the data stands for rather than a stage of the state's own data
-    /// flow.
+    /// What the state is CONFIGURED by is read whether or not there are items: its numeric
+    /// members — the concurrency bound, each tolerated-failure threshold, the bounds of its
+    /// `ItemBatcher` and the `MaxItems` of its `ItemReader`, each in the literal form or
+    /// in the `*Path` form that reads the figure out of the state's own input — are
+    /// resolved and held to the type and range the member publishes, exactly as an
+    /// execution's `Map` state resolves them ([`Interpreter::map_concurrency`],
+    /// [`Interpreter::threshold_member`], [`Interpreter::item_batching`]). A member whose
+    /// figure cannot be read, or that was read and is outside that range, is a state the
+    /// language cannot configure at all, so the trial reports the state's own failure for
+    /// it rather than a run under a bound of this emulator's choosing.
     fn map_inspection(
         &mut self,
         test: &StateTest<'_>,
@@ -542,22 +571,28 @@ impl Interpreter<'_> {
         effective: &Value,
         context: &Value,
         inspection: &mut Inspection,
-    ) -> MapBounds {
+    ) -> Result<MapBounds, Failure> {
         let state = test.state;
         // A tolerated-failure threshold is reported as the state DECLARES it: the member
         // the definition leaves out names no threshold for this state, so nothing is
         // reported for it.
-        let tolerated_count = self.declared_bound(state, language, "ToleratedFailureCount", effective, context);
-        let tolerated_percentage =
-            self.declared_bound(state, language, "ToleratedFailurePercentage", effective, context);
+        let tolerated_count =
+            self.declared_bound(state, language, TOLERATED_COUNT_MEMBER, None, effective, context)?;
+        let tolerated_percentage = self.declared_bound(
+            state,
+            language,
+            TOLERATED_PERCENTAGE_MEMBER,
+            Some(MAX_TOLERATED_PERCENTAGE),
+            effective,
+            context,
+        )?;
         // "The max concurrency of the Map state" is the concurrency the state RUNS
         // under, which every `Map` state has whether or not it writes the member down:
         // "MaxConcurrency ... its default value is 0, which places no limit on
         // parallelism", so a definition that declares none is reported at that default
         // rather than at no value at all.
         inspection.max_concurrency = Some(reported_bound(
-            self.declared_bound(state, language, "MaxConcurrency", effective, context)
-                .unwrap_or(UNLIMITED_CONCURRENCY),
+            self.map_concurrency(state, language, effective, context)? as f64,
         ));
         inspection.tolerated_failure_count = tolerated_count.map(reported_bound);
         inspection.tolerated_failure_percentage = tolerated_percentage.map(|share| share as f32);
@@ -573,23 +608,63 @@ impl Interpreter<'_> {
             // threshold for a failure to exceed, so the iteration's own error stands.
             tolerant: tolerated_count.is_some() || tolerated_percentage.is_some(),
         };
+        // How its items would be GROUPED is read at the stage that groups them, below:
+        // the `ItemBatcher` is a filter over the items the `ItemSelector` produced, so
+        // the stages before it are reported before anything of it is read.
         // "ItemReader — specifies a dataset and its location": a state that declares
         // one iterates THAT dataset rather than anything its own input carries, so its
         // items are the ones the DATA the request supplied for that reader holds. A
         // state given no such data has nothing read and nothing to derive, the read
         // being part of the invocation the mock stands in for.
         let reader = state.get("ItemReader");
-        let derived = match reader {
+        let items = match reader {
             Some(reader) => {
+                // "MaxItems — limits the number of data items passed" is the reader's own
+                // configuration too, so it is resolved beside the state's other bounds.
+                let max_items = self.reader_max_items(reader, language, effective, context)?;
                 let Some(data) = test.map_item_reader_data else {
-                    return bounds;
+                    return Ok(bounds);
                 };
-                self.supplied_dataset_items(test.name, reader, language, data, effective, context)
+                match crate::state::item_reader::items_pointer_of(reader).is_some() {
+                    // "The effective input after the ItemsPointer filter is applied in a
+                    // Map state": the member selects the array to iterate INSIDE the
+                    // document its dataset is, so the stage is the array that selection
+                    // produced — before `MaxItems`, which bounds the DELIVERY of its items
+                    // rather than the filter — and the state then iterates at most the
+                    // items the reader delivers. No other state passes its items through
+                    // such a filter, so no other reports the stage.
+                    true => {
+                        let selected =
+                            crate::state::item_reader::pointed_items(
+                                &self.tested_map_state(test),
+                                reader,
+                                data,
+                            )
+                            .map_err(reported)?;
+                        // The stage leaves through the same `SensitiveData` maximum every
+                        // other one does, so an array past what the member carries is no
+                        // value of it ([`MAX_PAYLOAD_BYTES`], which [`Listed`] holds the
+                        // listed stages to).
+                        let stage = self.echo(&Value::Array(selected.clone()));
+                        inspection.after_items_pointer =
+                            (stage.len() <= MAX_PAYLOAD_BYTES).then_some(stage);
+                        let mut delivered = selected;
+                        delivered
+                            .truncate(crate::state::item_reader::delivered_items(max_items));
+                        delivered
+                    }
+                    // The ITERATIONS are the invocation the request's `mock` stands in
+                    // for; what DERIVES the items is the state's own data flow, and a
+                    // state whose items cannot be derived — data its reader's own
+                    // `ReaderConfig` cannot read — fails exactly as an execution's `Map`
+                    // state fails for it, rather than succeeding with a stage left
+                    // unreported.
+                    false => self.supplied_dataset_items(test.name, reader, data, max_items)?,
+                }
             }
-            None => self.map_items(test.name, state, language, effective, context),
-        };
-        let Ok(items) = derived else {
-            return bounds;
+            // And the same for a path that selects no array and a template that cannot be
+            // rendered, which is how a state iterating its own input derives them.
+            None => self.map_items(test.name, state, language, effective, context)?,
         };
         // "The effective input after the ItemsPath filter is applied. Not populated
         // when the QueryLanguage is JSONata" — and a state whose items are its own
@@ -617,47 +692,105 @@ impl Interpreter<'_> {
                     self.render_selector(language, template, effective, &item_context)
                 }
             };
-            let Ok(value) = selected else {
-                return bounds;
-            };
+            let value = selected?;
             if !iterated.push(&self.echo(&value)) {
-                return bounds;
+                return Ok(bounds);
             }
         }
         inspection.after_item_selector = iterated.reported();
         // "The effective input after the ItemBatcher filter is applied in a Map state":
         // a state that declares one hands each iteration a BATCH of its items, so the
         // batches are what its iterations are, and the selector was already spent on
-        // the items on their way into them.
+        // the items on their way into them. How they are grouped is the state's own
+        // configuration, so a bound the state cannot be configured with is its failure
+        // ([`Interpreter::item_batching`]), while the GROUPING of items nothing could
+        // iterate is a stage like every other.
         if let Some(batcher) = state.get("ItemBatcher") {
-            let batched = self.batched_items(
-                test.name, state, language, batcher, items, effective, context,
-            );
-            let Ok(batches) = batched else {
-                return bounds;
-            };
+            let batching = self.item_batching(batcher, language, effective, context)?;
+            let batches =
+                self.batches_of(test.name, state, language, &batching, items, effective, context)?;
             bounds.iterations = Some(batches.len());
-            inspection.after_item_batcher = self.listed(&batches);
+            // "An array containing the inputs for each Map iteration, transformed by the
+            // ItemSelector": a state that declares such a template hands each iteration a
+            // document it BUILT for that item, and a batch of those states each one as the
+            // text it is carried as ([`Interpreter::batch_stage`]) — while a state that
+            // declares none batches the items it was given and states them as the
+            // documents they are. RECORDED on both sides, by two steps of one fixture that
+            // differ in the template alone: the processor mode they declare is the same, so
+            // what decides the encoding is the template and not the mode.
+            let reported: Vec<Value> = match selector {
+                Some(_) => batches.iter().map(|batch| self.batch_stage(batch)).collect(),
+                None => batches,
+            };
+            inspection.after_item_batcher = self.listed(&reported);
         }
-        bounds
+        Ok(bounds)
+    }
+
+    /// How a diagnosis about the `Map` state under test NAMES it ([`named_state`]): the
+    /// state's own name where a `stateName` of a full definition gave it one, and the
+    /// subject a state definition carrying no name has.
+    fn tested_map_state(&self, test: &StateTest<'_>) -> String {
+        named_state(MAP_STATE_SUBJECT, test.name)
+    }
+
+    /// One batch as the `afterItemBatcher` stage reports it, for a state whose
+    /// `ItemSelector` built the document each of its iterations is handed: the batch's
+    /// own document, with each of its `Items` as the TEXT of that document.
+    ///
+    /// RECORDED encoding: a batch of documents the state's own template RENDERED states
+    /// each of them as the text it is carried as — a text item as the text it already is,
+    /// so nothing is quoted twice — while a batch of the items the state was GIVEN states
+    /// them as the documents they are. Every other member of the batch — the `BatchInput`
+    /// every batch of the state carries a copy of — is the document it is either way.
+    fn batch_stage(&self, batch: &Value) -> Value {
+        let Some(members) = batch.as_object() else {
+            return batch.clone();
+        };
+        let mut reported = Map::new();
+        for (member, held) in members {
+            let value = match (member.as_str(), held) {
+                (crate::state::item_batcher::ITEMS_MEMBER, Value::Array(items)) => {
+                    Value::Array(items.iter().map(|item| self.batched_item(item)).collect())
+                }
+                _ => held.clone(),
+            };
+            reported.insert(member.clone(), value);
+        }
+        Value::Object(reported)
+    }
+
+    /// One item of a batch as that stage states it ([`Interpreter::batch_stage`]): the
+    /// text the item is carried as.
+    fn batched_item(&self, item: &Value) -> Value {
+        match item {
+            Value::String(_) => item.clone(),
+            document => Value::String(self.echo(document)),
+        }
     }
 
     /// A numeric bound a `Map` state DECLARES, resolved from the member itself or from
-    /// its reference-path form; `None` where the state declares neither, and where the
-    /// value it declares is one no figure can be read out of.
+    /// its reference-path form and held to the range that member publishes
+    /// ([`Interpreter::threshold_member`]); `None` where the state declares neither
+    /// form.
+    ///
+    /// `maximum` is the largest figure the member carries, where it publishes one. A
+    /// value no figure can be read from, and one read outside that range, is the
+    /// state's own failure rather than a bound this trial picks for it.
     fn declared_bound(
         &self,
         state: &Map<String, Value>,
         language: &'static str,
         member: &str,
+        maximum: Option<(f64, &str)>,
         effective: &Value,
         context: &Value,
-    ) -> Option<f64> {
+    ) -> Result<Option<f64>, Failure> {
         if !state.contains_key(member) && !state.contains_key(&format!("{member}Path")) {
-            return None;
+            return Ok(None);
         }
-        self.number_member(state, language, member, effective, context, 0.0)
-            .ok()
+        self.threshold_member(state, language, member, maximum, effective, context)
+            .map(Some)
     }
 
     /// How an inspection stage whose document is a LIST of documents is reported, for a
@@ -1050,10 +1183,26 @@ const MAP_STATE_TYPE: &str = "Map";
 pub(super) const MAP_ITERATION_FAILURES_PAST_ITERATIONS: &str =
     "Map iteration failure count must be less than or equal to the number of Map iterations";
 
-/// The figure `MaxConcurrency` carries when a `Map` state declares none: "MaxConcurrency
-/// … its default value is 0, which places no limit on parallelism", so the state runs
-/// under that default and reports it.
-const UNLIMITED_CONCURRENCY: f64 = 0.0;
+/// What this operation answers a `Map` state tested with a mocked result array that
+/// holds a different number of results than the state has iterations.
+///
+/// RECORDED text, and a FIXED sentence: both arrays are the caller's own — the input
+/// array the state iterates and the mocked result array standing in for what those
+/// iterations produced — so the refusal states the rule rather than either size.
+pub(super) const MOCK_RESULTS_NOT_ONE_PER_ITERATION: &str =
+    "Input array does not equal the mocked result array's size";
+
+/// How many results the request's `mock` stands in for, for a mocked RESULT that is an
+/// ARRAY: the results of the iterations it stands in for, one element each.
+///
+/// `None` for a request with no mock and for a mocked result of any other type, neither
+/// of which states a count of iterations at all.
+fn mocked_results(mock: Option<&Mock>) -> Option<usize> {
+    match mock? {
+        Mock::Result(Value::Array(results)) => Some(results.len()),
+        _ => None,
+    }
+}
 
 /// `number` as the modelled 32-bit integer an inspection bound is reported through.
 ///

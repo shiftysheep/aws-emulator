@@ -660,12 +660,13 @@ pub fn release_application_version(release_label: &str, name: &str) -> Option<&'
 /// one a client reads off the top to pin the current Amazon Linux release, and the one a
 /// cluster of that generation runs when its launch names none
 /// ([`effective_os_release_label`]). The table runs ACROSS the generation's history rather
-/// than holding one stretch of it: the generation publishes every few weeks, so the table
-/// carries a release of every quarter from the release the member's doc names up to the
-/// generation's current one, and a client that walks past the head reads the next-older
-/// release the generation published instead of one from a stretch the table skipped. A
-/// release read out of the notes can be added anywhere, since the order served is derived
-/// rather than written.
+/// than holding one stretch of it, and runs DENSE through the stretch it covers: the
+/// generation publishes every few weeks, so a release of the stretch that is not an entry
+/// here does not merely go missing — the slot its build date owns, and every slot below it,
+/// then names a release built earlier than the one that slot offers, and a client that walks
+/// the answer to a fixed offset pins an older Amazon Linux release than the service offers
+/// there. A release read out of the notes can be added anywhere, since the order served is
+/// derived rather than written.
 pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
     // The generation's most recent releases, newest first — the stretch a client reads off
     // the top of the answer to pin the current Amazon Linux release.
@@ -682,29 +683,44 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
     "2.0.20251027.1",
     "2.0.20250929.2",
     // The releases of the stretch between the entries above and the ones below them: the
-    // generation went on publishing through that stretch, so a catalog that jumped it
-    // reported a release of an older stretch in every slot below its head. These are the
-    // releases of that stretch this emulator holds a label for — the generation published
-    // further ones between them, and each is one more entry here once a label for it is
-    // read out of the notes.
+    // generation went on publishing every few weeks through that stretch, so a catalog that
+    // held only some of them reported a release built earlier than the offered one in every
+    // slot below the first it left out. Every release-note label of the stretch is an entry,
+    // each with the revision suffix the notes give it — a day the generation re-published is
+    // TWO releases (`.0` and the revision that superseded it), and both are offered.
     "2.0.20250818.2",
     "2.0.20250808.1",
     "2.0.20250721.2",
     "2.0.20250623.0",
+    "2.0.20250610.0",
+    "2.0.20250527.1",
+    "2.0.20250512.0",
     "2.0.20250428.0",
     "2.0.20250414.0",
+    "2.0.20250321.0",
+    "2.0.20250305.0",
+    "2.0.20250220.0",
+    "2.0.20250201.0",
+    "2.0.20250123.4",
     "2.0.20250116.0",
     "2.0.20241217.0",
+    "2.0.20241113.1",
     "2.0.20241113.0",
     "2.0.20241031.0",
+    "2.0.20241014.0",
     "2.0.20241011.0",
     "2.0.20241001.0",
     "2.0.20240910.0",
     "2.0.20240816.0",
+    "2.0.20240809.0",
     "2.0.20240730.0",
+    "2.0.20240719.0",
+    "2.0.20240709.1",
     "2.0.20240709.0",
     "2.0.20240620.0",
+    "2.0.20240610.1",
     "2.0.20240529.0",
+    "2.0.20240521.0",
     "2.0.20240503.0",
     "2.0.20240412.0",
     "2.0.20240329.0",

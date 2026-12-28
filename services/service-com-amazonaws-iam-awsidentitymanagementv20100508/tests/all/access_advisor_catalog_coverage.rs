@@ -34,16 +34,17 @@ const EVERY_ACTION: &str =
 ///
 /// SOURCE: the Service Authorization Reference's prefixes, as the catalog publishes them
 /// (`tests/all/access_advisor_covered_services.rs` carries the display name each is published
-/// under). The rows span prefixes the data does NOT cover — one product's cases capability, a
-/// database's elastic-cluster deployment option, the activation and support prefixes of one
-/// appliance family, a data-interchange service — and prefixes it does, including two of the
+/// under). The rows span prefixes the data does NOT cover — one product's cases capability, the
+/// activation and support prefixes of one
+/// appliance family, a data-interchange service — and prefixes it does, including a database's
+/// elastic-cluster deployment option, two of the
 /// same appliance family and services from other letters of the order, so the read is asserted
 /// over both sides of the subset.
 const NAMED_PREFIXES: &[(&str, bool)] = &[
     ("b2bi", false),
     ("cases", false),
     ("cassandra", true),
-    ("docdb-elastic", false),
+    ("docdb-elastic", true),
     ("elemental-activations", false),
     ("elemental-appliances-software", true),
     ("elemental-inference", true),

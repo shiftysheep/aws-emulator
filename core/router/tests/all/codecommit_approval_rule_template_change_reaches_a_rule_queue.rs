@@ -11,10 +11,10 @@
 //! `aws.codecommit` with `detail-type` `CodeCommit Approval Rule Template Change`. Its
 //! `detail.event` names the change: `approvalRuleTemplateCreated`,
 //! `approvalRuleTemplateUpdated` and `approvalRuleTemplateDeleted` for the template's own
-//! lifecycle, and the API call for a change to which repositories hold it
-//! (`associateApprovalRuleTemplateWithRepository`,
-//! `batchAssociateApprovalRuleTemplateWithRepositories`,
-//! `disassociateApprovalRuleTemplateFromRepository`,
+//! lifecycle, what happened to the template for a change to which repositories hold it
+//! (`approvalRuleTemplateAssociatedWithRepository`,
+//! `approvalRuleTemplateDisassociatedFromRepository`), and the API call for a BATCH of
+//! those changes (`batchAssociateApprovalRuleTemplateWithRepositories`,
 //! `batchDisassociateApprovalRuleTemplateFromRepositories`). Beside it the `detail`
 //! carries the template as the API itself reports it — `approvalRuleTemplateName`,
 //! `approvalRuleTemplateId`, `approvalRuleTemplateContentSha256`, and `creationDate` and
@@ -69,9 +69,9 @@ const TEMPLATE_CHANGE: &str = "CodeCommit Approval Rule Template Change";
 const TEMPLATE_CREATED: &str = "approvalRuleTemplateCreated";
 const TEMPLATE_UPDATED: &str = "approvalRuleTemplateUpdated";
 const TEMPLATE_DELETED: &str = "approvalRuleTemplateDeleted";
-const ASSOCIATED: &str = "associateApprovalRuleTemplateWithRepository";
+const ASSOCIATED: &str = "approvalRuleTemplateAssociatedWithRepository";
 const BATCH_ASSOCIATED: &str = "batchAssociateApprovalRuleTemplateWithRepositories";
-const DISASSOCIATED: &str = "disassociateApprovalRuleTemplateFromRepository";
+const DISASSOCIATED: &str = "approvalRuleTemplateDisassociatedFromRepository";
 const BATCH_DISASSOCIATED: &str = "batchDisassociateApprovalRuleTemplateFromRepositories";
 
 /// A source of the caller's OWN, published through the public `PutEvents` API: the control

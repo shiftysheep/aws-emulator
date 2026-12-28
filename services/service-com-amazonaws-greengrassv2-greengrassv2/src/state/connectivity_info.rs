@@ -92,9 +92,11 @@ pub const UNNAMED_PORT: i32 = 0;
 /// Blank counts as absent for the two text members: a string of spaces is no id and no
 /// address either. `metadata` is the one member an endpoint does not need — "Additional
 /// metadata to provide to client devices" — and is stored as it arrived, as is every
-/// value: the port is bounded by the model (`PortNumberInt`, `range 0..65535`) and refused
-/// before any handler runs, and the id, the address and the metadata are opaque text this
-/// service does not interpret further.
+/// value: the port is bounded by the model (`PortNumberInt`, `range 0..65535`) and a value
+/// outside that bound never reaches a handler, answered as a body this surface could not
+/// read (the service's `unreported_body_constraints` layer states why that is the class),
+/// and the id, the address and the metadata are opaque text this service does not interpret
+/// further.
 ///
 /// A list longer than [`MAX_CONNECTIVITY_INFO_ENTRIES`] is this emulator's own bound rather
 /// than a parameter AWS could not read, so it is refused as a body that is not the

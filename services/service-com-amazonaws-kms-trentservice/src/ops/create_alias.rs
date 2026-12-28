@@ -9,6 +9,11 @@
 //! 200 ("This operation does not return a response"), and writes nothing else. The
 //! alias lives in one Region of one account, is unique there, and points at ONE key.
 //!
+//! Giving a key a name CHANGES that key's namespace, so it is administration of the key:
+//! on a key Amazon Web Services manages the account holds no permission for it and nothing
+//! is created ([`crate::state::authorization::authorize_key_administration`], which
+//! `UpdateAlias` and `DeleteAlias` ask for the key they change too).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -213,6 +218,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(store_unavailable());
         };
 
+        // Who the request speaks for, read BEFORE this service's store is locked: whether
+        // this caller may give the TARGET KEY another name is a decision about that key,
+        // and the stores that answer for a principal are other services'.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        let region = crate::state::request_region(ctx);
+        let mut state = state.lock();
+
         // The alias name's character set and its 1..256 length are modelled, so what
         // is left to judge is the three rules the model cannot express: the required
         // `alias/` prefix, a name after it, and the `alias/aws/` prefix reserved for
@@ -225,23 +237,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which KMS reports as an authorization fault (`NotAuthorizedException`, a
         // code this model declares nowhere). A client telling a reserved-namespace
         // attempt from a malformed name branches on exactly that code.
-        if let Err(refusal) = crate::state::validate_alias_name(&input.alias_name) {
-            let message = refusal.message();
-            return Err(match refusal {
-                crate::state::AliasNameRefusal::MissingPrefix => {
-                    crate::scaffolded::Scaffolded::validation(message)
+        //
+        // The first two are judgements on the VALUE — the request is malformed whatever it
+        // names — so they are made before anything is resolved, and a request whose target
+        // names no key is still refused for its name. The reserved one is an AUTHORIZATION
+        // fault, so it is judged where every other authorization decision of this service
+        // is: on the key the request named, once that key has been resolved. Its own
+        // sentence says as much by naming "a customer managed CMK", which is the key such a
+        // refusal is about.
+        let reserved_namespace = match crate::state::validate_alias_name(&input.alias_name) {
+            Ok(()) => None,
+            Err(refusal) => {
+                let message = refusal.message();
+                match refusal {
+                    crate::state::AliasNameRefusal::MissingPrefix => {
+                        return Err(crate::scaffolded::Scaffolded::validation(message));
+                    }
+                    crate::state::AliasNameRefusal::EmptyName => {
+                        return Err(CreateAliasErrorModeled::InvalidAliasNameException(
+                            InvalidAliasNameException {
+                                message: Some(message),
+                            },
+                        )
+                        .into());
+                    }
+                    crate::state::AliasNameRefusal::Reserved => Some(message),
                 }
-                crate::state::AliasNameRefusal::EmptyName => {
-                    CreateAliasErrorModeled::InvalidAliasNameException(InvalidAliasNameException {
-                        message: Some(message),
-                    })
-                    .into()
-                }
-                crate::state::AliasNameRefusal::Reserved => {
-                    crate::scaffolded::Scaffolded::not_authorized(message)
-                }
-            });
-        }
+            }
+        };
 
         // "Specify the key ID or key ARN of the KMS key"
         // (`smithy_query(query="doc",shape="CreateAliasRequest",member="TargetKeyId")`):
@@ -255,9 +278,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let region = crate::state::request_region(ctx);
-        let mut state = state.lock();
-
         // The target key, in this Region: "You can associate the alias with any
         // customer managed key in the same Amazon Web Services Region"
         // (`smithy_query(query="doc",shape="CreateAlias")`). This operation models no
@@ -265,6 +285,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reported as a target that was not found.
         let target_key_id = match state.resolve(&region, &input.target_key_id) {
             crate::state::KeyRef::Found(key) => {
+                // Giving a key another name CHANGES that key's namespace, so it is
+                // administration of the key: on a key Amazon Web Services manages the
+                // account holds no permission for it and nothing is created
+                // (`crate::state::authorization::authorize_key_administration`). Judged
+                // before the key state, because whether this caller may name the key at all
+                // is settled before what its state leaves it able to do.
+                crate::state::authorization::check_key_administration(&caller, key, Self::NAME)?;
+                // The reserved namespace is not the caller's to take for a key of its own,
+                // judged here because it is an authorization fault about the KEY the
+                // request named and the key is now resolved.
+                if let Some(message) = reserved_namespace {
+                    return Err(crate::scaffolded::Scaffolded::not_authorized(message));
+                }
                 // "The KMS key that you use for this operation must be in a compatible
                 // key state" (`smithy_query(query="doc",shape="CreateAlias")`): a key
                 // whose deletion is scheduled is not, and stays as it is until

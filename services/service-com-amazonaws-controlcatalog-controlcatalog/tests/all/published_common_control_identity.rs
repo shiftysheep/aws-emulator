@@ -28,6 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::mapping_only_common_control_arns;
 
 use crate::control_catalog::{at_path, catalog_kind_arn, drain, Emulator};
 
@@ -801,11 +802,16 @@ async fn a_common_control_mapping_names_the_librarys_published_arn() {
         .iter()
         .filter_map(|row| at_path(row, &["Mapping", "CommonControl", "CommonControlArn"]))
         .collect();
+    // A row whose target this crate holds no entry of the published ontology for names it
+    // by the identifier the catalog publishes that common control under, recorded verbatim;
+    // `ListCommonControls` reports an entry, so it does not reach those.
+    let published_elsewhere: BTreeSet<String> =
+        mapping_only_common_control_arns().into_iter().collect();
     for arn in &mapped {
         assert!(
-            served.contains(arn),
-            "case mapping to {arn}: a mapped common control must be one the library serves, \
-             got {served:?}"
+            served.contains(arn) || published_elsewhere.contains(*arn),
+            "case mapping to {arn}: a mapped common control must be one the library serves \
+             or one the catalog publishes this identifier for, got {served:?}"
         );
     }
 

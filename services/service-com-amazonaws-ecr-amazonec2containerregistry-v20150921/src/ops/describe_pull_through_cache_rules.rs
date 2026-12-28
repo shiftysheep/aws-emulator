@@ -7,12 +7,13 @@
 //! refused rather than answered with a shorter list.
 //!
 //! A reported rule is the stored record projected onto what the registry answers ABOUT a
-//! rule: `upstreamRegistry` is "the name of the upstream source registry associated with the
-//! pull through cache rule", a property of the rule itself rather than an echo of the create, so
-//! it is reported for every rule — resolved from `upstreamRegistryUrl` where the create named
-//! none ([`reported_rule`]) — and `updatedAt`, "the date and time ... when the pull through cache
-//! rule was last updated", is reported for every rule too: the instant an update left on the
-//! record, and the instant the rule was created for one no update has changed.
+//! rule, and nothing is invented for a member the record holds no value for
+//! ([`reported_rule`]): `upstreamRegistry` is stored for the decisions that need to know the
+//! upstream and carried by no answer about a rule, exactly as `CreatePullThroughCacheRule`
+//! answers none, and `updatedAt`, "the date and time ... when the pull through cache rule was
+//! last updated", states that an update HAPPENED, so it is the instant
+//! `UpdatePullThroughCacheRule` left on the record and is absent from a rule no update has
+//! changed.
 //!
 //! ## Shape of an operation
 //!
@@ -158,30 +159,22 @@ fn invalid_parameter(
 
 /// One stored rule as this read reports it.
 ///
-/// Both members the record can hold no value for are RESOLVED here, because each is a property
-/// of the rule rather than an echo of the request that made it:
+/// Every member comes from the record as the create and the updates of the rule left it —
+/// neither member the record can hold no value for is resolved or defaulted here:
 ///
-/// * `upstreamRegistry`, "the name of the upstream source registry associated with the pull
-///   through cache rule" — the create stores only what the request supplied, and the registry a
-///   rule caches from is otherwise the one its `upstreamRegistryUrl` names through the
-///   per-registry URL syntax that member documents
-///   ([`crate::state::resolved_upstream_registry`], this service's one reading of that
-///   question). A URL naming no registry ECR documents resolves to none, and such a rule reports
-///   the member only where the create named one;
+/// * `upstreamRegistry` is withheld. The create stores what the request supplied for the
+///   decisions that need to know the upstream (`crate::state::upstream_needs_credential` and
+///   the other readers of a stored rule, which resolve the registry from the URL themselves),
+///   and no answer ABOUT a rule carries the member: `CreatePullThroughCacheRule` reports none
+///   even for a request that named one, and this read answers the same record;
 /// * `updatedAt`, "the date and time, in JavaScript date format, when the pull through cache
-///   rule was last updated" — the instant `UpdatePullThroughCacheRule` left on the record, and
-///   the instant the rule was CREATED for a record no update has changed, exactly as a
-///   repository creation template reports its two instants as one until an update moves them
-///   apart.
+///   rule was last updated", is reported exactly as the record holds it: the instant
+///   `UpdatePullThroughCacheRule` left there, and nothing at all for a rule no update has
+///   changed, since there is no such instant to report until one has.
 fn reported_rule(rule: &PullThroughCacheRule) -> PullThroughCacheRule {
-    let url = rule.upstream_registry_url.clone().unwrap_or_default();
     PullThroughCacheRule {
-        upstream_registry: crate::state::resolved_upstream_registry(
-            rule.upstream_registry.as_deref(),
-            &url,
-        )
-        .map(str::to_string),
-        updated_at: rule.updated_at.or(rule.created_at),
+        // Stored, never reported: see this function's doc.
+        upstream_registry: None,
         ..rule.clone()
     }
 }

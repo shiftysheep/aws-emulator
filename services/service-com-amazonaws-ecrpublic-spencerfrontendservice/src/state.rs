@@ -1638,6 +1638,34 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
             .collect()
     }
 
+    /// The PREMIUM repositories this registry holds, in the order they were CREATED —
+    /// oldest first — each beside the key a page of them resumes after
+    /// ([`premium_listing_order_key`] of [`StoredRepository::created_sequence`]).
+    ///
+    /// A repository is addressed by name AND tier here ([`Self::repository_in`]), so the
+    /// listing `DescribePremiumRepositories` walks is the premium half of this registry
+    /// alone: a free repository is reported by the free tier's own reader and never by this
+    /// one. The order and the key are the free listing's ([`Self::repositories_in_creation_order`]),
+    /// for the same reason, and the key carries this listing's own scope so a cursor one
+    /// listing minted is never read as a page of the other.
+    pub fn premium_repositories_in_creation_order(&self) -> Vec<(String, &StoredRepository)> {
+        let mut ordered: Vec<&StoredRepository> = self
+            .repositories
+            .values()
+            .filter(|repository| repository.repository_type == PREMIUM_REPOSITORY_TYPE)
+            .collect();
+        ordered.sort_by_key(|repository| repository.created_sequence);
+        ordered
+            .into_iter()
+            .map(|repository| {
+                (
+                    premium_listing_order_key(repository.created_sequence),
+                    repository,
+                )
+            })
+            .collect()
+    }
+
     /// This registry's catalog metadata as the modelled `RegistryCatalogData` shape: what
     /// `GetRegistryCatalogData` reports and `PutRegistryCatalogData` answers with after a
     /// write. There is exactly one per registry, so both operations project this one
@@ -2881,6 +2909,42 @@ pub fn listing_order_key(sequence: u64) -> String {
 /// [`crate::ops::describe_repositories`]).
 pub fn names_a_listing_order_key(key: &str) -> bool {
     key.len() == listing_order_key(0).len() && key.chars().all(|digit| digit.is_ascii_digit())
+}
+
+/// The scope [`premium_listing_order_key`] writes in front of a premium listing's keys: the
+/// tier whose repositories that listing walks ([`PREMIUM_REPOSITORY_TYPE`]), and the one
+/// separator no number of a key can carry.
+const PREMIUM_LISTING_KEY_SCOPE: &str = "PREMIUM/";
+
+/// The pagination key of the entry numbered `sequence` in a listing of this registry's
+/// PREMIUM repositories
+/// ([`ComAmazonawsEcrpublicSpencerfrontendserviceState::premium_repositories_in_creation_order`]).
+///
+/// The creation-order number, written the way [`listing_order_key`] writes one so the keys
+/// compare in their numeric order, SCOPED by the listing that mints it
+/// ([`PREMIUM_LISTING_KEY_SCOPE`]). The scope is what keeps the two repository listings'
+/// cursors apart: both walk this registry's repositories by the same creation sequence, so
+/// without it a cursor the free listing minted would name a page of the premium one and be
+/// served as a silent page instead of being refused as a token that listing never issued
+/// ([`names_a_premium_listing_order_key`]).
+pub fn premium_listing_order_key(sequence: u64) -> String {
+    format!(
+        "{PREMIUM_LISTING_KEY_SCOPE}{key}",
+        key = listing_order_key(sequence)
+    )
+}
+
+/// Whether `key` is one a listing of this registry's PREMIUM repositories could have ENDED a
+/// page on — this listing's own scope followed by a number at the width
+/// [`listing_order_key`] writes one at.
+///
+/// The key space of that listing, which is what a `nextToken` presented to it has to name: a
+/// token is scoped to the listing that minted it, so a cursor carrying a key of any other
+/// listing's key space — a free repository listing's bare number included — is not one this
+/// listing issued (see [`crate::ops::describe_premium_repositories`]).
+pub fn names_a_premium_listing_order_key(key: &str) -> bool {
+    key.strip_prefix(PREMIUM_LISTING_KEY_SCOPE)
+        .is_some_and(names_a_listing_order_key)
 }
 
 /// Page `entries` — already in the listing's stable key order — from `resume_after`

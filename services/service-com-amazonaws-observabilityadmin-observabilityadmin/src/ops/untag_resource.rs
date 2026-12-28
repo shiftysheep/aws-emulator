@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the submitted tag keys from the resource `ResourceARN` names, through the one
+//! per-kind ARN resolution this service's tag read already takes
+//! (`crate::state::tagging`), so the map a later `ListTagsForResource` reports is exactly
+//! the keys this removal left on that resource's own record.
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +170,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // `ResourceARN`'s presence, its 1..1011 length and its `^arn:aws…` pattern, and
+        // the `TagKeys` list's presence, its 1..50 length and each key's own length and
+        // pattern, are modelled, so the centralized request walk has already refused
+        // anything outside them before this body runs.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the resource store is unavailable".to_string()),
+                ..Default::default()
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The presented access-key id is an identifier, never a secret: it is what the
+        // audit record below attributes this state-changing call to.
+        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+        let now = crate::state::now_epoch_millis();
+
+        let mut store = state.lock();
+        let outcome = store.untag_resource(&region, &input.resource_arn, &input.tag_keys, now);
+        drop(store);
+
+        if let Err(refusal) = outcome {
+            // Nothing was written: the audit record says the call was refused, and the
+            // tag keys themselves stay out of it.
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "refused",
+                principal = %principal,
+                region = %region,
+                resource = %input.resource_arn,
+                "refused a resource tag removal"
+            );
+            return Err(UntagResourceErrorModeled::ResourceNotFoundException(refusal).into());
+        }
+
+        // Audit record for a state-changing call: who asked, which resource changed and
+        // how many keys the removal named. The keys are deliberately not in it — a tag
+        // key carries caller data.
+        ::tracing::info!(
+            target: "audit",
+            operation = Self::NAME,
+            outcome = "untagged",
+            principal = %principal,
+            region = %region,
+            resource = %input.resource_arn,
+            keys = input.tag_keys.len(),
+            "removed tags from a resource"
+        );
+
+        Ok(UntagResourceOutput)
     }
 }

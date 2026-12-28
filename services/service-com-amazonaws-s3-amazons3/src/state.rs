@@ -1154,16 +1154,18 @@ pub fn is_canonical_user_id(id: &str) -> bool {
     id.len() == CANONICAL_USER_ID_DIGITS && id.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
-/// The `<ArgumentName>` S3 names a `Group` grantee's own identity by: the grantee's `Type`
-/// and the `Grantee` member that type is named by ([`GRANTEE_GROUP`] / `URI`).
+/// The `<ArgumentName>` S3 names a `Group` grantee's own identity by: the `Grantee` member
+/// that kind of grantee is named by, spelled the way the sentence beside it names it
+/// (`URI` → `uri`) rather than as a path this emulator composed out of the type and the member.
 ///
 /// The sentence of such a refusal states the RULE alone, so this pair — with the value as the
 /// request spelled it — is the only part of it that says WHICH grantee the caller must change.
-pub const GROUP_URI_ARGUMENT: &str = "Group/URI";
+pub const GROUP_URI_ARGUMENT: &str = "uri";
 
 /// The `<ArgumentName>` S3 names a `CanonicalUser` grantee's own identity by, read the way
-/// [`GROUP_URI_ARGUMENT`] is: [`GRANTEE_CANONICAL_USER`] / `ID`.
-pub const CANONICAL_USER_ID_ARGUMENT: &str = "CanonicalUser/ID";
+/// [`GROUP_URI_ARGUMENT`] is: the `Grantee$ID` member, spelled as the sentence beside it names
+/// it ("Invalid id", [`INVALID_GRANTEE_ID_MESSAGE`]) — recorded behaviour of such a put.
+pub const CANONICAL_USER_ID_ARGUMENT: &str = "id";
 
 /// Who an ACL grant gives its permission to: the `Grantee` of one `Grant`.
 ///
@@ -1385,6 +1387,10 @@ pub enum AclRejection {
     /// An `AccessControlPolicy` document that names no `Owner`: the container the published
     /// ACL schema names the resource's owner in, beside its list of grants.
     PolicyOwnerMissing,
+    /// An `AccessControlPolicy` whose `Owner` names an account that does not own the resource
+    /// the ACL was sent for: an ACL grants permissions, it does not transfer the resource, so a
+    /// document naming another owner is no access control list for this one.
+    PolicyOwnerNotTheOwner { id: String },
     /// An `AmazonCustomerByEmail` grantee in a Region where S3 has discontinued Email
     /// Grantee ACLs ([`EMAIL_GRANTEE_DISCONTINUED_REGIONS`]).
     EmailGranteeDiscontinued { region: String },
@@ -1436,6 +1442,11 @@ impl std::fmt::Display for AclRejection {
                 "an AccessControlPolicy names the resource's owner in its Owner container, \
                  which this document does not carry"
             ),
+            Self::PolicyOwnerNotTheOwner { id } => write!(
+                f,
+                "AccessControlPolicy.Owner.ID names {id:?}, which does not own the resource \
+                 this ACL was sent for"
+            ),
             Self::EmailGranteeDiscontinued { region } => write!(
                 f,
                 "Email Grantee ACLs are no longer supported in {region}; name the grantee \
@@ -1474,6 +1485,7 @@ impl AclRejection {
             | Self::UnknownPermission { .. }
             | Self::UnknownGranteeType { .. }
             | Self::GranteeMemberMissing { .. }
+            | Self::PolicyOwnerNotTheOwner { .. }
             | Self::PolicyOwnerMissing => MALFORMED_ACL_MESSAGE.to_string(),
             Self::UnknownGroupUri { .. } => INVALID_GROUP_URI_MESSAGE.to_string(),
             Self::MalformedCanonicalUserId { .. } => INVALID_GRANTEE_ID_MESSAGE.to_string(),
@@ -1488,7 +1500,7 @@ impl AclRejection {
     /// refused GRANTEE by, and `None` for a rejection whose document carries no such pair.
     ///
     /// The two codes whose sentence is about the grantee's own identity are the two that name
-    /// it: the pair is the grantee's `Type` and the `Grantee` member that type is named by
+    /// it: the pair is the `Grantee` member the refused value arrived in
     /// ([`GROUP_URI_ARGUMENT`], [`CANONICAL_USER_ID_ARGUMENT`]), beside the value as the
     /// request spelled it — which is the whole of what those fixed sentences leave unsaid.
     pub fn argument(&self) -> Option<(&'static str, String)> {
@@ -1529,6 +1541,7 @@ impl AclRejection {
             | Self::UnknownPermission { .. }
             | Self::UnknownGranteeType { .. }
             | Self::GranteeMemberMissing { .. }
+            | Self::PolicyOwnerNotTheOwner { .. }
             | Self::PolicyOwnerMissing => MALFORMED_ACL_CODE,
         }
     }
@@ -1644,11 +1657,20 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
 /// is judged here rather than by the request walk — a policy naming no owner is a document that
 /// does not validate against the published schema, whichever resource's ACL it was sent for.
 ///
+/// And so is a policy naming ANOTHER account as the owner: an ACL grants permissions, it does
+/// not transfer the resource, and the owner a reader reports is always the one account this
+/// emulator serves — so such a document is no access control list for the resource it was sent
+/// for, which is the same refusal under the same code rather than a value this service would
+/// silently drop.
+///
 /// The same rule for every ACL a BODY names, so a bucket's ACL and an object's are answered
 /// alike; a canned ACL and the `x-amz-grant-*` headers carry no document and name no owner.
 pub fn validate_acl_policy_owner(owner_id: Option<&str>) -> Result<(), AclRejection> {
     match owner_id.map(str::trim) {
-        Some(id) if !id.is_empty() => Ok(()),
+        Some(id) if id == canonical_user_id() => Ok(()),
+        Some(id) if !id.is_empty() => Err(AclRejection::PolicyOwnerNotTheOwner {
+            id: id.to_string(),
+        }),
         _ => Err(AclRejection::PolicyOwnerMissing),
     }
 }
@@ -2269,6 +2291,12 @@ pub fn destination_permissions_detail(destination: NotificationDestination) -> S
 
 /// The same detail for a destination the service that owns it does not hold at all, which
 /// is a different reason and so reads differently.
+///
+/// The QUEUE is the destination this is stated for: S3 READS a queue's attributes, and Amazon
+/// SQS answers a read of a queue it does not hold with its own not-found, so the absence is a
+/// fact S3 has. A topic's absence is not (the per-destination detail in
+/// [`notifications`] says why), and a function is judged by one
+/// check whichever way it failed ([`function_invoke_detail`]).
 pub fn destination_absent_detail(destination: NotificationDestination) -> String {
     format!("The destination {} does not exist", destination.noun())
 }
@@ -2501,20 +2529,14 @@ impl BucketNotificationConfiguration {
 pub enum NotificationConfigurationRejection {
     /// The DOCUMENT the configuration arrived in does not validate against the schema S3
     /// publishes for it: an element the schema does not declare where it arrived, a container
-    /// repeating a child it declares once, or bytes no XML reader can walk
-    /// ([`notification_document_rejection`] decides it). S3 answers that the document did not
-    /// validate rather than reporting whatever the configuration parsed out of it says, since
-    /// a codec reads an element it does not know by IGNORING it.
+    /// repeating a child it declares once, a configuration whose `Id` is longer than the
+    /// [`MAX_NOTIFICATION_ID_CHARS`] that schema allows the element, or bytes no XML reader can
+    /// walk ([`notification_document_rejection`] decides it). S3 answers that the document did
+    /// not validate rather than reporting whatever the configuration parsed out of it says,
+    /// since a codec reads an element it does not know by IGNORING it — and a value a published
+    /// RESTRICTION of that schema rules out is as much a document that does not validate as a
+    /// name the schema does not declare.
     MalformedDocument,
-    /// A configuration whose `Id` is longer than [`MAX_NOTIFICATION_ID_CHARS`]: "an optional
-    /// unique identifier for configurations in a notification configuration"
-    /// (`NotificationId`), bounded by nothing in the model, so this is what refuses one past
-    /// the published limit. The sentence states that limit and the id travels in the
-    /// `<ArgumentValue>` beside it ([`NotificationConfigurationRejection::argument`]).
-    ConfigurationIdTooLong {
-        /// The identifier, as the request spelled it.
-        id: String,
-    },
     /// An event outside [`EVENT_VALUES`]. The sentence S3 sends for this is FIXED text, so
     /// the value is not interpolated into it: it travels in the `<ArgumentValue>` beside the
     /// pair's `Event` ([`NotificationConfigurationRejection::argument`]).
@@ -2628,10 +2650,6 @@ impl std::fmt::Display for NotificationConfigurationRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MalformedDocument => f.write_str(MALFORMED_XML_MESSAGE),
-            Self::ConfigurationIdTooLong { .. } => write!(
-                f,
-                "ID length exceeded allowed limit of {MAX_NOTIFICATION_ID_CHARS}"
-            ),
             Self::UnsupportedEvent { .. } => f.write_str(UNSUPPORTED_EVENT_MESSAGE),
             Self::NoEvents { member } => write!(
                 f,
@@ -2744,9 +2762,6 @@ impl NotificationConfigurationRejection {
             Self::DuplicateConfigurationId { id } => {
                 Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str())))
             }
-            Self::ConfigurationIdTooLong { id } => {
-                Some((CONFIGURATION_ID_ARGUMENT, Some(id.as_str())))
-            }
             _ => None,
         }
     }
@@ -2783,10 +2798,12 @@ const CONFIGURATION_ID_ARGUMENT: &str = "Id";
 /// How long one configuration's `Id` may be, in characters.
 ///
 /// "An optional unique identifier for configurations in a notification configuration"
-/// (`NotificationId`), which the model bounds by nothing — the shape carries no `@length`
-/// (`smithy_query(query="shape",shape="NotificationId")`) — so the limit is the one S3's own
-/// refusal of a longer identifier states
-/// ([`NotificationConfigurationRejection::ConfigurationIdTooLong`]).
+/// (`NotificationId`), which the MODEL bounds by nothing — the shape carries no `@length`
+/// (`smithy_query(query="shape",shape="NotificationId")`) — so the limit is the one the schema
+/// S3 publishes for the document declares on that element: recorded behaviour, where an
+/// identifier longer than this is answered as a document that did not validate against that
+/// schema ([`NotificationConfigurationRejection::MalformedDocument`]) rather than as a value the
+/// member could not accept.
 pub const MAX_NOTIFICATION_ID_CHARS: usize = 255;
 
 impl std::error::Error for NotificationConfigurationRejection {}
@@ -3142,20 +3159,17 @@ pub fn validate_notification_configuration(
     }
 
     // The `Id` LENGTH first, over every configuration the container carries, before anything
-    // any of them asks FOR is read: an `Id` is what names the configuration a caller has to
-    // change, and S3 reports a container carrying one past the published limit against that
-    // member whatever the configurations carrying it ask for
-    // ([`notification_document_rejection`] keeps the same order over the bytes).
+    // any of them asks FOR is read: the length the published schema allows that element is a
+    // restriction of the SCHEMA, so an `Id` past it is a document that does not validate
+    // against it whatever the configurations carrying it ask for
+    // ([`notification_document_rejection`] keeps the same order over the bytes, and this
+    // function, not the wire, is what guards the STORE).
     for (destination, target) in configuration.targets() {
         let member = destination.arn_member();
 
         if let Some(id) = target.id.as_deref() {
             if id.chars().count() > MAX_NOTIFICATION_ID_CHARS {
-                return Err(
-                    NotificationConfigurationRejection::ConfigurationIdTooLong {
-                        id: id.to_string(),
-                    },
-                );
+                return Err(NotificationConfigurationRejection::MalformedDocument);
             }
         }
 

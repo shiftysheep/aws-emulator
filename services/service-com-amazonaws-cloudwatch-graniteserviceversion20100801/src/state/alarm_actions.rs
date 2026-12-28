@@ -334,6 +334,57 @@ pub fn malformed_action_arn_error(actions: [Option<&[String]>; 3]) -> Option<Str
 /// by the value the request carried.
 const MALFORMED_ACTION_ARN: &str = "Invalid arn syntax: ";
 
+/// The ARN vendors an alarm action may name: the services whose resources — or whose published
+/// action forms — an alarm's action lists document.
+///
+/// "Each action is specified as an Amazon Resource Name (ARN). Valid values:" and then the EC2
+/// instance actions (`automate`, `swf`), the Auto Scaling policy (`autoscaling`), a Lambda
+/// function (`lambda`), an SNS topic (`sns`), the Systems Manager OpsItem and response plan
+/// (`ssm`, `ssm-incidents`) and an operational investigation group (`aiops`)
+/// (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="AlarmActions"`, and the same
+/// list on `OKActions` and `InsufficientDataActions`) — every action CloudWatch carries out is
+/// one of those, so an ARN of any other vendor names a resource there is no action to perform
+/// on. The composite writer's own members list a subset of the same vendors, and the types a
+/// composite alarm does not take are refused by their own rule
+/// ([`unsupported_composite_action_error`]) rather than by this one.
+pub const ACTION_VENDORS: [&str; 8] = [
+    "automate",
+    "swf",
+    "autoscaling",
+    "lambda",
+    "sns",
+    "ssm",
+    "ssm-incidents",
+    "aiops",
+];
+
+/// Why one of the actions in `actions` names a vendor no alarm action belongs to, or `None`
+/// when every one of them names a vendor whose actions an alarm may carry.
+///
+/// An action is the ARN of the resource the action acts on, so the VENDOR field of that ARN says
+/// which service would carry it out ([`ACTION_VENDORS`]). A vendor outside that set names a
+/// service CloudWatch performs no alarm action through, so the request is refused before the
+/// write rather than stored as an action that can never run — and the refusal names that vendor,
+/// which is the part of the value that has to change.
+///
+/// Shared by the alarm writers ([`ConfiguredActions`]), whose three action lists document the
+/// same action values, and read through the ONE ARN parse (`service_common::arn`).
+#[must_use]
+pub fn unsupported_action_vendor_error(actions: [Option<&[String]>; 3]) -> Option<String> {
+    actions
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|action| ::service_common::arn::parse(action))
+        .map(|arn| arn.vendor)
+        .find(|vendor| !ACTION_VENDORS.contains(vendor))
+        .map(|vendor| format!("{UNSUPPORTED_ACTION_VENDOR}{vendor}"))
+}
+
+/// How CloudWatch states that an action's vendor is one it performs no action through: fixed
+/// text, then the vendor segment read off the ARN the request carried.
+const UNSUPPORTED_ACTION_VENDOR: &str = "Unsupported AWS vendor ";
+
 /// Why one of the actions in `actions` names a vendor whose relative-id FORM CloudWatch
 /// publishes, with a relative id that form does not admit — `None` when every action is one of
 /// that vendor's own, or names a resource of a vendor this rule does not judge.

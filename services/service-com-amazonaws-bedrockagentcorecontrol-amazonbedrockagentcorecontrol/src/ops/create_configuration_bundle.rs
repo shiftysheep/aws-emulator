@@ -215,12 +215,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Everything this create decides out of its OWN store is decided under one guard,
+        // which is released with the block: the key questions below read another service's
+        // store and must not be asked with this one held.
+        let (bundle_id, version_id) = {
+            let mut store = state.lock();
+
+            // A replayed request carrying the same `clientToken` answers with the
+            // bundle that token first produced, rather than minting a second one:
+            // "If this token matches a previous request, the service ignores the
+            // request, but doesn't return an error."
+            if let Some(bundle_id) = store
+                .replayed_configuration_bundle_result(Self::NAME, input.client_token.as_deref())
+            {
+                if let Some(record) = store.configuration_bundles.get(&bundle_id) {
+                    if let Some(first) = record.initial_version() {
+                        return Ok(CreateConfigurationBundleOutput {
+                            bundle_arn: record.bundle_arn.clone(),
+                            bundle_id: record.bundle_id.clone(),
+                            version_id: first.version_id.clone(),
+                            created_at: crate::state::timestamp(record.created_at),
+                        });
+                    }
+                }
+            }
+
+            // "Names must be unique within your account", so a repeated name is a
+            // conflict, not a second bundle that later reads cannot tell apart. The
+            // refusal names the name the REQUEST carried and nothing of the bundle
+            // already holding it (`crate::state::name_conflicts`).
+            if store
+                .configuration_bundle_names
+                .contains_key(&input.bundle_name)
+            {
+                return Err(CreateConfigurationBundleErrorModeled::ConflictException(
+                    crate::state::configuration_bundle_name_conflict(&input.bundle_name),
+                )
+                .into());
+            }
+
+            // The store this request would grow is bounded, so a caller looping on
+            // create meets the modelled quota instead of this process's memory limit.
+            if store.configuration_bundles.len() >= crate::state::MAX_CONFIGURATION_BUNDLES {
+                return Err(
+                    CreateConfigurationBundleErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: Some(format!(
+                                "this account already holds the maximum of {} configuration \
+                                 bundles",
+                                crate::state::MAX_CONFIGURATION_BUNDLES
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            let bundle_id = store.mint_configuration_bundle_id(&input.bundle_name, now);
+            let version_id = store.mint_configuration_bundle_version_id(&input.bundle_name, now);
+            (bundle_id, version_id)
+        };
+        let bundle_arn = crate::state::configuration_bundle_arn(&region, &bundle_id);
+        // The ids are minted and the store is released before KMS is asked whether the key
+        // this bundle would be wrapped under may be used FOR IT: the answer is about the
+        // bundle this create would write, which is why it is asked with the bundle's own
+        // ARN. Nothing has been written yet, so a refusal here leaves this account holding
+        // no bundle.
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            if let Some(refusal) = crate::state::key_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &crate::state::KeyRequest::new(
+                    crate::state::KMS_KEY_ARN_MEMBER,
+                    kms_key_arn,
+                    &bundle_arn,
+                )
+                .with_context(crate::state::CONFIGURATION_BUNDLE_ARN_CONTEXT_KEY),
+            )
+            .await
+            {
+                return Err(match refusal {
+                    crate::state::KeyRefusal::Validation(refused) => {
+                        CreateConfigurationBundleErrorModeled::ValidationException(refused)
+                    }
+                    crate::state::KeyRefusal::AccessDenied(refused) => {
+                        CreateConfigurationBundleErrorModeled::AccessDeniedException(refused)
+                    }
+                }
+                .into());
+            }
+        }
         let mut store = state.lock();
 
-        // A replayed request carrying the same `clientToken` answers with the
-        // bundle that token first produced, rather than minting a second one:
-        // "If this token matches a previous request, the service ignores the
-        // request, but doesn't return an error."
+        // Read again under the guard that WRITES: the guard above was dropped for the KMS
+        // round trip in between, so two creates carrying one token — or two of one name, or
+        // two at the quota boundary — could both have got past it, and only these reads are
+        // serialized with the insert below.
         if let Some(bundle_id) =
             store.replayed_configuration_bundle_result(Self::NAME, input.client_token.as_deref())
         {
@@ -235,11 +326,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
-
-        // "Names must be unique within your account", so a repeated name is a
-        // conflict, not a second bundle that later reads cannot tell apart. The
-        // refusal names the name the REQUEST carried and nothing of the bundle
-        // already holding it (`crate::state::name_conflicts`).
         if store
             .configuration_bundle_names
             .contains_key(&input.bundle_name)
@@ -249,9 +335,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // The store this request would grow is bounded, so a caller looping on
-        // create meets the modelled quota instead of this process's memory limit.
         if store.configuration_bundles.len() >= crate::state::MAX_CONFIGURATION_BUNDLES {
             return Err(
                 CreateConfigurationBundleErrorModeled::ServiceQuotaExceededException(
@@ -266,8 +349,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let bundle_id = store.mint_configuration_bundle_id(&input.bundle_name, now);
-        let version_id = store.mint_configuration_bundle_version_id(&input.bundle_name, now);
         let version = crate::state::ConfigurationBundleVersionRecord {
             version_id: version_id.clone(),
             components: crate::state::stored_components(input.components),
@@ -285,7 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut record = crate::state::ConfigurationBundleRecord::new(
             bundle_id.clone(),
-            crate::state::configuration_bundle_arn(&region, &bundle_id),
+            bundle_arn,
             input.bundle_name,
             crate::state::sorted_map(input.tags),
             now,

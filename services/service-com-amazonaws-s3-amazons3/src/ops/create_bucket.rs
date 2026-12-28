@@ -438,6 +438,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // WHERE this create asks the bucket to be placed is judged BEFORE the NAME it asks for,
+        // and AFTER the document that states it (below). A regional endpoint "can only create a
+        // bucket in that Region", so a create whose location constraint names another one is a
+        // request that endpoint cannot serve AT ALL — whatever name it carries — which is what
+        // recorded behaviour answers such a create about: the location, not the name
+        // (`CreateBucket` with an unservable constraint and a malformed name answers the location
+        // refusal). A caller told its name is invalid would rename the bucket and be refused
+        // again for the endpoint it is talking to. See [`location_endpoint_refusal`], which the
+        // document check below reaches.
+
         // The NAME is judged BEFORE the document that places the bucket. A name S3 can hold no
         // bucket under is a name no create of any body could be served under, so the refusal
         // that says so — `InvalidBucketName` (400) with the `<BucketName>` naming the rejected
@@ -486,6 +496,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MALFORMED_XML_STATUS,
                 crate::state::MALFORMED_XML_MESSAGE,
             ));
+        }
+
+        // And WHERE the document asks the bucket to be placed, against the ENDPOINT this create
+        // reached: a document that did not validate is answered above, since what S3 answers such
+        // a request is about the document it could not read rather than about a placement it
+        // parsed out of it (recorded behaviour), and the NAME is judged below, since a request
+        // that endpoint cannot serve at all is not about the name.
+        //
+        // Only a GENERAL PURPOSE create carries a location constraint ("this functionality is
+        // not supported for directory buckets",
+        // `CreateBucketConfiguration$LocationConstraint`), so a document stating a DIRECTORY
+        // bucket's placement is judged by the directory rules instead and never here; the two
+        // halves of the request agreeing about WHICH kind they describe is settled above.
+        //
+        // WHETHER THE NAME IS ALREADY IN USE is settled first: a general purpose bucket name is
+        // "unique across all Amazon Web Services accounts in all the Amazon Web Services Regions
+        // within a partition" (this operation's own documentation), so a name the namespace
+        // already holds is a name NO Region can mint — there is nothing left for the endpoint to
+        // be incompatible with, and such a create is answered the name-in-use condition the model
+        // declares (resolved where the create is recorded below). A caller probing the global
+        // namespace with the idempotent create therefore learns that it already owns the name,
+        // whichever Region's endpoint it asked through.
+        //
+        // Read under a lock of its own, released again right away, so this service's guard is
+        // not held across the decisions below, which reach other services' stores. The two
+        // conditions are the ones the store itself calls a taken name
+        // ([`crate::state::ComAmazonawsS3Amazons3State::create_bucket`]): a bucket this emulator
+        // holds under the name, and a name the SHARED namespace holds outside this account
+        // ([`crate::state::shared_namespace`]), which no request of this account can claim
+        // either.
+        let name_in_use = {
+            let store = state.lock();
+            store.bucket(&input.bucket).is_some()
+                || crate::state::shared_namespace::held_outside_the_account(&input.bucket)
+        };
+        if configured_bucket_kind(configuration_members_stated(
+            configuration,
+            rejected_constraint.as_deref(),
+        )) != ConfiguredBucketKind::Directory
+        {
+            if let Some(refusal) = location_endpoint_refusal(
+                configuration,
+                rejected_constraint.as_deref(),
+                &endpoint_region,
+                region_specific_endpoint,
+                name_in_use,
+            ) {
+                return Err(refusal);
+            }
         }
 
         let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
@@ -596,69 +655,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // WHETHER THE NAME IS ALREADY IN USE is settled BEFORE the location this create asks
-        // for is judged against the endpoint it reached. A general purpose bucket name is
-        // "unique across all Amazon Web Services accounts in all the Amazon Web Services
-        // Regions within a partition" (this operation's own documentation), so a name the
-        // namespace already holds is a name NO Region can mint: there is nothing left for the
-        // endpoint to be incompatible with, and what the create is answered is the condition
-        // the model declares for a name in use — `BucketAlreadyExists` or
-        // `BucketAlreadyOwnedByYou`, both 409, resolved where the create is recorded below.
-        // A caller probing the global namespace with the idempotent create therefore learns
-        // that it already owns the name, whichever Region's endpoint it asked through, instead
-        // of being told its location constraint does not suit that endpoint.
-        //
-        // Read under a lock of its own, released again right away, so this service's guard is
-        // not held across the authorization decision below, which reaches other services'
-        // stores. The two conditions are the ones the store itself calls a taken name
-        // ([`crate::state::ComAmazonawsS3Amazons3State::create_bucket`]): a bucket this
-        // emulator holds under the name, and a name the SHARED namespace holds outside this
-        // account ([`crate::state::shared_namespace`]), which no request of this account can
-        // claim either.
-        let name_in_use = {
-            let store = state.lock();
-            store.bucket(&input.bucket).is_some()
-                || crate::state::shared_namespace::held_outside_the_account(&input.bucket)
-        };
+        // for is judged against the endpoint it reached, and that is where it is read
+        // ([`location_endpoint_refusal`]): a general purpose bucket name is "unique across all
+        // Amazon Web Services accounts in all the Amazon Web Services Regions within a
+        // partition" (this operation's own documentation), so a name the namespace already holds
+        // is a name NO Region can mint — there is nothing left for the endpoint to be
+        // incompatible with, and what the create is answered is the condition the model declares
+        // for a name in use (`BucketAlreadyExists` or `BucketAlreadyOwnedByYou`, both 409,
+        // resolved where the create is recorded below).
 
         // A create that names NO constraint can only mean the one Region the unspecified
         // constraint stands for: "If you don't specify a Region, the bucket is created in
         // the US East (N. Virginia) Region (us-east-1) by default"
         // (`CreateBucketConfiguration$LocationConstraint`). An endpoint for any other
         // Region cannot serve that request — it would create the bucket somewhere the
-        // caller did not ask for — so S3 refuses it rather than choosing for the caller.
+        // caller did not ask for — so S3 refuses it rather than choosing for the caller; that
+        // rule is applied AHEAD of the name this create asks for ([`location_endpoint_refusal`],
+        // which also holds why a tagged create is refused for the constraint itself), so nothing
+        // of it is left to judge here.
         //
-        // A create that DOES name one is the same rule read the other way: a regional
-        // endpoint cannot place the bucket in another Region either, so a constraint naming
-        // a Region that is not the endpoint's earns the same refusal, worded with the
-        // constraint the request named. The legacy `EU` alias and the Region it stands for
-        // are one Region ([`crate::state::bucket_region`]), so naming the bucket's Region
-        // either way is served by that Region's endpoint.
-        // A create that asks the new bucket to come into being with TAGS is refused for the
-        // CONSTRAINT itself in that case rather than for the endpoint: the tag set is written
-        // as the bucket comes into being, in the Region the request was sent to, so a
-        // constraint naming another location is not one a tagged create can take
-        // ([`crate::state::LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE`] is that
-        // refusal's own sentence, and the value the request spelled travels in the
-        // `<LocationConstraint>` member beside it).
-        //
-        // Both refusals are about a bucket that WOULD come into being, so neither is reached
-        // for a name the namespace already holds ([`name_in_use`] above): that create is
-        // answered the name-in-use condition instead.
-        if placement.is_none()
-            && !name_in_use
-            && region_specific_endpoint
-            && crate::state::bucket_region(constraint) != endpoint_region
-        {
-            if names_tags(configuration) {
-                return Err(location_constraint_not_valid_with_tagging(constraint));
-            }
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE,
-                crate::state::INVALID_ARGUMENT_STATUS,
-                crate::state::illegal_location_constraint_message(constraint),
-            ));
-        }
-
         // What is left of a constraint outside the published Regions is a create the endpoint
         // reached CAN serve — the global endpoint, which places a bucket in any Region — and
         // there the value names no location at all, which is the other published refusal.
@@ -1245,11 +1260,12 @@ fn directory_placement(
     // And the LOCATION TYPE has to name the kind of zone the id beside it states, for the same
     // reason: "the location type is Availability Zone or Local Zone" (`LocationInfo`) is a
     // statement about the very zone that `Name` names, so a type naming the other kind
-    // describes a placement in no zone at all — a combination S3 cannot carry out
-    // ([`invalid_request`]). Judged after the redundancy, which is the member a request that
-    // named no redundancy at all got wrong: the location type is what implied it.
+    // describes a placement in no zone at all — a combination S3 cannot carry out, reported
+    // against the member at fault ([`invalid_location_type`], recorded behaviour). Judged after
+    // the redundancy, which is the member a request that named no redundancy at all got wrong:
+    // the location type is what implied it.
     if location_type != zone_kind {
-        return Err(invalid_request());
+        return Err(invalid_location_type());
     }
 
     Ok(Some(crate::state::DirectoryBucketPlacement {
@@ -1310,21 +1326,18 @@ enum ConfiguredBucketKind {
     Directory,
 }
 
-/// The kind of bucket `configuration` states, by [`ConfiguredBucketKind`]'s reading.
+/// The kind of bucket a create's configuration states, by [`ConfiguredBucketKind`]'s reading:
+/// whether the document places the bucket in a ZONE, whether it states what KIND of bucket it is,
+/// and whether it names the REGION a bucket is created in.
 ///
-/// A `LocationConstraint` whose value the model's own enum does not publish was withheld from
-/// the codec, so the Region the document names is stated whether or not it reached the member
-/// (`rejected_constraint` carries the text the request spelled): the document says the same
-/// thing either way.
-fn configured_bucket_kind(
-    configuration: Option<&CreateBucketConfiguration>,
-    rejected_constraint: Option<&str>,
-) -> ConfiguredBucketKind {
-    let places_in_a_zone = configuration.is_some_and(|configuration| configuration.location.is_some());
-    let states_a_kind = configuration.is_some_and(|configuration| configuration.bucket.is_some());
-    let names_a_region = rejected_constraint.is_some()
-        || configuration.is_some_and(|configuration| configuration.location_constraint.is_some());
-    match (places_in_a_zone, states_a_kind, names_a_region) {
+/// The three are read off the document's own elements ([`configuration_members_stated`]) rather
+/// than off the parsed input, because a `LocationConstraint` whose value the model's own enum
+/// does not publish is withheld from the codec, which is handed a container with NONE of its
+/// members in it (`crate::service::wire`) — so a reading taken from the parsed input would say a
+/// document states no placement whenever the Region it names is one the enum omits, and the kind
+/// a configuration states would depend on which Regions that enum happens to publish.
+fn configured_bucket_kind(stated: ConfigurationMembers) -> ConfiguredBucketKind {
+    match (stated.a_zone, stated.a_kind, stated.a_region) {
         (false, false, false) => ConfiguredBucketKind::Unstated,
         // A `Bucket` beside a `LocationConstraint` and no `Location` at all places the bucket
         // nowhere and names the REGION a bucket is created in, so what it asks for is the
@@ -1335,6 +1348,42 @@ fn configured_bucket_kind(
         (false, true, true) => ConfiguredBucketKind::GeneralPurpose,
         (false, false, true) => ConfiguredBucketKind::GeneralPurpose,
         _ => ConfiguredBucketKind::Directory,
+    }
+}
+
+/// Which of a `CreateBucketConfiguration`'s placement members a create STATED.
+#[derive(Debug, Clone, Copy)]
+struct ConfigurationMembers {
+    /// Whether it states the `Location` that places the bucket in a zone.
+    a_zone: bool,
+    /// Whether it states the `Bucket` container that says what kind of bucket it is.
+    a_kind: bool,
+    /// Whether it names the Region a bucket is created in, in a `LocationConstraint`.
+    a_region: bool,
+}
+
+/// The members the create's configuration states, read off the BYTES the request carried and off
+/// the parsed input together: an element the document spelled counts whether or not the codec
+/// kept it (see [`configured_bucket_kind`]).
+fn configuration_members_stated(
+    configuration: Option<&CreateBucketConfiguration>,
+    rejected_constraint: Option<&str>,
+) -> ConfigurationMembers {
+    let document = crate::service::wire::request_document();
+    let spelled = |element: &[u8]| {
+        document.as_deref().is_some_and(|document| {
+            crate::state::create_bucket_configuration_states(document, element)
+        })
+    };
+    ConfigurationMembers {
+        a_zone: configuration.is_some_and(|configuration| configuration.location.is_some())
+            || spelled(b"Location"),
+        a_kind: configuration.is_some_and(|configuration| configuration.bucket.is_some())
+            || spelled(b"Bucket"),
+        a_region: rejected_constraint.is_some()
+            || configuration
+                .is_some_and(|configuration| configuration.location_constraint.is_some())
+            || spelled(b"LocationConstraint"),
     }
 }
 
@@ -1359,9 +1408,44 @@ fn mismatched_configuration_kind(
         true => ConfiguredBucketKind::Directory,
         false => ConfiguredBucketKind::GeneralPurpose,
     };
-    let stated_kind = configured_bucket_kind(configuration, rejected_constraint);
-    (stated_kind != ConfiguredBucketKind::Unstated && stated_kind != named_kind)
-        .then(malformed_configuration_document)
+    let stated = configuration_members_stated(configuration, rejected_constraint);
+    let stated_kind = configured_bucket_kind(stated);
+    if stated_kind == ConfiguredBucketKind::Unstated || stated_kind == named_kind {
+        return None;
+    }
+    // Under a DIRECTORY bucket's name, a configuration that names the REGION a bucket is created
+    // in while carrying the `Bucket` container that says what KIND of bucket is being created is
+    // refused for that container's `Type`: `BucketType` publishes the one value `Directory`
+    // (`smithy_query(query="shape",shape="BucketType")`), which is not a kind a create placing
+    // its bucket in a Region can make, so S3 answers about that value rather than about the
+    // document's shape ([`invalid_bucket_type`], recorded behaviour). A document that states the
+    // Region and carries no such container says nothing about the kind, so it is the DOCUMENT
+    // that does not validate; one that places the bucket in a ZONE beside the Region states the
+    // DIRECTORY kind by that very `Location` and so never reaches here at all — what it states
+    // is two placements for one bucket, which the document walk judges
+    // (`crate::state::create_bucket_document_is_malformed`).
+    if stated_kind == ConfiguredBucketKind::GeneralPurpose && stated.a_kind {
+        return Some(invalid_bucket_type());
+    }
+    Some(malformed_configuration_document())
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Bucket` states a kind of
+/// bucket that create cannot make: `InvalidRequest` (400) with the sentence that names the
+/// member at fault — the `Bucket` configuration's `Type`.
+///
+/// Recorded behaviour, worded the way the sibling members' refusals are
+/// ([`invalid_location_name`], [`invalid_data_redundancy`] and [`invalid_location_type`]): fixed
+/// text naming the member, with neither the value sent nor the kind the request asked for in it.
+/// `CreateBucket` models only the two name-in-use errors
+/// (`smithy_query(query="operation",operation="CreateBucket")`), so the refusal goes out through
+/// the unmodelled channel.
+fn invalid_bucket_type() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Invalid Bucket Type value for Bucket configuration.",
+    )
 }
 
 /// The refusal S3 answers a create that asks for a DIRECTORY bucket and states no `Location`
@@ -1451,6 +1535,26 @@ fn invalid_data_redundancy() -> CreateBucketError {
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
         "Invalid Data Redundancy value for Bucket configuration.",
+    )
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration$Location` states a location
+/// TYPE the zone it names is not of: `InvalidRequest` (400) with the sentence that names the
+/// member at fault — the `Location` configuration's `Type`.
+///
+/// "The location type is Availability Zone or Local Zone" (`LocationInfo`) is a statement about
+/// the very zone that `Name` names, and a zone id states which kind of zone it is
+/// ([`crate::state::zone_id_kind`]), so a type naming the other kind describes a placement in no
+/// zone at all. Recorded behaviour words it the way the sibling members' refusals are worded
+/// ([`invalid_location_name`] and [`invalid_data_redundancy`]): fixed text naming the member,
+/// with neither the value sent nor the kind the zone is in it. `CreateBucket` models only the two
+/// name-in-use errors (`smithy_query(query="operation",operation="CreateBucket")`), so the
+/// refusal goes out through the unmodelled channel.
+fn invalid_location_type() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Invalid Type value for Location configuration.",
     )
 }
 
@@ -1748,16 +1852,102 @@ fn location_constraint_not_valid_with_tagging(constraint: Option<&str>) -> Creat
     }
 }
 
+/// The refusal a GENERAL PURPOSE create earns for the LOCATION it asks for against the ENDPOINT
+/// it reached, or `None` when the endpoint can place the bucket where the create asked.
+///
+/// A create that names NO constraint can only mean the one Region the unspecified constraint
+/// stands for: "if you don't specify a Region, the bucket is created in the US East (N.
+/// Virginia) Region (us-east-1) by default"
+/// (`CreateBucketConfiguration$LocationConstraint`). An endpoint for any other Region cannot
+/// serve that request — it would create the bucket somewhere the caller did not ask for — so S3
+/// refuses it rather than choosing for the caller. A create that DOES name one is the same rule
+/// read the other way: a regional endpoint cannot place the bucket in another Region either, so
+/// a constraint naming a Region that is not the endpoint's earns the same refusal, worded with
+/// the constraint the request named. The legacy `EU` alias and the Region it stands for are one
+/// Region ([`crate::state::bucket_region`]), so naming the bucket's Region either way is served
+/// by that Region's endpoint.
+///
+/// WHICH refusal of the two S3 publishes a create earns turns on the TAG SET it asks the new
+/// bucket to come into being with:
+///
+/// * a create carrying none is refused for the ENDPOINT it reached
+///   ([`crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE`], whose sentence names the constraint
+///   the request asked for and states that this endpoint serves another Region);
+/// * one carrying a tag set is refused for the CONSTRAINT itself
+///   ([`location_constraint_not_valid_with_tagging`]): the tag set is written as the bucket comes
+///   into being, in the Region the request was sent to, so a constraint naming another location
+///   is not one a tagged create can take, and the value the request spelled travels in the
+///   `<LocationConstraint>` member of that document.
+///
+/// `name_in_use` is whether the NAMESPACE already holds the name, which is settled first:
+/// neither refusal is about a bucket that cannot come into being at all, so such a create is
+/// answered the name-in-use condition instead.
+///
+/// A value outside the Regions the model publishes was withheld from the codec, so
+/// `rejected_constraint` carries the text the request spelled and stands in for the member it
+/// travelled in: this rule is about the location the create ASKED for, which is what the request
+/// said whether or not that names a Region S3 holds.
+fn location_endpoint_refusal(
+    configuration: Option<&CreateBucketConfiguration>,
+    rejected_constraint: Option<&str>,
+    endpoint_region: &str,
+    region_specific_endpoint: bool,
+    name_in_use: bool,
+) -> Option<CreateBucketError> {
+    let constraint = configuration
+        .and_then(|configuration| configuration.location_constraint.as_deref())
+        .or(rejected_constraint);
+    if name_in_use
+        || !region_specific_endpoint
+        || crate::state::bucket_region(constraint) == endpoint_region
+    {
+        return None;
+    }
+    if names_tags(configuration) {
+        return Some(location_constraint_not_valid_with_tagging(constraint));
+    }
+    // A create that sent NO DOCUMENT AT ALL did not state a location anywhere, and the
+    // `CreateBucketConfiguration` is the only place it could have: an endpoint that cannot
+    // serve the Region an absent constraint stands for therefore has no value of the request to
+    // report against, so S3 answers it for the BODY it is missing — the code its error-responses
+    // list publishes for a request carrying no document where one is needed
+    // ([`crate::state::MISSING_REQUEST_BODY_CODE`], recorded behaviour) — rather than for a
+    // constraint the caller never named. A body that DID arrive and named another Region, or
+    // named no location among the members it carried, is reported against the constraint below.
+    if !crate::service::wire::request_carried_a_document() {
+        return Some(crate::scaffolded::Scaffolded::unmodeled(
+            crate::state::MISSING_REQUEST_BODY_CODE,
+            crate::state::INVALID_ARGUMENT_STATUS,
+            crate::state::MISSING_REQUEST_BODY_MESSAGE,
+        ));
+    }
+    Some(crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::ILLEGAL_LOCATION_CONSTRAINT_CODE,
+        crate::state::INVALID_ARGUMENT_STATUS,
+        crate::state::illegal_location_constraint_message(constraint),
+    ))
+}
+
 /// Whether this create asks the new bucket to come into being with a TAG SET at all — the one
 /// thing about the tags the refusals ahead of the tag-set validation turn on.
 ///
 /// A `Tags` element carrying no tag asks for none, which is the same state as a document naming
 /// no `Tags` at all: an empty set is what every untagged bucket already has, so nothing is
 /// written for it ([`requested_tags`] is where the set itself is read and judged).
+///
+/// Asked of the parsed configuration AND of the document the request carried, because the two
+/// are not always the same: a configuration whose `LocationConstraint` names no published Region
+/// is withheld from the codec WHOLE (`crate::service::wire::rejected_location_constraint`), so a
+/// create that named such a Region AND a tag set reaches this handler with no tag in its parsed
+/// input — and it is exactly that create the location refusals below have to tell apart
+/// ([`crate::state::create_bucket_document_names_a_tag`] reads the bytes it sent).
 fn names_tags(configuration: Option<&CreateBucketConfiguration>) -> bool {
     configuration
         .and_then(|configuration| configuration.tags.as_deref())
         .is_some_and(|tags| !tags.is_empty())
+        || crate::service::wire::request_document()
+            .as_deref()
+            .is_some_and(crate::state::create_bucket_document_names_a_tag)
 }
 
 /// The tag set this create asks the new bucket to carry, empty when it names none, or the

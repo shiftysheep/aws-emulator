@@ -209,7 +209,7 @@ fn propagating_attributes(count: usize) -> Value {
 fn created_properties() -> Value {
     json!({
         "thingTypeDescription": "sensors on the north line",
-        "searchableAttributes": ["serial", "floor"],
+        "searchableAttributes": ["floor", "serial"],
         "mqtt5Configuration": {
             "propagatingAttributes": [
                 { "userPropertyKey": "serial", "thingAttribute": "serial" }
@@ -249,7 +249,7 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             }),
             expected: json!({
                 "thingTypeDescription": "sensors on the north line",
-                "searchableAttributes": ["serial", "floor"],
+                "searchableAttributes": ["floor", "serial"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
                         { "userPropertyKey": "floor", "thingAttribute": "floor" },
@@ -262,7 +262,7 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             label: "a shorter propagating-attribute list replaces the stored one",
             created: json!({
                 "thingTypeDescription": "sensors on the north line",
-                "searchableAttributes": ["serial", "floor"],
+                "searchableAttributes": ["floor", "serial"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
                         { "userPropertyKey": "serial", "thingAttribute": "serial" },
@@ -281,7 +281,7 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             }),
             expected: json!({
                 "thingTypeDescription": "sensors on the north line",
-                "searchableAttributes": ["serial", "floor"],
+                "searchableAttributes": ["floor", "serial"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
                         { "connectionAttribute": "iot:Connection.Thing.ThingName" }
@@ -318,7 +318,7 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             }),
             expected: json!({
                 "thingTypeDescription": "sensors on the north line",
-                "searchableAttributes": ["serial", "floor"]
+                "searchableAttributes": ["floor", "serial"]
             }),
         },
         Case {
@@ -739,7 +739,7 @@ async fn an_update_changes_the_configuration_alone() {
         after.properties(),
         json!({
             "thingTypeDescription": "sensors on the north line",
-            "searchableAttributes": ["serial", "floor"],
+            "searchableAttributes": ["floor", "serial"],
             "mqtt5Configuration": {
                 "propagatingAttributes": [
                     { "userPropertyKey": "bay", "thingAttribute": "bay" }

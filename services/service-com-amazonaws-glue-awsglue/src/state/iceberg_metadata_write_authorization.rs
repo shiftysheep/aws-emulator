@@ -27,12 +27,20 @@
 //!
 //! # The answer a refused write carries
 //!
-//! The refusal reported to the catalog's caller is the one this service already states for a
-//! metadata file it could not write, quoting the OBJECT STORE's own answer: its sentence, the
-//! status it answered with and the error code it named, in the clause form an SDK answer of that
-//! store carries ([`object_store_answer`]) — never a sentence this service composed about the
-//! location, so a client matching on `Error Code: AccessDenied` or `Error Code: NoSuchBucket`
-//! reads what the store really said.
+//! What the store refused the write FOR decides the class the catalog write is refused under
+//! ([`object_store_answer`]):
+//!
+//! * a write the store did not PERMIT is an authorization failure, so the catalog write is
+//!   refused as one — the service's fixed sentence for a metadata file access denied it
+//!   ([`super::messages::ICEBERG_METADATA_ACCESS_DENIED`]), carrying nothing of the principal,
+//!   the bucket, the key or the request, because what a client branches on there is the
+//!   authorization class and not one run's identifiers;
+//! * a write the store could not MAKE for any other reason is the refusal this service already
+//!   states for a metadata file it could not write, quoting that store's own answer: its
+//!   sentence, the status it answered with and the error code it named, in the clause form an
+//!   SDK answer of that store carries — never a sentence this service composed about the
+//!   location, so a client matching on `Error Code: NoSuchBucket` reads what the store really
+//!   said.
 //!
 //! Nothing here reaches the network: the write travels the in-process hop every emulated service
 //! reaches another through.
@@ -118,15 +126,18 @@ pub(super) fn as_the_caller<'ctx, Eng: Send + Sync + 'static>(
 
 /// WHY the object store did not make the write, as that store answered it.
 ///
-/// What the catalog answers its own caller with is the refusal this service already states for a
-/// metadata file it could not write ([`super::messages::iceberg_metadata_not_written`]), quoting
-/// that store's own answer — the write the store refused as unauthorized included, because it is
-/// the same write of the same file, reported by the same sentence over whatever the store said.
-/// What the two variants part over is whether the store SAID anything: a call nothing answered at
-/// all establishes NOTHING about the write, so it refuses no catalog write — an emulator assembled
-/// with no object store to ask is not a caller's fault.
+/// The variants part over what the store said, because that is what decides the class the catalog
+/// write is refused under: a write it did not PERMIT is an authorization failure, a write it could
+/// not make for any other reason is reported as this service's sentence for a metadata file it
+/// could not write ([`super::messages::iceberg_metadata_not_written`]) quoting that store's own
+/// answer, and a call nothing answered at ALL establishes NOTHING about the write, so it refuses no
+/// catalog write — an emulator assembled with no object store to ask is not a caller's fault.
 #[derive(Debug, Clone)]
 pub enum MetadataWriteRefusal {
+    /// The store answered that it does not PERMIT the write for the principal it was made for.
+    /// It carries that store's own answer, which is what a log of the refused write states — the
+    /// catalog's caller is answered the authorization failure itself.
+    Denied(String),
     /// The store answered the write, carrying that answer: the sentence it stated, the status it
     /// answered with and the error code it named.
     NotWritten(String),
@@ -140,19 +151,23 @@ impl MetadataWriteRefusal {
     #[must_use]
     pub fn answered(&self) -> &str {
         match self {
-            Self::NotWritten(answered) | Self::Unanswered(answered) => answered,
+            Self::Denied(answered) | Self::NotWritten(answered) | Self::Unanswered(answered) => {
+                answered
+            }
         }
     }
 }
 
 /// The object store's OWN answer to a write it did not make, classified by whether that store
-/// answered at all ([`MetadataWriteRefusal`]) and rendered as that store's SDK renders it: the
-/// sentence it stated, followed by the clause naming the store, the status it answered with and
-/// the error code it named.
+/// answered at all and by whether what it answered is that the write was not PERMITTED
+/// ([`MetadataWriteRefusal`]), and rendered as that store's SDK renders it: the sentence it
+/// stated, followed by the clause naming the store, the status it answered with and the error code
+/// it named.
 ///
 /// What the catalog write carries as the reason the metadata file could not be written, so the
 /// refusal a client reads carries the store's own classification of the failure — `Error Code:
-/// AccessDenied`, `Error Code: NoSuchBucket` — rather than a sentence this service composed.
+/// NoSuchBucket` — rather than a sentence this service composed, wherever the refusal quotes that
+/// answer at all.
 ///
 /// A failure carrying no error CODE is not an answer about the write at all — there was no object
 /// store to ask, or the call could not be dispatched — which is the same reading every other
@@ -179,13 +194,89 @@ pub(super) fn object_store_answer<E: ProvideErrorMetadata + ::std::error::Error 
     let Some(code) = refusal.code() else {
         return unanswered();
     };
-    MetadataWriteRefusal::NotWritten(messages::object_store_refusal(
+    let status = answered.raw().status().as_u16();
+    let stated = messages::object_store_refusal(
         refusal.message().unwrap_or(UNSTATED_OBJECT_STORE_ANSWER),
-        answered.raw().status().as_u16(),
+        status,
         code,
-    ))
+    );
+    if not_permitted(status, code) {
+        return MetadataWriteRefusal::Denied(stated);
+    }
+    MetadataWriteRefusal::NotWritten(stated)
 }
+
+/// Whether the object store's answer says the write was not PERMITTED for the principal it was
+/// made for, rather than that it could not be made at all: the store names such a request under
+/// its own access-denied code and answers it with the status an unauthorized request is answered
+/// with, so either of the two classifies the refusal as an authorization failure.
+fn not_permitted(status: u16, code: &str) -> bool {
+    status == OBJECT_STORE_FORBIDDEN_STATUS
+        || code.eq_ignore_ascii_case(OBJECT_STORE_ACCESS_DENIED_CODE)
+}
+
+/// The error code the object store names a request its policies do not permit under.
+const OBJECT_STORE_ACCESS_DENIED_CODE: &str = "AccessDenied";
+
+/// The HTTP status the object store answers a request it does not permit with.
+const OBJECT_STORE_FORBIDDEN_STATUS: u16 = 403;
 
 /// What a write the object store said nothing about is reported as: there is no answer of that
 /// store to quote, so the call is reported as the one thing that is known about it.
 const UNSTATED_OBJECT_STORE_ANSWER: &str = "the object store did not answer the write";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WHICH answers of the object store say the write was not PERMITTED, which is what decides
+    /// whether the catalog write that needed it is refused as an authorization failure or as a
+    /// write that could not be made.
+    ///
+    /// The rows differ along what the store answered: its own access-denied code at the status it
+    /// answers an unpermitted request with, that code in another casing, another code at that
+    /// same status, and the codes and statuses it answers for things that are NOT authorization
+    /// decisions — a bucket it holds none of, a malformed request and a fault of its own.
+    #[test]
+    fn only_an_authorization_answer_classifies_the_write_as_unpermitted() {
+        // (case, the status the store answered with, the code it named, whether that answer says
+        //  the write was not permitted)
+        let rows: &[(&str, u16, &str, bool)] = &[
+            (
+                "the store's own code for a request its policies do not permit",
+                OBJECT_STORE_FORBIDDEN_STATUS,
+                OBJECT_STORE_ACCESS_DENIED_CODE,
+                true,
+            ),
+            (
+                "that code in another casing",
+                OBJECT_STORE_FORBIDDEN_STATUS,
+                "accessdenied",
+                true,
+            ),
+            (
+                "another code at the status an unpermitted request is answered with",
+                OBJECT_STORE_FORBIDDEN_STATUS,
+                "SignatureDoesNotMatch",
+                true,
+            ),
+            (
+                "that code answered with another status",
+                400,
+                OBJECT_STORE_ACCESS_DENIED_CODE,
+                true,
+            ),
+            ("a bucket the store holds none of", 404, "NoSuchBucket", false),
+            ("a request the store could not read", 400, "InvalidRequest", false),
+            ("a fault of the store's own", 500, "InternalError", false),
+        ];
+        for (case, status, code, unpermitted) in rows {
+            let decided = not_permitted(*status, code);
+            assert_eq!(
+                decided, *unpermitted,
+                "case {case:?}: expected not_permitted({status}, {code:?}) to be {unpermitted}, \
+                 got {decided}"
+            );
+        }
+    }
+}

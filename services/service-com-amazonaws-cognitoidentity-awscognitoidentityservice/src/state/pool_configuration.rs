@@ -213,9 +213,9 @@ pub fn identity_provider_not_valid_message(provider_arn: &str) -> String {
 ///
 /// An identity pool federates a provider by naming that registration and nothing else, so a
 /// value which is not one names no provider for the pool to federate — in this account or in
-/// any other. The account field has to be SPELLED OUT for the same reason a passed role's
-/// does ([`super::names_an_assumable_role`]): IAM holds a registration under an account, so a
-/// value naming none reaches no provider. WHICH account it names is not decided here: a pool
+/// any other. The account field has to be SPELLED OUT here: IAM holds a registration under an
+/// account, so a value naming none reaches no provider. WHICH account it names is not decided
+/// here: a pool
 /// may name a provider registered in another account, and what that registration admits is
 /// resolved when a login is presented ([`super::RegisteredOidcProviders`]).
 ///

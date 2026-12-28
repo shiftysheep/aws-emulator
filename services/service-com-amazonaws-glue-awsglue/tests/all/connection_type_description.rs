@@ -50,6 +50,10 @@ const DOES_NOT_EXIST: &str = "The connection type does not exist.";
 /// registered. Neither sentence names any part of the request.
 const NOT_AVAILABLE: &str = "The connection type is not available.";
 
+/// The key a create of a REST-reached connection states the base address of the provider's API
+/// under, which the catalog publishes rather than the modelled create enum.
+const BASE_ADDRESS: &str = "URL";
+
 /// The keys of a response's map member, or an empty set when the member is absent — an
 /// awsJson map with nothing in it and an absent map say the same thing.
 ///
@@ -180,7 +184,7 @@ fn assert_description(connection_type: &str, body: &Value) {
     let description = body["Description"].as_str().unwrap_or("");
     // The keys this type's OWN connector publishes, which a catalog map may be keyed by
     // beside the modelled `ConnectionPropertyKey` values.
-    let published_keys: BTreeSet<String> = connector_profile(connection_type)
+    let mut published_keys: BTreeSet<String> = connector_profile(connection_type)
         .map(|profile| {
             profile
                 .connection_properties
@@ -189,6 +193,12 @@ fn assert_description(connection_type: &str, body: &Value) {
                 .collect()
         })
         .unwrap_or_default();
+    // A connector the catalog publishes BY THE PROTOCOL it speaks is reached by CALLING the
+    // provider's API, and the base address those calls go to is published under the catalog's own
+    // key for it rather than under a key the modelled create enum declares.
+    if is_published_rest_connector(connection_type) {
+        published_keys.insert(BASE_ADDRESS.to_string());
+    }
     assert!(
         !description.is_empty(),
         "case {case}: the description must say what the connection connects to, got {body}"

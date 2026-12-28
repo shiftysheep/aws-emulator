@@ -275,6 +275,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         let mut store = state.lock();
 
+        // The members this create SUPPLIES a value for when the request states none: the record
+        // below holds the supplied value either way, so a create that STATED that value and one
+        // that left it to the service mint the same baseline from two different calls. What the
+        // request stated is read here, before the record takes it, because that is what one
+        // idempotency token identifies.
+        let stated_members = format!(
+            "stated-os={:?}\nstated-level={:?}\nstated-non-security={:?}\n\
+             stated-rejected-action={:?}\nstated-available-status={:?}\n",
+            input.operating_system,
+            input.approved_patches_compliance_level,
+            input.approved_patches_enable_non_security,
+            input.rejected_patches_action,
+            input.available_security_updates_compliance_status,
+        );
+
         let mut record = crate::state::patch_baselines::PatchBaselineRecord {
             // Replaced by the minted id below, once this create is known to be a create.
             baseline_id: String::new(),
@@ -317,10 +332,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "User-provided idempotency token": a retry of one create reports the baseline
         // that create already minted, and the same token carrying different members is
-        // another call rather than a retry.
-        if let Some(token) = record.client_token.clone() {
-            if let Some(held) = store.patch_baseline_with_client_token(&region, &token) {
-                if held.creation_fingerprint() != record.creation_fingerprint() {
+        // another call rather than a retry. The token is the SERVICE's memory of the call it
+        // was admitted under rather than a property of the baseline it minted, so a reuse is
+        // judged against it however that call ended and even once that baseline is deleted
+        // ([`crate::state::idempotency`]).
+        let client_token = crate::state::non_empty(record.client_token.as_deref())
+            .map(str::to_string);
+        let fingerprint = format!("{}{stated_members}", record.creation_fingerprint());
+        if let Some(token) = client_token.as_deref() {
+            let admitted = store
+                .idempotent_call(&region, Self::NAME, token)
+                .map(|held| (held.fingerprint.clone(), held.resource_id.clone()));
+            match admitted {
+                Some((held, _)) if held != fingerprint => {
                     // RECORDED BEHAVIOUR: this refusal carries NO message text at all —
                     // Patch Manager answers the code alone, so the member is left unset
                     // rather than filled with the error shape's own documentation
@@ -334,9 +358,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                     );
                 }
-                return Ok(CreatePatchBaselineOutput {
-                    baseline_id: Some(held.baseline_id.clone()),
-                });
+                // The call this token ran minted a baseline, so this one is a retry of it.
+                Some((_, Some(baseline_id))) => {
+                    return Ok(CreatePatchBaselineOutput {
+                        baseline_id: Some(baseline_id),
+                    })
+                }
+                // It asked for the same thing and minted nothing, so this call runs the
+                // create the first one did not complete.
+                Some((_, None)) => {}
+                None => store.remember_idempotent_call(
+                    &region,
+                    Self::NAME,
+                    token,
+                    fingerprint.clone(),
+                    None,
+                    now,
+                ),
             }
         }
 
@@ -361,6 +399,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.baseline_id = store.next_patch_baseline_id(now);
         let baseline_id = record.baseline_id.clone();
         store.insert_patch_baseline(record);
+        // The id this create minted, recorded against the token this call was admitted under,
+        // so a later call carrying it is answered as a retry of THIS create.
+        if let Some(token) = client_token.as_deref() {
+            store.remember_idempotent_call(
+                &region,
+                Self::NAME,
+                token,
+                fingerprint,
+                Some(baseline_id.clone()),
+                now,
+            );
+        }
 
         // "The ID of the created patch baseline": the id this call minted, which is the
         // key the baseline is now held under.

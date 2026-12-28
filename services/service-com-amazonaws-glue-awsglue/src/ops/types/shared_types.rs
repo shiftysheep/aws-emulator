@@ -1937,7 +1937,12 @@ pub struct SourceControlDetails {
     pub last_commit_id: Option<String>,
     pub auth_strategy: Option<String>,
     pub auth_token: Option<String>,
-    pub last_sync_timestamp: Option<::aws_smithy_types::DateTime>,
+    /// `LastSyncTimestamp`, the instant the job and its repository were last brought into
+    /// agreement. A member the published wire model does not declare, which the service
+    /// reports as a STRING of epoch milliseconds ([`crate::state::to_instant_string`]) rather
+    /// than as the epoch-seconds number a modelled `Timestamp` would serialise to — so the
+    /// local model addition it is declared by targets a string shape.
+    pub last_sync_timestamp: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AutoUpgradeMetadata")]

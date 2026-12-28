@@ -104,7 +104,12 @@ fn s3_authorization() -> String {
 /// Amazon S3 is mounted beside the five the sibling suites mount because the containers under test
 /// READ and WRITE objects: the object a child wrote is the object a later `GetObject` of that
 /// bucket reads, and the refusal the out-of-scope write gets is that service's own.
-fn router() -> MultiServiceRouter {
+///
+/// `pub(crate)` for the sibling suites whose containers read and write objects too
+/// ([`crate::array_child_writes_what_its_own_run_composed`],
+/// [`crate::array_children_report_their_own_container`]): one mounting of these six services, so no
+/// suite drives a different estate from the one beside it.
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

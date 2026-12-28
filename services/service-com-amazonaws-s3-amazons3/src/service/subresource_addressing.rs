@@ -261,6 +261,35 @@ fn serves(methods: &[&str], method: &str) -> bool {
     methods.contains(&method) || (method == "HEAD" && methods.contains(&"GET"))
 }
 
+/// What a request of `method` whose address names a bucket the published naming rules RESERVE
+/// to another S3 resource kind is refused for when its query selects a sub-resource of a
+/// bucket, or `None` when it selects none.
+///
+/// Every sub-resource of this model is a sub-resource OF a bucket or OF an object, and this
+/// model's route templates bind each of them under the `{Bucket}` label
+/// ([`SUBRESOURCE_METHODS`] is read off those templates). A name the rules reserve to an access
+/// point alias, an Object Lambda Access Point alias or a Multi-Region Access Point alias
+/// addresses that KIND of resource, none of which carries a general purpose bucket's
+/// sub-resources, so no method serves any operation on a sub-resource selected at such an
+/// address — the same statement [`addressing_fault`] makes about a method a sub-resource binds
+/// no operation under, carrying the same refusal: `MethodNotAllowed` (405) with the `<Method>`
+/// the request used and the `<ResourceType>` S3's own token for the resource it was used
+/// against. A request told the BUCKET does not exist would
+/// be sent to create a bucket it never named.
+///
+/// `OPTIONS` is judged by none of it, for the reason [`addressing_fault`] gives.
+#[must_use]
+pub fn unserved_subresource_fault(method: &str, query: &str) -> Option<AddressingFault> {
+    if method == super::cors_preflight::PREFLIGHT_METHOD {
+        return None;
+    }
+    let subresource = selected_subresource(query)?;
+    Some(AddressingFault::MethodNotAllowed {
+        method: method.to_string(),
+        resource_type: resource_type(subresource),
+    })
+}
+
 /// The sub-resource `query` selects — the FIRST name of this model's own catalog it states that
 /// is a resource of the address — or `None` for a query selecting none.
 ///
@@ -375,7 +404,18 @@ impl ErasedOperation for RefuseSubresourceAddressing {
             // about the address this request really carries. A request whose address says
             // nothing against it cannot be routed here; if one ever were, it keeps the
             // framework's own answer rather than being refused for nothing.
-            match addressing_fault(req.method(), super::wire::request_query(req.uri()))
+            //
+            // The RESERVED-NAME reading stands behind the sub-resource one: a request whose
+            // address names a bucket the published rules reserve to another S3 resource kind
+            // selects a sub-resource no operation of that address serves
+            // ([`unserved_subresource_fault`]), and WHICH names those are is resolved by the
+            // routing seam, which reads the address in the PATH-STYLE form every route of this
+            // service is bound in. Both readings refuse such a request the same way — the method
+            // the request used and S3's token for the resource it used it against, both of which
+            // are read here — so the fault rendered is the same whichever of them routed it.
+            let query = super::wire::request_query(req.uri());
+            match addressing_fault(req.method(), query)
+                .or_else(|| unserved_subresource_fault(req.method(), query))
                 .as_ref()
                 .and_then(|fault| self.refusal(fault))
             {

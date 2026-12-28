@@ -114,10 +114,9 @@ async fn every_operation_states_message_reason_and_field_list() {
                 "case {case:?}: an entry must name the member and the requirement, got \
                  {field:?}"
             );
-            // The clause the same failure contributes to `Message`. An ABSENT member is
-            // stated with the `null` the request's own shape reports in place of a value,
-            // so the member and the requirement — not the whole sentence — are what both
-            // readings share.
+            // The clause the same failure contributes to `Message`: the member and the
+            // requirement are what both readings share, whatever else the sentence states
+            // around them.
             let clause = format!(
                 "at '{}' failed to satisfy constraint: {}",
                 field.name, field.message

@@ -403,7 +403,8 @@ async fn a_deleted_instances_id_is_refused_in_awss_sentence() {
 /// RULE (the other side of the lookup): a resource missing from an instance that IS there
 /// is `ResourceNotFoundException` (404) carrying the sentence of the resource the operation
 /// addressed — the fixed `Resource not found`, which quotes neither identifier the request
-/// named, for every plane but the flow plane, which names the flow the request addressed.
+/// named, for every plane but the flow and queue planes, which name the flow and the queue the
+/// request addressed.
 #[tokio::test]
 async fn a_present_instance_with_an_absent_child_reports_the_same_sentence() {
     let connect = Connect::new();
@@ -415,13 +416,13 @@ async fn a_present_instance_with_an_absent_child_reports_the_same_sentence() {
             "DescribeQueue",
             "GET",
             format!("/queues/{instance_id}/{ABSENT_CHILD}"),
-            RESOURCE_NOT_FOUND.to_string(),
+            format!("Queue not found: {ABSENT_CHILD}"),
         ),
         (
             "DeleteQueue",
             "DELETE",
             format!("/queues/{instance_id}/{ABSENT_CHILD}"),
-            RESOURCE_NOT_FOUND.to_string(),
+            format!("Queue not found: {ABSENT_CHILD}"),
         ),
         (
             "DescribeContactFlow",

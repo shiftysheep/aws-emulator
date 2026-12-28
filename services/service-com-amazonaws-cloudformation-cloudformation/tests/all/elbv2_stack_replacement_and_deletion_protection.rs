@@ -82,8 +82,9 @@ const NO_HEALTHY_TARGET: u16 = 503;
 /// balancer rather than to a target
 /// (the elbv2 crate's `src/service/generated_error_page.rs`).
 const NO_HEALTHY_TARGET_BODY: &str =
-    "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n\
-     <body>\n<center><h1>503 Service Temporarily Unavailable</h1></center>\n</body>\n</html>\n";
+    "<html>\r\n<head><title>503 Service Temporarily Unavailable</title></head>\r\n\
+     <body>\r\n<center><h1>503 Service Temporarily Unavailable</h1></center>\r\n</body>\r\n\
+     </html>\r\n";
 
 /// The longest name Elastic Load Balancing accepts for a load balancer and for a target group:
 /// "this name must be unique per region per account, can have a maximum of 32 characters"

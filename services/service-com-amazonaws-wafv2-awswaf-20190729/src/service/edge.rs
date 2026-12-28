@@ -1671,6 +1671,8 @@ impl Evaluation<'_> {
             body_limit: self.body_limit,
             region: &self.region,
             labels: Vec::new(),
+            matched_labels: Vec::new(),
+            inspected_labels: Vec::new(),
             managed_labels: Vec::new(),
             match_details: ::std::cell::RefCell::new(Vec::new()),
         };
@@ -1827,6 +1829,11 @@ impl Evaluation<'_> {
         namespace: &str,
         recorded: &mut Recorded,
     ) -> RuleOutcome {
+        // This rule's own evaluation begins here, so what its statements detect in the
+        // request and what its inspections label the request with are this rule's
+        // ([`MatchContext::begins_a_rule`]) — before the geographic labels below, which the
+        // rule's own geo statements attach.
+        cx.begins_a_rule();
         // The geographic labels of every `GeoMatchStatement` in this rule's tree are added
         // before anything is matched, because WAF adds them for a statement it EVALUATES
         // rather than for one that matched.
@@ -1880,9 +1887,6 @@ impl Evaluation<'_> {
             );
         }
 
-        // This rule's own evaluation begins here, so what its statements detect in the
-        // request is this rule's ([`MatchContext::match_details`]).
-        cx.begins_a_rule();
         let matched = if let Some(rate) = rule.statement.rate_based_statement.as_deref() {
             self.rate_based_matches(rate, &rule_path(None, &rule.name), cx, counted)
         } else {
@@ -1891,6 +1895,10 @@ impl Evaluation<'_> {
         if !matched {
             return RuleOutcome::Continue;
         }
+        // The rule matched, so the labels its own inspections attached were applied by a
+        // matching rule and a sample of the request reports them
+        // ([`MatchContext::inspection_matched`]).
+        cx.inspection_matched();
         cx.add_rule_labels(namespace, rule.rule_labels.as_deref());
         let outcome = self.apply_action(rule.action.as_ref(), inserted);
         if let RuleOutcome::Continue = outcome {
@@ -1941,6 +1949,11 @@ impl Evaluation<'_> {
                 return RuleOutcome::Continue;
             }
         }
+        // The statement of the rule that runs this group is the scope-down one, so a group
+        // that RUNS is one whose web ACL rule matched: the labels that statement's own geo
+        // inspections attached were applied by a matching rule
+        // ([`MatchContext::inspection_matched`]).
+        cx.inspection_matched();
         let counted_group = override_action.is_some_and(|action| action.count.is_some());
         // The group's own detection labels the request with what it recognised, under the
         // group's namespace, before any of its rules run: a rule of the group keyed on such
@@ -1960,7 +1973,7 @@ impl Evaluation<'_> {
             if !group_rule.inspection.matches(cx) {
                 continue;
             }
-            if let Some(label) = group_rule.label.as_deref() {
+            for label in &group_rule.labels {
                 cx.add_managed_group_label(namespace, label);
             }
             let decided = effective_group_action(
@@ -2044,9 +2057,10 @@ impl Evaluation<'_> {
             ..GroupActivity::default()
         };
         for group_rule in group_rules {
-            cx.add_geo_labels(&group_rule.statement);
-            // As in [`Self::run_group`]: each rule of the group detects for itself.
+            // As in [`Self::run_group`]: each rule of the group detects for itself, and the
+            // geographic labels of its own statements are attached before it is judged.
             cx.begins_a_rule();
+            cx.add_geo_labels(&group_rule.statement);
             let matched = if let Some(rate) = group_rule.statement.rate_based_statement.as_deref() {
                 self.rate_based_matches(
                     rate,
@@ -2060,6 +2074,9 @@ impl Evaluation<'_> {
             if !matched {
                 continue;
             }
+            // As in [`Self::run_rule`]: the group's rule matched, so what its inspections
+            // labelled the request with was applied by a matching rule.
+            cx.inspection_matched();
             // A rule group's labels carry the GROUP's namespace, not the web ACL's:
             // `RuleGroup$LabelNamespace` is "awswaf:<account ID>:rulegroup:<rule group
             // name>:", which is the prefix a label added by one of its rules acquires.
@@ -2204,9 +2221,8 @@ impl Evaluation<'_> {
             )),
             "FORWARDED_IP" => {
                 let config = rate.forwarded_ip_config.as_ref()?;
-                forwarded_addresses(self.request, &config.header_name)
-                    .first()
-                    .map(|address| clamped(address, MAX_AGGREGATE_KEY_COMPONENT_BYTES))
+                forwarded_ip_config_address(self.request, &config.header_name)
+                    .map(|address| clamped(&address, MAX_AGGREGATE_KEY_COMPONENT_BYTES))
             }
             "CUSTOM_KEYS" => {
                 let mut parts: Vec<String> = Vec::new();
@@ -2269,9 +2285,7 @@ impl Evaluation<'_> {
             return Some(self.request.client_ip.clone());
         }
         if custom.forwarded_ip.is_some() {
-            return forwarded_addresses(self.request, FORWARDED_FOR_HEADER)
-                .first()
-                .cloned();
+            return forwarded_ip_config_address(self.request, FORWARDED_FOR_HEADER);
         }
         if let Some(uri_path) = custom.uri_path.as_ref() {
             return Some(transformed_string(
@@ -2410,12 +2424,12 @@ impl Evaluation<'_> {
     /// sample recorded here is of the SAME request.
     ///
     /// `labels` is what a SAMPLE of the request reports
-    /// ([`MatchContext::reported_labels`]): the labels the web ACL's own rules applied and
-    /// the ones WAF's own inspections added (a geo match statement's country and region,
-    /// the token inspection's verdict), because `SampledHTTPRequest$Labels` is "labels
-    /// applied to the web request". The ones a managed rule group contributed are not among
-    /// them — the sample of a request one of its rules decided names that rule within the
-    /// group instead — while the log record of the same request carries every label the
+    /// ([`MatchContext::reported_labels`]): the labels applied by rules whose statement
+    /// MATCHED the request, because `SampledHTTPRequest$Labels` is "labels applied to the
+    /// web request by matching rules". A label an inspection attached while a rule that did
+    /// not match ran is not among them, and neither are the ones a managed rule group
+    /// contributed — the sample of a request one of its rules decided names that rule within
+    /// the group instead — while the log record of the same request carries every label the
     /// request was given ([`MatchContext::labels`]).
     #[allow(clippy::too_many_arguments)]
     fn record_outcome(
@@ -2824,18 +2838,18 @@ fn add_label(labels: &mut Vec<String>, namespace: &str, name: &str) {
     }
 }
 
-/// The namespace the labels WAF's own token inspection adds carry.
+/// The verdict WAF's own token inspection labels a request presenting NO token with, and
+/// the one it labels a request whose token it could not verify with.
 ///
-/// They are WAF's, not the web ACL's and not the rule group's: the token labels are added
-/// by the token inspection the intelligent-threat rule groups run, so a rule matching one
-/// is written against this fixed namespace.
-const TOKEN_LABEL_NAMESPACE: &str = "awswaf:managed:token:";
+/// They are WAF's labels, not the web ACL's and not the rule group's: the token labels are
+/// added by the token inspection the intelligent-threat rule groups run, so a rule matching
+/// one is written against the fixed namespace the catalogue publishes them under, which is
+/// where both a group's own token rule ([`ManagedInspection::of_published`]) and a web
+/// ACL's `LabelMatchStatement` read them.
+const TOKEN_ABSENT_LABEL: &str = crate::state::CLIENT_TOKEN_ABSENT_LABEL;
 
-/// The label a request presenting NO WAF token carries: it had none to evaluate.
-const TOKEN_ABSENT_LABEL: &str = "absent";
-
-/// The label a request whose token the inspection could not verify carries.
-const TOKEN_REJECTED_LABEL: &str = "rejected";
+/// See [`TOKEN_ABSENT_LABEL`].
+const TOKEN_REJECTED_LABEL: &str = crate::state::CLIENT_TOKEN_REJECTED_LABEL;
 
 /// Whether the web ACL `web_acl` requires a WAF TOKEN of the requests it decides, which is
 /// what makes WAF inspect one and label the request with what it made of it
@@ -2872,11 +2886,7 @@ fn inspects_tokens(web_acl: &WebACL) -> bool {
 /// Whether one `ManagedRuleGroupConfig` puts a token-requiring rule group in force; see
 /// [`inspects_tokens`].
 fn requires_a_token(config: &ManagedRuleGroupConfig) -> bool {
-    let targeted_bot_control = config
-        .aws_managed_rules_bot_control_rule_set
-        .as_ref()
-        .is_some_and(|bot_control| bot_control.inspection_level.eq_ignore_ascii_case("TARGETED"));
-    targeted_bot_control
+    intelligent_threat::targeted_bot_control(config)
         || config.aws_managed_rules_atp_rule_set.is_some()
         || config.aws_managed_rules_acfp_rule_set.is_some()
 }
@@ -2940,8 +2950,16 @@ struct ManagedGroupRule {
     name: String,
     /// The action the vendor's rule takes, as the catalogue publishes it.
     action: RuleAction,
-    /// The label the rule adds to a matching request, where the catalogue cites one.
-    label: Option<String>,
+    /// The labels the rule adds to a matching request, each as the rule specifies it.
+    ///
+    /// The label its own detection adds, where the catalogue cites one, and the label
+    /// NAMED after the rule, where the group's vendor publishes one per rule
+    /// ([`ManagedRuleGroupDescriptor::publishes_rule_named_labels`]) — the same texts the
+    /// describe reports as the group's `AvailableLabels`, "the labels that one or more
+    /// rules in this rule group add to matching web requests", so what a client writes a
+    /// `LabelMatchStatement` against is what a matching request carries
+    /// ([`group_rule_labels`]).
+    labels: Vec<String>,
     /// What the rule inspects for.
     inspection: ManagedInspection,
 }
@@ -2960,6 +2978,12 @@ struct ManagedGroupRule {
 /// on, where the catalogue publishes one for it, and the login endpoint the
 /// intelligent-threat groups are pointed at by their own configuration
 /// ([`ManagedInspection::of_published`]).
+///
+/// A group whose vendor runs its rules at more than one protection level runs the ones the
+/// group's own configuration asks for: the Bot Control group's targeted rules run at
+/// `InspectionLevel` `TARGETED`, whose "targeted level includes all common level rules and
+/// adds rules with more advanced inspection", so the common level runs the group's other
+/// rules alone ([`intelligent_threat::runs_rule`]).
 fn managed_group_rules(managed: &ManagedRuleGroupStatement) -> Vec<ManagedGroupRule> {
     let Some(descriptor) = catalogued(&managed.vendor_name, &managed.name) else {
         return Vec::new();
@@ -2969,13 +2993,27 @@ fn managed_group_rules(managed: &ManagedRuleGroupStatement) -> Vec<ManagedGroupR
     descriptor
         .rules
         .iter()
+        .filter(|published| intelligent_threat::runs_rule(managed, published))
         .map(|published| ManagedGroupRule {
             name: published.name.to_string(),
             action: published.action.rule_action(),
-            label: published.label().map(str::to_string),
+            labels: group_rule_labels(descriptor, published),
             inspection: ManagedInspection::of_published(published, &namespace, login.as_ref()),
         })
         .collect()
+}
+
+/// The labels the group `descriptor` publishes for its rule `published`, as the rule
+/// specifies them ([`ManagedGroupRule::labels`]).
+fn group_rule_labels(
+    descriptor: &ManagedRuleGroupDescriptor,
+    published: &PublishedManagedRule,
+) -> Vec<String> {
+    let mut labels: Vec<String> = published.label().into_iter().map(str::to_string).collect();
+    if descriptor.publishes_rule_named_labels {
+        labels.push(published.name.to_string());
+    }
+    labels
 }
 
 /// The catalogued descriptor of the managed group `vendor_name`/`name` publishes, or
@@ -3045,7 +3083,9 @@ impl ManagedInspection {
     /// Three readings, in the order they decide: a rule the catalogue publishes a CONSUMED
     /// label for acts on that label and on nothing else ("labels that have been added to
     /// the web request by rules that have already run", `LabelMatchStatement`), which is
-    /// how a group's rule acts on what the group's own detection found; the rule that
+    /// how a group's rule acts on what the group's own detection found and how its token
+    /// rules act on what WAF's own token inspection made of the request's token
+    /// ([`MatchContext::add_token_labels`]); the rule that
     /// reports a login request missing a credential inspects the endpoint the configuration
     /// names, and nothing at all where no configuration names one; and every other rule
     /// states its inspection in its own name ([`Self::of_rule_name`]).
@@ -3054,6 +3094,13 @@ impl ManagedInspection {
         namespace: &str,
         login: Option<&intelligent_threat::LoginInspection>,
     ) -> Self {
+        // A rule that acts on the verdict WAF's own token inspection stated for the request
+        // is written against that verdict's label, which sits in WAF's own namespace rather
+        // than the group's ([`PublishedManagedRule::matched_token_label`]), so it is
+        // compared as published.
+        if let Some(verdict) = published.consumed_token_label() {
+            return Self::CarriedLabel(verdict.to_string());
+        }
         if let Some(consumed) = published.consumed_label() {
             return Self::CarriedLabel(format!("{namespace}{consumed}"));
         }
@@ -3241,13 +3288,30 @@ struct MatchContext<'a> {
     region: &'a str,
     /// Every fully qualified label the request carries so far, whatever added it: what a
     /// `LabelMatchStatement` matches against ("labels that have been added to the web
-    /// request by rules that have already run in the web ACL"), and what a sample of the
-    /// request reports (`SampledHTTPRequest$Labels`, "labels applied to the web request",
-    /// whose own example is a label one of WAF's own inspections applies rather than a
-    /// `RuleLabels` entry) — the same set the log record of the request carries
-    /// ([`super::logs`]), so the two readers of one evaluation cannot differ on what the
-    /// request was labelled with.
+    /// request by rules that have already run in the web ACL") and what the log record of
+    /// the request carries ([`super::logs`]) — including the ones an inspection attached
+    /// to a request no rule matched, because the inspection ran.
+    ///
+    /// What a SAMPLE of the request reports is the narrower [`Self::matched_labels`]:
+    /// `SampledHTTPRequest$Labels` is "labels applied to the web request by MATCHING
+    /// rules".
     labels: Vec<String>,
+    /// Which of [`Self::labels`] a rule whose statement MATCHED the request applied: what a
+    /// sample of the request reports ([`Self::reported_labels`]).
+    ///
+    /// A rule's `RuleLabels` are applied because it matched, so they land here as they are
+    /// added; a label an INSPECTION attaches — a geo match statement's country and region,
+    /// which it adds "regardless of whether it finds a match" — belongs to the rule that
+    /// inspected, so it waits in [`Self::inspected_labels`] until that rule's own statement
+    /// matches.
+    matched_labels: Vec<String>,
+    /// The labels an inspection has attached to the request since the rule now being
+    /// evaluated began, which that rule applied only if its statement MATCHES
+    /// ([`Self::inspection_matched`]).
+    ///
+    /// Cleared as each rule begins ([`Self::begins_a_rule`]), so what is held is the
+    /// labelling of the rule being judged and not of the one before it.
+    inspected_labels: Vec<String>,
     /// Which of [`Self::labels`] a MANAGED rule group's own rules and detections added.
     ///
     /// A managed rule group is the VENDOR's, and the labels its rules add are what the
@@ -3310,9 +3374,22 @@ impl FieldCandidates {
 
 impl MatchContext<'_> {
     /// Note that the evaluation of a new RULE begins: what the rule before it detected in
-    /// the request is not this one's ([`Self::match_details`]).
-    fn begins_a_rule(&self) {
+    /// the request is not this one's ([`Self::match_details`]), and neither is what the
+    /// inspections of the rule before it attached ([`Self::inspected_labels`]).
+    fn begins_a_rule(&mut self) {
         self.match_details.borrow_mut().clear();
+        self.inspected_labels.clear();
+    }
+
+    /// Note that the rule now being evaluated MATCHED the request: the labels its own
+    /// inspections attached were applied by a matching rule, so a sample of the request
+    /// reports them ([`Self::reported_labels`]).
+    fn inspection_matched(&mut self) {
+        for label in ::std::mem::take(&mut self.inspected_labels) {
+            if !self.matched_labels.contains(&label) {
+                self.matched_labels.push(label);
+            }
+        }
     }
 
     /// Note that an injection detector found `matched_data` in the component `location`
@@ -3342,8 +3419,13 @@ impl MatchContext<'_> {
 
     /// Add ONE label a matching rule specifies, to the labels the request carries
     /// ([`Self::labels`]).
+    ///
+    /// A rule specifies its `RuleLabels` for the requests it matches, so this is called for
+    /// a rule that MATCHED and the label is one a sample of the request reports
+    /// ([`Self::matched_labels`]).
     fn add_rule_label(&mut self, namespace: &str, name: &str) {
         add_label(&mut self.labels, namespace, name);
+        add_label(&mut self.matched_labels, namespace, name);
     }
 
     /// [`Self::add_rule_label`] for a label a MANAGED rule group's own rule or detection
@@ -3354,13 +3436,21 @@ impl MatchContext<'_> {
         add_label(&mut self.managed_labels, namespace, name);
     }
 
-    /// The labels a SAMPLE of this request reports: the ones the web ACL's own rules
-    /// applied and the ones WAF's own inspections added, and not the ones a managed rule
-    /// group contributed ([`Self::managed_labels`]).
+    /// The labels a SAMPLE of this request reports: the ones applied by rules whose
+    /// statement MATCHED the request ([`Self::matched_labels`]), and not the ones a managed
+    /// rule group contributed ([`Self::managed_labels`]).
+    ///
+    /// `SampledHTTPRequest$Labels` is "labels applied to the web request by matching
+    /// rules", so a label an inspection attached while a rule that did NOT match ran is not
+    /// among them — the request carries it ([`Self::labels`]) and the log record of the
+    /// request reports it, but no matching rule applied it. Reported in the order the
+    /// request acquired them.
     fn reported_labels(&self) -> Vec<String> {
         self.labels
             .iter()
-            .filter(|carried| !self.managed_labels.contains(carried))
+            .filter(|carried| {
+                self.matched_labels.contains(carried) && !self.managed_labels.contains(carried)
+            })
             .cloned()
             .collect()
     }
@@ -3368,6 +3458,12 @@ impl MatchContext<'_> {
     /// Add ONE fully qualified label an INSPECTION added — a geographic label of a geo
     /// match statement, a token label of WAF's own token inspection — which the request
     /// carries exactly as one a rule applied ([`Self::labels`]).
+    ///
+    /// An inspection is not a rule, so a label it attached is reported on a sample of the
+    /// request only through the rule that inspected: a geo statement's labels wait in
+    /// [`Self::inspected_labels`] for that rule's verdict, and the token inspection's own —
+    /// the web ACL's rather than any rule's ([`Self::add_token_labels`]) — is applied by no
+    /// rule at all.
     fn add_inspection_label(&mut self, qualified: &str) {
         if !self.labels.iter().any(|carried| carried == qualified) {
             self.labels.push(qualified.to_string());
@@ -3395,11 +3491,11 @@ impl MatchContext<'_> {
         if !inspects_tokens(web_acl) {
             return;
         }
-        let name = match self.request.presented_token() {
+        let qualified = match self.request.presented_token() {
             None => TOKEN_ABSENT_LABEL,
             Some(_) => TOKEN_REJECTED_LABEL,
         };
-        self.add_inspection_label(&format!("{TOKEN_LABEL_NAMESPACE}{name}"));
+        self.add_inspection_label(qualified);
     }
 
     /// Add the labels every `GeoMatchStatement` in `statement` adds to the request it
@@ -3408,7 +3504,9 @@ impl MatchContext<'_> {
     /// Called for a rule the walk REACHES, before its statement is matched, because "a geo
     /// match rule labels every request that it inspects regardless of whether it finds a
     /// match" — the labelling is the statement's own effect, and the acting rule that reads
-    /// the label runs after it.
+    /// the label runs after it. Whether the rule that inspected MATCHED decides whether a
+    /// sample of the request reports what it attached ([`Self::inspected_labels`]); the
+    /// request carries it either way.
     ///
     /// Walked with an explicit worklist under the nesting budget the ingress check
     /// enforces, like every other walk over a stored statement tree in this module.
@@ -3419,6 +3517,9 @@ impl MatchContext<'_> {
             if let Some(geo_match) = statement.geo_match_statement.as_ref() {
                 for label in geo::labels_of(self.request, self.region, geo_match) {
                     self.add_inspection_label(&label);
+                    if !self.inspected_labels.contains(&label) {
+                        self.inspected_labels.push(label);
+                    }
                 }
             }
             if depth == 0 {
@@ -4079,18 +4180,24 @@ fn percent_decoded(value: &str) -> String {
         .into_owned()
 }
 
-/// The addresses the forwarded-for header `header_name` lists, in header order.
+/// The address a `ForwardedIPConfig` reads out of the header it names: the FIRST entry of
+/// that header's chain, and only when that entry IS an address.
 ///
-/// A forwarded-for header is "a comma-separated list of IP addresses", so each entry
-/// is trimmed and kept only when it parses as an address — an entry that is not one is
-/// not an address WAF could match. Where a POSITION within the list decides which entry
-/// is inspected, [`forwarded_entries`] is what reads it, because dropping an entry would
-/// move the ones behind it.
-fn forwarded_addresses(request: &InspectedRequest, header_name: &str) -> Vec<String> {
+/// "WAF only evaluates the first IP address found in the specified HTTP header"
+/// (`smithy_query(query="doc",shape="ForwardedIPConfig")`), and that configuration names no
+/// position of its own — unlike an `IPSetForwardedIPConfig`, whose `Position` chooses among
+/// the entries — so the one position it reads is the first of the list the client wrote. An
+/// entry that is not an address still occupies that position ([`forwarded_entries`]), so one
+/// further along the chain never stands in for it: the position then holds no valid IP
+/// address, which is the case the configuration's own `FallbackBehavior` is defined for.
+///
+/// `None` for a header carrying no entry at all and for one whose first entry is not an
+/// address, which are the same case to every statement this configuration is used by.
+fn forwarded_ip_config_address(request: &InspectedRequest, header_name: &str) -> Option<String> {
     forwarded_entries(request, header_name)
         .into_iter()
+        .next()
         .filter(|entry| entry.parse::<IpAddr>().is_ok())
-        .collect()
 }
 
 /// The entries the forwarded-for header `header_name` lists, in header order, trimmed
@@ -4471,21 +4578,34 @@ mod tests {
         }
     }
 
+    /// RULE: a `ForwardedIPConfig` reads the FIRST entry of the chain and only when that
+    /// entry is an address — an entry further along never stands in for a position that
+    /// holds something else.
     #[test]
-    fn forwarded_addresses_keep_header_order_and_drop_non_addresses() {
-        let request = InspectedRequest {
-            headers: vec![(
-                "X-Forwarded-For".to_string(),
-                "203.0.113.7, not-an-ip, 198.51.100.9".to_string(),
-            )],
-            ..InspectedRequest::default()
-        };
-        let actual = forwarded_addresses(&request, "x-forwarded-for");
-        assert_eq!(
-            actual,
-            vec!["203.0.113.7".to_string(), "198.51.100.9".to_string()],
-            "case a header with one unparseable entry: got {actual:?}"
-        );
+    fn a_forwarded_ip_config_reads_the_first_entry_of_the_chain_only() {
+        // The rows differ along what the rule generalises over: where the non-address sits
+        // in the chain, how many entries follow it, the address family of the first entry,
+        // and a chain with no entry at all.
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            ("a chain whose first entry is an address", "203.0.113.7, not-an-ip", Some("203.0.113.7")),
+            ("a chain whose first entry is not an address", "not-an-ip, 198.51.100.9", None),
+            ("a chain of addresses behind a non-address", "not-an-ip, 198.51.100.9, 203.0.113.7", None),
+            ("a chain holding one IPv6 address", "2001:db8::1", Some("2001:db8::1")),
+            ("a chain holding nothing but punctuation", " , ", None),
+        ];
+        for (case, chain, expected) in rows {
+            let request = InspectedRequest {
+                headers: vec![("X-Forwarded-For".to_string(), (*chain).to_string())],
+                ..InspectedRequest::default()
+            };
+            let actual = forwarded_ip_config_address(&request, "x-forwarded-for");
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected the address {expected:?} at the position the \
+                 configuration reads, got {actual:?}"
+            );
+        }
     }
 
     #[test]

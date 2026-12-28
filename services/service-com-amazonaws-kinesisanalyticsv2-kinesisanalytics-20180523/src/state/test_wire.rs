@@ -284,24 +284,58 @@ pub(crate) async fn object_is_held(router: &MultiServiceRouter, bucket: &str, ke
         .is_ok()
 }
 
-/// Look again until the object store holds an object at `key`, and answer whether it ever did
-/// before `deadline` passed.
+/// Every object key the object store holds under `prefix`, as a client that consumes an export
+/// enumerates the prefix the operation reported.
 ///
-/// An object a write OWES the store lands when the clock makes it due, so what a suite waits
-/// for is the CONDITION: a slow host waits longer rather than failing.
-pub(crate) async fn await_object(
+/// Every page is read, so what the caller judges is the whole prefix rather than its first page.
+pub(crate) async fn objects_under_prefix(
     router: &MultiServiceRouter,
     bucket: &str,
-    key: &str,
+    prefix: &str,
+) -> Vec<String> {
+    let client = s3_client(router);
+    let mut held = Vec::new();
+    let mut continuation: Option<String> = None;
+    loop {
+        let page = client
+            .list_objects_v2()
+            .bucket(bucket)
+            .prefix(prefix)
+            .set_continuation_token(continuation.take())
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("the prefix {prefix} must be listable, got {error:?}"));
+        held.extend(
+            page.contents()
+                .iter()
+                .filter_map(|object| object.key().map(str::to_string)),
+        );
+        continuation = page.next_continuation_token().map(str::to_string);
+        if continuation.is_none() {
+            return held;
+        }
+    }
+}
+
+/// Look again until the object store holds `awaited` under `prefix`, and answer every key it held
+/// then — what the last look saw when `deadline` passed without that object, which is what a
+/// suite that expects the write asserts against.
+///
+/// Objects a write OWES the store land when the clock makes them due, so what a suite waits for
+/// is the CONDITION: a slow host waits longer rather than failing, and a prefix observed
+/// part-written is waited out rather than judged.
+pub(crate) async fn await_objects_under_prefix(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    prefix: &str,
+    awaited: &str,
     deadline: ::std::time::Duration,
-) -> bool {
+) -> Vec<String> {
     let give_up_at = tokio::time::Instant::now() + deadline;
     loop {
-        if object_is_held(router, bucket, key).await {
-            return true;
-        }
-        if tokio::time::Instant::now() >= give_up_at {
-            return false;
+        let held = objects_under_prefix(router, bucket, prefix).await;
+        if held.iter().any(|key| key == awaited) || tokio::time::Instant::now() >= give_up_at {
+            return held;
         }
         tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
     }

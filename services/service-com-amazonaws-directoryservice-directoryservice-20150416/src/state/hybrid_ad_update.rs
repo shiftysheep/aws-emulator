@@ -157,8 +157,8 @@ impl HybridChange {
                 dns_ips,
                 instance_ids,
             } => Some(HybridUpdateValue {
-                instance_ids: optional_list(instance_ids),
-                dns_ips: optional_list(dns_ips),
+                instance_ids: reported_list(instance_ids),
+                dns_ips: reported_list(dns_ips),
             }),
         }
     }
@@ -380,8 +380,8 @@ impl super::Directory {
                 instance_ids,
             } => {
                 self.hybrid_settings = Some(HybridSettingsDescription {
-                    self_managed_dns_ip_addrs: optional_list(&dns_ips),
-                    self_managed_instance_ids: optional_list(&instance_ids),
+                    self_managed_dns_ip_addrs: reported_list(&dns_ips),
+                    self_managed_instance_ids: reported_list(&instance_ids),
                 });
             }
         }

@@ -36,14 +36,22 @@
 //!   reader, so a client walking two readers of this service with a token neither can resume
 //!   reads the same refusal from both rather than a sentence per operation.
 //!
-//! Both are asserted over a TABLE of every reader of this service whose page the request
-//! sizes, each with its own default and ceiling (the twelve rows below), crossed with the
-//! page sizes the rule generalises over: none at all, the range's lower bound, one item, one
-//! short of the sequence, exactly the sequence, one past it, and the reader's own ceiling.
+//! They are asserted over a TABLE of every reader of this service whose page the request
+//! sizes, each with its own default and ceiling (the rows below, one per such reader), crossed
+//! with the page sizes the rule generalises over: none at all, the range's lower bound, one
+//! item, one short of the sequence, exactly the sequence, one past it, and the reader's own
+//! ceiling.
 //! Nothing here asserts a page size the recorded calls happened to use; what is asserted is
 //! that no reader answers a page size differently from the others.
 //!
-//! `GetRecommendationSummaries` is NOT one of those rows: the resource types a summary answer
+//! WHICH readers those are is not counted in prose here: a reader dropped from the table drops
+//! out of every assertion of this file, so the table is checked against this service's own
+//! model by [`the_paged_reader_census_is_every_reader_the_model_pages`], which fails unless the
+//! table is exactly the operations the model gives a page-size member to, less the one
+//! documented next.
+//!
+//! `GetRecommendationSummaries` is NOT one of those rows ([`NOT_A_PAGED_READER`]): the resource
+//! types a summary answer
 //! reports are the GROUPS of one account's roll-up rather than a sequence a page size walks, so
 //! this service's one-account answer carries all of them and mints no cursor at all
 //! (`tests/all/summary_roll_up_shape.rs` pins that). It refuses a token it cannot resume with
@@ -96,10 +104,14 @@ struct PagedReader {
 }
 
 /// Every reader of this service whose page a request sizes, each with the default and the
-/// ceiling it applies the shared page-size rule with: ten of them page at the service's own
-/// default under the model's 0..1000 ceiling, while `GetIdleRecommendations` and
-/// `GetEnrollmentStatusesForOrganization` are bounded lower by what their own members
-/// document.
+/// ceiling it applies the shared page-size rule with: a row pages at the service's own default
+/// under the model's `MaxResults` ceiling unless its own member documents a lower bound, which
+/// is then both its ceiling and the page a request naming no size gets
+/// ([`LOWER_BOUNDED_ROWS`]).
+///
+/// The table is this file's census of paged readers, checked against the model by
+/// [`the_paged_reader_census_is_every_reader_the_model_pages`] rather than by a count stated
+/// here.
 fn readers() -> Vec<PagedReader> {
     vec![
         PagedReader {
@@ -191,6 +203,208 @@ fn readers() -> Vec<PagedReader> {
             cap: MAX_PAGE_SIZE,
         },
     ]
+}
+
+/// This service's own Smithy model, as the path this crate is generated from. The census is
+/// checked against the model rather than against a copy of it, and read when the assertion runs
+/// rather than embedded, so no test binary carries the document.
+const MODEL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/com-amazonaws-computeoptimizer-computeoptimizerservice.json"
+);
+
+/// The input member a request sizes a page with, in every operation of this service that takes
+/// one (`smithy_query(query="operation",operation="GetEnrollmentStatusesForOrganization")`).
+const PAGE_SIZE_MEMBER: &str = "maxResults";
+
+/// The operations this service's model gives a page-size member that are NO row of [`readers`],
+/// and why: the resource types a summary answer reports are the GROUPS of one account's roll-up
+/// rather than a sequence a page size walks, so this service's one-account answer carries all of
+/// them and mints no cursor at all (asserted below over the wire, and pinned in full by
+/// `tests/all/summary_roll_up_shape.rs`).
+const NOT_A_PAGED_READER: &[&str] = &["GetRecommendationSummaries"];
+
+/// The rows whose own member documents a page bound BELOW the model's `MaxResults` ceiling,
+/// with that bound: "You can specify up to 100 statuses to return with each request"
+/// (`GetEnrollmentStatusesForOrganizationRequest$maxResults`,
+/// `smithy_query(query="doc",shape="GetEnrollmentStatusesForOrganizationRequest",member="maxResults")`),
+/// and the `IdleMaxResults` range the idle reader's own member targets (`@range min 0 max 100`).
+/// Every other row pages at [`DEFAULT_PAGE_SIZE`] under the [`MAX_PAGE_SIZE`] ceiling.
+const LOWER_BOUNDED_ROWS: &[(&str, usize)] = &[
+    (
+        "GetEnrollmentStatusesForOrganization",
+        ENROLLMENT_STATUSES_MAX_PAGE_SIZE,
+    ),
+    ("GetIdleRecommendations", IDLE_MAX_PAGE_SIZE),
+];
+
+/// The largest value a shape or member declaration admits, where it declares a range.
+fn range_max(declaration: &Value) -> Option<usize> {
+    declaration["traits"]["smithy.api#range"]["max"]
+        .as_u64()
+        .map(|max| usize::try_from(max).expect("a modelled page ceiling fits a usize"))
+}
+
+/// Every operation of this service whose page a request sizes, as THE MODEL declares it: the
+/// operation's name and the ceiling the range of its page-size member puts on that page.
+fn model_page_sized_operations() -> Vec<(String, usize)> {
+    let document = std::fs::read_to_string(MODEL)
+        .unwrap_or_else(|error| panic!("case {MODEL:?}: this crate ships its model: {error}"));
+    let model: Value =
+        serde_json::from_str(&document).expect("case \"the model\": the model is JSON");
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("case \"the model\": the model declares shapes");
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for (id, shape) in shapes {
+        if shape["type"].as_str() != Some("operation") {
+            continue;
+        }
+        let member = shape["input"]["target"]
+            .as_str()
+            .and_then(|input| shapes.get(input))
+            .map(|input| &input["members"][PAGE_SIZE_MEMBER]);
+        let Some(member) = member.filter(|member| !member.is_null()) else {
+            continue;
+        };
+        // The range is declared on the integer shape the member targets; a member may restate
+        // it, in which case its own declaration is what the request is read under.
+        let ceiling = range_max(member)
+            .or_else(|| {
+                member["target"]
+                    .as_str()
+                    .and_then(|target| shapes.get(target))
+                    .and_then(range_max)
+            })
+            .unwrap_or_else(|| {
+                panic!("case {id:?}: its {PAGE_SIZE_MEMBER} must declare the range it admits")
+            });
+        // A shape id is `<namespace>#<name>`, and the wire (`X-Amz-Target`) carries the name.
+        let name = match id.rsplit_once('#') {
+            Some((_, name)) => name.to_string(),
+            None => id.clone(),
+        };
+        found.push((name, ceiling));
+    }
+    found.sort();
+    found
+}
+
+/// THE CENSUS IS EVERY READER THE MODEL PAGES: [`readers`] holds one row per operation this
+/// service's model gives a page-size member to, less the one operation documented as no reader
+/// of a sequence ([`NOT_A_PAGED_READER`]) — so a reader missing from the table fails HERE
+/// rather than silently dropping out of every assertion of this file, and a row the model pages
+/// no sequence for fails here too.
+///
+/// What each row claims about its own numbers is asserted with it, because the table is the only
+/// place they are stated: a row's ceiling is within the one its member's range declares, and a
+/// row pages at this service's own default under the model's ceiling unless its own member
+/// documents a lower bound ([`LOWER_BOUNDED_ROWS`]), which is then its ceiling and its default
+/// both. And what each row IS, is asserted over the wire: a row answers the smallest page the
+/// model admits with one item and a cursor to walk the rest, while the documented non-row
+/// answers that same page size with its whole roll-up and no cursor at all.
+#[tokio::test]
+async fn the_paged_reader_census_is_every_reader_the_model_pages() {
+    let (router, _engine) = paged_emulator().await;
+    let modelled = model_page_sized_operations();
+    assert!(
+        modelled.len() > NOT_A_PAGED_READER.len(),
+        "case \"the model\": a service with paginated readers gives more operations a \
+         {PAGE_SIZE_MEMBER} than the ones excluded from the census, got {modelled:?}"
+    );
+    let census = readers();
+    let named: Vec<&str> = census.iter().map(|reader| reader.operation).collect();
+
+    for (operation, ceiling) in &modelled {
+        let row = census
+            .iter()
+            .find(|reader| reader.operation == operation.as_str());
+
+        if NOT_A_PAGED_READER.contains(&operation.as_str()) {
+            assert!(
+                row.is_none(),
+                "case {operation:?}: an operation documented as no reader of a sequence must be \
+                 no row of the census, got one among {named:?}"
+            );
+            let (status, body) = call(&router, operation, json!({PAGE_SIZE_MEMBER: 1})).await;
+            assert_eq!(
+                status, 200,
+                "case {operation:?}: expected the answer to be served, got {status}: {body}"
+            );
+            assert!(
+                body["nextToken"].is_null(),
+                "case {operation:?}: an answer no page size walks mints no cursor, got {body}"
+            );
+            continue;
+        }
+
+        let row = row.unwrap_or_else(|| {
+            panic!(
+                "case {operation:?}: the model gives this operation a {PAGE_SIZE_MEMBER}, so the \
+                 census must hold a row for it, got {named:?}"
+            )
+        });
+        assert!(
+            row.cap <= *ceiling,
+            "case {operation:?}: a page may not exceed the {ceiling} its member's range admits, \
+             got {}",
+            row.cap
+        );
+        match LOWER_BOUNDED_ROWS
+            .iter()
+            .find(|(name, _)| *name == operation.as_str())
+        {
+            Some((_, bound)) => {
+                assert_eq!(
+                    (row.cap, row.default_page),
+                    (*bound, *bound),
+                    "case {operation:?}: a row its own member bounds lower pages at {bound} and \
+                     caps there, got ({}, {})",
+                    row.cap,
+                    row.default_page
+                );
+                assert!(
+                    *bound < MAX_PAGE_SIZE,
+                    "case {operation:?}: a bound below the model's ceiling {MAX_PAGE_SIZE} is \
+                     what makes this row an exception, got {bound}"
+                );
+            }
+            None => assert_eq!(
+                (row.cap, row.default_page),
+                (MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE),
+                "case {operation:?}: every other row pages at the service's own default under \
+                 the model's ceiling, got ({}, {})",
+                row.cap,
+                row.default_page
+            ),
+        }
+
+        // What makes the row a reader a request pages: the smallest page the model admits above
+        // its range's lower bound carries one item and a cursor to walk the rest.
+        let label = format!("{operation} paged at one item");
+        let body = read(&router, row, &label, Some(1), None).await;
+        let page = page_of(&body, row);
+        assert_eq!(
+            page.len(),
+            1,
+            "case {label:?}: expected a one-item page, got {page:?}"
+        );
+        assert!(
+            body["nextToken"].as_str().is_some(),
+            "case {label:?}: a page the sequence continues past mints a cursor, got {body}"
+        );
+    }
+
+    for reader in &census {
+        assert!(
+            modelled
+                .iter()
+                .any(|(operation, _)| operation == reader.operation),
+            "case {:?}: every row of the census must be an operation the model gives a \
+             {PAGE_SIZE_MEMBER}, which these are: {modelled:?}",
+            reader.operation
+        );
+    }
 }
 
 /// A page size the request asks for, and the page it must be answered with.

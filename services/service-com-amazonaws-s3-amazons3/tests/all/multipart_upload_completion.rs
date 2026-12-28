@@ -26,6 +26,10 @@
 //!    parts with 400 `InvalidRequest`, an upload id the store never minted — or one named
 //!    under another key — with 404 `NoSuchUpload`, a bucket this emulator does not hold with
 //!    404 `NoSuchBucket`, and `x-amz-expected-bucket-owner` naming another account with 403.
+//!    The UPLOAD is resolved before the parts list is judged, so an id naming no upload in
+//!    progress earns that 404 whatever its document carries — a list naming no part, an entry
+//!    that names no entity tag, an element the published schema declares nowhere, and no
+//!    document at all are rows of the refusal table for exactly that.
 //! 5. The conditional members are judged against what the key holds at the moment of the
 //!    write: `If-None-Match: *` serves a key holding nothing and is refused with 412
 //!    `PreconditionFailed` once the key holds an object, `If-Match` serves exactly the
@@ -837,6 +841,64 @@ fn refusal_cases() -> Vec<RefusalCase> {
             headers: &[],
             status: 404,
             code: "NoSuchBucket",
+            message: "",
+        },
+        RefusalCase {
+            // An upload is resolved BEFORE its parts list is judged: an id naming no upload in
+            // progress bars the call whatever its document says, so a body the published schema
+            // does not validate earns the 404 about the UPLOAD and not a 400 about the XML.
+            // Four body forms, so the order is pinned rather than one document.
+            case: "an upload id the store never minted, with a parts list naming no part",
+            bucket_override: None,
+            key_override: None,
+            upload_id_override: Some("an-upload-id-nothing-minted"),
+            payload: |_, _| "<CompleteMultipartUpload></CompleteMultipartUpload>".to_string(),
+            headers: &[],
+            status: 404,
+            code: "NoSuchUpload",
+            message: "",
+        },
+        RefusalCase {
+            case: "an upload id the store never minted, with an entry that names no ETag",
+            bucket_override: None,
+            key_override: None,
+            upload_id_override: Some("an-upload-id-nothing-minted"),
+            payload: |_, _| {
+                "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber></Part>\
+                 </CompleteMultipartUpload>"
+                    .to_string()
+            },
+            headers: &[],
+            status: 404,
+            code: "NoSuchUpload",
+            message: "",
+        },
+        RefusalCase {
+            case: "an upload id the store never minted, with an undeclared element",
+            bucket_override: None,
+            key_override: None,
+            upload_id_override: Some("an-upload-id-nothing-minted"),
+            payload: |first, _| {
+                format!(
+                    "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber>\
+                     <ETag>{first}</ETag><Invented>x</Invented></Part>\
+                     </CompleteMultipartUpload>"
+                )
+            },
+            headers: &[],
+            status: 404,
+            code: "NoSuchUpload",
+            message: "",
+        },
+        RefusalCase {
+            case: "an upload id the store never minted, with no document at all",
+            bucket_override: None,
+            key_override: None,
+            upload_id_override: Some("an-upload-id-nothing-minted"),
+            payload: |_, _| String::new(),
+            headers: &[],
+            status: 404,
+            code: "NoSuchUpload",
             message: "",
         },
         RefusalCase {

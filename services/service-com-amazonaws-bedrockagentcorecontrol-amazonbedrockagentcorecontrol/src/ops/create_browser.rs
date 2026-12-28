@@ -217,6 +217,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
         }
 
+        // And a file system is mounted through a mount target, so one that has none
+        // cannot be mounted at all: the file system each `s3FilesConfiguration` names is
+        // resolved against the service that OWNS it, on this same engine, and a sandbox
+        // against a file system that service holds no mount target for is refused before
+        // anything is stored (`crate::state::refusal_for_unmountable_s3_files`). Made
+        // before the store guard is taken: this service's own lock is never held while
+        // another service's store is read.
+        if let Some(refusal) = crate::state::refusal_for_unmountable_s3_files(
+            &*self.engine,
+            input.filesystem_configurations.as_deref(),
+        ) {
+            return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
+        }
+
         // The browser RUNS AS the execution role the caller names — it reaches object
         // storage and every other service under that role — so the role is resolved
         // against the account's IAM before anything is written: a role this service

@@ -134,9 +134,10 @@ impl Listing {
             );
         }
 
-        // Every record is PENDING until the clock owes it `ACTIVE`, so the status
-        // filter below is asserted against a store the clock is done with. The wait
-        // is for the CONDITION, looked for again until it holds.
+        // A monitor is PENDING until the clock owes it `ACTIVE` (a performance monitor is
+        // served `ACTIVE` by its create), so the status filter below is asserted against a
+        // store the clock is done with. The wait is for the CONDITION, looked for again
+        // until it holds.
         await_condition(
             || self.page(emulator, "&monitorStatus=ACTIVE", 25, None),
             |answer| keys(answer).len() == RECORDS,

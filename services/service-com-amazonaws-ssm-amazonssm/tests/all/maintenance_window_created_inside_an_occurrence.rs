@@ -2,29 +2,24 @@
 
 //! WHEN the first run of a maintenance window opens: the occurrence a window is created INSIDE.
 //!
-//! RULE under test: an occurrence of a window's schedule opens one run of that window once the
-//! clock has reached it, and the instants a `cron(...)` body states are MINUTES — "[Minutes]
-//! [Hours] [Day_of_Month] [Month] [Day_of_Week] [Year]" is the layout it states, minutes being its
-//! finest field, and every instant this service reports a window at is written to that same minute
+//! RULE under test: an occurrence of a window's schedule opens one run of that window, and the
+//! instants a `cron(...)` body states are MINUTES — "[Minutes] [Hours] [Day_of_Month] [Month]
+//! [Day_of_Week] [Year]" is the layout it states, minutes being its finest field, and every instant
+//! this service reports a window at is written to that same minute
 //! (`smithy_query(query="shape",shape="MaintenanceWindowStringDateTime")` is a plain string the
 //! service writes). So a window created inside a minute its own schedule names was created inside
-//! that occurrence and opens its run at it, rather than sitting out the rest of that minute and
+//! that occurrence and opens its run AT it, rather than sitting out the rest of that minute and
 //! waiting for the next one — while a schedule stating an instant INSIDE a minute (a `cron(...)`
 //! body carrying its own seconds field) or anchored at the window's own creation (a `rate(...)`
-//! series) is read to the second exactly as it states it, so an occurrence of one the clock has not
-//! reached, standing past the lead a window's first run is brought forward from, opens no run.
+//! series) is read to the second exactly as it states it, so its first occurrence stands ahead of
+//! the create and the run of it is the brought-forward first one
+//! (`all/maintenance_window_first_run_inside_the_lead.rs`). Either way the window holds exactly one
+//! run, and it never stands before the window existed: it opens at the create at the earliest, so a
+//! caller reading straight after it still sees the run `PENDING`.
 //!
-//! The run such an occurrence opens never stands before the window existed: it opens at the
-//! create, so a caller reading straight after it still sees the run `PENDING`.
-//!
-//! Every occurrence a row here expects NO run for stands further ahead of the create than the
-//! lead-in this emulator compresses
-//! (`service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD`, pinned
-//! by `all/maintenance_window_first_run_inside_the_lead.rs`), so what each of those rows is about
-//! is the minute its schedule names and nothing else. Which instant a schedule's own search for the
-//! first occurrence starts after — the minute the window was created in, or the create itself for a
-//! body stating a second of its own — is pinned per schedule form by the unit table of
-//! `MaintenanceWindowRecord::first_run_searches_after`.
+//! Which instant a schedule's own search for the first occurrence starts after — the minute the
+//! window was created in, or the create itself for a body stating a second of its own — is pinned
+//! per schedule form by the unit table of `MaintenanceWindowRecord::first_run_searches_after`.
 //!
 //! The rows span the class the rule generalises over: WHICH minutes the schedule names relative to
 //! the one the window is created in (every minute, this minute by name, a minute that is not this
@@ -35,7 +30,6 @@
 //! is timed.
 
 use serde_json::json;
-use service_com_amazonaws_ssm_amazonssm::state::maintenance_window_runs::FIRST_RUN_LEAD;
 
 use crate::maintenance_window_first_run_lead::{runs, upcoming, window_on, LOOKS};
 use crate::parameter_store::{call, router_with_engine};
@@ -65,11 +59,11 @@ const SECONDS_IN_A_MINUTE: u32 = 60;
 /// that the row is never timed into that instant either side of it.
 const HALF_A_MINUTE: u32 = SECONDS_IN_A_MINUTE / 2;
 
-/// How many minutes ahead of the create a row places an occurrence it expects NO run for: past the
-/// lead the first run of a window is brought forward from, with two minutes to spare so the row
-/// holds however the create falls against the minute boundary.
-fn minutes_past_the_lead() -> u32 {
-    (FIRST_RUN_LEAD.as_secs() / u64::from(SECONDS_IN_A_MINUTE)) as u32 + 2
+/// How many minutes ahead of the create a row places an occurrence that is NOT the minute the
+/// window was created in: far enough ahead that the clock cannot reach it while the row is read,
+/// with two minutes to spare so the row holds however the create falls against the minute boundary.
+fn minutes_clear_of_the_create() -> u32 {
+    MINUTES_IN_AN_HOUR / 2 + 2
 }
 
 /// The minute of the hour the clock stands in.
@@ -108,11 +102,13 @@ fn cron_naming_a_second_inside_minutes_from_now(ahead: u32) -> String {
     format!("cron({second} {fields})")
 }
 
-/// RULE: a window created inside a minute its own schedule names opens its run at that occurrence,
-/// and one created inside a minute its schedule does not name opens none.
+/// RULE: a window created inside a minute its own schedule names opens its run AT that occurrence,
+/// and one whose first occurrence stands ahead of the create opens that first run all the same —
+/// either way the run is owed from the create and the first read reports it.
 #[tokio::test]
 async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
-    // (case, the schedule, whether the occurrence the window was created inside opened a run)
+    // (case, the schedule, whether the schedule names another occurrence the CLOCK can reach while
+    // the looks below are made)
     let rows: [(&str, String, bool); 6] = [
         (
             "a cron naming every minute",
@@ -127,32 +123,31 @@ async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
         (
             "a cron naming the minute of the hour the window is created in",
             cron_naming_minutes_from_now(0),
-            true,
+            false,
         ),
         (
             "a cron naming a minute of the hour that is not the one the window is created in",
-            cron_naming_minutes_from_now(minutes_past_the_lead()),
+            cron_naming_minutes_from_now(minutes_clear_of_the_create()),
             false,
         ),
         (
             // A body stating its own seconds names an instant INSIDE the minute, so the minute it
-            // names is no occurrence of it: the window runs at the instant itself, which stands
-            // past the lead here.
-            "a cron stating a second of its own inside a minute past the lead",
-            cron_naming_a_second_inside_minutes_from_now(minutes_past_the_lead()),
+            // names is no occurrence of it: the window's first occurrence is the instant itself,
+            // standing clear of the create.
+            "a cron stating a second of its own inside a minute clear of the create",
+            cron_naming_a_second_inside_minutes_from_now(minutes_clear_of_the_create()),
             false,
         ),
         (
             // A rate series is anchored at the window's own creation, so its first occurrence
-            // stands a whole period after the create however the create is timed — a period past
-            // the lead here.
+            // stands a whole period after the create however the create is timed.
             "a rate of ten minutes, anchored at the window's creation",
             "rate(10 minutes)".to_string(),
             false,
         ),
     ];
 
-    for (ordinal, (case, schedule, opens_a_run)) in rows.into_iter().enumerate() {
+    for (ordinal, (case, schedule, may_run_again)) in rows.into_iter().enumerate() {
         let (router, engine) = router_with_engine();
         let window_id = window_on(
             &router,
@@ -166,20 +161,29 @@ async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
         )
         .await;
 
-        // The run is owed from the create, so the first read reports it: a window the clock has
-        // left alone reports none, and neither of them changes with how often it is read.
+        // The run is owed from the create, so the first read reports it, and reading again neither
+        // opens another nor replaces it — except where the CLOCK can reach a later occurrence of
+        // the series while the looks are made, which is a run of its own.
         for look in 0..LOOKS {
             let listed = runs(&router, case, &window_id).await;
-            assert_eq!(
-                !listed.is_empty(),
-                opens_a_run,
-                "case {case:?}: look {look} expected the runs the occurrence the window was \
-                 created inside owes, got {listed:?}"
-            );
+            if may_run_again {
+                assert!(
+                    !listed.is_empty(),
+                    "case {case:?}: look {look} expected the run the window's first occurrence \
+                     owes, got {listed:?}"
+                );
+            } else {
+                assert_eq!(
+                    listed.len(),
+                    1,
+                    "case {case:?}: look {look} expected the one run the window's first occurrence \
+                     owes, got {listed:?}"
+                );
+            }
         }
 
-        // A window still waiting for an occurrence reports the ones it is going to open at, and
-        // nothing more is asked of it.
+        // A window still waiting for a later occurrence reports the ones it is going to open at,
+        // and nothing more is asked of it.
         let scheduled = upcoming(&router, case, &window_id).await;
         assert!(
             !scheduled.is_empty()
@@ -189,9 +193,6 @@ async fn a_window_runs_at_the_occurrence_it_was_created_inside() {
             "case {case:?}: the occurrences the window is going to open at are reported as its \
              upcoming executions, got {scheduled:?}"
         );
-        if !opens_a_run {
-            continue;
-        }
 
         let listed = runs(&router, case, &window_id).await;
         let run = listed

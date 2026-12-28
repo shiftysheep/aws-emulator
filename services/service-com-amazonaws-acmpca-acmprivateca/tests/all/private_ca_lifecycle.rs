@@ -4487,9 +4487,11 @@ fn cbor_of_json(value: &Value) -> ciborium::value::Value {
 /// The members of a CBOR response body as the JSON document of the same values, or
 /// `Value::Null` for a body that is not CBOR at all.
 ///
-/// Two CBOR items have no JSON spelling of their own, and each is read as the JSON wire
-/// states that modelled type: a byte string (a `blob`) as its base64, and a tagged item (a
-/// `timestamp`, tag 1) as the value under the tag.
+/// Three CBOR items have no JSON spelling of their own, and each is read as the JSON wire
+/// states that modelled type: a byte string (a `blob`) as its base64, a tagged item (a
+/// `timestamp`, tag 1) as the value under the tag, and a float carrying a whole number (the
+/// epoch seconds of a `timestamp` that fell on a whole second) as the integer the JSON wire
+/// writes that same number as.
 fn cbor_members(body: &[u8]) -> Value {
     match ciborium::de::from_reader::<ciborium::value::Value, _>(body) {
         Ok(item) => json_of_cbor(&item),
@@ -4506,6 +4508,12 @@ fn json_of_cbor(item: &ciborium::value::Value) -> Value {
         Item::Integer(integer) => i64::try_from(i128::from(*integer))
             .map(Value::from)
             .unwrap_or(Value::Null),
+        // The same number the JSON wire writes as an integer: which of the two spellings a
+        // value arrives in is the protocol's, so reading it as the integer it is leaves the
+        // documents of the two wires comparable as the values they carry.
+        Item::Float(number) if number.fract() == 0.0 && number.abs() < WHOLE_NUMBER_LIMIT => {
+            Value::from(*number as i64)
+        }
         Item::Float(number) => serde_json::Number::from_f64(*number)
             .map(Value::Number)
             .unwrap_or(Value::Null),
@@ -4522,6 +4530,10 @@ fn json_of_cbor(item: &ciborium::value::Value) -> Value {
         other => panic!("a response carried the CBOR item {other:?}, which names no member"),
     }
 }
+
+/// The largest whole number a `f64` holds exactly, past which an integral float is not read
+/// as the integer the JSON wire would write ([`json_of_cbor`]).
+const WHOLE_NUMBER_LIMIT: f64 = 9_007_199_254_740_992.0;
 
 /// A CBOR map key as the member name it is: a member name is text on both protocols.
 fn cbor_key(item: &ciborium::value::Value) -> String {

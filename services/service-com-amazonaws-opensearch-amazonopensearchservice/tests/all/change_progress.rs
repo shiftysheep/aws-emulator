@@ -19,9 +19,9 @@
 use serde_json::{json, Value};
 
 use super::domain_lifecycle::{
-    baseline_create, change_rows, create_baseline, error_code, provisioning_in_flight,
-    string_member, Answer, Emulator, CHANGE_LOG_GROUP, PREFIX, RECORDED_NOT_FOUND_STATUS,
-    SETTLE_WAIT,
+    baseline_create, change_in_flight, change_rows, create_baseline, error_code, poll_until,
+    provisioning_in_flight, settled_domain, string_member, Answer, Emulator, CHANGE_LOG_GROUP,
+    PREFIX, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
 };
 
 /// The same change record read from the OTHER side: not which properties a change names,
@@ -341,14 +341,17 @@ async fn a_change_reports_the_option_it_sets_pending_then_completed() {
     // One row per kind of option container the shared change table spans: a cluster
     // structure, an EBS structure, a policy string, a free-form map, a snapshot
     // structure, an enum, a `LogType`-keyed map and a software-update structure. The
-    // domains are created first so ONE wait settles every one of them: a domain that
-    // is still being provisioned has work in flight, and the update under test is a
-    // further change, which such a domain refuses.
+    // domains are created first and each is then waited for: a domain that is still being
+    // provisioned has work in flight, and the update under test is a further change, which
+    // such a domain refuses. The CONDITION is looked for again until it holds rather than
+    // waited out, so no row depends on how fast the host runs.
     let rows = change_rows();
     for index in 0..rows.len() {
         create_baseline(&emulator, &format!("progress-{index}")).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
+    for index in 0..rows.len() {
+        settled_domain(&emulator, &format!("progress-{index}")).await;
+    }
 
     for (index, (option, value, _)) in rows.into_iter().enumerate() {
         let name = format!("progress-{index}");
@@ -360,6 +363,11 @@ async fn a_change_reports_the_option_it_sets_pending_then_completed() {
             "case UpdateDomainConfig({option}): expected 200, got {} with {:?}",
             updated.status, updated.body
         );
+        // What this row projects is the PROGRESS of a change being applied, so the change is
+        // held resting in flight: most of the table's rows move a setting of the running
+        // cluster, which the service provisions nothing for and therefore has in force from
+        // the call that accepted it ([`change_in_flight`]).
+        change_in_flight(&emulator, &name);
 
         let in_flight = progress_status(&emulator, &name, None).await;
         let case = format!("DescribeDomainChangeProgress({option}, in flight)");
@@ -397,8 +405,12 @@ async fn a_change_reports_the_option_it_sets_pending_then_completed() {
             "case {case}: a read must not change the change record: {in_flight:?} then {again:?}"
         );
 
-        // The clock, not the reader, completes the change.
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // The clock, not the reader, completes the change: the CONDITION a client polls for
+        // is looked for again until it holds rather than waited out.
+        poll_until(&case, || async {
+            progress_status(&emulator, &name, None).await["Status"].as_str() == Some("COMPLETED")
+        })
+        .await;
         let settled = progress_status(&emulator, &name, None).await;
         let case = format!("DescribeDomainChangeProgress({option}, settled)");
         assert_eq!(

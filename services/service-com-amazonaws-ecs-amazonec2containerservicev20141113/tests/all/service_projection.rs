@@ -1151,8 +1151,8 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   and an update that names none resolves the member from the value a request SET on the
-///   service — that value, or the off position when none ever did;
+///   and an update that names none defaults to the existing service's value — the one the
+///   stored record carries;
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
@@ -1193,7 +1193,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1215,7 +1215,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",

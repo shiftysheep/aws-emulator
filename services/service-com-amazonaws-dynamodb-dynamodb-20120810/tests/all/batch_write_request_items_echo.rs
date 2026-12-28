@@ -4,18 +4,16 @@
 //! of that member and over the datatypes its write requests can carry.
 //!
 //! ONE RULE, driven over tables of inputs rather than one recorded request: every clause this
-//! service states about that member's own value QUOTING the map quotes the map the request
+//! service states about that member's own value QUOTES the map the request
 //! submitted in the OBJECT
 //! rendering of its write requests — `{<key>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 //! AttributeValue(<frame>)}, workloadProfileName=null), deleteRequest=null), …]}`, the entries in
 //! name order and each entry's requests in the order the request listed them — at the lowerCamel
 //! member path the request validator builds for it, `requestItems`. The rendering is a fact of
 //! the MEMBER rather than of the constraint, so the form its KEYS must take (`Map keys must
-//! satisfy constraint: [ … ]`) and the FLOOR declared on its VALUES (`Map value
-//! must satisfy constraint: [ … ]`) quote one and the same rendering of one submitted map. A
-//! list past the CEILING those values declare is the one clause of the member that quotes
-//! NOTHING: it is reported against that ENTRY's own list, at the path down to it, which the
-//! ceiling rows read back. The batched
+//! satisfy constraint: [ … ]`) and the BOUND declared on its VALUES (`Map value
+//! must satisfy constraint: [ … ]`), at either end of that bound, quote one and the same
+//! rendering of one submitted map. The batched
 //! READ's
 //! map of the same name carries a different value shape and is echoed as the JSON the request
 //! carried, which is the contrast the last test reads back side by side.
@@ -40,7 +38,7 @@
 
 use serde_json::{json, Value};
 
-use crate::coral_value_rendering::value_map;
+use crate::coral_value_rendering::write_request_items;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The table the rows that address a real one name.
@@ -63,21 +61,17 @@ const LONGEST_KEY: usize = 255;
 enum Broken {
     /// The form the map's KEYS must take.
     KeyForm,
-    /// The FLOOR declared on the map's VALUES, which a list carrying no write at all breaks.
-    ValueFloor,
-    /// The CEILING declared on them, which a list past the most it may carry breaks — reported
-    /// against that entry's own list, echoing nothing.
-    ValueCeiling,
+    /// The bound declared on the map's VALUES, which a list carrying no write at all and a
+    /// list past the most it may carry break at either end.
+    ValueBound,
 }
 
 impl Broken {
-    /// The WHOLE message a map that broke this constraint earns, quoting `rendered` where the
-    /// clause quotes the map at all.
+    /// The WHOLE message a map that broke this constraint earns, quoting `rendered`.
     fn message(self, rendered: &str) -> String {
         match self {
             Self::KeyForm => map_key_refusal(rendered),
-            Self::ValueFloor => map_value_refusal(rendered),
-            Self::ValueCeiling => past_maximum_refusal(TABLE),
+            Self::ValueBound => map_value_refusal(rendered),
         }
     }
 }
@@ -101,16 +95,6 @@ fn map_value_refusal(rendered: &str) -> String {
          constraint: Map value must satisfy constraint: [Member must have length less than or \
          equal to {MOST_REQUESTS}, Member must have length greater than or equal to \
          {LEAST_REQUESTS}]"
-    )
-}
-
-/// The whole message a value PAST the declared maximum earns: the clause at the path down to
-/// the list the entry `table` was given, stating that list's own `@length` maximum and echoing
-/// nothing.
-fn past_maximum_refusal(table: &str) -> String {
-    format!(
-        "1 validation error detected: Value at 'RequestItems.{table}.member' failed to satisfy \
-         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
     )
 }
 
@@ -156,52 +140,11 @@ fn every_datatype_item() -> Value {
     })
 }
 
-/// One write request as a clause about the map quotes it: both members the model declares, in
-/// that order, the one the request carried rendered and the other unset, each request structure
-/// carrying the workload-profile field the service's own request objects have. The item or key
-/// inside it is written by the one renderer every suite of this crate quotes a refused structure
-/// value with ([`crate::coral_value_rendering`]), so no suite carries a second copy of the frame.
-fn rendered_write_request(request: &Value) -> String {
-    let put = match request.get("PutRequest") {
-        Some(carried) => format!(
-            "PutRequest(item={}, workloadProfileName=null)",
-            value_map(&carried["Item"])
-        ),
-        None => "null".to_string(),
-    };
-    let delete = match request.get("DeleteRequest") {
-        Some(carried) => format!(
-            "DeleteRequest(key={}, workloadProfileName=null)",
-            value_map(&carried["Key"])
-        ),
-        None => "null".to_string(),
-    };
-    format!("WriteRequest(putRequest={put}, deleteRequest={delete})")
-}
-
-/// The whole submitted map as a clause quotes it: the entries in NAME order, because the map a
-/// request sent does not keep the order it wrote them in, and each entry's requests in the order
-/// the request listed them.
+/// The whole submitted map as a clause about the member quotes it, written by the one renderer
+/// every suite of this crate quotes a refused request map with
+/// ([`crate::coral_value_rendering`]), so no suite carries a second copy of the frame.
 fn rendered_request_items(request_items: &Value) -> String {
-    let mut entries: Vec<(&String, &Value)> = request_items
-        .as_object()
-        .unwrap_or_else(|| panic!("a RequestItems map is an object, got {request_items}"))
-        .iter()
-        .collect();
-    entries.sort_by(|one, two| one.0.cmp(two.0));
-    let rendered: Vec<String> = entries
-        .into_iter()
-        .map(|(table, requests)| {
-            let written: Vec<String> = requests
-                .as_array()
-                .unwrap_or_else(|| panic!("an entry carries a list, got {requests}"))
-                .iter()
-                .map(rendered_write_request)
-                .collect();
-            format!("{table}=[{}]", written.join(", "))
-        })
-        .collect();
-    format!("{{{}}}", rendered.join(", "))
+    write_request_items(request_items)
 }
 
 /// A table with one string partition key, polled until the create has settled.
@@ -361,19 +304,19 @@ async fn both_constraints_of_the_member_quote_one_rendering_of_the_submitted_map
         (
             "one entry one request past the maximum, its items of three datatypes",
             json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)}),
-            Broken::ValueCeiling,
+            Broken::ValueBound,
         ),
         (
             "one entry past the maximum with deletes addressing numeric keys",
             json!({TABLE: (0..MOST_REQUESTS + 1)
                 .map(|at| delete(json!({"pk": {"N": at.to_string()}})))
                 .collect::<Vec<Value>>()}),
-            Broken::ValueCeiling,
+            Broken::ValueBound,
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            Broken::ValueFloor,
+            Broken::ValueBound,
         ),
         (
             "a key that names no table, its one item of three datatypes",
@@ -441,7 +384,7 @@ async fn the_batched_read_echoes_json_where_the_write_echoes_its_requests_and_ne
     // value bound addresses the real table, so its writes would have landed had it been served.
     let past_the_bound = json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)});
     let stated = refused(&router, "a batch past the value bound", &past_the_bound).await;
-    let bound_expected = past_maximum_refusal(TABLE);
+    let bound_expected = map_value_refusal(&rendered_request_items(&past_the_bound));
     assert_eq!(
         stated, bound_expected,
         "case a batch past the value bound: expected {bound_expected:?}, got {stated:?}"

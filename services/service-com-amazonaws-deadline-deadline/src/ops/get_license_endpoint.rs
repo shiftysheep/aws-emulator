@@ -181,11 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: endpoint.status.clone(),
             status_message: endpoint.status_message(),
             vpc_id: Some(endpoint.vpc_id.clone()),
-            // The DNS name this endpoint is announced at: the host of the one endpoint this
-            // emulator answers its whole surface on, which is the only name a client can
-            // resolve and then dial (`crate::state::license_endpoint_dns_name`).
+            // The DNS name this endpoint is announced at: the name of the interface VPC
+            // endpoint its licence plane is served through, in the Region this call was
+            // signed for and in a zone this emulator answers for
+            // (`crate::state::license_endpoint_dns_name`).
             dns_name: Some(crate::state::license_endpoint_dns_name(
                 ctx.endpoint().as_str(),
+                &endpoint.license_endpoint_id,
+                &region,
             )),
             subnet_ids: Some(endpoint.subnet_ids.clone()),
             security_group_ids: Some(endpoint.security_group_ids.clone()),

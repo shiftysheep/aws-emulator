@@ -153,8 +153,22 @@ async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 }
 
 /// A key policy of `statements`, as the key service takes one.
+///
+/// Every document also keeps the account's own `kms:PutKeyPolicy`: replacing a key policy is
+/// a permission the key policy itself grants ("Required permissions: kms:PutKeyPolicy (key
+/// policy)"), and the rows below revoke an action and restore it on the same key, so a
+/// document that granted the key-policy write to nobody would be the last one the key could
+/// take. It grants no data action, so what a row states is unchanged by it.
 fn key_policy(statements: Vec<Value>) -> String {
-    json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+    let mut all = statements;
+    all.push(json!({
+        "Sid": "AccountAdministersTheKeyPolicy",
+        "Effect": "Allow",
+        "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+        "Action": "kms:PutKeyPolicy",
+        "Resource": "*",
+    }));
+    json!({ "Version": "2012-10-17", "Statement": all }).to_string()
 }
 
 /// A statement over `actions`, scoped by `condition` when the row scopes it.

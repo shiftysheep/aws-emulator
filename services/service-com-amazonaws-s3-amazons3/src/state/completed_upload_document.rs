@@ -70,6 +70,7 @@ const COMPLETED_UPLOAD_DOCUMENT: DocumentSchema = DocumentSchema {
     required: &[],
     repeatable: COMPLETED_UPLOAD_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the completion's parts list `document` for its SHAPE: an element the

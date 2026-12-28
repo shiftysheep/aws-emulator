@@ -34,6 +34,7 @@
 //! would refuse the first request once the subscription had moved on, and admit a request
 //! that was never made under that token.
 
+use super::plan_catalog::names_plan_family;
 use super::resource_set;
 use super::{ApprovalMode, SubscriptionRecord};
 use crate::ops::types::ConflictException;
@@ -41,7 +42,8 @@ use crate::ops::types::ConflictException;
 /// The members of a `CreateSubscription` request that say which subscription it asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubscriptionIdentity<'request> {
-    /// `planFamily`: the plan family the subscription is bought in.
+    /// `planFamily`: the plan family the subscription is bought in, as the request spelled
+    /// it — read as the family it NAMES ([`super::plan_catalog::names_plan_family`]).
     pub plan_family: &'request str,
     /// `planTier`: the tier within that family.
     pub plan_tier: &'request str,
@@ -59,15 +61,24 @@ impl SubscriptionIdentity<'_> {
     /// Whether this request is the one `minted` records, i.e. whether it is a replay of the
     /// call that minted the token rather than a different request carrying it.
     ///
-    /// Every identifying member has to agree. The resources are compared as the SET they
-    /// are — `resourceArns` names "the resources to include in the subscription", and a
-    /// subscription covers each named resource once however the list was ordered or
-    /// repeated — so the same resources named in another order are the same request, while
-    /// one more or one fewer resource is a different one. That comparison is the service's
-    /// one statement of the rule ([`super::resource_set`]), the same one a changing call's
-    /// token is weighed by.
+    /// Every identifying member has to agree, and each is read the way this service reads
+    /// that member everywhere else — two requests ask for the same subscription exactly when
+    /// every member of the one NAMES what the other's does.
+    ///
+    /// The resources are compared as the SET they are — `resourceArns` names "the resources
+    /// to include in the subscription", and a subscription covers each named resource once
+    /// however the list was ordered or repeated — so the same resources named in another
+    /// order are the same request, while one more or one fewer resource is a different one.
+    /// That comparison is the service's one statement of the rule ([`super::resource_set`]),
+    /// the same one a changing call's token is weighed by. The family is read by this
+    /// service's one reading of a `planFamily` ([`super::plan_catalog::names_plan_family`]),
+    /// the reading that decides which plan a request resolves to and which family rules hold
+    /// it: two spellings that name the one family ask for the one plan, so they cannot be two
+    /// requests here. `planTier` and `usageLevel` carry no such reading — a tier is matched
+    /// exactly where the catalogue weighs it ([`super::plan_catalog::Plan::offers_tier`]) —
+    /// so they are compared as stated.
     pub fn matches(&self, minted: &MintedRequest) -> bool {
-        self.plan_family == minted.plan_family
+        names_plan_family(self.plan_family, &minted.plan_family)
             && self.plan_tier == minted.plan_tier
             && self.usage_level == minted.usage_level.as_deref()
             && self.approval_mode == minted.approval_mode
@@ -91,7 +102,8 @@ impl SubscriptionIdentity<'_> {
 /// for, owned and never rewritten: what a later call carrying that token is weighed against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedRequest {
-    /// `planFamily`, as the minting request stated it.
+    /// `planFamily`, as the minting request stated it — weighed as the family it NAMES, so a
+    /// retry spelling that family another way is still this request ([`SubscriptionIdentity::matches`]).
     pub plan_family: String,
     /// `planTier`, as the minting request stated it — not the tier the subscription is on
     /// now, which an update or a due downgrade may since have changed.
@@ -152,6 +164,7 @@ pub fn client_token_parameters_differ(arn: &str) -> ConflictException {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::plan_catalog::PLAN_CATALOG;
 
     /// The ARN forms the owning services mint, which the rows below name.
     const DISTRIBUTION: &str = "arn:aws:cloudfront::000000000000:distribution/E1EXAMPLE";
@@ -179,6 +192,150 @@ mod tests {
             usage_level: None,
             resource_arns: resources,
             approval_mode: ApprovalMode::Immediate,
+        }
+    }
+
+    /// A request in the plan family `family` over `resources`, otherwise the minted
+    /// request's own parameters.
+    fn request_in<'a>(family: &'a str, resources: &'a [String]) -> SubscriptionIdentity<'a> {
+        SubscriptionIdentity {
+            plan_family: family,
+            ..request(resources)
+        }
+    }
+
+    /// RULE: the family a request states is weighed as the family it NAMES — the name
+    /// matched ignoring ASCII case, this crate's one reading of a `planFamily` — so two
+    /// spellings of one family are one request, while a value naming another family or no
+    /// family at all is another request. The rows differ along the case pattern, along which
+    /// family is named, and along how a value fails to name a family (leading, trailing and
+    /// inner space, an extra letter, the empty string).
+    #[test]
+    fn a_family_spelled_in_another_ascii_case_asks_for_the_same_subscription() {
+        let pair = vec![DISTRIBUTION.to_string(), WEB_ACL.to_string()];
+
+        // (case, the family the minting request stated, the family the replay states,
+        //  whether the replay asks for the minted subscription)
+        let rows: &[(&str, &str, &str, bool)] = &[
+            (
+                "the published spelling, replayed verbatim",
+                "CloudFront",
+                "CloudFront",
+                true,
+            ),
+            (
+                "the published spelling, replayed all lower",
+                "CloudFront",
+                "cloudfront",
+                true,
+            ),
+            (
+                "all lower, replayed all upper",
+                "cloudfront",
+                "CLOUDFRONT",
+                true,
+            ),
+            (
+                "mixed case, replayed in another mixed case",
+                "ClOuDfRoNt",
+                "cloudFRONT",
+                true,
+            ),
+            // The catalogue's other family, which the report does not cite.
+            (
+                "the other family, replayed all lower",
+                "Route53",
+                "route53",
+                true,
+            ),
+            (
+                "the other family, replayed all upper",
+                "route53",
+                "ROUTE53",
+                true,
+            ),
+            (
+                "one family replayed as the other",
+                "CloudFront",
+                "Route53",
+                false,
+            ),
+            (
+                "replayed with a leading space",
+                "CloudFront",
+                " CloudFront",
+                false,
+            ),
+            (
+                "replayed with a trailing space",
+                "CloudFront",
+                "CloudFront ",
+                false,
+            ),
+            (
+                "replayed with an inner space",
+                "CloudFront",
+                "Cloud Front",
+                false,
+            ),
+            (
+                "replayed with one more letter",
+                "CloudFront",
+                "CloudFronts",
+                false,
+            ),
+            (
+                "replayed as the empty string",
+                "CloudFront",
+                "",
+                false,
+            ),
+        ];
+
+        for (case, minting, replaying, expected) in rows {
+            let recorded = request_in(minting, &pair).to_minted_request();
+            let actual = request_in(replaying, &pair).matches(&recorded);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected matches == {expected}, got {actual} for \
+                 {replaying:?} replayed against {recorded:?}"
+            );
+        }
+
+        // Every family the catalogue offers, in the spellings that name it — so a family
+        // added to the catalogue is covered by this rule without a row of its own.
+        for plan in PLAN_CATALOG {
+            let recorded = request_in(plan.family, &pair).to_minted_request();
+            for spelling in [
+                plan.family.to_string(),
+                plan.family.to_ascii_lowercase(),
+                plan.family.to_ascii_uppercase(),
+            ] {
+                let actual = request_in(&spelling, &pair).matches(&recorded);
+                assert!(
+                    actual,
+                    "case {spelling:?}: every spelling of {:?} names the one family, so it is \
+                     the one request, got {actual}",
+                    plan.family
+                );
+            }
+        }
+
+        // The tier half carries no such reading: the published tiers are upper-case tokens
+        // the catalogue matches exactly ([`super::super::plan_catalog::Plan::offers_tier`]),
+        // so another case of a tier is another request.
+        for tier in ["free", "Free", "fREE"] {
+            let recorded = request_in("CloudFront", &pair).to_minted_request();
+            let actual = SubscriptionIdentity {
+                plan_tier: tier,
+                ..request_in("cloudfront", &pair)
+            }
+            .matches(&recorded);
+            assert!(
+                !actual,
+                "case {tier:?}: a tier is matched exactly, so this is another request, got \
+                 {actual}"
+            );
         }
     }
 

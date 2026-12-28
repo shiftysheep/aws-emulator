@@ -841,7 +841,8 @@ fn each_instance_metric_is_published_at_its_documented_granularity() {
 /// RULE: a DNS zone is created WITH its delegation — one `NS` record per name
 /// server the zone is delegated to, one per published top-level domain, and the
 /// `SOA` record that names the zone's primary name server — every one of them at
-/// the zone apex, none of them an alias, each under an id the store minted.
+/// the zone apex, none of them an alias, each under the service's own handle on
+/// the recordset it is.
 ///
 /// The rows span what the rule generalises over: how many labels the zone name
 /// has, how long it is, which characters it carries and which case it is written
@@ -856,9 +857,12 @@ fn a_created_zone_is_provisioned_with_its_delegation() {
         "a-zone-with-many-hyphen-separated-words-and-digits-0123456789.example",
     ] {
         let mut next = 0_u32;
+        let mut handles: Vec<String> = Vec::new();
         let entries = provisioned_domain_entries(case, || {
             next += 1;
-            format!("minted-{next}")
+            let handle = format!("minted-{next}");
+            handles.push(handle.clone());
+            handle
         });
         let types: Vec<&str> = entries
             .iter()
@@ -890,8 +894,17 @@ fn a_created_zone_is_provisioned_with_its_delegation() {
             );
             assert_eq!(
                 entry.id.as_deref(),
-                Some(format!("minted-{}", index + 1).as_str()),
-                "case {case}: expected the id the store minted, got {entry:?}"
+                Some(
+                    domain_entry_id(
+                        case,
+                        case,
+                        entry.r#type.as_deref().unwrap_or_default(),
+                        entry.target.as_deref().unwrap_or_default(),
+                        &handles[index],
+                    )
+                    .as_str()
+                ),
+                "case {case}: expected the service's own handle on this recordset, got {entry:?}"
             );
         }
         // Each name server is published in its own top-level domain, in the

@@ -5,8 +5,8 @@
 
 use super::*;
 
-/// Whether `role_arn` names an IAM role OF THE ACCOUNT this emulator serves — the one
-/// question this service asks of a role it is handed for an identity pool to assume.
+/// Whether `role_arn` names an IAM role Amazon Cognito may be passed — the one question this
+/// service asks of a role it is handed for an identity pool to assume.
 ///
 /// A role an identity pool is configured with is a role the caller PASSES to Amazon
 /// Cognito, and a service can only be passed a role of the account it is acting for, so a
@@ -15,23 +15,12 @@ use super::*;
 /// a value that names no role are different faults, fixed in different places.
 ///
 /// The form is read through `service_common::iam_role::role_name`, the tree's one resolution
-/// of a caller-supplied IAM ARN onto a role (the `iam` vendor, no Region, a
-/// `role/<path><name>` resource), and the ACCOUNT the ARN names has to be this one, SPELLED
-/// OUT: IAM holds a role under an account and a name, so a value whose account field is
-/// empty names a role of no account and reaches none of this one's. That is why the reading
-/// here is narrower than the shared one, which takes an empty account field for this
-/// account's because several other services' members are modelled with the account optional;
-/// nothing this service is handed a role in is.
+/// of a caller-supplied IAM ARN onto a role (the `iam` vendor, no Region, an account that is
+/// this one or NONE, a `role/<path><name>` resource). An EMPTY account field reads as this
+/// account, exactly as that shared reading takes it: a value that names no account names no
+/// OTHER account either, so the role it names is one this service may be passed (RECORDED).
 pub fn names_an_assumable_role(role_arn: &str) -> bool {
-    ::service_common::iam_role::role_name(role_arn).is_some() && names_this_account(role_arn)
-}
-
-/// Whether `role_arn`'s ACCOUNT field spells out the account this emulator serves
-/// ([`::engine::emulator_account_id`]) — read through [`::service_common::arn`], the tree's
-/// one ARN parse, as every other reading of a value's account here is.
-fn names_this_account(role_arn: &str) -> bool {
-    ::service_common::arn::parse(role_arn)
-        .is_some_and(|arn| arn.account == ::engine::emulator_account_id())
+    ::service_common::iam_role::role_name(role_arn).is_some()
 }
 
 /// How AWS words the refusal of a role a service may not be passed: a value that names

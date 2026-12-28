@@ -900,7 +900,7 @@ async fn a_request_that_cannot_be_served_is_refused_and_stores_nothing() {
             ]
             .concat(),
             400,
-            "ValidationError",
+            "InvalidParameterValue",
         ),
         (
             "an Outpost no instance of this emulator is on",

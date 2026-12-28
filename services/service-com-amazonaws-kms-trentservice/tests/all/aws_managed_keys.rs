@@ -121,8 +121,10 @@ fn assert_aws_managed(case: &str, metadata: &Value, region: &str) -> String {
     key_id
 }
 
-/// Every alias `ListAliases` reports in `region`, as (AliasName, AliasArn,
-/// TargetKeyId) triples.
+/// Every alias `ListAliases` reports in `region`, as (AliasName, AliasArn, TargetKeyId)
+/// triples — the predefined catalogue every account already holds included, each of those
+/// with an empty target until a call associates it
+/// (`super::aws_managed_alias_catalogue` owns that rule).
 async fn listed_aliases(
     router: &smithy_server_runtime::MultiServiceRouter,
     region: &str,
@@ -144,6 +146,13 @@ async fn listed_aliases(
             )
         })
         .collect()
+}
+
+/// Whether `alias_name` is one of the predefined catalogue's own names.
+fn is_catalogued(alias_name: &str) -> bool {
+    service_com_amazonaws_kms_trentservice::state::PREDEFINED_AWS_ALIAS_SERVICES
+        .iter()
+        .any(|service_name| alias_name == format!("{RESERVED_PREFIX}{service_name}"))
 }
 
 /// `DescribeKey` on a predefined Amazon Web Services alias answers the Amazon Web
@@ -183,14 +192,28 @@ async fn describe_key_associates_a_predefined_alias_with_an_aws_managed_key() {
         );
     }
 
-    // One alias and one key per row, and nothing else: the reads above created
-    // exactly what they resolved.
+    // One alias per row and nothing else of this suite's making: every name the listing
+    // reports is either a row above or one of the predefined catalogue every account
+    // already holds.
     let listed = listed_aliases(&router, REGION).await;
-    assert_eq!(
-        listed.len(),
-        predefined_rows().len(),
-        "case all rows: expected one alias per predefined name, got {listed:?}"
-    );
+    let rows: Vec<String> = predefined_rows()
+        .into_iter()
+        .map(|(_, alias)| alias)
+        .collect();
+    for (name, _, _) in &listed {
+        assert!(
+            rows.contains(name) || is_catalogued(name),
+            "case all rows: the reads above created {name}, which is neither a row nor part \
+             of the predefined catalogue, got {listed:?}"
+        );
+    }
+    for alias in &rows {
+        assert!(
+            listed.iter().any(|(name, _, _)| name == alias),
+            "case all rows: expected one alias per predefined name, {alias} is missing from \
+             {listed:?}"
+        );
+    }
 }
 
 /// The key a predefined alias resolves to is a real symmetric encryption key, not a
@@ -348,15 +371,18 @@ async fn an_identifier_outside_the_predefined_namespace_is_not_found() {
     }
 
     let listed = listed_aliases(&router, REGION).await;
-    assert!(
-        listed.is_empty(),
-        "case refused reads: a refused DescribeKey must create nothing, got {listed:?}"
-    );
+    for (name, _, _) in &listed {
+        assert!(
+            is_catalogued(name),
+            "case refused reads: a refused DescribeKey must create nothing, got {listed:?}"
+        );
+    }
     let keys = ok(&router, "ListKeys", &json!({})).await;
     assert_eq!(
-        keys["Keys"],
-        json!([]),
-        "case refused reads: a refused DescribeKey must create no key, got {keys}"
+        keys["Keys"].as_array().map(Vec::len).unwrap_or_default(),
+        service_com_amazonaws_kms_trentservice::state::PREDEFINED_AWS_ALIAS_SERVICES.len(),
+        "case refused reads: a refused DescribeKey must create no key beyond the Amazon Web \
+         Services managed catalogue every account holds, got {keys}"
     );
 }
 
@@ -409,12 +435,17 @@ async fn a_predefined_alias_is_regional_and_scoped_to_this_account() {
         );
     }
 
-    // us-east-1 holds exactly the one alias its own endpoint associated.
+    // us-east-1's own endpoint answers for the name with the key IT resolved: every other
+    // Region's key is another key, and the two out-of-scope ARNs above resolved nothing.
     let listed = listed_aliases(&router, REGION).await;
+    let (_, _, target) = listed
+        .iter()
+        .find(|(name, _, _)| *name == alias)
+        .unwrap_or_else(|| panic!("case out-of-scope ARNs: {alias} must be listed, got {listed:?}"));
     assert_eq!(
-        listed.len(),
-        1,
-        "case out-of-scope ARNs: us-east-1 holds one alias, got {listed:?}"
+        *target, per_region[0].1,
+        "case out-of-scope ARNs: us-east-1 must report the key its own endpoint resolved, got \
+         {listed:?}"
     );
 }
 

@@ -244,7 +244,8 @@ async fn collect_until(
 fn manifest_digest(marker: &str) -> String {
     use sha2::{Digest, Sha256};
     // The manifest bytes the shared `push` helper sends for this row.
-    let manifest = json!({"schemaVersion": 2, "marker": marker}).to_string();
+    let manifest =
+        json!({"schemaVersion": 2, "layers": [{"size": 1}], "marker": marker}).to_string();
     format!("sha256:{}", hex::encode(Sha256::digest(manifest.as_bytes())))
 }
 
@@ -388,7 +389,12 @@ async fn a_push_reaches_the_matching_rules_queue_target() {
         "PutImage",
         &json!({
             "repositoryName": repository,
-            "imageManifest": json!({"schemaVersion": 2, "marker": repeated.marker}).to_string(),
+            "imageManifest": json!({
+                "schemaVersion": 2,
+                "layers": [{"size": 1}],
+                "marker": repeated.marker,
+            })
+            .to_string(),
             "imageTag": repeated.tag,
         }),
         "ImageAlreadyExistsException",

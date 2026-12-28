@@ -11,6 +11,13 @@
 //! for: a group whose member Amazon EC2 is no longer running is short of the units that
 //! member was providing, and the group launches what that shortfall needs.
 //!
+//! A member it STOPPED running is condemned on the same terms: a stopped instance serves
+//! nothing, which is why Amazon EC2 Auto Scaling's own check "indicat[es] it has been
+//! terminated or stopped" ([`EC2_INSTANCE_GONE_REASON`]) — so the verdict is reached for
+//! every state Amazon EC2 holds the instance in other than the two it serves in
+//! ([`super::ec2_instances::out_of_service`]), and the instance a caller of Amazon EC2's own
+//! `StopInstances` parked is replaced exactly as one it terminated is.
+//!
 //! That is a change the CLOCK owes rather than one a later request asks for — the health
 //! check runs whether or not anybody calls — so it is materialised by
 //! [`super::AutoScalingState::materialize_due`] like every other due change of this store,
@@ -32,7 +39,7 @@
 //! suspended the group reaches no verdict about it at all.
 //!
 //! Nothing is taken out on an assumption: the ids come from Amazon EC2's own store
-//! ([`super::ec2_instances::gone`]), and an engine carrying no Amazon EC2 store at all
+//! ([`super::ec2_instances::out_of_service`]), and an engine carrying no Amazon EC2 store at all
 //! leaves every group exactly as it stands.
 
 use std::collections::BTreeSet;
@@ -112,7 +119,7 @@ impl AutoScalingState {
             .iter()
             .flat_map(|(_, instance_ids)| instance_ids.iter().cloned())
             .collect();
-        let Some(gone) = ec2_instances::gone(engine, &every_member) else {
+        let Some(gone) = ec2_instances::out_of_service(engine, &every_member) else {
             return;
         };
         if gone.is_empty() {

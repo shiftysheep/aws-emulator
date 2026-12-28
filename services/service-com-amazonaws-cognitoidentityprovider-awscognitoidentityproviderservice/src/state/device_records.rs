@@ -186,7 +186,7 @@ impl DeviceOrigin {
 /// The header a request states the address it was made FROM in, whose first entry
 /// is the client's own — the same reading every other service of this tree takes
 /// of a request's source address.
-const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 
 /// The address a request carries when nothing stated the hop it was forwarded
 /// for: this emulator serves its API over the loopback interface, so a connection
@@ -201,10 +201,21 @@ const LOOPBACK_SOURCE_ADDRESS: &str = "127.0.0.1";
 /// request could have been made from, so the connection's own host is read.
 #[must_use]
 pub fn request_source_address(parts: &::http::request::Parts) -> String {
-    parts
-        .headers
-        .get(FORWARDED_FOR_HEADER)
-        .and_then(|value| value.to_str().ok())
+    source_address_of(
+        parts
+            .headers
+            .get(FORWARDED_FOR_HEADER)
+            .and_then(|value| value.to_str().ok()),
+    )
+}
+
+/// The same address, read from the stated chain itself rather than from a request's
+/// headers: what a surface holding the header's value — the hosted sign-in pages, which
+/// serve a request of their own — reads it through, so one request's source address cannot
+/// be read two ways.
+#[must_use]
+pub fn source_address_of(forwarded_for: Option<&str>) -> String {
+    forwarded_for
         .and_then(|value| value.split(',').next())
         .map(str::trim)
         .and_then(|address| address.parse::<::std::net::IpAddr>().ok())
@@ -255,16 +266,34 @@ pub fn registering_sdk(parts: &::http::request::Parts) -> String {
     format!("{SDK_PRODUCT_PREFIX}{product}")
 }
 
-/// The `<platform>-<version>` of the `aws-sdk-<platform>/<version>` product `agent`
-/// names, or `None` when it names none that fits the modelled attribute value.
-fn sdk_product(agent: &str) -> Option<String> {
+/// The `<name>/<version>` products the agent `agent` states, in the order it states
+/// them.
+///
+/// The ONE reading this crate takes of that field of the AWS SDKs and Tools user-agent
+/// format, so the SDK a device records and the device a session is reported as active
+/// from ([`crate::state::SessionActivity`]) read one agent the same way.
+pub fn agent_products(agent: &str) -> impl Iterator<Item = (&str, &str)> {
     agent
         .split_whitespace()
         .filter_map(|product| product.split_once('/'))
-        .find_map(|(name, version)| {
-            let platform = name.strip_prefix(SDK_PRODUCT_PREFIX)?;
-            reported_product(platform, version)
-        })
+}
+
+/// The value the agent `agent` states for the metadata field `prefix` names
+/// (`lang/<language>#<version>`, `os/<name>#<version>`), and `None` for an agent stating
+/// no such field. The first such field answers: one agent states each of them once.
+pub fn agent_metadata<'a>(agent: &'a str, prefix: &str) -> Option<&'a str> {
+    agent
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix(prefix))
+}
+
+/// The `<platform>-<version>` of the `aws-sdk-<platform>/<version>` product `agent`
+/// names, or `None` when it names none that fits the modelled attribute value.
+fn sdk_product(agent: &str) -> Option<String> {
+    agent_products(agent).find_map(|(name, version)| {
+        let platform = name.strip_prefix(SDK_PRODUCT_PREFIX)?;
+        reported_product(platform, version)
+    })
 }
 
 /// The `<language>-<version>` of the `lang/<language>#<version>` metadata `agent`
@@ -274,13 +303,8 @@ fn sdk_product(agent: &str) -> Option<String> {
 /// format's metadata, and the `/` an SDK that spells the pair as a product of its own
 /// uses; both are read, so the language is taken however the agent wrote it.
 fn stated_language(agent: &str) -> Option<String> {
-    agent
-        .split_whitespace()
-        .filter_map(|metadata| metadata.strip_prefix(LANGUAGE_METADATA_PREFIX))
-        .find_map(|stated| {
-            let (language, version) = stated.split_once(['#', '/'])?;
-            reported_product(language, version)
-        })
+    let (language, version) = agent_metadata(agent, LANGUAGE_METADATA_PREFIX)?.split_once(['#', '/'])?;
+    reported_product(language, version)
 }
 
 /// `<platform>-<version>` as the attribute reports it, or `None` for a pair that

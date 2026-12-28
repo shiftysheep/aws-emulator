@@ -15,9 +15,12 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::catalog_published_control_arns;
+use service_com_amazonaws_controlcatalog_controlcatalog::state::mapping_only_common_control_arns;
 use service_com_amazonaws_controlcatalog_controlcatalog::state::ComAmazonawsControlcatalogControlcatalogState as Catalog;
 use service_com_amazonaws_controlcatalog_controlcatalog::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::controlcatalog_published_asset_library::serves_no_common_control_set;
 
 /// A SigV4 `Authorization` header whose credential scope names this service: that
 /// scope is how the router picks the service which claims a request. The signature
@@ -542,8 +545,11 @@ async fn common_controls_are_narrowed_to_the_objective_they_belong_to() {
         let body = format!(r#"{{"CommonControlFilter":{{"Objectives":[{{"Arn":"{arn}"}}]}}}}"#);
         let filtered = drain(&emulator, "/common-controls", "CommonControls", Some(2), &body).await;
         assert!(
-            !filtered.is_empty(),
-            "case objective {arn}: every seeded objective has common controls under it"
+            filtered.is_empty() == serves_no_common_control_set(arn),
+            "case objective {arn}: every seeded objective has common controls under it, \
+             except the one `controlcatalog_published_asset_library`'s census names, got {} \
+             rows",
+            filtered.len()
         );
         for common_control in &filtered {
             assert_eq!(
@@ -998,6 +1004,10 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
         .iter()
         .filter_map(|common_control| common_control["Arn"].as_str())
         .collect();
+    // The common controls a mapping row names by the identifier the catalog publishes them
+    // under without this emulator holding their own published entry: `ListCommonControls`
+    // reports an entry, so it does not reach those.
+    let published_common_control_arns = mapping_only_common_control_arns();
 
     for mapping in &mappings {
         let control_arn = mapping["ControlArn"].as_str().unwrap_or_default();
@@ -1013,9 +1023,10 @@ async fn control_mappings_resolve_to_the_catalog_and_every_filter_narrows() {
                     .as_str()
                     .unwrap_or_default();
                 assert!(
-                    common_control_arns.contains(target),
-                    "case mapping {mapping}: {target} is not a common control \
-                     ListCommonControls returns"
+                    common_control_arns.contains(target)
+                        || published_common_control_arns.iter().any(|arn| arn == target),
+                    "case mapping {mapping}: {target} is named by no identifier the catalog \
+                     publishes a common control under"
                 );
             }
             "RELATED_CONTROL" => {

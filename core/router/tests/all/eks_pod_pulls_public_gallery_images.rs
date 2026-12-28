@@ -71,7 +71,7 @@ const GALLERY_TAG: &str = "1";
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The host AWS publishes the gallery at, which a reference written by hand carries.

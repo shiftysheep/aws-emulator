@@ -350,11 +350,7 @@ pub fn selected_strategies(
                         .declared_strategy(name)
                         .is_none_or(|strategy| strategy.r#type != selector.memory_type)
                     {
-                        return Err(undeclared_strategy(
-                            field,
-                            name,
-                            Some(&selector.memory_type),
-                        ));
+                        return Err(undeclared_strategy(field, name, &selector.memory_type));
                     }
                     selected.insert(name.clone());
                 }
@@ -500,36 +496,59 @@ pub fn check_strategy_name(field: &str, name: &str) -> Result<(), ValidationExce
     ))
 }
 
-/// The refusal a strategy name the space does not declare earns.
+/// The refusal a SELECTOR naming a strategy the space does not declare of the type the
+/// selector asked for it under earns — the read side, where `memoryStrategies` narrows a
+/// listing or a search.
 ///
-/// One sentence wherever an operation names a strategy of a space, because the request is
-/// wrong in exactly one way however it was reached — the space declares no strategy of that
-/// name, whether it declares none at all or declares one of another type:
+/// One sentence however the name misses, because the request is wrong in exactly one way —
+/// the space declares no strategy of that name and that type, whether it declares none at
+/// all or declares one of another type:
 /// `No strategy named '<name>' of type <memoryType> exists in this space.` The fixed text is
 /// `No strategy named '`, `' of type ` and ` exists in this space.`, and the variable parts
-/// are the submitted name, quoted, and the memory type the request asked for it under. The
+/// are the submitted name, quoted, and the memory type the selector asked for it under. The
 /// space is not named and no remediation clause follows: the caller already supplied the
 /// space, and the sentence reports only what was wrong.
 ///
-/// A request that names a strategy WITHOUT a type — `CreateMemory`, where "the memory's type
-/// comes from that strategy" rather than from the request — has no type to report, so the
-/// `of type` clause is left out of the same sentence.
-///
 /// The `memoryStrategies` doc states the answer — "A name that is not a declared strategy
-/// of that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
-/// the requirement, "The space must already declare the strategy". `field` names the member
-/// the name was read from, which the refusal reports in its field list rather than in the
-/// sentence.
-pub fn undeclared_strategy(
-    field: &str,
-    name: &str,
-    memory_type: Option<&str>,
-) -> ValidationException {
-    let of_type = memory_type
-        .map_or_else(String::new, |memory_type| format!(" of type {memory_type}"));
+/// of that type fails with `ValidationException`". `field` names the member the name was
+/// read from, which the refusal reports in its field list rather than in the sentence.
+///
+/// A WRITE that submits a pre-formed memory to a strategy carries no type of its own and is
+/// worded for its own remedy: see [`undeclared_strategy_for_write`].
+pub fn undeclared_strategy(field: &str, name: &str, memory_type: &str) -> ValidationException {
     invalid_field(
         field,
-        format!("No strategy named '{name}'{of_type} exists in this space."),
+        format!("No strategy named '{name}' of type {memory_type} exists in this space."),
+        "fieldValidationFailed",
+    )
+}
+
+/// The refusal a WRITE that submits a pre-formed memory to a strategy the space does not
+/// declare earns — `CreateMemory`, where the strategy is named by `name` alone.
+///
+/// `<member> '<name>' does not match any strategy declared on space <spaceId>; declare the
+/// strategy before submitting a pre-formed memory to it`. The fixed text is `' does not
+/// match any strategy declared on space ` and `; declare the strategy before submitting a
+/// pre-formed memory to it`; the variable parts are the member the name was read from, that
+/// name single-quoted, and the space the request named.
+///
+/// It is worded for the write rather than as the read's sentence, because the two refusals
+/// leave the caller with different work: a read's selector can simply drop the name, while
+/// a write cannot proceed until the space declares the strategy — "The space must already
+/// declare the strategy, and the memory's type comes from that strategy". No memory type is
+/// reported for the same reason: the type comes FROM the strategy, so a request that matches
+/// no strategy has none to report.
+pub fn undeclared_strategy_for_write(
+    field: &str,
+    name: &str,
+    space_id: &str,
+) -> ValidationException {
+    invalid_field(
+        field,
+        format!(
+            "{field} '{name}' does not match any strategy declared on space {space_id}; \
+             declare the strategy before submitting a pre-formed memory to it"
+        ),
         "fieldValidationFailed",
     )
 }

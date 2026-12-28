@@ -17,18 +17,16 @@
 //! ARN this endpoint's region holds no cluster for is `NotFoundException`, and a
 //! cluster whose client authentication does not turn SASL/SCRAM on has nothing
 //! to authenticate with those secrets ([`crate::state::SASL_SCRAM_NOT_ENABLED_MESSAGE`]).
-//! The ORDER between them follows what each decision has to READ. Everything
-//! that is a function of the REQUEST ALONE — the form of the references it
-//! carries, which names no resource to resolve — is decided before any resource
-//! is resolved: first the `ClusterArn`'s own form, then every `SecretArnList`
-//! entry's. Only once the request is readable end to end is the cluster it
-//! addresses resolved, so a batch naming a secret reference this service cannot
-//! read is refused on that reference even when its cluster is one this endpoint
-//! holds no record of — no amount of cluster provisioning makes such an entry
-//! readable, so the caller is told about its input rather than about a resource.
-//! A batch that IS readable end to end and addresses a cluster this endpoint
-//! holds no record of is answered as that absence, ahead of every gate taken off
-//! the cluster RECORD.
+//! The ORDER between them follows the REFERENCE each decision is about. The
+//! `ClusterArn`'s own form comes first, because a value that names no cluster at
+//! all can be resolved nowhere. Then the `SecretArnList` entries are read, from
+//! the REQUEST alone: an entry this service cannot read as a Secrets Manager
+//! secret reference refuses the whole batch whatever cluster it is addressed to,
+//! because such a value names no secret anywhere and no state of the cluster
+//! could make it readable. Only a batch every entry of which is readable reaches
+//! the cluster, which is RESOLVED next: a batch addressed to a cluster this
+//! endpoint holds no record of is answered as that absence, ahead of every gate
+//! taken off the cluster RECORD.
 //! Before the client-authentication test, the cluster's STATE is what decides
 //! whether its secret set can be acted on at all: a cluster outside
 //! [`crate::state::CLUSTER_STATES_SCRAM_SECRETS_ARE_SERVED_FROM`] is refused on
@@ -231,14 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Then every entry of the BODY, still before anything is resolved:
-        // whether this call can READ what it was handed is a function of the
-        // request alone, so an entry that is no ARN at all, an ARN of another
-        // service, or one of Secrets Manager naming no secret is refused here —
-        // ahead of resolving the cluster the batch addresses, because a reference
-        // this service cannot read names no secret whichever cluster the request
-        // is addressed to, and no cluster the caller could provision would make it
-        // readable.
+        // Then every entry of the BODY, read as a Secrets Manager secret reference
+        // from the REQUEST alone: an entry that is no ARN at all, an ARN of
+        // another service, or one that is no secret reference is a value this
+        // service cannot read, so the whole batch is refused and nothing is
+        // stored — and that is answered ahead of the cluster the batch addresses,
+        // because a reference the operation cannot read names nothing whatever
+        // cluster it would have been associated with, and no provisioning of that
+        // cluster could make it readable.
         if input
             .secret_arn_list
             .iter()
@@ -247,11 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(secret_arn_invalid());
         }
 
-        // Only once the request is readable end to end is the CLUSTER it names
-        // resolved. The batch names secrets of one cluster, so a readable request
-        // whose cluster this endpoint holds none of acts on nothing and is
-        // answered as that absence, ahead of every gate taken off the cluster
-        // record. Resolved through
+        // The CLUSTER the batch addresses is resolved next: the batch names
+        // secrets of one cluster, so a request whose cluster this endpoint holds
+        // none of acts on nothing and is answered as that absence — ahead of
+        // every gate taken off the cluster RECORD, because the resource the
+        // call is addressed to is what decides whether there is anything to judge
+        // them against. Resolved through
         // the settling lookup, as every operation that reaches a cluster does,
         // so this writer and the readers agree about which clusters this
         // endpoint holds and about what the clock already owed them; the lock is

@@ -200,6 +200,14 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION => {
             Some(Provisioner::RedshiftEventSubscription)
         }
+        redshift_snapshot_schedules::REDSHIFT_SNAPSHOT_SCHEDULE => {
+            Some(Provisioner::RedshiftSnapshotSchedule)
+        }
+        redshift_usage_limits::REDSHIFT_USAGE_LIMIT => Some(Provisioner::RedshiftUsageLimit),
+        redshift_scheduled_actions::REDSHIFT_SCHEDULED_ACTION => {
+            Some(Provisioner::RedshiftScheduledAction)
+        }
+        redshift_cluster_snapshots::REDSHIFT_SNAPSHOT => Some(Provisioner::RedshiftSnapshot),
         EVENTS_RULE => Some(Provisioner::EventsRule),
         EVENTS_EVENT_BUS => Some(Provisioner::EventsEventBus),
         EVENTS_EVENT_BUS_POLICY => Some(Provisioner::EventsEventBusPolicy),
@@ -501,6 +509,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
         CODEGURUPROFILER_PROFILING_GROUP => Some(Provisioner::CodeGuruProfilerProfilingGroup),
+        internetmonitor_monitors::INTERNETMONITOR_MONITOR => {
+            Some(Provisioner::InternetMonitorMonitor)
+        }
         // Each Security Hub V2 resource names which of the three it is, so the one set of
         // arms serves every type; the catalogue still lists every provisioned type here.
         securityhub_v2::SECURITYHUB_HUB_V2
@@ -515,6 +526,17 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         }
         CHATBOT_CUSTOM_ACTION => Some(Provisioner::ChatbotCustomAction),
         SUPPORTAUTHZ_SUPPORT_PERMIT => Some(Provisioner::SupportAuthZSupportPermit),
+        // Each AWS Glue DataBrew resource names which of the six it is, so the one set of arms
+        // serves all of them ([`databrew_resources::resource_of`] is the one reading of those
+        // type names).
+        databrew_resources::DATABREW_DATASET
+        | databrew_resources::DATABREW_JOB
+        | databrew_resources::DATABREW_PROJECT
+        | databrew_resources::DATABREW_RECIPE
+        | databrew_resources::DATABREW_RULESET
+        | databrew_resources::DATABREW_SCHEDULE => {
+            databrew_resources::resource_of(resource_type).map(Provisioner::DataBrewResource)
+        }
         CONFIG_CONFIGURATION_RECORDER => Some(Provisioner::ConfigConfigurationRecorder),
         CONFIG_DELIVERY_CHANNEL => Some(Provisioner::ConfigDeliveryChannel),
         CONFIG_CONFIG_RULE => Some(Provisioner::ConfigConfigRule),
@@ -724,6 +746,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 appstream_resources::resource_of(resource_type)
                     .map(Provisioner::AppStreamResource)
             })
+            // The seven further Amazon AppStream 2.0 types are catalogued beside their own
+            // arms the same way ([`appstream_estate`]).
+            .or_else(|| {
+                appstream_estate::resource_of(resource_type).map(Provisioner::AppStreamEstate)
+            })
             // The five EC2 Image Builder types are catalogued beside their own arms the same
             // way ([`imagebuilder_resources`]).
             .or_else(|| {
@@ -758,6 +785,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 transcribe_resources::resource_of(resource_type)
                     .map(Provisioner::TranscribeResource)
+            })
+            // Amazon Translate's two types are catalogued beside their own arms the same way
+            // ([`translate_resources`]).
+            .or_else(|| {
+                translate_resources::resource_of(resource_type)
+                    .map(Provisioner::TranslateResource)
             }),
     }
 }

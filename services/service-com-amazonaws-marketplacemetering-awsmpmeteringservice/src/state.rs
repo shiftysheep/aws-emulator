@@ -24,8 +24,8 @@
 //! * `registrations` makes `RegisterUsage` stable: the signature is minted once per
 //!   (product, public-key version, nonce) and read back on every later call.
 //! * `metering_records` is the ledger `MeterUsage` and `BatchMeterUsage` both append
-//!   to, with `dedup_index` and `idempotency` as the two indexes over it that decide
-//!   a replay from a conflict.
+//!   to, with `dedup_index`, `hour_index` and `idempotency` as the indexes over it that
+//!   decide a replay from a conflict.
 //!
 //! Every quantity in the ledger and its indexes is a [`Quantity`] — the value, not the
 //! member or the text it arrived in — so the child `quantity` module is the one place
@@ -236,6 +236,22 @@ impl MeteringRecord {
         }
     }
 
+    /// Whether this record meters the usage a key's leading components name — the product,
+    /// the agreement (empty for usage that named none), ONE form of the buyer and the
+    /// dimension. The span the key's last component names is compared by the caller.
+    fn meters_scope(
+        &self,
+        product_code: &str,
+        license_arn: &str,
+        customer: &str,
+        dimension: &str,
+    ) -> bool {
+        self.dimension == *dimension
+            && self.product_code == *product_code
+            && self.license_arn.as_deref().unwrap_or_default() == license_arn
+            && self.customer().names(customer)
+    }
+
     /// Whether this record occupies `key` — the comparison [`Self::dedup_keys`] expresses,
     /// taken over the record's own members instead, so looking a key up in the ledger
     /// builds no key of its own.
@@ -243,27 +259,46 @@ impl MeteringRecord {
     pub fn occupies(&self, key: &DedupKey) -> bool {
         let (product_code, license_arn, customer, dimension, timestamp_secs) = key;
         *timestamp_secs == self.timestamp_secs
-            && self.dimension == *dimension
-            && self.product_code == *product_code
-            && self.license_arn.as_deref().unwrap_or_default() == *license_arn
-            && self.customer().names(customer)
+            && self.meters_scope(product_code, license_arn, customer, dimension)
     }
 
-    /// Every [`DedupKey`] this record occupies: one per form its buyer is named by, so the
-    /// instant it metered is taken whichever form a later call spells that buyer in.
-    ///
-    /// No `#[must_use]`: an `impl Iterator` return already carries one, and this crate's
-    /// clippy refuses the second (`clippy::double_must_use`).
-    pub fn dedup_keys(&self) -> impl Iterator<Item = DedupKey> + '_ {
+    /// Whether this record occupies `key`'s HOUR — the comparison [`Self::hour_keys`]
+    /// expresses, taken over the record's own members, so walking the ledger for an hour
+    /// builds no key per record either.
+    #[must_use]
+    pub fn occupies_hour(&self, key: &HourKey) -> bool {
+        let (product_code, license_arn, customer, dimension, hour_start_secs) = key;
+        *hour_start_secs == hour_bounds(self.timestamp_secs).0
+            && self.meters_scope(product_code, license_arn, customer, dimension)
+    }
+
+    /// Every key this record occupies at one span, one per form its buyer is named by, so
+    /// the usage it metered is taken whichever form a later call spells that buyer in.
+    fn keys_spanning(&self, span_secs: i64) -> impl Iterator<Item = DedupKey> + '_ {
         self.customer().forms().map(move |form| {
             dedup_key(
                 &self.product_code,
                 self.license_arn.as_deref().unwrap_or_default(),
                 form,
                 &self.dimension,
-                self.timestamp_secs,
+                span_secs,
             )
         })
+    }
+
+    /// Every [`DedupKey`] this record occupies: one per form its buyer is named by, at the
+    /// INSTANT the record reported.
+    ///
+    /// No `#[must_use]`: an `impl Iterator` return already carries one, and this crate's
+    /// clippy refuses the second (`clippy::double_must_use`).
+    pub fn dedup_keys(&self) -> impl Iterator<Item = DedupKey> + '_ {
+        self.keys_spanning(self.timestamp_secs)
+    }
+
+    /// Every [`HourKey`] this record occupies: the same keys at the HOUR the record's
+    /// instant falls in, the span `MeterUsage`'s once-per-hour rule de-duplicates over.
+    pub fn hour_keys(&self) -> impl Iterator<Item = HourKey> + '_ {
+        self.keys_spanning(hour_bounds(self.timestamp_secs).0)
     }
 }
 
@@ -274,10 +309,8 @@ impl MeteringRecord {
 /// The instant is the key's last component and is held as reported, not rounded: a usage
 /// record is "a quantity of usage for a given product, customer, dimension and time"
 /// (`UsageRecord`), so two reports a second apart are two records. An operation that
-/// de-duplicates over a COARSER span searches the key range that span covers instead —
-/// which is what `MeterUsage`'s once-per-hour rule is
-/// ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::dedup_entry_in_hour`]),
-/// and the reason the instant sorts last.
+/// de-duplicates over a COARSER span is indexed at that span instead — which is what
+/// `MeterUsage`'s once-per-hour rule is ([`HourKey`]).
 ///
 /// The customer component is a form, not a chosen preferred spelling: a record is indexed
 /// under every form its buyer is named by and a lookup is taken over the whole pair, so
@@ -288,6 +321,17 @@ impl MeteringRecord {
 /// multiple purchases per Amazon Web Services account"), so usage reported under two
 /// agreements is two records rather than one repeated record.
 pub type DedupKey = (String, String, String, String, i64);
+
+/// The key `MeterUsage`'s once-per-hour rule de-duplicates by: the same product, license,
+/// buyer form and dimension a [`DedupKey`] names, with the HOUR a record's instant falls
+/// in — the instant "rounded down to the hour", held as that hour's first whole second —
+/// in place of the instant itself.
+///
+/// A span, not an instant, so every report of one hour takes ONE key, and the entry that
+/// key holds is the record the hour was FIRST metered with whatever second in the hour each
+/// later report of it names
+/// ([`ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::record_usage`]).
+pub type HourKey = DedupKey;
 
 /// What a de-duplication hit replays: the record already stored for the key, and the
 /// quantity it was stored with (a different quantity is a duplicate request).
@@ -407,10 +451,10 @@ pub type Registrations = BoundedMap<RegistrationKey, Registration, MAX_REGISTRAT
 /// Every store a caller can grow is bounded. The three published maps
 /// (`registration_tokens`, `products`, `licenses`) are GROWN only by the publication
 /// seam, which no request reaches and which bounds them at [`MAX_PUBLISHED_GRANTS`]; the
-/// ledger is capped at [`MAX_METERING_RECORDS`] with its index held to one entry per form
-/// each stored record names its buyer by (at most two); and the two caller-keyed stores
-/// are capped and evicted on their own terms (see [`IdempotencyLedger`] and
-/// [`Registrations`]).
+/// ledger is capped at [`MAX_METERING_RECORDS`] with each of its two indexes held to one
+/// entry per form each stored record names its buyer by (at most two); and the two
+/// caller-keyed stores are capped and evicted on their own terms (see
+/// [`IdempotencyLedger`] and [`Registrations`]).
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// Registration tokens, keyed by the token itself. Published by the service that
@@ -436,9 +480,19 @@ pub struct ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// the two forms a record can carry.
     ///
     /// Each entry names the OLDEST record the ledger holds under its key — the record
-    /// already recorded for that hour — so what the once-per-hour rule replays cannot be
-    /// changed by a later report of the same hour.
+    /// already recorded at that INSTANT — so what a repeat of that instant replays cannot
+    /// be changed by a later record of it.
     pub dedup_index: BTreeMap<DedupKey, DedupEntry>,
+    /// Index over [`Self::metering_records`] by [`HourKey`] — the same entries at the HOUR
+    /// each stored record's instant falls in ([`MeteringRecord::hour_keys`]), written and
+    /// evicted beside [`Self::dedup_index`] and bounded the same way.
+    ///
+    /// This is what `MeterUsage`'s once-per-hour rule is answered from, and the hour is a
+    /// key of its own rather than a range over the instants of [`Self::dedup_index`]
+    /// because the record an hour answers with is the one it was FIRST METERED with, which
+    /// is a question about the order records were recorded in and not about which of them
+    /// reports the earliest second of the hour.
+    pub hour_index: BTreeMap<HourKey, DedupEntry>,
     /// Index over [`Self::metering_records`] by `ClientToken`. At most
     /// [`MAX_IDEMPOTENCY_TOKENS`] entries.
     pub idempotency: IdempotencyLedger,
@@ -477,15 +531,21 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
     /// A key's index entry names the record ALREADY recorded under it and is never
     /// repointed by a later record of the same key: `MeterUsage` — "You can't modify
     /// values after they're recorded" — so the id and quantity the once-per-hour rule
-    /// answers with stay the ones that hour was first metered with. A second record for
-    /// one key is what the `ClientToken` regime appends, the hour being no de-duplication
-    /// key there; it joins the ledger without touching the index.
+    /// answers with stay the ones that hour was FIRST metered with, wherever in the hour a
+    /// later record's instant falls, EARLIER instants included. A second record of one hour
+    /// is what the `ClientToken` regime appends, the hour being no de-duplication key
+    /// there; it joins the ledger without touching either index entry it would fill.
     pub fn record_usage(&mut self, record: MeteringRecord) {
         let entry = record.as_dedup_entry();
         // Under EVERY form the record names its buyer by, so a later call naming the same
-        // buyer by its other form finds this usage already metered.
+        // buyer by its other form finds this usage already metered — and under both spans
+        // the ledger is de-duplicated over, the instant the record reports and the hour
+        // that instant falls in.
         for key in record.dedup_keys() {
             self.dedup_index.entry(key).or_insert_with(|| entry.clone());
+        }
+        for key in record.hour_keys() {
+            self.hour_index.entry(key).or_insert_with(|| entry.clone());
         }
         self.metering_records.push_back(record);
         while self.metering_records.len() > MAX_METERING_RECORDS {
@@ -501,13 +561,32 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
                     // The record the entry named is gone, so the entry moves on to the
                     // oldest record the ledger still holds under that key — and is dropped
                     // only where the key holds none, so the index neither outlives its
-                    // record nor forgets an hour the ledger still has a record for.
+                    // record nor forgets an instant the ledger still has a record for.
                     match self.oldest_dedup_entry(&key) {
                         Some(remaining) => {
                             self.dedup_index.insert(key, remaining);
                         }
                         None => {
                             self.dedup_index.remove(&key);
+                        }
+                    }
+                }
+            }
+            for key in evicted.hour_keys() {
+                if self
+                    .hour_index
+                    .get(&key)
+                    .is_some_and(|entry| entry.metering_record_id == evicted.metering_record_id)
+                {
+                    // The same rule over the hour: the entry moves on to the oldest record
+                    // the ledger still holds in that hour, and is dropped only once the
+                    // hour holds none.
+                    match self.oldest_entry_in_hour(&key) {
+                        Some(remaining) => {
+                            self.hour_index.insert(key, remaining);
+                        }
+                        None => {
+                            self.hour_index.remove(&key);
                         }
                     }
                 }
@@ -526,6 +605,15 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
         self.metering_records
             .iter()
             .find(|record| record.occupies(key))
+            .map(MeteringRecord::as_dedup_entry)
+    }
+
+    /// The same walk over `key`'s HOUR: what the oldest record the ledger still holds in
+    /// that hour replays ([`MeteringRecord::occupies_hour`]), if the hour holds one.
+    fn oldest_entry_in_hour(&self, key: &HourKey) -> Option<DedupEntry> {
+        self.metering_records
+            .iter()
+            .find(|record| record.occupies_hour(key))
             .map(MeteringRecord::as_dedup_entry)
     }
 
@@ -561,15 +649,20 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
         })
     }
 
-    /// The earliest record already stored for this product/license/customer/dimension
-    /// anywhere in the HOUR `timestamp_secs` falls in, if any.
+    /// The record this product/license/customer/dimension was FIRST metered with in the
+    /// HOUR `timestamp_secs` falls in, if that hour holds one.
     ///
     /// This is what `MeterUsage`'s once-per-hour rule is judged against — "The Timestamp
     /// request parameter is rounded down to the hour and used to enforce this once-per-hour
-    /// rule for idempotency" — and it is a search over the keys that hour covers rather
-    /// than a rounded key, so the ledger keeps every record at the instant it was reported
-    /// (see [`DedupKey`]). The earliest instant in the hour is the record that hour was
-    /// metered with, which is the id a repeat of it replays.
+    /// rule for idempotency" — so the lookup rounds the reported instant down to the hour
+    /// and reads the entry that hour was indexed under ([`HourKey`]), while the ledger keeps
+    /// every record at the instant it was reported (see [`DedupKey`]).
+    ///
+    /// The entry is the record RECORDED FIRST in that hour, not the one reporting the
+    /// earliest second of it: a record is recorded as it arrives and "You can't modify
+    /// values after they're recorded", so a further record of a metered hour — which only
+    /// the `ClientToken` regime can append — never repoints what the hour answers, whether
+    /// the instant it reports falls before or after the record already there.
     ///
     /// The buyer is read as the whole pair of members, exactly as
     /// [`Self::dedup_entry_at_instant`] reads it.
@@ -581,14 +674,14 @@ impl ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState {
         dimension: &str,
         timestamp_secs: i64,
     ) -> Option<&DedupEntry> {
-        let (first_secs, last_secs) = hour_bounds(timestamp_secs);
         customer.forms().find_map(|form| {
-            let from = dedup_key(product_code, license_arn, form, dimension, first_secs);
-            let through = dedup_key(product_code, license_arn, form, dimension, last_secs);
-            self.dedup_index
-                .range(from..=through)
-                .next()
-                .map(|(_, entry)| entry)
+            self.hour_index.get(&hour_key(
+                product_code,
+                license_arn,
+                form,
+                dimension,
+                timestamp_secs,
+            ))
         })
     }
 }
@@ -608,6 +701,25 @@ pub fn dedup_key(
         customer.to_string(),
         dimension.to_string(),
         timestamp_secs,
+    )
+}
+
+/// The [`HourKey`] for usage reported at `timestamp_secs`: the same key with the instant
+/// "rounded down to the hour" (`MeterUsage`), i.e. held as the first whole second of the
+/// hour it falls in.
+pub fn hour_key(
+    product_code: &str,
+    license_arn: &str,
+    customer: &str,
+    dimension: &str,
+    timestamp_secs: i64,
+) -> HourKey {
+    dedup_key(
+        product_code,
+        license_arn,
+        customer,
+        dimension,
+        hour_bounds(timestamp_secs).0,
     )
 }
 

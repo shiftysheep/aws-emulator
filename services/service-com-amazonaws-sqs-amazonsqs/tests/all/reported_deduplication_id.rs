@@ -3,31 +3,36 @@
 //! What a receive reports under `MessageDeduplicationId`, driven over the wire (`POST /` with
 //! `X-Amz-Target: AmazonSQS.<Operation>`) through the shared harness in [`super::support`].
 //!
-//! THE RULE, from the attribute's own entry in `ReceiveMessage`'s
-//! `MessageSystemAttributeNames` documentation ("`MessageDeduplicationId` – Returns the value
-//! provided by the producer that calls the `SendMessage` action",
-//! `smithy_query(query="doc", shape="ReceiveMessageRequest", member="MessageSystemAttributeNames")`):
-//! the value reported is the one the PRODUCER of that message provided, reported unchanged for
-//! as long as the queue holds it. A message whose producer provided no such value has none to
-//! report: a queue with `ContentBasedDeduplication` DERIVES a token from the body to
-//! deduplicate the send with, and that token is the queue's own bookkeeping rather than a
-//! value any producer chose, so it is not reported as one.
+//! THE RULE: a message is reported under the deduplication id its SEND RESOLVED — the value the
+//! producer provided, or, where the producer provided none and the queue has
+//! `ContentBasedDeduplication` enabled, the token the queue derives from the body, which is a
+//! SHA-256 hash of it ("Amazon SQS uses a SHA-256 hash to generate the MessageDeduplicationId
+//! using the body of the message (but not the attributes of the message)",
+//! `smithy_query(query="doc", shape="SendMessageRequest", member="MessageDeduplicationId")`),
+//! as lower-case hex. Whichever resolved it, that token is the identity the send was admitted
+//! under and "is available to the consumer of the message"
+//! (`smithy_query(query="doc", shape="ReceiveMessageRequest", member="MessageSystemAttributeNames")`),
+//! so a receive that selects the attribute — by name or through `All` — reports it unchanged for
+//! as long as the queue holds the message. A message held under no token at all, which is every
+//! message of a standard queue, reports none.
 //!
-//! A dead-letter move ENQUEUES the message in another queue, identity and all, so the value
-//! its sender provided travels with it; a FIFO dead-letter queue taking in a message whose
-//! sender named none records the identity it took the message in under, because no message of
-//! a FIFO queue is held without a deduplication id. A digest of the body is never reported
-//! either way.
+//! A dead-letter move ENQUEUES the message in another queue, identity and all, so the token it is
+//! held under travels with it; a FIFO dead-letter queue taking in a message held under none
+//! records the identity it took the message in under, because no message of a FIFO queue is held
+//! without a deduplication id.
 //!
-//! Why that matters to a client: a consumer correlates a received message with the
-//! deduplication id its producer chose — an idempotency key, an upstream event id — so a
-//! value the producer never wrote identifies nothing the sender knows about.
+//! Why that matters to a client: a consumer proves exactly-once handling of a repeated event with
+//! the deduplication id the send collapsed on — a constant-input delivery, a retried publication,
+//! a replay — and correlates the envelope it reads with that id, so a message reporting nothing
+//! leaves a content-deduplicated send unidentifiable and SDK code indexing the attribute raising
+//! instead of reading a value.
 //!
-//! The rows span what the rule generalises over: whether the producer provided a value, the
-//! FORM of the value it provided (a plain token, punctuation, the published maximum length),
-//! whether the queue derives tokens from the body, which operation sent the message
-//! (`SendMessage` and `SendMessageBatch`) and whether the message was read from the queue it
-//! was sent to or from a dead-letter queue a `RedrivePolicy` moved it to.
+//! The rows span what the rule generalises over: whether the producer provided a value, the FORM
+//! of the value it provided (a plain token, punctuation, the published maximum length), whether
+//! the queue derives tokens from the body, which operation sent the message (`SendMessage` and
+//! `SendMessageBatch`), which names the receive selects the attribute under, and whether the
+//! message was read from the queue it was sent to or from a dead-letter queue a `RedrivePolicy`
+//! moved it to.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -60,8 +65,13 @@ const MAX_TOKEN_LENGTH: usize = 128;
 /// own schedule, so a slow machine cannot fail a row the emulator is still working through.
 const DEADLINE: Duration = Duration::from_secs(20);
 
-/// Receive one message from the queue at `url`, asking for every system attribute.
-async fn received_message(router: &MultiServiceRouter, url: &str) -> Option<Value> {
+/// Receive one message from the queue at `url`, selecting the system attributes `selecting`
+/// names.
+async fn received_message_selecting(
+    router: &MultiServiceRouter,
+    url: &str,
+    selecting: &[&str],
+) -> Option<Value> {
     let reply = ok(
         router,
         "ReceiveMessage",
@@ -69,11 +79,16 @@ async fn received_message(router: &MultiServiceRouter, url: &str) -> Option<Valu
             "QueueUrl": url,
             "MaxNumberOfMessages": 1,
             "VisibilityTimeout": 0,
-            "MessageSystemAttributeNames": ["All"],
+            "MessageSystemAttributeNames": selecting,
         }),
     )
     .await;
     messages(&reply).first().cloned()
+}
+
+/// Receive one message from the queue at `url`, asking for every system attribute.
+async fn received_message(router: &MultiServiceRouter, url: &str) -> Option<Value> {
+    received_message_selecting(router, url, &["All"]).await
 }
 
 /// The same, as the `Attributes` map of the message handed over.
@@ -86,80 +101,163 @@ async fn received_attributes(
         .map(|message| as_map(message.get("Attributes").unwrap_or(&Value::Null)))
 }
 
-/// RULE: the value reported is the one the producer provided, and a message whose producer
-/// provided none reports none.
+/// RULE: the value reported is the token the send resolved — the producer's own, or the one the
+/// queue derived from the body — and a message held under none reports none.
 #[tokio::test]
-async fn a_receive_reports_the_deduplication_id_its_producer_provided() {
+async fn a_receive_reports_the_deduplication_id_the_send_resolved() {
     let at_the_bound = "d".repeat(MAX_TOKEN_LENGTH);
-    // (case, whether the queue derives tokens from the body, the value the producer provides,
-    // what the receive must report)
-    let rows: &[(&str, bool, Option<&str>, Option<&str>)] = &[
-        (
-            "a plain token the producer provided",
-            false,
-            Some("idempotency-key-1"),
-            Some("idempotency-key-1"),
-        ),
-        (
-            "a token of punctuation the producer provided",
-            false,
-            Some("!-_."),
-            Some("!-_."),
-        ),
-        (
-            "a token at the published maximum length",
-            false,
-            Some(at_the_bound.as_str()),
-            Some(at_the_bound.as_str()),
-        ),
-        (
-            "a token the producer provided to a content-deduplicating queue",
-            true,
-            Some("upstream-event-7"),
-            Some("upstream-event-7"),
-        ),
-        (
-            "a send whose producer provided none, deduplicated by content",
-            true,
-            None,
-            None,
-        ),
+    // (case, whether the queue is FIFO, whether it derives tokens from the body, the value the
+    // producer provides)
+    #[derive(Clone)]
+    struct Row {
+        case: &'static str,
+        fifo: bool,
+        content_based: bool,
+        provided: Option<String>,
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a plain token the producer provided",
+            fifo: true,
+            content_based: false,
+            provided: Some("idempotency-key-1".to_string()),
+        },
+        Row {
+            case: "a token of punctuation the producer provided",
+            fifo: true,
+            content_based: false,
+            provided: Some("!-_.".to_string()),
+        },
+        Row {
+            case: "a token at the published maximum length",
+            fifo: true,
+            content_based: false,
+            provided: Some(at_the_bound.clone()),
+        },
+        Row {
+            case: "a token the producer provided to a content-deduplicating queue",
+            fifo: true,
+            content_based: true,
+            provided: Some("upstream-event-7".to_string()),
+        },
+        Row {
+            case: "a send whose producer provided none, deduplicated by content",
+            fifo: true,
+            content_based: true,
+            provided: None,
+        },
+        Row {
+            case: "a standard queue's message, held under no token at all",
+            fifo: false,
+            content_based: false,
+            provided: None,
+        },
     ];
 
-    for (index, (case, content_based, provided, expected)) in rows.iter().copied().enumerate() {
+    for (index, row) in rows.iter().enumerate() {
         let router = emulator();
-        let attributes = if content_based {
-            fifo_attributes(&[("ContentBasedDeduplication", "true")])
+        let (name, attributes) = if row.fifo {
+            let attributes = if row.content_based {
+                fifo_attributes(&[("ContentBasedDeduplication", "true")])
+            } else {
+                fifo_attributes(&[])
+            };
+            (format!("reported-token-{index}.fifo"), attributes)
         } else {
-            fifo_attributes(&[])
+            (format!("reported-token-{index}"), json!({}))
         };
-        let url = create_ok(&router, &format!("reported-token-{index}.fifo"), &attributes).await;
+        let url = create_ok(&router, &name, &attributes).await;
 
+        let body = format!("body for {}", row.case);
         let mut request = json!({
             "QueueUrl": url,
-            "MessageBody": format!("body for {case}"),
-            "MessageGroupId": "group",
+            "MessageBody": &body,
         });
-        if let Some(provided) = provided {
+        if row.fifo {
+            request["MessageGroupId"] = json!("group");
+        }
+        if let Some(provided) = &row.provided {
             request[REPORTED] = json!(provided);
         }
         ok(&router, "SendMessage", request).await;
 
+        // What the send resolved: the producer's own value, the body's digest where a
+        // content-deduplicating queue derived one, and nothing where neither applies.
+        let derived = content_token(&body);
+        let expected: Option<&str> = match (row.provided.as_deref(), row.fifo && row.content_based)
+        {
+            (Some(provided), _) => Some(provided),
+            (None, true) => Some(derived.as_str()),
+            (None, false) => None,
+        };
+
         let reported = received_attributes(&router, &url)
             .await
-            .unwrap_or_else(|| panic!("case {case}: the queue handed no message over"));
+            .unwrap_or_else(|| panic!("case {}: the queue handed no message over", row.case));
         assert_eq!(
             reported.get(REPORTED).map(String::as_str),
             expected,
-            "case {case}: {REPORTED} must report {expected:?}, got {reported:?}"
+            "case {}: {REPORTED} must report {expected:?}, got {reported:?}",
+            row.case
         );
     }
 }
 
-/// The same rule through the batch form: each entry is a send of its own, so what the entry
-/// provided is what the message it enqueued reports.
+/// RULE: the attribute comes back under every name a request can select it by — on its own, in a
+/// subset, and through `All` — and the `Attributes` map is handed over for the attributes the
+/// message DOES have, so a request selecting only this one is still answered with a map carrying
+/// it.
 #[tokio::test]
-async fn a_batch_entry_reports_the_deduplication_id_the_entry_provided() {
+async fn a_receive_reports_the_derived_token_under_every_selection() {
+    let router = emulator();
+    let url = create_ok(
+        &router,
+        "reported-token-selection.fifo",
+        &fifo_attributes(&[("ContentBasedDeduplication", "true")]),
+    )
+    .await;
+    let body = "the body the queue derives this message's token from";
+    ok(
+        &router,
+        "SendMessage",
+        json!({
+            "QueueUrl": &url,
+            "MessageBody": body,
+            "MessageGroupId": "ledger-7",
+        }),
+    )
+    .await;
+    let derived = content_token(body);
+
+    // (case, the names the receive selects)
+    let selections: &[(&str, &[&str])] = &[
+        ("the attribute on its own", &[REPORTED]),
+        (
+            "the attribute beside the group it was sent under",
+            &[REPORTED, "MessageGroupId"],
+        ),
+        ("every system attribute", &["All"]),
+    ];
+    for (case, selecting) in selections.iter().copied() {
+        let message = received_message_selecting(&router, &url, selecting)
+            .await
+            .unwrap_or_else(|| panic!("case {case}: the queue handed no message over"));
+        let attributes = message.get("Attributes").unwrap_or_else(|| {
+            panic!("case {case}: the message carries no Attributes map at all: {message}")
+        });
+        let reported = as_map(attributes);
+        assert_eq!(
+            reported.get(REPORTED).map(String::as_str),
+            Some(derived.as_str()),
+            "case {case}: {REPORTED} must report the body's digest {derived}, got {reported:?}"
+        );
+    }
+}
+
+/// The same rule through the batch form: each entry is a send of its own, so what that entry
+/// resolved is what the message it enqueued reports.
+#[tokio::test]
+async fn a_batch_entry_reports_the_deduplication_id_the_entry_resolved() {
     let case = "a batch of a provided token beside one deduplicated by content";
     let router = emulator();
     let url = create_ok(
@@ -169,6 +267,7 @@ async fn a_batch_entry_reports_the_deduplication_id_the_entry_provided() {
     )
     .await;
 
+    let derived_body = "the entry that provided none";
     ok(
         &router,
         "SendMessageBatch",
@@ -183,7 +282,7 @@ async fn a_batch_entry_reports_the_deduplication_id_the_entry_provided() {
                 },
                 {
                     "Id": "derived",
-                    "MessageBody": "the entry that provided none",
+                    "MessageBody": derived_body,
                     "MessageGroupId": "derived",
                 },
             ],
@@ -191,7 +290,7 @@ async fn a_batch_entry_reports_the_deduplication_id_the_entry_provided() {
     )
     .await;
 
-    // Each group holds one message, and each is read under the token its own entry provided.
+    // Each group holds one message, and each is read under the token its own entry resolved.
     let mut reported: BTreeMap<String, Option<String>> = BTreeMap::new();
     for _ in 0..2 {
         let Some(attributes) = received_attributes(&router, &url).await else {
@@ -211,23 +310,20 @@ async fn a_batch_entry_reports_the_deduplication_id_the_entry_provided() {
         "case {case}: the entry that provided a token must report it, got {reported:?}"
     );
     assert_eq!(
-        reported.get("derived"),
-        Some(&None),
-        "case {case}: the entry that provided none must report none, got {reported:?}"
+        reported.get("derived").cloned().flatten().as_deref(),
+        Some(content_token(derived_body).as_str()),
+        "case {case}: the entry that provided none must report the digest of its own body, got \
+         {reported:?}"
     );
 }
 
 /// A dead-letter move ENQUEUES the message in the dead-letter queue, identity and all, so the
-/// value its sender provided travels with it and is what a consumer of that queue reads. A
-/// message whose sender provided none — one its own queue derived a token for from the body —
-/// is taken into a FIFO dead-letter queue under the identity of the message the copy was made
-/// from, because no message of a FIFO queue is held without a deduplication id; what is never
-/// reported either way is a digest of the body.
+/// token it is held under travels with it and is what a consumer of that queue reads.
 ///
 /// The rows span how the producer's own send stood: one that provided a token of its own, and
 /// one a content-deduplicating queue derived a token for.
 #[tokio::test]
-async fn a_dead_lettered_message_reports_the_token_its_sender_provided() {
+async fn a_dead_lettered_message_reports_the_token_it_is_held_under() {
     // (case, whether the queues derive tokens from the body, the token the producer provided)
     let rows: &[(&str, bool, Option<&str>)] = &[
         (
@@ -266,9 +362,10 @@ async fn a_dead_lettered_message_reports_the_token_its_sender_provided() {
         )
         .await;
 
+        let body = format!("the poison message for {case}");
         let mut request = json!({
             "QueueUrl": &source_url,
-            "MessageBody": format!("the poison message for {case}"),
+            "MessageBody": &body,
             "MessageGroupId": "group",
         });
         if let Some(provided) = provided {
@@ -291,23 +388,14 @@ async fn a_dead_lettered_message_reports_the_token_its_sender_provided() {
         let message = received_message(&router, &dead_letter_url)
             .await
             .unwrap_or_else(|| panic!("case {case}: the dead-letter queue handed no message over"));
-        let message_id = message["MessageId"].as_str().unwrap_or_default().to_string();
         let reported = as_map(message.get("Attributes").unwrap_or(&Value::Null));
-        let expected = provided.unwrap_or(message_id.as_str());
+        let derived = content_token(&body);
+        let expected = provided.unwrap_or(derived.as_str());
         assert_eq!(
             reported.get(REPORTED).map(String::as_str),
             Some(expected),
-            "case {case}: the dead-lettered message must report {expected:?} — its sender's own \
-             value, or the identity it was taken in under where the sender named none — got \
-             {reported:?}"
-        );
-        // And never a digest of the body, which is what the queue deduplicated the send with
-        // when the sender named nothing.
-        assert_ne!(
-            reported.get(REPORTED).map(String::as_str),
-            Some(content_token(&format!("the poison message for {case}")).as_str()),
-            "case {case}: a token the queue derived from the body is no value any producer \
-             provided, got {reported:?}"
+            "case {case}: the dead-lettered message must report {expected:?} — the token the send \
+             it was made from was held under — got {reported:?}"
         );
     }
 }

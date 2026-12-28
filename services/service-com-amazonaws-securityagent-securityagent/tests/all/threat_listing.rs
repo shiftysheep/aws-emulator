@@ -32,7 +32,7 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_securityagent_securityagent::state::{
-    AGENT_SPACE_NOT_FOUND, MAX_PAGE_SIZE, THREAT_ACTOR_CUSTOMER, THREAT_MODEL_JOB_NOT_FOUND,
+    AGENT_SPACE_NOT_FOUND, MAX_PAGE_SIZE, THREAT_ACTOR_CUSTOMER, THREAT_JOB_NOT_FOUND,
     THREAT_STATUS_OPEN,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -658,7 +658,7 @@ async fn a_page_request_the_service_cannot_serve_is_refused() {
                     .and_then(Value::as_str)
                     .is_some_and(|id| id == space)
                 {
-                    THREAT_MODEL_JOB_NOT_FOUND
+                    THREAT_JOB_NOT_FOUND
                 } else {
                     AGENT_SPACE_NOT_FOUND
                 };

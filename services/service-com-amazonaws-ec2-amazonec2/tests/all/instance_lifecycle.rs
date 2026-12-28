@@ -219,6 +219,10 @@ const AMI: &str = "ami-0123456789abcdef0";
 
 /// Launch `count` instances and return the whole answer. `extra` wins over the
 /// defaults, so a case that varies the image id simply passes its own.
+///
+/// The default `InstanceType` here is a CURRENT-generation type: a Region's newest zone
+/// offers only those (the rule the `instance_type_offerings` suite asserts) and these
+/// launches reach every zone, while the type EC2 itself defaults to is a previous generation.
 async fn launch(ec2: &Ec2, count: i32, extra: Vec<(String, String)>) -> Answer {
     let mut params = vec![
         p("MinCount", count.to_string()),
@@ -226,6 +230,9 @@ async fn launch(ec2: &Ec2, count: i32, extra: Vec<(String, String)>) -> Answer {
     ];
     if !extra.iter().any(|(key, _)| key == "ImageId") {
         params.push(p("ImageId", AMI));
+    }
+    if !extra.iter().any(|(key, _)| key == "InstanceType") {
+        params.push(p("InstanceType", "t3.micro"));
     }
     params.extend(extra);
     let answer = ec2.call("RunInstances", params).await;

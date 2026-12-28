@@ -28,6 +28,12 @@
 //! same political view, language and address naming, so one answer is read in one
 //! rendering.
 //!
+//! A feature gates a member only where the operation's own enum declares the value
+//! that asks for it. An operation whose result the model gives `MainAddress` while
+//! its enum declares no such value can never be ASKED for the relation, so nothing
+//! gates the member there and it is reported wherever the catalog holds the
+//! relation ([`ComAmazonawsGeoplacesPlacesserviceState::main_address_reported`]).
+//!
 //! The relation is RESOLVED against the catalog and RENDERED afterwards, because
 //! a handler that composes its response off the catalog lock
 //! ([`copied_out`](crate::state::copied_out)) has to read the related records
@@ -207,6 +213,30 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
                 .cloned()
                 .collect(),
         }
+    }
+
+    /// `MainAddress` for a result whose operation gates the member behind no
+    /// feature at all: "the main address corresponding to a place of type
+    /// Secondary Address", rendered exactly as the result naming it is, for a
+    /// result that IS a secondary address and for no other.
+    ///
+    /// The operation's own `*AdditionalFeature` enum declares no value that asks
+    /// for the relation, so no request to it can ask and there is nothing to gate
+    /// on; the member the model still declares on its result is reported wherever
+    /// the catalog holds the relation. `ReverseGeocodeResultItem$MainAddress` is
+    /// the one member of this service in that position — its enum is TimeZone |
+    /// Access | Intersections, and its result shape declares no
+    /// `SecondaryAddresses` to go with it — while every other reported member an
+    /// `AdditionalFeatures` value stands for belongs to an operation whose enum
+    /// does declare that value, and so goes through [`Self::related_places`] or
+    /// [`RequestedFeatures`].
+    pub fn main_address_reported(
+        &self,
+        place: &PlaceRecord,
+        rendering: PlaceRendering<'_>,
+    ) -> Option<RelatedPlace> {
+        self.main_address_of(place, rendering.political_view)
+            .map(|main| related(main, rendering))
     }
 }
 

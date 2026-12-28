@@ -30,7 +30,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_payments_awspayments as payments;
 
-use crate::payments_harness::{error_code, list, text};
+use crate::payments_harness::{error_code, list, text, BALANCE_TYPE_SET};
 
 /// The Region every call below is signed for.
 const REGION: &str = "us-east-1";
@@ -660,9 +660,7 @@ async fn the_decision_comes_before_validation_and_before_the_pagination_token() 
     );
     let stated = field_message(&undeclared, "balanceType");
     assert_eq!(
-        stated,
-        "Member must satisfy enum value set: [INVOICES_PAST_DUE, OUTSTANDING_CREDIT_MEMOS, \
-         INVOICES_DUE]",
+        stated, BALANCE_TYPE_SET,
         "case \"a balance type outside the declared set\": expected the enum requirement over \
          the declared set, got {stated:?}"
     );

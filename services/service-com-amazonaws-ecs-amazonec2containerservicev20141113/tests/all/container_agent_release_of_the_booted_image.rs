@@ -13,13 +13,20 @@
 //! > `UpdateContainerAgent` answers with the instance's own stored `versionInfo`, not with the
 //! > release the update it accepted will bring the agent to.
 //!
+//! > The two facts a host reports about its build therefore tell ONE story: the release
+//! > `versionInfo.agentVersion` carries and the image the `ecs.ami-id` attribute names are the
+//! > `ecs_agent_version` and the `image_id` of the SAME published metadata document, so a client
+//! > that joins a host against the recommended publication finds the agent it recommends rather
+//! > than one to upgrade.
+//!
 //! Nothing here is written down: the images are DISCOVERED through the published metadata
 //! hierarchies Amazon ECS recommends a container host by (Amazon ECS Developer Guide, "Retrieve
 //! Amazon ECS-optimized AMI metadata"), read the way a client reads them — Parameter Store's own
-//! `GetParametersByPath` over the published namespace — so the release each row expects is the
-//! release the publishing service published beside the very image the launch booted. The hosts
-//! come up through Amazon EC2's own `RunInstances`, and every value asserted is read back over
-//! the Amazon ECS wire.
+//! `GetParametersByPath` over the published namespace, and the hierarchy path itself, which
+//! resolves to the JSON metadata document of the build it describes — so the release each row
+//! expects is the release the publishing service published beside the very image the launch
+//! booted. The hosts come up through Amazon EC2's own `RunInstances`, and every value asserted is
+//! read back over the Amazon ECS wire.
 //!
 //! # What the rows span
 //!
@@ -55,6 +62,10 @@ const AGENT_VERSION_LEAF: &str = "ecs_agent_version";
 /// The leaf carrying the container runtime it ships, which is the daemon the agent reports
 /// beside itself.
 const RUNTIME_VERSION_LEAF: &str = "ecs_runtime_version";
+
+/// The attribute a registered host reports the image it booted under
+/// (`ContainerInstance$attributes`, the built-in attribute naming the AMI of the machine).
+const ATTRIBUTE_AMI_ID: &str = "ecs.ami-id";
 
 /// What `VersionInfo$dockerVersion` prefixes the daemon's version with, as the agent reports it
 /// ("the Docker version that's running on the container instance").
@@ -176,6 +187,33 @@ async fn published_hierarchies(
     hierarchies
 }
 
+/// The JSON metadata document published AT a hierarchy's own path, or `None` for a path that
+/// resolves to no document at all.
+///
+/// Read with Parameter Store's own `GetParameters`, the way a client reads the recommended
+/// build's metadata: a name nothing publishes comes back among `InvalidParameters` rather than
+/// as a parameter, which is what distinguishes the two.
+async fn published_manifest(router: &MultiServiceRouter, path: &str, case: &str) -> Option<Value> {
+    let answered =
+        parameter_store(router, "GetParameters", json!({ "Names": [path] }), case).await;
+    let parameter = list(&answered, "Parameters", case).into_iter().next()?;
+    let value = string(&parameter, "Value", case);
+    Some(serde_json::from_str(&value).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the metadata document at {path}, got {value:?} ({error})")
+    }))
+}
+
+/// What a registered host reports under the built-in attribute `name`, out of
+/// `ContainerInstance$attributes`.
+fn attribute(instance: &Value, name: &str) -> Option<String> {
+    instance["attributes"]
+        .as_array()?
+        .iter()
+        .find(|attribute| attribute["name"].as_str() == Some(name))
+        .and_then(|attribute| attribute["value"].as_str())
+        .map(str::to_string)
+}
+
 /// The numbers a release is spelled with: the container-agent releases are numbered as semantic
 /// versions, so `1.108.3` is NEWER than `1.95.0` rather than ordered as text.
 fn release_numbers(version: &str) -> Vec<u64> {
@@ -279,6 +317,8 @@ struct Row {
     /// The architecture the image is built for, or `None` for an image this account describes
     /// none of.
     architecture: Option<String>,
+    /// The JSON metadata document published for this build, for a hierarchy that publishes one.
+    manifest: Option<Value>,
     /// The Amazon EC2 instance the launch created, filled in once it has been launched.
     ec2_instance_id: String,
 }
@@ -310,21 +350,32 @@ async fn a_host_reports_the_agent_release_published_for_the_image_it_booted() {
         let case = format!("a host booted from the build published at {path}");
         let image_id = leaves[IMAGE_ID_LEAF].clone();
         let architecture = image_architecture(&router, &image_id, &case).await;
+        let manifest = published_manifest(&router, path, &case).await;
         rows.push(Row {
             case,
             image_id,
             agent_version: leaves[AGENT_VERSION_LEAF].clone(),
             runtime_version: leaves.get(RUNTIME_VERSION_LEAF).cloned(),
             architecture: Some(architecture),
+            manifest,
             ec2_instance_id: String::new(),
         });
     }
+    // The recommended builds publish their metadata as a DOCUMENT at the hierarchy's own path as
+    // well, which is the form a client joins a host against; a reading where none resolved would
+    // leave that join unexercised.
+    assert!(
+        rows.iter().any(|row| row.manifest.is_some()),
+        "case {case:?}: expected the recommended builds to publish a metadata document, got {:?}",
+        rows.iter().map(|row| row.case.clone()).collect::<Vec<_>>()
+    );
     rows.push(Row {
         case: "a host booted from an image no hierarchy publishes".to_string(),
         image_id: UNPUBLISHED_IMAGE.to_string(),
         agent_version: newest,
         runtime_version: None,
         architecture: None,
+        manifest: None,
         ec2_instance_id: String::new(),
     });
 
@@ -393,6 +444,39 @@ async fn a_host_reports_the_agent_release_published_for_the_image_it_booted() {
                 && agent_hash.chars().all(|digit| digit.is_ascii_hexdigit()),
             "case {case:?}: expected the build identifier of that release, got {instance}"
         );
+        // The image the host reports booting from is the one it was launched from, so the two
+        // facts a client joins on are read off one host.
+        assert_eq!(
+            attribute(instance, ATTRIBUTE_AMI_ID).as_deref(),
+            Some(row.image_id.as_str()),
+            "case {case:?}: expected the host to report the image it booted, got {instance}"
+        );
+        // And where the build publishes a metadata DOCUMENT, that document is what the join
+        // lands on: the release the host runs and the image it names are the document's own
+        // members, so a reconciliation against the recommended publication finds nothing to
+        // upgrade.
+        if let Some(manifest) = &row.manifest {
+            let published_pair = (
+                manifest[AGENT_VERSION_LEAF].as_str(),
+                manifest[IMAGE_ID_LEAF].as_str(),
+            );
+            assert_eq!(
+                published_pair,
+                (Some(row.agent_version.as_str()), Some(row.image_id.as_str())),
+                "case {case:?}: expected the document to publish what its leaves do, got \
+                 {manifest}"
+            );
+            let reported_pair = (
+                instance["versionInfo"]["agentVersion"].as_str(),
+                attribute(instance, ATTRIBUTE_AMI_ID),
+            );
+            assert_eq!(
+                reported_pair,
+                (published_pair.0, published_pair.1.map(str::to_string)),
+                "case {case:?}: expected the host's (agent release, image) to be the \
+                 document's, got {reported_pair:?} from {instance}"
+            );
+        }
         // And the daemon beside it names the runtime that same image publishes: one publication
         // cannot tell a host two different builds.
         let docker_version = instance["versionInfo"]["dockerVersion"]

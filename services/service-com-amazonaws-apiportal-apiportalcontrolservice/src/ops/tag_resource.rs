@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(tags) = store.tags_for_resource_mut(&input.resource_arn) else {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: crate::state::resource_not_found_message(&input.resource_arn),
+                    message: crate::state::TAGGING_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
                 },
             )
             .into());

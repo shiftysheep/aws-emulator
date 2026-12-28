@@ -234,9 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ResizeCluster<Eng
         // The identifier is judged on its SYNTAX before anything is resolved: a
         // value outside the documented grammar, or past the documented maximum
         // length, could never name a cluster, so it is a request fault rather
-        // than a missing resource.
+        // than a missing resource. This operation's validator is the RDS-family
+        // one, which names the parameter under that family's own member name —
+        // see [`st::ClusterIdentifierParameter`].
         if let Err(message) = st::check_identifier_syntax(
-            st::ClusterIdentifierParameter::AsNamed,
+            st::ClusterIdentifierParameter::RdsFamily,
             &input.cluster_identifier,
         ) {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message));

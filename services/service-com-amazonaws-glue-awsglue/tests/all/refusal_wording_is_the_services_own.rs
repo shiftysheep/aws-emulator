@@ -248,8 +248,12 @@ async fn the_resource_policy_surface_states_one_sentence_for_an_arn_it_cannot_ho
 // The sentences that carry exactly what the service words
 // ---------------------------------------------------------------------------
 
-/// A `Versions` value that spells no number is refused as an invalid NUMBER naming the
-/// parameter it was sent at — the fixed text plus that member's name, and nothing of the value.
+/// A `Versions` value this operation can read no span of versions out of is refused in the
+/// sentence the service words that fault with, naming the parameter it was sent at — the fixed
+/// text plus that member's name, and nothing of the value. A value outside the character set
+/// the member admits and one made of the digits that form admits naming a number past the
+/// highest a schema version is numbered with are two different faults and carry two different
+/// sentences.
 #[tokio::test]
 async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() {
     let router = emulator();
@@ -267,18 +271,21 @@ async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() 
     .await;
 
     // One row per class of value outside the form the member admits: "a single version
-    // number, 5 a range, 5-8" (`DeleteSchemaVersionsRequest$Versions`).
-    let rows: Vec<(&str, String)> = vec![
-        ("no digits at all", "latest".to_string()),
-        ("digits with trailing text", "3abc".to_string()),
-        ("a decimal", "3.5".to_string()),
-        ("a negative number", "-3".to_string()),
-        ("a comma-separated list", "3,4".to_string()),
-        ("a half-written range", "3-".to_string()),
-        ("a run of digits no counter can hold", "9".repeat(30)),
+    // number, 5 a range, 5-8" (`DeleteSchemaVersionsRequest$Versions`), with the sentence the
+    // service refuses that class in. The `@range` the modelled version number declares
+    // (`VersionLongNumber`, 1..100000) is what a digit run the form admits is held to.
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("no digits at all", "latest".to_string(), CHARACTERS_NOT_VALID),
+        ("digits with trailing text", "3abc".to_string(), CHARACTERS_NOT_VALID),
+        ("a decimal", "3.5".to_string(), CHARACTERS_NOT_VALID),
+        ("a negative number", "-3".to_string(), CHARACTERS_NOT_VALID),
+        ("a comma-separated list", "3,4".to_string(), CHARACTERS_NOT_VALID),
+        ("a half-written range", "3-".to_string(), CHARACTERS_NOT_VALID),
+        ("one past the highest version number", "100001".to_string(), INVALID_NUMBER),
+        ("a run of digits no counter can hold", "9".repeat(30), INVALID_NUMBER),
     ];
 
-    for (case, versions) in rows {
+    for (case, versions, expected) in rows {
         let (code, message) = refusal(
             &router,
             case,
@@ -297,9 +304,7 @@ async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() 
             "case {case}: expected InvalidInputException, got {code}"
         );
         assert_eq!(
-            message,
-            "The parameter value contains one or more characters that are not valid. Parameter \
-             Name: Versions",
+            message, expected,
             "case {case}: expected AWS's sentence naming the parameter, got {message:?}"
         );
         assert!(
@@ -308,6 +313,15 @@ async fn a_versions_value_that_spells_no_number_is_the_invalid_number_refusal() 
         );
     }
 }
+
+/// The sentence a `Versions` value outside the character set the member admits is refused with.
+const CHARACTERS_NOT_VALID: &str =
+    "The parameter value contains one or more characters that are not valid. Parameter Name: \
+     Versions";
+
+/// The sentence a `Versions` value made of the digits that form admits naming a number past the
+/// highest a schema version is numbered with is refused with.
+const INVALID_NUMBER: &str = "Invalid Number. Parameter Name: Versions";
 
 /// A `TestConnection` of a kind the operation does not serve states the kind it DOES serve:
 /// fixed text echoing nothing of the request.

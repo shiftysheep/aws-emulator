@@ -421,11 +421,9 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// — nothing says the name points there.
     ///
     /// ONE comparison, so every answer this service gives about a DNS RECORD reads the same
-    /// view of it. What the record says is not what a tenant's domain STATUS follows: the
-    /// status is "the reason for the domain's status", which "CloudFront evaluates when the
-    /// distribution tenant is created or updated" out of the account's control of the name and
-    /// the certificates that cover it ([`Self::domain_is_active`]), and the record is this
-    /// operation's own question.
+    /// view of it: the verification an operation performs on demand, and the control of the
+    /// name a tenant's domain STATUS reports ([`Self::domain_is_active`]), which is the same
+    /// record read for every domain the tenant holds.
     pub fn domain_points_at_routing_endpoint(
         &self,
         domain: &str,
@@ -604,16 +602,24 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///
     /// `DomainResult$Status` is "whether the domain is active or inactive", and the reason it
     /// stands at that status is one "CloudFront evaluates when the distribution tenant is
-    /// created or updated": the account's control of the name and the certificates that cover
-    /// it — `domain-control-not-established` is the one reason the model gives for `inactive`,
-    /// "CloudFront couldn't validate that you control it", and every `active` reason names the
-    /// certificate the domain is served over
+    /// created or updated": `domain-control-not-established` is the one reason the model gives
+    /// for `inactive`, "CloudFront couldn't validate that you control it", and every `active`
+    /// reason names the certificate the domain is served over
     /// (`smithy_query(query="shape",shape="DomainResult")`). So a domain is active once
     ///
+    /// * CloudFront can establish that the account CONTROLS the name: the one proof anything
+    ///   here can read is this emulator's own DNS view
+    ///   ([`Self::account_controls_domain`], the same proof a call that BINDS a domain
+    ///   demands), a record resolving the name to a CloudFront resource of this account. A
+    ///   name in a customer's zone is published by DNS this emulator neither runs nor reaches,
+    ///   so a tenant claiming one is created with that domain INACTIVE — "CloudFront couldn't
+    ///   validate that you control it" — and it becomes active once a record for it appears.
+    ///   A `ManagedCertificateRequest` is what ADMITS such a claim, not what establishes it:
+    ///   the validation it asks for is a token fetched at the name itself, which nothing here
+    ///   can see served;
     /// * the domain is served over a certificate that exists, so the handshake for that name
     ///   completes ([`StoredDistributionTenant::serves_domain`]) — a claim still waiting on a
-    ///   CloudFront managed certificate has no certificate yet, which is the control CloudFront
-    ///   has not established;
+    ///   CloudFront managed certificate has no certificate yet;
     /// * and the addresses the domain is served on exist. A domain bound
     ///   [`SERVE_ON_ANYCAST_IP_LIST_ONLY`] is routed to the tenant "only when [requests]
     ///   arrive on the Anycast static IPs of the distribution tenant's connection group",
@@ -623,18 +629,19 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   at it. A domain served on [`SERVE_ON_ANY`] is reached "regardless of the IP address
     ///   that they arrive on" and asks nothing of the group.
     ///
-    /// Whether the customer's own DNS record points at the group's routing endpoint is NOT part
-    /// of it: that record is published by DNS this emulator neither runs nor reaches, and it is
-    /// the question `VerifyDnsConfiguration` exists to answer
-    /// ([`Self::domain_points_at_routing_endpoint`]) rather than one the tenant's own record
-    /// carries an answer to.
+    /// Whether the record is THERE is a different question from what
+    /// `VerifyDnsConfiguration` answers, which reports on one name on demand; this is the
+    /// status the tenant's own document carries for every domain it holds, and both read the
+    /// one DNS view so they cannot disagree about a record.
     pub fn domain_is_active(&self, tenant: &StoredDistributionTenant, domain: &str) -> bool {
         let group = self.connection_group(&tenant.connection_group_id);
         let arrival_addresses_exist = tenant
             .domain(domain)
             .is_none_or(|held| !held.anycast_ips_only())
             || group.is_some_and(|group| group.anycast_ip_list_id.is_some());
-        tenant.serves_domain(domain) && arrival_addresses_exist
+        self.account_controls_domain(domain)
+            && tenant.serves_domain(domain)
+            && arrival_addresses_exist
     }
 
     /// The reason code a domain of `tenant` is reported under, from the status it stands at
@@ -864,20 +871,35 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             .any(|tenant| tenant.connection_group_id == id)
     }
 
+    /// Whether this account's control of `domain` is ESTABLISHED, as far as anything this
+    /// service can read says so: whether this emulator's own DNS view resolves the name to a
+    /// CloudFront resource of this account
+    /// ([`ComAmazonawsCloudfrontCloudfront20200531State::resolved_cloudfront_endpoint`]).
+    ///
+    /// A domain that already resolves to a CloudFront resource in this account is a domain
+    /// whose DNS the account steers. A name in a customer's zone is published by DNS this
+    /// emulator neither runs nor reaches, so nothing here establishes control of it: not an ACM
+    /// certificate named by ARN, which carries no domain validation at all, and not a
+    /// `ManagedCertificateRequest` either — that asks CloudFront to validate the name, and the
+    /// validation it asks for is an HTTP token fetched at the name itself, which nothing here
+    /// can see served.
+    ///
+    /// ONE reading, so the proof a call that BINDS a domain demands ([`Self::unproven_domain`])
+    /// and the control a bound domain's reported status follows ([`Self::domain_is_active`])
+    /// are the same question answered the same way.
+    pub fn account_controls_domain(&self, domain: &str) -> bool {
+        self.resolved_cloudfront_endpoint(domain).is_some()
+    }
+
     /// The first of `domains` this service has no proof the account controls, or `None`
     /// when every one of them is proven.
     ///
     /// A domain is where a distribution tenant's viewers reach it, so CloudFront binds one
-    /// only to a domain the account's control of which it can see established. The one
-    /// proof this service can read is its own DNS view
-    /// ([`ComAmazonawsCloudfrontCloudfront20200531State::resolved_cloudfront_endpoint`]):
-    /// a domain that already resolves to a CloudFront resource in this account is a domain
-    /// whose DNS the account steers. A name in a customer's zone is published by DNS this
-    /// emulator neither runs nor reaches, so nothing here proves it — and an ACM
-    /// certificate the caller names by ARN proves nothing either, since a certificate
-    /// imported into ACM carries no domain validation at all. The remaining way to bind
-    /// such a domain is to ask CloudFront to validate it, which is what a
-    /// `ManagedCertificateRequest` on the call does.
+    /// only to a domain the account's control of which it can see established
+    /// ([`Self::account_controls_domain`], the one reading of that proof). The remaining way
+    /// to bind a domain nothing here resolves is to ask CloudFront to validate it, which is
+    /// what a `ManagedCertificateRequest` on the call does — the call is then admitted, while
+    /// the domain it bound stays inactive until a record for it appears.
     ///
     /// ONE rule for every call that binds a domain to a tenant, and the ONE place the DNS
     /// view is consulted per domain — the certificate-request check above answers from it
@@ -888,7 +910,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     {
         domains
             .into_iter()
-            .find(|domain| self.resolved_cloudfront_endpoint(domain).is_none())
+            .find(|domain| !self.account_controls_domain(domain))
     }
 
     /// Whether `id` names an Anycast static IP list this store holds.
@@ -1938,23 +1960,16 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         let id = self.allocate_distribution_id();
         // The address a VIEWER is handed. `Distribution$DomainName` is a HOST — a client
         // composes `https://<DomainName>/<object>` from it, points a DNS record at it and
-        // hands it to a TLS client as the name to present — so the value is a bare
-        // `host[:port]` and nothing else: no scheme, no URI path, nothing a client would have
-        // to take apart before dialling. It also has to be an address a client of THIS
-        // emulator can reach, since a name in a zone this emulator does not serve resolves to
-        // nothing on the machine it runs on, so what is published is the address of the
-        // listener this service opened for the distribution ([`EdgeEndpoint::authority`]) —
-        // the one address such a client dials as given. A distribution this emulator has no
-        // address to give — a multi-tenant one, which reports no domain of its own at all
-        // ([`StoredDistribution::reported_domain_name`]), and a create on an engine that
-        // vends no listeners — carries the name CloudFront's own zone would give it. WHERE a
-        // viewer request is carried to the data plane is the data plane's own addressing
-        // ([`crate::service::edge`]'s host-style and path-style readings) and is no part of
-        // this member.
-        let domain_name = match &edge_endpoint {
-            Some(endpoint) => endpoint.authority().to_string(),
-            None => self.allocate_domain_name(),
-        };
+        // hands it to a TLS client as the name to present — so what is published is the
+        // address of the listener this service opened for the distribution, the one derivation
+        // every published address of this service takes ([`Self::published_address`]). A
+        // distribution this emulator has no address to give — a multi-tenant one, which reports
+        // no domain of its own at all ([`StoredDistribution::reported_domain_name`]), and a
+        // create on an engine that vends no listeners — carries the name CloudFront's own zone
+        // would give it. WHERE a viewer request is carried to the data plane is the data
+        // plane's own addressing ([`crate::service::edge`]'s host-style and path-style
+        // readings) and is no part of this member.
+        let domain_name = self.published_address(edge_endpoint.as_ref());
         let etag = self.next_etag();
         let stored = StoredDistribution {
             arn: distribution_arn(&id),
@@ -2371,7 +2386,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
             None => DEFAULT_CONNECTION_GROUP_NAME.to_string(),
             Some(_) => format!("{DEFAULT_CONNECTION_GROUP_NAME}-{id}"),
         };
-        let routing_endpoint = self.minted_routing_endpoint();
+        let routing_endpoint = self.minted_routing_endpoint(endpoint.as_ref());
         let etag = self.next_etag();
         let stored = StoredConnectionGroup {
             arn: connection_group_arn(&id),
@@ -2405,26 +2420,45 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         id
     }
 
-    /// The routing endpoint a connection group PUBLISHES: the DNS name assigned to it.
+    /// The routing endpoint a connection group PUBLISHES: the address assigned to it.
     ///
     /// `ConnectionGroup$RoutingEndpoint` is "the routing endpoint (also known as the DNS name)
     /// that is assigned to the connection group, such as `d111111abcdef8.cloudfront.net`" — the
-    /// value a client installs as the TARGET of the DNS record that points a tenant's domain at
-    /// this group, so it is a host NAME of two or more labels and never an address literal and
-    /// never an authority carrying a port: neither is a legal target for such a record, and a
-    /// client handed one could point no domain at the group at all. So the value is a name in
-    /// the zone CloudFront assigns its own resources names in
-    /// ([`Self::allocate_domain_name`]), minted once for the group and held on its record.
-    ///
-    /// WHERE a viewer of this group's tenants is actually served is the listener this emulator
-    /// opened for the group ([`Self::connection_group_listener_authority`]) — this plane's own
-    /// addressing, reported in no modelled member, exactly as a request carried to the data
-    /// plane under the reserved path is.
+    /// address a client points a tenant's own domain at, and the one it dials to reach the
+    /// group itself. So it has to be an address a client of THIS emulator can reach, which is
+    /// what [`Self::published_address`] derives: a name in the zone CloudFront assigns its own
+    /// resources names in resolves to nothing on the machine this process runs on, so a client
+    /// handed one reaches no group at all and may leave the emulated environment looking for
+    /// it. What is published is therefore the authority of the listener this emulator opened
+    /// for the group, exactly as a distribution publishes the authority of its own edge
+    /// listener in `Distribution$DomainName`.
     ///
     /// The ONE derivation, read by `CreateConnectionGroup` and by the automatic creation of
-    /// the account's default group, so the two cannot publish names of different kinds.
-    pub fn minted_routing_endpoint(&mut self) -> String {
-        self.allocate_domain_name()
+    /// the account's default group, so the two cannot publish addresses of different kinds —
+    /// and the same [`Self::published_address`] a distribution's own published address takes,
+    /// so neither member can drift away from the other.
+    pub fn minted_routing_endpoint(&mut self, endpoint: Option<&EdgeEndpoint>) -> String {
+        self.published_address(endpoint)
+    }
+
+    /// The address this service PUBLISHES for a resource it opened `endpoint` for: the
+    /// authority of that listener, which is what a client dials as given.
+    ///
+    /// A published address is a bare `host[:port]` and nothing else — no scheme, no URI path,
+    /// nothing a client would have to take apart before dialling — and it has to be an address
+    /// a client of THIS emulator can reach, since a name in a zone this emulator does not serve
+    /// resolves to nothing on the machine it runs on. A resource this emulator has no address
+    /// to give, one created on an engine that vends no listeners, carries the name CloudFront's
+    /// own zone would give it ([`Self::allocate_domain_name`]) instead.
+    ///
+    /// ONE derivation, shared by every member of this service that publishes such an address —
+    /// `Distribution$DomainName` and `ConnectionGroup$RoutingEndpoint` — so the two cannot
+    /// publish addresses of different kinds.
+    pub fn published_address(&mut self, endpoint: Option<&EdgeEndpoint>) -> String {
+        match endpoint {
+            Some(endpoint) => endpoint.authority().to_string(),
+            None => self.allocate_domain_name(),
+        }
     }
 
     /// The `host:port` of the listener the connection group `id` is served on, or `None` for a

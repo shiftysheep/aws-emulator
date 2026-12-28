@@ -129,20 +129,6 @@ impl From<CreateWorkspaceServiceAccountTokenErrorModeled> for CreateWorkspaceSer
     }
 }
 
-/// The modelled server fault for a request this emulator could not serve from its own
-/// state: the service's store was not mounted, or the credential store minted no secret
-/// to answer with. Neither is something the caller can fix, and neither leaves this
-/// operation free to invent a key.
-fn server_unavailable() -> CreateWorkspaceServiceAccountTokenError {
-    CreateWorkspaceServiceAccountTokenErrorModeled::InternalServerException(
-        InternalServerException {
-            message: "the grafana workspace store is unavailable".to_string(),
-            retry_after_seconds: None,
-        },
-    )
-    .into()
-}
-
 /// The `CreateWorkspaceServiceAccountToken` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -194,8 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(CreateWorkspaceServiceAccountTokenErrorModeled::AccessDeniedException)?;
 
+        // The store not being mounted is not something the caller can fix, and it does not
+        // leave this operation free to invent a key: it is the modelled server fault, worded
+        // as that cause ([`crate::state::ServerFault`]) rather than as any other.
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(server_unavailable());
+            return Err(
+                CreateWorkspaceServiceAccountTokenErrorModeled::InternalServerException(
+                    crate::state::ServerFault::StoreUnavailable.payload(),
+                )
+                .into(),
+            );
         };
 
         let now = ::std::time::SystemTime::now();
@@ -249,23 +243,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The account must be one this workspace holds: an id naming none has nothing
-        // to mint a token for.
-        if workspace.service_account(&input.service_account_id).is_none() {
+        // to mint a token for. Reached mutably once here, so the record every later step
+        // reads is the record the token is pushed onto and no step has to re-find it.
+        let Some(account) = workspace.service_account_mut(&input.service_account_id) else {
             return Err(
                 CreateWorkspaceServiceAccountTokenErrorModeled::ResourceNotFoundException(
                     crate::state::service_account_not_found(&input.service_account_id),
                 )
                 .into(),
             );
-        }
+        };
 
         // The per-account token list is bounded; past the bound a create is refused
         // rather than adding another record.
-        let held = workspace
-            .service_account(&input.service_account_id)
-            .map(|account| account.tokens.len())
-            .unwrap_or_default();
-        if held >= crate::state::SERVICE_ACCOUNT_TOKEN_QUOTA {
+        if account.tokens.len() >= crate::state::SERVICE_ACCOUNT_TOKEN_QUOTA {
             return Err(
                 CreateWorkspaceServiceAccountTokenErrorModeled::ServiceQuotaExceededException(
                     // The quota is per service account, so the SERVICE ACCOUNT is the
@@ -293,16 +284,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store, never constructed here, and only a one-way digest of it is persisted —
         // enough for the workspace's own Grafana HTTP API to recognise the key a bearer
         // presents, and not enough to report the key again.
-        let Some(key) = crate::state::mint_grafana_bearer_token(ctx.credential_store()) else {
-            return Err(server_unavailable());
-        };
+        let key = crate::state::mint_grafana_bearer_token(ctx.credential_store())
+            .map_err(CreateWorkspaceServiceAccountTokenErrorModeled::InternalServerException)?;
         let token_digest = crate::state::bearer_token_digest(&key);
 
-        // Re-reached mutably now that every refusal is behind us, so no refused request
-        // has touched the store.
-        let Some(account) = workspace.service_account_mut(&input.service_account_id) else {
-            return Err(server_unavailable());
-        };
         let token = crate::state::ServiceAccountToken {
             id: account.mint_token_id(),
             name: input.name,

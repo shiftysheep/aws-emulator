@@ -671,14 +671,14 @@ async fn the_discovered_live_media_origin_is_dialled_the_same_way() {
             "case {case:?}: expected HTTP 200 over the discovered live media origin, got \
              {answer:?}"
         );
-        // What the read reports is the content type of the media the live plane serves for a
-        // stream nothing has ingested into — the live media service's own published default
-        // (`state::DEFAULT_CONTENT_TYPE`), carried in the `Content-Type` header
+        // What the read reports is the content type of the media the live plane serves: the
+        // container every read of that plane hands back (`state::MEDIA_CONTENT_TYPE`),
+        // carried in the `Content-Type` header
         // `GetMedia$ContentType` binds — and a stream that never ingested carries no chunk,
         // so the payload is empty. A 200 alone would say neither.
         assert_eq!(
             answer.content_type,
-            kv_media::state::DEFAULT_CONTENT_TYPE,
+            kv_media::state::MEDIA_CONTENT_TYPE,
             "case {case:?}: the read must report the content type of the media it serves, got \
              {answer:?}"
         );

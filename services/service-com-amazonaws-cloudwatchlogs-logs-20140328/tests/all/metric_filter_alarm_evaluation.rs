@@ -36,7 +36,10 @@
 //! Nothing is waited out: every row's estate is stood up first, and each alarm is then polled
 //! for the state its series implies until a generous deadline passes. The deadline is not a
 //! limit any row tests — it is only the point at which a transition that is not coming becomes
-//! a failure rather than a hang.
+//! a failure rather than a hang. A row's events are stamped into a period that has already
+//! closed, and the row publishes its batch again whenever the clock enters a period it has not
+//! published into, so the state it waits for is one the evaluator can reach whenever it looks —
+//! never one that depends on the poll arriving inside a particular minute.
 
 use std::time::{Duration, Instant};
 
@@ -200,15 +203,75 @@ async fn published_sum(
     Some(total)
 }
 
+/// The log group row `index` ingests into.
+fn group_name(index: usize) -> String {
+    format!("/metric-filter-alarm/{index}")
+}
+
+/// The timestamp a row's batch is stamped with: one alarm period behind the clock, so the period
+/// those events fall in has ALREADY CLOSED by the time the alarm is evaluated.
+///
+/// An evaluation grades the newest period that has closed — the period the clock is in is still
+/// being published into — so a batch stamped at the current instant is graded by an evaluation
+/// running in the NEXT period and by none after that, one graded period being all this alarm
+/// asks for. Stamping a period back puts the batch in a period that is already closed, so the
+/// first evaluation the write owes grades it: no row waits for a clock boundary, and none of
+/// them has to reach its poll inside one.
+fn graded_stamp_ms() -> i64 {
+    now_ms() - ALARM_PERIOD * 1_000
+}
+
+/// Which period of the alarm's grid `at_ms` falls in, as a count of whole periods — what tells a
+/// batch about to be published from one already published into that same period.
+fn period_of(at_ms: i64) -> i64 {
+    at_ms.div_euclid(ALARM_PERIOD * 1_000)
+}
+
+/// Ingest one row's lines as a single batch stamped at `at_ms`: the one publish this suite makes
+/// into the period that stamp falls in.
+async fn ingest(emulator: &Emulator, index: usize, row: &Row, at_ms: i64) {
+    let events: Vec<Value> = row
+        .messages
+        .iter()
+        .map(|message| json!({"timestamp": at_ms, "message": message}))
+        .collect();
+    emulator
+        .logs(
+            row.case,
+            "PutLogEvents",
+            &json!({
+                "logGroupName": group_name(index),
+                "logStreamName": "events",
+                "logEvents": events,
+            }),
+        )
+        .await;
+}
+
 /// Look at `DescribeAlarms` until the alarm reports `wanted`, returning the entry that does.
 ///
 /// The alarm is read the way the reported case read it — by name, with no `AlarmTypes` — so a
 /// listing that does not hold it is a failure here as it was there.
-async fn settled_alarm(emulator: &Emulator, case: &str, alarm: &str, wanted: &str) -> Value {
+///
+/// A graded period is a period of the CLOCK, so the period a row published into stops being one
+/// an evaluation grades as soon as the clock has moved past it: a row keeps its series published
+/// while it waits, ingesting its own batch again whenever the clock has entered a period it has
+/// not published into yet. One batch per period, so every period the alarm can grade holds
+/// exactly the datapoints this row's own messages imply and its verdict stays its own — which is
+/// what keeps the wait independent of how long the host takes to reach it.
+async fn settled_alarm(
+    emulator: &Emulator,
+    index: usize,
+    row: &Row,
+    wanted: &str,
+    published_period: &mut i64,
+) -> Value {
+    let case = row.case;
+    let alarm = alarm_name(index);
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let described = emulator
-            .cloudwatch(case, "DescribeAlarms", &json!({"AlarmNames": [alarm]}))
+            .cloudwatch(case, "DescribeAlarms", &json!({"AlarmNames": [&alarm]}))
             .await;
         let reported = described["MetricAlarms"]
             .as_array()
@@ -228,6 +291,11 @@ async fn settled_alarm(emulator: &Emulator, case: &str, alarm: &str, wanted: &st
             "case {case:?}: expected the alarm to reach StateValue {wanted:?}, got {state:?} in \
              {described}"
         );
+        let stamp = graded_stamp_ms();
+        if period_of(stamp) != *published_period {
+            ingest(emulator, index, row, stamp).await;
+            *published_period = period_of(stamp);
+        }
         tokio::time::sleep(LOOK_AGAIN).await;
     }
 }
@@ -407,14 +475,17 @@ fn rows() -> Vec<Row> {
 async fn an_extracted_datapoint_drives_the_alarm_over_the_series_it_feeds() {
     let emulator = Emulator::new();
     let rows = rows();
-    let at = now_ms();
+    let at = graded_stamp_ms();
+    // The period each row has published its batch into, so no second batch lands in a period
+    // that already holds one.
+    let mut published_period: Vec<i64> = vec![period_of(at); rows.len()];
 
     // Every row's estate is stood up first — group, stream, filter, alarm, ingest — so the
     // evaluations the clock owes them all run while this loop is still going, and each row is
     // then polled for what its own series implies.
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
-        let group = format!("/metric-filter-alarm/{index}");
+        let group = group_name(index);
         let namespace = format!("MetricFilterAlarm{index}");
         emulator
             .logs(case, "CreateLogGroup", &json!({"logGroupName": &group}))
@@ -457,22 +528,7 @@ async fn an_extracted_datapoint_drives_the_alarm_over_the_series_it_feeds() {
         }
         emulator.cloudwatch(case, "PutMetricAlarm", &alarm).await;
 
-        let events: Vec<Value> = row
-            .messages
-            .iter()
-            .map(|message| json!({"timestamp": at, "message": message}))
-            .collect();
-        emulator
-            .logs(
-                case,
-                "PutLogEvents",
-                &json!({
-                    "logGroupName": &group,
-                    "logStreamName": "events",
-                    "logEvents": events,
-                }),
-            )
-            .await;
+        ingest(&emulator, index, row, at).await;
     }
 
     for (index, row) in rows.iter().enumerate() {
@@ -505,7 +561,14 @@ async fn an_extracted_datapoint_drives_the_alarm_over_the_series_it_feeds() {
 
         // And the evaluator's: the same datapoints, graded into the state the row's own
         // threshold and comparison imply rather than left at the one the create set.
-        let settled = settled_alarm(&emulator, case, &alarm, row.expected_state).await;
+        let settled = settled_alarm(
+            &emulator,
+            index,
+            row,
+            row.expected_state,
+            &mut published_period[index],
+        )
+        .await;
         assert_eq!(
             settled["StateValue"].as_str(),
             Some(row.expected_state),

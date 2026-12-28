@@ -102,14 +102,13 @@ struct SourceRow {
 ///
 /// Source: the recorded pages of the published `aws.events` catalogue, one source at a
 /// time — which event types a source publishes is per-source data, not a template over
-/// sources. `aws.aidevops` is the source the issue cited (its page opens with the
-/// investigation lifecycle and carries no CloudTrail-delivered entry); the other rows it
-/// did not cite, and they differ along what the rule generalises over: a second source
+/// sources. `aws.tag` is a source whose page carries no CloudTrail-delivered entry at
+/// all; the other rows differ along what the rule generalises over: a second source
 /// that publishes no CloudTrail-delivered family at all, sources that publish the family
-/// beside one, two or no event types of their own, a source publishing a second
+/// beside one, two, seven or no event types of their own, a source publishing a second
 /// `detail-type` spelling of a family event, and a pair of neighbouring namespaces of
 /// which only one is the namespace of an API whose calls CloudTrail records. The last
-/// three rows are sources the issue reports the catalogue publishes and the emulator held
+/// three rows are sources an issue reported the catalogue publishes and the emulator held
 /// no entry of.
 fn source_rows() -> Vec<SourceRow> {
     vec![
@@ -138,7 +137,7 @@ fn source_rows() -> Vec<SourceRow> {
                 "InvestigationLinked",
                 "InvestigationPendingTriage",
             ],
-            cloud_trail_family: false,
+            cloud_trail_family: true,
         },
         SourceRow {
             source: "aws.access-analyzer",

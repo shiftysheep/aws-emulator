@@ -181,6 +181,11 @@ pub struct PlacementNeeds {
     /// ([`super::required_host_ports`]). Empty for a task whose mappings all ask for an
     /// ephemeral assignment, and for one reached at its own interface.
     pub host_ports: Vec<i32>,
+    /// Whether it needs an ELASTIC NETWORK INTERFACE of its own on the host: "if the network
+    /// mode is `awsvpc`, the task is allocated an elastic network interface"
+    /// (`RegisterTaskDefinition$networkMode`), which the host has only so many of
+    /// ([`instance_interface_capacity`]).
+    pub needs_network_interface: bool,
 }
 
 impl PlacementNeeds {
@@ -193,8 +198,47 @@ impl PlacementNeeds {
                 &definition.network_mode,
                 &definition.container_definitions,
             ),
+            needs_network_interface: definition.network_mode == NETWORK_MODE_AWSVPC,
         }
     }
+}
+
+/// `Resource$name` of the ELASTIC NETWORK INTERFACES a container instance can hold, which is
+/// what a placement that needs one and finds none left is reported short of
+/// ([`resource_failure_reason`], the structured `RESOURCE:ENI` a `Failure$reason` carries).
+pub const RESOURCE_ENI: &str = "ENI";
+
+/// The interface of a machine that is NOT available to a task: its primary one. "Each task that
+/// uses the `awsvpc` network mode receives its own elastic network interface" beside the one the
+/// instance itself is reached at, so the interfaces a host can give its tasks are the ones its
+/// type supports less that first one (Amazon ECS Developer Guide, "Elastic network interface
+/// trunking", which is the opt-in that RAISES this ceiling and which this emulator applies to no
+/// registered instance, [`crate::state::ACCOUNT_SETTINGS`]).
+const PRIMARY_INTERFACE: i32 = 1;
+
+/// How many `awsvpc` tasks the container instance `instance` can hold at once — and `None` for
+/// an instance whose type Amazon EC2 publishes no interface count for, which holds nothing back.
+///
+/// The count is the instance TYPE's: `NetworkInfo$MaximumNetworkInterfaces` is "the maximum
+/// number of network interfaces for the instance type"
+/// (`::service_com_amazonaws_ec2_amazonec2::state::instance_type_record`, this workspace's one
+/// reading of what a type offers), less the machine's own primary interface
+/// ([`PRIMARY_INTERFACE`]). WHICH type the host is, is what its registration reported about the
+/// machine it runs on ([`super::ec2_capacity::ATTRIBUTE_INSTANCE_TYPE`]).
+pub fn instance_interface_capacity(instance: &ContainerInstanceRecord) -> Option<i32> {
+    let instance_type = instance
+        .attributes
+        .iter()
+        .find(|attribute| attribute.name == super::ec2_capacity::ATTRIBUTE_INSTANCE_TYPE)
+        .and_then(|attribute| attribute.value.clone())?;
+    let record =
+        ::service_com_amazonaws_ec2_amazonec2::state::instance_type_record(&instance_type)?;
+    Some(
+        record
+            .maximum_network_interfaces
+            .saturating_sub(PRIMARY_INTERFACE)
+            .max(0),
+    )
 }
 
 /// The units a TASK-LEVEL `cpu` or `memory` value states, and `None` for a revision that
@@ -290,6 +334,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     )
                 })
                 .unwrap_or_default(),
+            // A task allocated an interface of its own holds one of its host's for as long as
+            // it runs, which is read off the task itself: its attachments carry the interface
+            // ([`TaskRecord::has_elastic_network_interface`]).
+            needs_network_interface: task.holds_interface(),
         }
     }
 
@@ -324,6 +372,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         if short.is_some() {
             return short;
         }
+        // The ELASTIC NETWORK INTERFACE such a task is allocated on the host, which the host has
+        // only so many of ([`instance_interface_capacity`]): "if the network mode is `awsvpc`,
+        // the task is allocated an elastic network interface", so the tasks running there with
+        // one of their own hold the host's interfaces and a host with none left can take no
+        // further such task.
+        if needs.needs_network_interface
+            && instance_interface_capacity(instance).is_some_and(|capacity| {
+                self.instance_held_interfaces(&instance.arn) >= i64::from(capacity)
+            })
+        {
+            return Some(RESOURCE_ENI);
+        }
         if needs.host_ports.is_empty() {
             return None;
         }
@@ -342,6 +402,24 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         needs: &PlacementNeeds,
     ) -> bool {
         self.instance_resource_shortfall(instance, needs).is_none()
+    }
+
+    /// How many of the container instance `instance_arn`'s elastic network interfaces the tasks
+    /// on it HOLD: one per task running there that was allocated an interface of its own.
+    ///
+    /// A task that has reached `STOPPED` holds none — "the interface is deleted when the task
+    /// stops" is what releases it ([`super::awsvpc_interfaces`]) — which is the same reading the
+    /// CPU, the memory and the host ports a stopped task held are released under
+    /// ([`TaskRecord::holds_interface`] is what says a task was allocated one).
+    pub fn instance_held_interfaces(&self, instance_arn: &str) -> i64 {
+        self.tasks
+            .values()
+            .filter(|task| {
+                task.container_instance_arn.as_deref() == Some(instance_arn)
+                    && task.is_active()
+                    && task.holds_interface()
+            })
+            .count() as i64
     }
 
     /// The `remainingResources` of `instance`: "the remaining CPU and memory that wasn't
@@ -492,10 +570,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         candidates.sort_by(|left, right| left.instance_id.cmp(&right.instance_id));
         let mut failures = Vec::with_capacity(candidates.len());
         for instance in candidates {
-            let reason = if !self.instance_satisfies_constraints(instance, policy.query()) {
-                MEMBER_OF_UNSATISFIED_REASON.to_string()
+            let (reason, detail) = if !self.instance_satisfies_constraints(instance, policy.query())
+            {
+                (MEMBER_OF_UNSATISFIED_REASON.to_string(), None)
             } else if let Some(resource) = self.instance_resource_shortfall(instance, needs) {
-                resource_failure_reason(resource)
+                (
+                    resource_failure_reason(resource),
+                    resource_failure_detail(resource),
+                )
             } else {
                 // A host that takes the task: the placement was not refused at all.
                 return Vec::new();
@@ -506,12 +588,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     &instance.instance_id,
                 )),
                 reason: Some(reason),
-                detail: None,
+                detail,
             });
         }
         failures
     }
 }
+
+/// `Failure$detail` ("the details of the failure") beside the structured reason a placement short
+/// of `resource` carries, and `None` for a resource Amazon ECS states no further detail about.
+///
+/// The ELASTIC NETWORK INTERFACES a host hands its tasks are the one resource it does: the
+/// amounts a host is short of are read off `remainingResources`, while the interfaces it can hand
+/// out are a ceiling of the MACHINE that nothing in the API reports, so the failure says what ran
+/// out. RECORDED wording, trailing period included.
+fn resource_failure_detail(resource: &str) -> Option<String> {
+    (resource == RESOURCE_ENI).then(|| INTERFACE_LIMIT_DETAIL.to_string())
+}
+
+/// What such a failure states: the sentence Amazon ECS words the interface ceiling with.
+pub const INTERFACE_LIMIT_DETAIL: &str = "Instance network interface limit exceeded.";
 
 /// Add to `failures` the entries of `earned` that it does not already carry.
 ///

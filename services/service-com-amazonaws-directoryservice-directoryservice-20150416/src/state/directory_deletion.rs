@@ -81,7 +81,7 @@ pub const DIRECTORY_TEARDOWN_STAGES: [&str; 2] = [STAGE_DELETING, STAGE_DELETED]
 /// Why it is answered rather than left on the record: the hops into the owner of network
 /// interfaces and security groups hold no lock on this store, so the delete takes the record
 /// out of service under its own short-lived guard and carries these identifiers out with it.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DirectoryTeardown {
     /// The directory the delete applied to, as this service stored the id.
     pub directory_id: String,

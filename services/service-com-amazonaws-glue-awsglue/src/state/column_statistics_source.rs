@@ -757,16 +757,59 @@ fn property(properties: Option<&HashMap<String, String>>, name: &str) -> Option<
 /// ([`super::job_script`]), which names one object rather than a prefix, so the two cannot
 /// read an `s3://` value two different ways.
 pub fn split_s3_location(location: &str) -> Option<(String, String)> {
-    let rest = location
-        .strip_prefix("s3://")
-        .or_else(|| location.strip_prefix("s3a://"))
-        .or_else(|| location.strip_prefix("s3n://"))?;
-    let (bucket, prefix) = match rest.split_once('/') {
-        Some((bucket, prefix)) => (bucket, prefix),
-        None => (rest, ""),
-    };
+    let rest = after_s3_scheme(location)?;
+    let (bucket, prefix) = split_authority(rest);
     (!bucket.is_empty()).then(|| (bucket.to_string(), prefix.to_string()))
 }
+
+/// What stands behind an Amazon S3 scheme's `://`, or `None` for a value carrying no such
+/// scheme at all. The Hadoop spellings are read beside the Amazon S3 one, because a table's
+/// location is written in whichever of them the engine that wrote it uses.
+fn after_s3_scheme(location: &str) -> Option<&str> {
+    location
+        .strip_prefix("s3://")
+        .or_else(|| location.strip_prefix("s3a://"))
+        .or_else(|| location.strip_prefix("s3n://"))
+}
+
+/// A URI's authority and the path behind it: the authority is the text up to the first `/`,
+/// and everything after that `/` is the path.
+fn split_authority(rest: &str) -> (&str, &str) {
+    match rest.split_once('/') {
+        Some((authority, path)) => (authority, path),
+        None => (rest, ""),
+    }
+}
+
+/// Whether `location` is a URI under the Amazon S3 scheme that carries NO authority — an
+/// `s3:` value whose bucket is missing, rather than a value that is no such URI at all.
+///
+/// A URI's scheme is read without regard to case, and under the Amazon S3 scheme the bucket
+/// IS the URI's authority: the text between `//` and the next `/`. So a value under that
+/// scheme whose authority is empty, or which carries no authority component at all, is a URI
+/// with no bucket in it — which is what tells the two readings of an unusable value apart,
+/// the one whose bucket could not be taken out of it and the one no host could be read from.
+/// The Hadoop spellings [`split_s3_location`] reads beside it are NOT that scheme, so a value
+/// under one of those is the second reading. What a value under the scheme spelled in another
+/// case is USABLE for is still whatever [`split_s3_location`] takes out of it, which reads the
+/// scheme as written: this answers only which reading an unusable value is reported as.
+#[must_use]
+pub fn s3_uri_without_bucket(location: &str) -> bool {
+    // `get` answers `None` for a value shorter than the scheme, and for one whose third byte
+    // is inside a character, so no value can panic here.
+    if !location
+        .get(..S3_SCHEME.len())
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case(S3_SCHEME))
+    {
+        return false;
+    }
+    location[S3_SCHEME.len()..]
+        .strip_prefix("//")
+        .is_none_or(|rest| split_authority(rest).0.is_empty())
+}
+
+/// The Amazon S3 URI scheme, with the colon that closes it.
+const S3_SCHEME: &str = "s3:";
 
 /// An Amazon S3 client over the in-process callback into this same emulator.
 ///

@@ -16,9 +16,12 @@
 //! them, keeps it across its commit ([`TRANSACTION_COMMIT_WINDOW`]) and gives it back when
 //! the call is done, whether it committed or rolled back. So the window a concurrent writer
 //! observes is the window the transaction is actually in, and an item no transaction is
-//! committing is never refused for one. A lease a call never got to give back — a cancelled
-//! future, a dropped task — frees its items on its own ([`LEASE_LIFETIME`]), so one
-//! interrupted request can neither pin an item nor grow this registry.
+//! committing is never refused for one. The lease travels as a GUARD
+//! ([`HeldTransactionItems`]), so the items are given back when the holder's future ends
+//! however it ends — answered, returned early, or dropped at the await inside its commit
+//! window by a client that disconnected or a task that was aborted. A lease nothing gave
+//! back at all also frees its items on the clock ([`LEASE_LIFETIME`]), so one interrupted
+//! request can neither pin an item nor grow this registry.
 //!
 //! `super` re-exports this module, so every caller still names it `crate::state::…`.
 
@@ -45,14 +48,14 @@ pub const TRANSACTION_COMMIT_WINDOW: Duration = Duration::from_millis(50);
 ///
 /// A lease is given back by the call that took it, and that call holds it for one
 /// [`TRANSACTION_COMMIT_WINDOW`]. The release is reached across an `.await`, which is a
-/// cancellation point: a future dropped there (a client that disconnects, a request that
-/// times out, an aborted task) never runs it. So the lease carries its own expiry, a small
-/// multiple of the window the holder actually needs, and EVERY reader of this registry
+/// cancellation point, so the lease travels as a guard that gives the items back when the
+/// holder's future is dropped there ([`HeldTransactionItems`]). This expiry is what covers
+/// the rest: a holder that never runs its destructor at all still pins nothing for longer
+/// than a small multiple of the window it actually needs, and EVERY reader of this registry
 /// honours it — [`TransactionLocks::held`] treats an elapsed lease as free,
 /// [`TransactionLocks::acquire`] drops the elapsed ones before it looks, and
-/// `apply_due_transitions` drops them on the clock. An abandoned lease therefore frees its
-/// items on its own, bounding both what one cancelled request can hold and how far this map
-/// can grow.
+/// `apply_due_transitions` drops them on the clock. So both the items one interrupted request
+/// can hold and the size of this map are bounded by the transactions actually in flight.
 const LEASE_LIFETIME: Duration = Duration::from_millis(
     TRANSACTION_COMMIT_WINDOW
         .as_millis()
@@ -153,5 +156,56 @@ impl TransactionLocks {
     /// what keeps the registry bounded by the transactions actually in flight.
     pub fn drop_expired(&mut self, now: SystemTime) {
         self.held.retain(|_, lease| now < lease.expires_at);
+    }
+}
+
+/// The items a transaction is holding, given back the moment the holder is done with them
+/// — however it is done.
+///
+/// A transactional write keeps its lease across its commit window, which the handler waits
+/// out at an `.await`; an `.await` is a cancellation point, so a release written after it
+/// runs only for a future that is polled to completion. A client that disconnects, an outer
+/// timeout and an aborted task all drop the future there instead, and the items are held in
+/// this store rather than in the dropped future. Carrying the lease in a guard whose `Drop`
+/// releases it makes the release independent of that: a dropped future still runs
+/// destructors, so the items go back then, and the same guard covers every early return
+/// between taking the lease and answering.
+///
+/// It holds a handle to the store ([`::engine::ServiceState`] is a clone-cheap `Arc`) and
+/// takes the lock itself, so it must be built where that lock is NOT held — which is also
+/// where it belongs: the items stay held with the store free, so a concurrent request can
+/// reach them and observe the transaction they are in.
+pub struct HeldTransactionItems {
+    state: ::engine::ServiceState<super::ComAmazonawsDynamodbDynamodb20120810State>,
+    lease: TransactionLease,
+}
+
+impl HeldTransactionItems {
+    /// Take charge of `lease`, which `state` gave out, until this guard is dropped.
+    pub fn new(
+        state: &::engine::ServiceState<super::ComAmazonawsDynamodbDynamodb20120810State>,
+        lease: TransactionLease,
+    ) -> Self {
+        Self {
+            state: state.clone(),
+            lease,
+        }
+    }
+}
+
+impl ::std::fmt::Debug for HeldTransactionItems {
+    /// The lease alone: the store handle behind it is this process's whole state, which has
+    /// no rendering a diagnostic could use.
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("HeldTransactionItems")
+            .field("lease", &self.lease)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for HeldTransactionItems {
+    fn drop(&mut self) {
+        self.state.lock().transaction_locks.release(&self.lease);
     }
 }

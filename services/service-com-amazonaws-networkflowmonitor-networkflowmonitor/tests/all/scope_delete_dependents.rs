@@ -135,7 +135,8 @@ struct Row {
     /// reference, so they neither block the delete nor are cascaded by it.
     unscoped: Vec<Value>,
     /// Whether the row waits for the terminal status the clock owes its records
-    /// before the delete, so they are `ACTIVE` rather than still `PENDING`.
+    /// before the delete: a MONITOR is created non-terminal and reaches `ACTIVE` on the
+    /// clock, while a performance monitor is served `ACTIVE` by its own create.
     settled: bool,
 }
 
@@ -172,7 +173,7 @@ fn monitor(name: &str, local_type: &str, local_identifier: &str) -> Value {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "one performance monitor, still PENDING",
+            case: "one performance monitor, deleted without waiting for any status",
             performance: vec![performance("perf-pending", 1)],
             monitors: Vec::new(),
             unscoped: Vec::new(),
@@ -324,8 +325,8 @@ async fn delete_scope_is_refused_while_any_record_holds_the_scopes_arn() {
 
         // The scope reads back in the terminal status its create instant owes it; a
         // settled row also waits for the terminal status its records are owed, while
-        // an unsettled row deletes while they are still PENDING, so the table covers
-        // both lifecycle phases.
+        // an unsettled row deletes without waiting for one, so the table covers both
+        // lifecycle phases of a record the clock still owes a status.
         await_condition(
             || emulator.get_scope(&scope_id),
             |read| read.text("status") == "SUCCEEDED",

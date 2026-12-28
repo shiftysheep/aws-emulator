@@ -26,6 +26,14 @@ hex = { workspace = true }
 # The one reading of the IAM JSON policy language this tree shares: whether a
 # `policyDocument` a sharing-policy put carries is a resource-based policy document.
 service-common = { path = "../common" }
+# The front-door planes discovery crawls for the account's API inventory: an API is in the
+# inventory because a resource of one of these services serves it, so every inventory item
+# is read from the plane that owns that resource.
+service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
+service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { workspace = true }
+service-com-amazonaws-cloudfront-cloudfront2020-05-31 = { workspace = true }
+# Whether a web ACL is attached to a discovered API's front door, which WAFv2 owns.
+service-com-amazonaws-wafv2-awswaf-20190729 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

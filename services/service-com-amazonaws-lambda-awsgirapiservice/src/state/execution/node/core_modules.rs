@@ -101,6 +101,9 @@ pub(super) const CORE_MODULES: &[(&str, &str)] = &[
     ("timers/promises", timers::TIMERS_PROMISES_SOURCE),
     ("stream", streams::STREAM_SOURCE),
     ("stream/promises", streams::STREAM_PROMISES_SOURCE),
+    // The WHATWG stream types, which are the globals the runtime installs reflected back as
+    // the module a program imports them from ([`streams`]).
+    ("stream/web", streams::STREAM_WEB_SOURCE),
     ("string_decoder", streams::STRING_DECODER_SOURCE),
     ("os", system::OS_SOURCE),
     // The views of what the run already holds ([`environment_views`]): the process object the

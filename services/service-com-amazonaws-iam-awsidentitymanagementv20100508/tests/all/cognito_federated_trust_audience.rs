@@ -319,10 +319,21 @@ fn assert_missing_audience(case: &str, status: u16, body: &str, provider: &str) 
         "case {case:?}: expected the modelled awsQuery code, got {body}"
     );
     let message = element(body, "Message");
+    // The sentence itself, written out here rather than taken from the clause under test, so
+    // the wire text is pinned: fixed apart from the provider the submitted document spelled,
+    // which the audience condition key it names is built from.
+    let expected = format!(
+        "Trust policy with trusted principal {provider} must evaluate, using StringEquals, \
+         StringLike or StringEqualsIgnoreCase, {provider}:aud which is not scoped to all."
+    );
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected IAM's missing-audience sentence, got {message:?}"
+    );
     assert_eq!(
         message,
         state::trust_policy_missing_audience_condition(provider),
-        "case {case:?}: expected IAM's missing-audience sentence, got {message:?}"
+        "case {case:?}: the wire must carry the one shared clause's sentence, got {message:?}"
     );
 }
 

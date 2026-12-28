@@ -175,6 +175,10 @@ impl Ses {
     /// Put the stored verification of `identity` in `status`, the way the account's
     /// identity registry hands this service an identity whose verification the other SES
     /// surface already settled, and stop the clock owing it a move.
+    ///
+    /// No search of THIS service's has been made for such an identity, so the attempt it
+    /// would report is cleared and the next one held off: what the read reports is the
+    /// state the account holds the identity in and nothing this service looked up.
     fn hold_verification_in(&self, identity: &str, status: SesStatus) {
         let state = self
             .engine
@@ -186,6 +190,8 @@ impl Ses {
             .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"));
         record.verification_status = status;
         record.verification_move_owed = false;
+        record.last_checked_at = None;
+        record.next_check_due_at = SystemTime::now() + Duration::from_secs(3600);
     }
 }
 
@@ -303,7 +309,7 @@ async fn a_completed_verification_reports_no_error_type() {
 }
 
 #[tokio::test]
-async fn a_verification_that_failed_reports_why_and_one_still_running_does_not() {
+async fn a_verification_that_failed_reports_why_and_one_with_no_attempt_yet_does_not() {
     // `(the identity, the reading of a failed lookup its name answers)`: `HOST_NOT_FOUND`
     // for a name no DNS zone can cover ("the queried hostname does not exist"),
     // `TYPE_NOT_FOUND` for a name under a zone that may exist ("the queried hostname
@@ -316,11 +322,15 @@ async fn a_verification_that_failed_reports_why_and_one_still_running_does_not()
         ("nowhere.invalid", "HOST_NOT_FOUND"),
         ("Mail.Nowhere.INVALID", "HOST_NOT_FOUND"),
     ];
-    // Every state in which the records the search looks for are not there: the identity
-    // still waiting on them, and both states the model states a failure in. "The reason
-    // for the FAILURE describing why Amazon SES was not able to successfully verify the
-    // identity" is reported in the two failures and in no other state — a verification
-    // still under way has concluded nothing there is a reason for.
+    // Every state in which the records the search looks for are not there, with no
+    // attempt of this service's made for the identity: the identity still waiting on
+    // them, and both states the model states a failure in. "The reason for the failure
+    // describing why Amazon SES was not able to successfully verify the identity" is
+    // reported once SES has either made an attempt or CONCLUDED that it could not verify
+    // the identity — so a verification held in one of the two failures reports it with no
+    // attempt behind it, while one still under way has neither looked nor concluded and
+    // reports none. (What a search that HAS looked and not found the records reports is
+    // the verification-info suite's.)
     for status in [
         SesStatus::Pending,
         SesStatus::Failed,

@@ -316,9 +316,8 @@ struct RebalancingRow {
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
 /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed; the value a create defaulted is not one anybody SET, so an
-/// update that names none settles such a service at DISABLED, while one whose create named a
-/// value keeps it. The rows
+/// wherever its tasks are placed; the value the create resolved is the record's own from then
+/// on, so an update that names none defaults to it and moves the member nowhere. The rows
 /// span which of the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
 /// DISABLED]), and where the service is placed — which neither default depends
@@ -332,7 +331,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "DISABLED",
+            expect_updated: "ENABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -340,7 +339,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "DISABLED",
+            expect_updated: "ENABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",

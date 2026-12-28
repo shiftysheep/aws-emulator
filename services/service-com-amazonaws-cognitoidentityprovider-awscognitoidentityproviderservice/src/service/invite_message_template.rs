@@ -74,14 +74,19 @@ const INVITE_EMAIL_MESSAGE_CLASS_PUBLISHED: &str =
 /// The expression it holds the invite message's SMS template to: the temporary-password
 /// PLACEHOLDER with whatever surrounds it, which is what this model's own text for that member
 /// leaves to require — `^(?s)`
-/// (`smithy_query(query="shape",shape="SmsInviteMessageType")`) states no class at all, and
-/// the sibling template this service's own pool verification messages are held to requires the
-/// placeholder and nothing else
+/// (`smithy_query(query="shape",shape="SmsInviteMessageType")`) is that expression truncated to
+/// the inline-flag group it opens with, and the sibling template this service's own pool
+/// verification messages are held to requires the placeholder and nothing else
 /// (`smithy_query(query="shape",shape="SmsVerificationMessageType")`).
+///
+/// That flag group is kept, and kept where the source writes it — once at the open and once
+/// after the placeholder: it turns the run on either side into one that spans NEWLINES too,
+/// which is what a multi-line template needs, and a clause quotes the expression as it is
+/// written here.
 ///
 /// A clause quotes it without the whole-value anchors, as it quotes the email template's
 /// expression ([`super::pattern_as_stated`]).
-const INVITE_SMS_MESSAGE_CLASS_PUBLISHED: &str = r"^.*\{####\}.*$";
+const INVITE_SMS_MESSAGE_CLASS_PUBLISHED: &str = r"^(?s).*\{####\}(?s).*$";
 
 /// Every template of a pool's invite message, in the order this model declares them
 /// (`MessageTemplateType`).
@@ -210,6 +215,13 @@ mod tests {
                 "an SMS template carrying the placeholder",
                 sms.submitted_at,
                 "Your code is {####}",
+                false,
+            ),
+            (
+                "an SMS template whose placeholder sits on a LINE of its own, which the flag \
+                 group the expression carries admits",
+                sms.submitted_at,
+                "Your code is\n{####}\nSign in soon.",
                 false,
             ),
             (

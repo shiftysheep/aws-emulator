@@ -147,6 +147,97 @@ pub fn declared_image_working_directory<Eng: Send + Sync + 'static>(
 /// as both image-configuration specifications spell it.
 const WORKING_DIRECTORY_MEMBER: &str = "WorkingDir";
 
+/// The ENVIRONMENT the image a pull reference resolves to declares, for a reference into THIS
+/// registry — empty for an image that declares none and for every reference this registry does
+/// not answer for.
+///
+/// An image declares it in the same configuration object its program and its working directory
+/// are in: the Docker and OCI image-configuration specifications' `config.Env`, "entries are in
+/// the format of `VARIABLENAME=VARIABLEVALUE`. These values act as defaults and are merged with
+/// any specified when creating a container" — which is what an `ENV` instruction of the document
+/// the image was built from sets ("the environment variables set using `ENV` will persist ... in
+/// the resulting image"). A container of such an image therefore starts with those variables in
+/// its environment, so a program of it that reads one reads the value the image baked in — which
+/// is why the compute service standing in for the container runtime asks the registry holding the
+/// image for them, exactly as it asks for the program ([`declared_image_program`]) and the
+/// directory ([`declared_image_working_directory`]).
+///
+/// The entries are answered IN ORDER and as pairs, a later entry of a name keeping the value of
+/// the earlier one it replaces, so a caller merges them as the specification says without reading
+/// the spelling again.
+///
+/// Takes this service's lock itself, and nothing else: the answer is read off the stored
+/// manifest and the stored blob it references.
+#[must_use]
+pub fn declared_image_environment<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    image: &str,
+) -> Vec<(String, String)> {
+    let Some((addressed_registry, reference)) = parse_registry_reference(image) else {
+        return Vec::new();
+    };
+    if addressed_registry != registry_id() {
+        return Vec::new();
+    }
+    let Some(state) = service_state(engine) else {
+        return Vec::new();
+    };
+    let configuration = {
+        let store = state.lock();
+        stored_configuration(&store, &reference)
+    };
+    configuration
+        .as_deref()
+        .map(configured_environment)
+        .unwrap_or_default()
+}
+
+/// The member of an image configuration that declares its environment, spelled as both
+/// image-configuration specifications spell it.
+const ENVIRONMENT_MEMBER: &str = "Env";
+
+/// The `(name, value)` pairs the bytes of an image CONFIGURATION declare under
+/// [`ENVIRONMENT_MEMBER`], in the order the document carries them.
+///
+/// Each entry is "in the format of `VARIABLENAME=VARIABLEVALUE`", so an entry carrying no `=` at
+/// all names no variable and is left out, and the value is everything after the FIRST `=` — a
+/// value may carry one of its own. An entry whose name is empty names no variable either.
+/// Bounded by the same ceilings the program's words are held to ([`MAX_PROGRAM_WORDS`],
+/// [`MAX_PROGRAM_WORD_BYTES`]), for the same reason: the entries are a pushed document's, so a
+/// list past either ceiling declares no environment this registry answers with.
+fn configured_environment(configuration: &[u8]) -> Vec<(String, String)> {
+    if configuration.len() > MAX_CONFIGURATION_BYTES {
+        return Vec::new();
+    }
+    let Ok(document) = serde_json::from_slice::<serde_json::Value>(configuration) else {
+        return Vec::new();
+    };
+    let entries: Vec<String> = document
+        .get("config")
+        .and_then(|configured| configured.get(ENVIRONMENT_MEMBER))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .take(MAX_PROGRAM_WORDS.saturating_add(1))
+        .map(ToString::to_string)
+        .collect();
+    if entries.len() > MAX_PROGRAM_WORDS
+        || entries
+            .iter()
+            .any(|entry| entry.len() > MAX_PROGRAM_WORD_BYTES)
+    {
+        return Vec::new();
+    }
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let (name, value) = entry.split_once('=')?;
+            (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
 /// The working directory the bytes of an image CONFIGURATION declare, and `None` for a document
 /// that declares none.
 ///
@@ -396,8 +487,87 @@ fn configured_members(configuration: &[u8], members: &[&str]) -> ImageProgram {
 #[cfg(test)]
 mod tests {
     use super::{
-        configured_program, configured_working_directory, manifest_config_digest, ImageProgram,
+        configured_environment, configured_program, configured_working_directory,
+        manifest_config_digest, ImageProgram,
     };
+
+    /// RULE: the configuration of an image declares its environment under `config.Env`, one entry
+    /// per variable in the form `VARIABLENAME=VARIABLEVALUE` — so an entry's value is everything
+    /// after its FIRST `=`, whitespace and further `=` included, an entry naming no variable at
+    /// all declares none, and a document carrying no such member declares nothing.
+    ///
+    /// The rows span what the rule generalises over: a plain pair, a value carrying whitespace, a
+    /// value carrying an `=` of its own, an empty value, the entries' order, and every spelling
+    /// that declares nothing.
+    #[test]
+    fn a_configuration_declares_the_environment_its_env_member_carries() {
+        let pairs = |entries: &[(&str, &str)]| -> Vec<(String, String)> {
+            entries
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect()
+        };
+        for (case, configuration, expected) in [
+            (
+                "one plain pair",
+                r#"{"config":{"Env":["PATH=/usr/bin"]}}"#,
+                pairs(&[("PATH", "/usr/bin")]),
+            ),
+            (
+                "a value carrying whitespace, which is one value and not several",
+                r#"{"config":{"Env":["SERVED_BODY=a b c"]}}"#,
+                pairs(&[("SERVED_BODY", "a b c")]),
+            ),
+            (
+                "a value carrying an = of its own",
+                r#"{"config":{"Env":["OPTIONS=key=value"]}}"#,
+                pairs(&[("OPTIONS", "key=value")]),
+            ),
+            (
+                "an empty value, which is a variable that is set to nothing",
+                r#"{"config":{"Env":["EMPTY="]}}"#,
+                pairs(&[("EMPTY", "")]),
+            ),
+            (
+                "several entries, in the order the document carries them",
+                r#"{"config":{"Env":["ONE=1","TWO=2","THREE=3"]}}"#,
+                pairs(&[("ONE", "1"), ("TWO", "2"), ("THREE", "3")]),
+            ),
+            (
+                "an entry carrying no assignment at all, which names no variable",
+                r#"{"config":{"Env":["JUSTANAME","KEPT=yes"]}}"#,
+                pairs(&[("KEPT", "yes")]),
+            ),
+            (
+                "an entry whose name is empty, which names no variable either",
+                r#"{"config":{"Env":["=orphan"]}}"#,
+                Vec::new(),
+            ),
+            (
+                "an entry that is not a string",
+                r#"{"config":{"Env":[{"PATH":"/usr/bin"}]}}"#,
+                Vec::new(),
+            ),
+            (
+                "a member that is not a list",
+                r#"{"config":{"Env":"PATH=/usr/bin"}}"#,
+                Vec::new(),
+            ),
+            (
+                "a configuration carrying no such member",
+                r#"{"config":{"Cmd":["nginx"]}}"#,
+                Vec::new(),
+            ),
+            ("a configuration carrying no config object", "{}", Vec::new()),
+            ("bytes that are not a document at all", "not json", Vec::new()),
+        ] {
+            assert_eq!(
+                configured_environment(configuration.as_bytes()),
+                expected,
+                "case {case:?}: expected {expected:?} from {configuration}"
+            );
+        }
+    }
 
     /// RULE: the configuration of an image declares the directory its program runs in under
     /// `config.WorkingDir`, and only an ABSOLUTE path is one — the empty value an image with no

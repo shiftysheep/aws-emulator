@@ -7,16 +7,16 @@
 //!
 //! > The default body of the `MISSING_AUTHENTICATION_TOKEN` gateway response — the class a
 //! > request the endpoint can place no credential or no route for is answered through — is the
-//! > document that type's own default template renders followed by a SINGLE line feed, however
+//! > document that type's own default template renders and nothing past it, however
 //! > the refusal was reached and whatever the api declares for OTHER response types; every
 //! > other response type's default body, and every body a `responseTemplates` entry the api
-//! > declared rendered, ends at its own document with no byte after it. The `Content-Length`
+//! > declared rendered, ends at its own document with no byte after it too. The `Content-Length`
 //! > the answer announces is the body's own byte count either way.
 //!
 //! Why it matters: a client that compares a refusal body byte for byte, hashes it, or
 //! length-delimits it reads a payload the service never sent for every byte of difference —
-//! and because the terminator belongs to ONE response type, a client cannot normalise it away:
-//! it must be sent for that class and sent for no other.
+//! and because the rule holds for EVERY response type, a client cannot be asked to normalise
+//! one class's ending away.
 //!
 //! The sibling suites span the refusal CLASSES of one stage
 //! ([`crate::served_refusal_body_terminator_by_class`]), what an api declares for the refused
@@ -53,9 +53,9 @@ const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 /// The document that type's own default template renders.
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What TERMINATES that one type's default body: the single line feed the endpoint sends after
-/// the document, which no other default body of this plane carries.
-const TERMINATOR: &str = "\n";
+/// What the endpoint sends PAST that document: nothing, for this type as for every other
+/// default body of this plane.
+const TERMINATOR: &str = "";
 
 /// The OTHER response type the customizing api declares a body and a status of its own for:
 /// the class a method that requires an api key refuses a request presenting none through.
@@ -79,7 +79,7 @@ const SERVED_DOCUMENT: &str = "{\"served\":\"open\"}";
 
 /// What a row expects of the answer.
 enum Answer {
-    /// The class under test: the type's own default document AND its terminator.
+    /// The class under test: the type's own default document, which is the whole of its body.
     TheTerminatedDefault,
     /// A refusal of another class, whose status and document depend on whether the api
     /// customized that class, and which ends at its document either way.
@@ -130,12 +130,12 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the one response type whose default body is terminated carries that terminator
-/// whatever earned the refusal and whatever the api declares for other types, while every
+/// RULE: the response type under test carries its own rendered document and nothing past it
+/// whatever earned the refusal and whatever the api declares for other types, as every
 /// other body — a default one of another class and a template the api wrote itself — ends at
 /// its own document.
 #[tokio::test]
-async fn the_default_missing_token_body_carries_its_terminator_whatever_else_the_api_declares() {
+async fn the_default_missing_token_body_ends_at_its_document_whatever_else_the_api_declares() {
     let gateway = Gateway::new();
     // The two apis the rows are crossed with: one that declares nothing at all, and one that
     // declares a body and a status of its own for ANOTHER response type — the shape of the
@@ -186,7 +186,7 @@ async fn the_default_missing_token_body_carries_its_terminator_whatever_else_the
                 answered.header("content-length")
             );
             if matches!(row.answer, Answer::TheTerminatedDefault) {
-                // Exactly ONE terminator: a second line feed, a space or a carriage return
+                // Nothing past the document: a line feed, a space or a carriage return
                 // would be whitespace this endpoint never sends.
                 assert_eq!(
                     &answered.body[answered.body.trim_end().len()..],

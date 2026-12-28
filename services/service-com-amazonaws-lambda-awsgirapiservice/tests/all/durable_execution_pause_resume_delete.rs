@@ -116,15 +116,14 @@ const EXECUTION_DOES_NOT_EXIST: &str = "Durable Execution does not exist";
 /// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
 const FUNCTION_NOT_FOUND: &str = "Function not found";
 
-/// The refusal sentence a move asked of an execution whose status does not admit it gets —
-/// for the pause and the resume, which name the execution, the status it is in and the
-/// statuses the move is admitted from.
-fn status_conflict_sentence(arn: &str, status: &str, admitted: &str) -> String {
-    format!(
-        "The durable execution {arn} is {status}: this operation is only valid for a durable \
-         execution that is {admitted}"
-    )
-}
+/// The refusal sentence a PAUSE asked of an execution one is already in effect or falling due
+/// on gets: fixed text naming the condition and nothing of the execution asked about
+/// (`crate::state::durable_pause::DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE`).
+const ALREADY_PAUSED_SENTENCE: &str = "Durable Execution is already paused.";
+
+/// The refusal sentence a RESUME asked of an execution nothing has paused gets
+/// (`crate::state::durable_pause::DURABLE_EXECUTION_NOT_PAUSED_MESSAGE`).
+const NOT_PAUSED_SENTENCE: &str = "Durable Execution is not paused and cannot be resumed.";
 
 /// The refusal sentence a DELETION of an execution that has not ended gets: "the execution
 /// must be in a terminal state (SUCCEEDED, FAILED, STOPPED, or TIMED_OUT). Otherwise, this
@@ -133,15 +132,6 @@ fn status_conflict_sentence(arn: &str, status: &str, admitted: &str) -> String {
 /// (`crate::state::durable_pause::DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE`).
 const NOT_TERMINAL_SENTENCE: &str =
     "Durable Execution is not in a terminal state and cannot be deleted.";
-
-/// The refusal sentence a second pause or resume of an execution one is already being applied
-/// to gets.
-fn in_progress_sentence(arn: &str, operation: &str) -> String {
-    format!(
-        "A {operation} of the durable execution {arn} is already in progress: another \
-         operation is in progress"
-    )
-}
 
 /// The unqualified ARN a function of `name` carries.
 fn function_arn(name: &str) -> String {
@@ -616,7 +606,7 @@ async fn a_pause_and_a_resume_move_the_execution_the_clock_owes() {
                 second.error_code().contains("ResourceConflictException"),
                 second.string("message").or_else(|| second.string("Message")),
             ),
-            (409, true, Some(in_progress_sentence(&arn, "pause"))),
+            (409, true, Some(ALREADY_PAUSED_SENTENCE.to_string())),
             "case {:?}: a second pause must be refused as a conflict, got {} {}",
             case.case,
             second.status,
@@ -990,11 +980,10 @@ struct RefusalCase {
     paused: bool,
     /// The move, as the operation's own path segment names it.
     operation: &'static str,
-    /// The statuses the refusal says the move is admitted from, for a move whose refusal names
-    /// them — and `None` for the DELETION, whose refusal is the fixed sentence
-    /// [`NOT_TERMINAL_SENTENCE`] naming nothing of the execution.
-    admitted: Option<&'static str>,
-    /// The status the refusal must name the execution as being in.
+    /// The WHOLE sentence the refusal carries: fixed text stating the condition the move was
+    /// refused for, naming nothing of the execution asked about.
+    sentence: &'static str,
+    /// The status the execution must still be in after the refusal.
     status: &'static str,
 }
 
@@ -1006,21 +995,21 @@ fn refusal_cases() -> Vec<RefusalCase> {
             case: "a resume of an execution nobody paused",
             paused: false,
             operation: "resume",
-            admitted: Some("PAUSED or PAUSING"),
+            sentence: NOT_PAUSED_SENTENCE,
             status: STATUS_RUNNING,
         },
         RefusalCase {
             case: "a pause of an execution already paused",
             paused: true,
             operation: "pause",
-            admitted: Some("RUNNING"),
+            sentence: ALREADY_PAUSED_SENTENCE,
             status: STATUS_PAUSED,
         },
         RefusalCase {
             case: "a delete of a paused execution",
             paused: true,
             operation: "delete",
-            admitted: None,
+            sentence: NOT_TERMINAL_SENTENCE,
             status: STATUS_PAUSED,
         },
     ]
@@ -1061,12 +1050,9 @@ async fn a_move_a_status_does_not_admit_is_refused_as_a_conflict() {
             (
                 409,
                 true,
-                Some(match case.admitted {
-                    Some(admitted) => status_conflict_sentence(&arn, case.status, admitted),
-                    None => NOT_TERMINAL_SENTENCE.to_string(),
-                }),
+                Some(case.sentence.to_string()),
             ),
-            "case {:?}: expected the modelled conflict naming the status, got {} {}",
+            "case {:?}: expected the modelled conflict stating the condition, got {} {}",
             case.case,
             answer.status,
             String::from_utf8_lossy(&answer.body)

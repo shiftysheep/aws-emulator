@@ -7,11 +7,12 @@
 //!
 //! > A code-based evaluator is evaluated by INVOKING the function its configuration names, so
 //! > a create or an update naming a function this account and Region hold none of is refused
-//! > with the service's `ValidationException` for a member whose value resolves to nothing:
-//! > the message identifies the missing resource and quotes the function the request named,
-//! > then states the one remedy the caller has, and the `fieldList` reports the MEMBER PATH
-//! > the request carried that function in, so a caller reads which function is missing, and
-//! > which member named it, out of the refusal rather than out of a log.
+//! > with the service's `ValidationException` (HTTP 400), worded in the sentence THIS surface
+//! > states for that class — `Lambda function '<lambdaArn>' does not exist. Verify the ARN and
+//! > try again.`, whose only variable part is the function the request named, single-quoted —
+//! > and the `fieldList` reports the MEMBER PATH the request carried that function in, so a
+//! > caller reads which function is missing, and which member named it, out of the refusal
+//! > rather than out of a log.
 //!
 //! The rows differ along what the rule generalises over: which operation asked (the create and
 //! the update), which function was named (each row a different ARN, so a message that did not
@@ -171,6 +172,12 @@ fn code_based(lambda_arn: &str) -> Value {
     json!({"codeBased": {"lambdaConfig": {"lambdaArn": lambda_arn}}})
 }
 
+/// The sentence this surface refuses a configuration naming `lambda_arn` with: fixed text
+/// around the function the request named, which is the refusal's one variable part.
+fn absent_function_message(lambda_arn: &str) -> String {
+    format!("Lambda function '{lambda_arn}' does not exist. Verify the ARN and try again.")
+}
+
 /// RULE: a code-based evaluator naming a function Lambda does not hold is refused, by the
 /// create and by the update alike, with a `ValidationException` naming the member the request
 /// carries the function in and the function it named.
@@ -224,22 +231,22 @@ async fn a_code_based_evaluator_naming_an_absent_function_is_refused() {
             continue;
         }
         let message = answered["message"].as_str().unwrap_or_default();
+        let expected = absent_function_message(lambda_arn);
         assert_eq!(
             (
                 status,
                 answered["__type"].as_str().unwrap_or_default(),
-                message.contains(lambda_arn),
+                message,
                 answered["fieldList"][0]["name"].as_str(),
             ),
-            (400, "ValidationException", true, Some(LAMBDA_MEMBER)),
-            "case {case:?}: the refusal must name the function the request carried and report \
-             the member it carried it in, got {status} with {answered}"
-        );
-        // The remedy the caller has is stated, which is what tells a function that has not
-        // been created yet from a value that could never name one.
-        assert!(
-            message.ends_with("retry."),
-            "case {case:?}: the refusal must state the remedy, got {message:?}"
+            (
+                400,
+                "ValidationException",
+                expected.as_str(),
+                Some(LAMBDA_MEMBER)
+            ),
+            "case {case:?}: expected (400, ValidationException, {expected:?}, {LAMBDA_MEMBER:?}), \
+             got {status} with {answered}"
         );
     }
 
@@ -272,15 +279,21 @@ async fn a_code_based_evaluator_naming_an_absent_function_is_refused() {
     )
     .await;
     let message = refused["message"].as_str().unwrap_or_default();
+    let expected = absent_function_message(absent);
     assert_eq!(
         (
             status,
             refused["__type"].as_str().unwrap_or_default(),
-            message.contains(absent),
+            message,
             refused["fieldList"][0]["name"].as_str(),
         ),
-        (400, "ValidationException", true, Some(LAMBDA_MEMBER)),
-        "case \"an update naming an absent function\": the update must be refused the same way, \
-         got {status} with {refused}"
+        (
+            400,
+            "ValidationException",
+            expected.as_str(),
+            Some(LAMBDA_MEMBER)
+        ),
+        "case \"an update naming an absent function\": expected (400, ValidationException, \
+         {expected:?}, {LAMBDA_MEMBER:?}), got {status} with {refused}"
     );
 }

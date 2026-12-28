@@ -1216,6 +1216,9 @@ async fn complete_sign_in(
             ctx.credential_store(),
             &overrides,
             authentication,
+            // What this sign-in was made from, which the session it opens is reported as
+            // last active from.
+            &crate::state::SessionActivity::of_request(ctx.parts()),
         )
         .ok_or_else(internal_error)?;
     state.track_sign_in_device(
@@ -1548,6 +1551,9 @@ async fn custom_sign_in(
                     // function, whose steps this service states no authentication
                     // method reference for ([`crate::state::Authentication`]).
                     &crate::state::Authentication::unstated(),
+                    // What this sign-in was made from, which the session it opens is
+                    // reported as last active from.
+                    &crate::state::SessionActivity::of_request(ctx.parts()),
                 )
                 .ok_or_else(internal_error)?;
             state.track_sign_in_device(
@@ -2341,6 +2347,9 @@ async fn refresh_sign_in(
             now,
             refresh_token,
             &overrides,
+            // The refresh is activity ON the session it continues, so the session is
+            // reported as last active from what THIS request was made from.
+            &crate::state::SessionActivity::of_request(ctx.parts()),
         )
         .ok_or_else(internal_error)?;
     Ok(authenticated(authentication_result))

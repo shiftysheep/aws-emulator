@@ -5,11 +5,10 @@
 //!
 //! RULE under test, one level above any one response type:
 //!
-//! > The body a deployed `execute-api` stage serves for a refusal it renders ITSELF is the
-//! > document that rendering produced followed by whatever terminates THAT gateway response
-//! > type's own default body — a single line feed for the class a request carrying no placeable
-//! > credential or route is answered through, and no byte at all for every other type,
-//! > whichever of the two renderings that type's body carries (the compact document
+//! > The body a deployed `execute-api` stage serves for a refusal it renders ITSELF ENDS AT
+//! > the document that rendering produced: the endpoint appends no byte of its own past it, for
+//! > every gateway response type alike and whichever of the two renderings that type's body
+//! > carries (the compact document
 //! > a response type's own default template renders, and the envelope the service serializes
 //! > itself, which carries a space after the member separator). The `content-length` the answer
 //! > announces is that body's own byte count, and an answer the integration authored is sent
@@ -75,8 +74,8 @@ struct Row {
     headers: &'static [(&'static str, &'static str)],
     payload: &'static str,
     status: u16,
-    /// The body VERBATIM: the document the refusal's rendering produces and whatever
-    /// terminates that response type's own default body, which together are the whole body.
+    /// The body VERBATIM: the document the refusal's rendering produces, which is the whole
+    /// body of the answer.
     document: &'static str,
 }
 
@@ -88,9 +87,9 @@ const ROWS: &[Row] = &[
         headers: &[],
         payload: "",
         status: 403,
-        // The ONE class whose own default body is terminated: its document and a single line
-        // feed, where every other row below ends at its document.
-        document: "{\"message\":\"Missing Authentication Token\"}\n",
+        // The class the recorded instance of this rule was taken on: its body ends at its
+        // document, as every other row below does.
+        document: "{\"message\":\"Missing Authentication Token\"}",
     },
     Row {
         case: "a key-required method reached with no key",

@@ -812,6 +812,27 @@ pub fn cluster_reference_violation(reference: Option<&str>) -> Option<String> {
         .then(|| name_pattern_message(&member_subject(CLUSTER_MEMBER), reference))
 }
 
+/// The member every operation names the ONE task it acts on, as the words its refusal is
+/// built from ([`member_subject`], which opens the sentence `Task`).
+pub const TASK_MEMBER: &str = "task";
+
+/// The refusal a `task` reference earns when it carries no identifier AT ALL — empty, or
+/// nothing but whitespace — or `None` when the member names something to resolve.
+///
+/// A required reference member a request left blank states no resource for the call to act
+/// on, which is a property of that ONE member: it is answered before the value is measured
+/// against the shape the member's two forms have and before it is resolved against anything
+/// this store holds, exactly as a blank task-definition reference is
+/// (`crate::ops::describe_task_definition`). A caller that stated nothing is told it stated
+/// nothing, rather than told the value it did not send is of the wrong length or that the
+/// task it never named is missing.
+pub fn task_reference_blank_violation(reference: &str) -> Option<String> {
+    reference
+        .trim()
+        .is_empty()
+        .then(|| blank_member_message(&member_subject(TASK_MEMBER)))
+}
+
 /// The task ARN a `task`/`tasks` entry refers to: the value as given when it is already
 /// an ARN, otherwise the ARN a task of that id in `cluster_name` would carry. Every
 /// such member's doc: "the task ID or full ARN entry of the task".
@@ -842,6 +863,56 @@ pub fn task_id_length_message() -> String {
     format!("taskId length should be one of [{}]", lengths.join(","))
 }
 
+/// Whether `id` is spelled the way a task id is: the 32 hexadecimal digits of the simple
+/// form, or the hyphenated spelling of the same UUID ([`is_uuid`]).
+///
+/// The LENGTH of an id is not its whole shape: an id Amazon ECS mints is a UUID, so a value of
+/// one of the two lengths that spelling takes but written in characters no UUID holds names no
+/// task of any account either.
+pub fn is_task_id(id: &str) -> bool {
+    is_uuid(id)
+        || (id.len() == TASK_ID_LENGTHS[0] && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// `InvalidParameterException$message` for a value that is NEITHER form a `task` member
+/// documents: an ARN of this service naming another of its resources, or an id of a length a
+/// task id has but not spelled as one ([`is_task_id`]). The whole sentence is fixed text,
+/// naming neither the value the request carried nor the form it missed.
+pub const TASK_IDENTIFIER_INVALID_MESSAGE: &str = "Task Identifier is invalid";
+
+/// Whether `reference` is spelled as an ARN naming a resource of this service OTHER than a
+/// task.
+///
+/// The ARN form of a `task` member is "the full Amazon Resource Name (ARN) of the task", so an
+/// ARN whose resource type is another of this service's ([`TASK_RESOURCE_TYPE`] is the type the
+/// form takes) names no task however the segment it ends in is spelled. An ARN of another
+/// service's namespace is reported before this ([`arn_service_violation`]), and a value that is
+/// no ARN at all carries no resource type to read.
+fn names_another_resource_of_this_service(reference: &str) -> bool {
+    ::service_common::arn::resource_type(reference)
+        .is_some_and(|resource_type| resource_type != TASK_RESOURCE_TYPE)
+}
+
+/// The most segments the PATH of a task identifier is divided into: the cluster that holds the
+/// task and the id itself, which is what a task ARN's resource path carries
+/// (`task/<cluster>/<id>`, and the older `task/<id>`, the id alone).
+const MAX_TASK_IDENTIFIER_SEGMENTS: usize = 2;
+
+/// `InvalidParameterException$message` for an identifier divided into more segments than the
+/// resource it names is written in.
+///
+/// Another of the `Invalid identifier: <what is wrong with it>` sentences this API states a
+/// malformed identifier with, beside [`ARN_TRAILING_SEPARATOR_MESSAGE`]: fixed text, carrying
+/// nothing of the value the request spelled.
+pub const IDENTIFIER_SEPARATOR_COUNT_MESSAGE: &str =
+    "Invalid identifier: Unexpected number of separators";
+
+/// The PATH of a task identifier: the resource path of the ARN form, and the whole value for
+/// the id form, which carries no ARN fields to strip.
+fn task_identifier_path(reference: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(reference, TASK_RESOURCE_TYPE).unwrap_or(reference)
+}
+
 /// `InvalidParameterException$message` for an identifier that ENDS with the separator its
 /// segments are divided by, so the segment it would have named is not there at all.
 ///
@@ -858,27 +929,54 @@ pub const ARN_TRAILING_SEPARATOR_MESSAGE: &str = "Invalid identifier: ARN ends w
 /// THIS service ([`names_this_service`]), so a value in another service's namespace is
 /// neither form and names no task at all.
 ///
+/// * a value that carries no identifier at all is reported as the blank member it is
+///   ([`task_reference_blank_violation`]), before any rule about the shape of an identifier
+///   is applied to it;
 /// * a value that ends in the `/` separator its segments are divided by names no id at all,
 ///   which is reported as the malformed identifier it is
 ///   ([`ARN_TRAILING_SEPARATOR_MESSAGE`]);
 /// * a value spelled as an ARN of another service's namespace is reported as the ARN it is
 ///   ([`arn_service_violation`]), rather than measured against the rule the OTHER form
 ///   carries;
+/// * a value spelled as an ARN of THIS service naming another of its resources is neither
+///   form either, so it is reported as the invalid identifier it is
+///   ([`TASK_IDENTIFIER_INVALID_MESSAGE`]) rather than measured by the id its last segment
+///   happens to end in;
+/// * a value divided into more segments than a task identifier's path is divided into
+///   ([`MAX_TASK_IDENTIFIER_SEGMENTS`]: the cluster and the id) names no task either, and is
+///   reported as the malformed identifier it is ([`IDENTIFIER_SEPARATOR_COUNT_MESSAGE`])
+///   rather than measured by the segment it happens to end in;
 /// * an id of neither length a task id has ([`TASK_ID_LENGTHS`]) names no task of any
-///   account ([`task_id_length_message`]).
+///   account ([`task_id_length_message`]);
+/// * and an id of one of those lengths that is not SPELLED as a task id is
+///   ([`is_task_id`]) names none either, which earns the same invalid-identifier sentence —
+///   the length is the first thing the sentence about it states, so a value that misses the
+///   length is told that before it is told anything about the characters it is written in.
 ///
 /// Decided from the REQUEST alone, so a caller that sent a malformed identifier is told so
 /// rather than told the task is gone — the two take different branches in a client's retry
 /// and cleanup logic, and only one of them is worth retrying.
 pub fn task_reference_shape_violation(reference: &str) -> Option<String> {
+    if let Some(message) = task_reference_blank_violation(reference) {
+        return Some(message);
+    }
     if reference.ends_with('/') {
         return Some(ARN_TRAILING_SEPARATOR_MESSAGE.to_string());
     }
     if let Some(message) = arn_service_violation(reference) {
         return Some(message.to_string());
     }
+    if names_another_resource_of_this_service(reference) {
+        return Some(TASK_IDENTIFIER_INVALID_MESSAGE.to_string());
+    }
+    if task_identifier_path(reference).split('/').count() > MAX_TASK_IDENTIFIER_SEGMENTS {
+        return Some(IDENTIFIER_SEPARATOR_COUNT_MESSAGE.to_string());
+    }
     let id = task_id_from_reference(reference);
-    (!TASK_ID_LENGTHS.contains(&id.chars().count())).then(task_id_length_message)
+    if !TASK_ID_LENGTHS.contains(&id.chars().count()) {
+        return Some(task_id_length_message());
+    }
+    (!is_task_id(id)).then(|| TASK_IDENTIFIER_INVALID_MESSAGE.to_string())
 }
 
 /// How long the `reason` a stop carries may be.
@@ -3078,6 +3176,54 @@ pub fn member_subject(member_path: &str) -> String {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => words,
     }
+}
+
+/// The refusal a `maxResults` outside the inclusive page-size range `min..=max` earns under
+/// the `subject` the refusing operation names that member by, or `None` when the page size is
+/// inside the range.
+///
+/// Which SUBJECT a page-size refusal names the member by is a property of the OPERATION: the
+/// long-standing listings name it as the member reads in a sentence
+/// ([`super::page_size_bound_violation`], which is this function under
+/// [`member_subject`]'s words), and an operation Amazon ECS words differently states its own
+/// ([`ACCOUNT_SETTINGS_PAGE_SIZE_SUBJECT`]). The two sentences are the pair every bounded
+/// value of this API states ([`below_minimum_message`] / [`above_maximum_message`]), so only
+/// the subject differs between them.
+pub fn subject_page_size_bound_violation(
+    subject: &str,
+    max_results: i32,
+    min: i32,
+    max: i32,
+) -> Option<String> {
+    if max_results < min {
+        Some(below_minimum_message(subject, min))
+    } else if max_results > max {
+        Some(above_maximum_message(subject, max))
+    } else {
+        None
+    }
+}
+
+/// What `ListAccountSettings` names the page-size member in its own refusal: both words
+/// capitalised, where the other listings of this API capitalise only the first
+/// ([`super::page_size_bound_violation`]).
+///
+/// RECORDED wording for that operation. Which words a refusal is written in belongs to the
+/// operation that answers it, so the spelling is stated beside the operation it is the
+/// spelling of rather than imposed on every listing.
+pub const ACCOUNT_SETTINGS_PAGE_SIZE_SUBJECT: &str = "Max Results";
+
+/// `InvalidParameterException$message` for a caller-supplied list longer than one request may
+/// carry, as the reads that COUNT THE ELEMENTS of the list state that bound: the subject the
+/// refusal names the list by and the cap, with no trailing period and nothing of the values
+/// the list held.
+///
+/// The sentence `DescribeClusters` answers for a `clusters` longer than one call may ask
+/// about, as against [`at_most_items_message`] (which counts the ITEMS of the list) and
+/// [`size_of_list_message`]: which of them a bounded list carries is a property of the
+/// OPERATION, so each is spelled where it belongs.
+pub fn more_than_elements_message(subject: &str, max: usize) -> String {
+    format!("{subject} cannot have more than {max} elements")
 }
 
 /// The subject the refusal of a cluster reference a READ carries names it by: a describe's

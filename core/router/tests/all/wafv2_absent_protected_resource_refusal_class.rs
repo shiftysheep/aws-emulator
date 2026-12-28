@@ -7,10 +7,10 @@
 //! `WAFNonexistentItemException` ("WAF couldn't perform the operation because your resource
 //! doesn't exist") and `WAFUnavailableEntityException` ("WAF couldn't retrieve a resource
 //! that you specified for this operation … you might just need to wait a few minutes … for
-//! changes to propagate"), both HTTP 400 — and which one an ARN whose owning service holds no
-//! such resource gets is a property of the KIND of resource the ARN names, not of the
-//! request: the catalogue of protected-resource forms carries it per kind, so the SAME class
-//! and the same fixed sentence come back for every ARN of one kind, however that resource
+//! changes to propagate"), both HTTP 400 — and which one a refusal gets follows the SIDE of
+//! the association that failed, not the kind of resource: an ARN whose owning service holds no
+//! such resource is a target this service could not RETRIEVE, so the SAME class
+//! and the same fixed sentence come back for every such ARN, however that resource
 //! came not to exist and however often the call is made. The reads addressed by a protected
 //! resource's ARN (`GetWebACLForResource`, `DisassociateWebACL`) report the absence of the
 //! binding they are about, which is `WAFNonexistentItemException` for every kind.**
@@ -26,8 +26,8 @@
 //! minted and every refusal is about a resource that service really does not hold.
 //!
 //! The rows differ along what the rule generalises over: the KIND of resource (two of the
-//! forms `AssociateWebACLRequest$ResourceArn` documents, owned by different services,
-//! addressed by different ARN layouts and carrying different refusal classes), the WAY the
+//! forms `AssociateWebACLRequest$ResourceArn` documents, owned by different services and
+//! addressed by different ARN layouts), the WAY the
 //! resource fails to be there (an identifier no create ever minted, an ARN one identifier
 //! away from a held resource, and a resource that existed and was deleted) and the operation
 //! called. The controls are the resources their owners really hold, which bind through the
@@ -47,12 +47,12 @@ use crate::wafv2_association_with_a_resource_no_owner_holds::{
 };
 
 /// One protected resource that is not there, the kind it would have been, and the class the
-/// association refuses that kind's unresolvable ARNs with.
+/// association refuses an unresolvable ARN with.
 struct Absent {
     case: &'static str,
     /// The `ResourceType` the kind is listed under (`ResourceType`'s own value set).
     resource_type: &'static str,
-    /// The class `AssociateWebACL` answers for an unresolvable ARN of this kind.
+    /// The class `AssociateWebACL` answers for an unresolvable ARN.
     absent_association: &'static str,
     /// A well-formed ARN of that kind whose owning service holds no such resource.
     arn: String,
@@ -122,11 +122,12 @@ fn addressed_by_resource(
     ]
 }
 
-/// A resource nobody holds is refused in the class its KIND carries, by every operation
-/// addressed by its ARN, however the resource came not to exist — and the refusal does not
+/// A resource nobody holds is refused as a target the association could not RETRIEVE, by
+/// every operation addressed by its ARN in that operation's own class, however the resource
+/// came not to exist — and the refusal does not
 /// change class, become a success or leave a binding when the call is made again.
 #[tokio::test]
-async fn the_refusal_class_for_an_absent_resource_follows_its_kind_and_not_the_request() {
+async fn the_refusal_class_for_an_absent_resource_follows_the_side_that_failed() {
     let router = emulator();
     let web_acl = given_web_acl(&router, "class-acl").await;
 
@@ -180,7 +181,7 @@ async fn the_refusal_class_for_an_absent_resource_follows_its_kind_and_not_the_r
         Absent {
             case: "a load balancer no create ever minted",
             resource_type: "APPLICATION_LOAD_BALANCER",
-            absent_association: NONEXISTENT_ITEM,
+            absent_association: UNAVAILABLE_ENTITY,
             arn: sibling_arn(
                 &held_balancer,
                 "loadbalancer/app/never-made-alb/0f1e2d3c4b5a6978",
@@ -189,7 +190,7 @@ async fn the_refusal_class_for_an_absent_resource_follows_its_kind_and_not_the_r
         Absent {
             case: "a load balancer ARN one identifier away from a held one",
             resource_type: "APPLICATION_LOAD_BALANCER",
-            absent_association: NONEXISTENT_ITEM,
+            absent_association: UNAVAILABLE_ENTITY,
             // The held load balancer's own resource field with its id replaced by one of the
             // same 16 hexadecimal digits Elastic Load Balancing mints ids in.
             arn: format!(
@@ -204,7 +205,7 @@ async fn the_refusal_class_for_an_absent_resource_follows_its_kind_and_not_the_r
         Absent {
             case: "a load balancer that was deleted",
             resource_type: "APPLICATION_LOAD_BALANCER",
-            absent_association: NONEXISTENT_ITEM,
+            absent_association: UNAVAILABLE_ENTITY,
             arn: deleted_balancer.clone(),
         },
         Absent {

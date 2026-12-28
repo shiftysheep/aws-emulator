@@ -1,33 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH period a metric alarm grades over a series published at MORE THAN ONE storage
-//! resolution: the period the clock is in, or only the ones that have closed.
+//! WHICH period a reading of a metric series lands in, and whether that period may be graded
+//! before it closes.
 //!
-//! ONE rule, asserted over a table: **an evaluation grades the period the clock is IN only where
-//! the series can hold no further value inside it — so it is the FINEST granularity any datapoint
-//! of that series is stored at that decides, and a series holding a high-resolution datapoint
-//! anywhere has its open period withheld however coarsely the rest of it was published.**
+//! ONE rule, asserted over a table: **the granularity a reading is STORED at decides which period
+//! of an alarm's grid it falls in — "Setting this to 1 specifies this metric as a high-resolution
+//! metric, so that CloudWatch stores the metric with sub-minute resolution down to one second.
+//! Setting this to 60 specifies this metric as regular resolution, which CloudWatch stores at
+//! 1-minute resolution."
+//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`) — and it decides
+//! nothing about WHEN that period is graded: the period the clock is in is still being published
+//! into, so an evaluation withholds it whatever resolution the series is stored at, and the alarm
+//! reports the verdict over the periods that have CLOSED.**
 //!
 //! A period is one bucket of observations — "CloudWatch aggregates all data points with time
 //! stamps that fall within each one-hour period"
-//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — and how many instants of a period a
-//! series can hold a value at is what its publisher declared: "Setting this to 1 specifies this
-//! metric as a high-resolution metric, so that CloudWatch stores the metric with sub-minute
-//! resolution down to one second. Setting this to 60 specifies this metric as regular resolution,
-//! which CloudWatch stores at 1-minute resolution."
-//! (`smithy_query(query="doc",shape="MetricDatum",member="StorageResolution")`). A
-//! regular-resolution series therefore holds ONE value per minute however often it is published
-//! into, so a period no wider than that minute already holds everything it ever will; a series
-//! stored down to the second has an instant for every second of the period still to come, so the
-//! verdict over that period waits for it to close. That is one series' property and not one
-//! datapoint's: a series BACKFILLED at regular resolution and published live at high resolution is
-//! stored down to the second, and its open period keeps filling.
+//! (`smithy_query(query="doc",shape="GetMetricStatistics")`) — so a regular-resolution reading
+//! stands for the whole minute it was published in while a high-resolution one stands for its own
+//! second, and the two land in different windows of a sub-minute grid. Neither of them is graded
+//! while the window it landed in is open.
 //!
-//! What the difference is observable as: a breaching reading published into the period the clock is
-//! in moves the alarm only where that period is graded. The reading itself is in the store either
-//! way, which every row reads back through `GetMetricStatistics` ("aggregates data points based on
-//! the length of the period that you specify") — so what a row asserts is which period the ALARM
-//! graded, not whether the publish landed.
+//! What each row asserts, therefore, is both halves: the window `GetMetricStatistics` reports the
+//! breaching reading in ("aggregates data points based on the length of the period that you
+//! specify"), which is the resolution's doing, and the state the alarm reports while that window is
+//! the open one, which is not.
 //!
 //! The rows differ along what the rule generalises over: the resolutions the series holds (regular
 //! only, high only, and both at once), how wide the alarm's period is against them (a sub-minute
@@ -65,7 +61,7 @@ const REGULAR_RESOLUTION: i32 = 60;
 const HIGH_RESOLUTION: i32 = 1;
 
 /// How many of the periods BEFORE the open one a row leaves a reading in: enough that the window
-/// the evaluation grades when it withholds the open period holds a real datapoint of its own, so
+/// the evaluation grades while it withholds the open period holds a real datapoint of its own, so
 /// the state it then reports was decided over data rather than over a missing-data arm.
 const CLOSED_PERIODS_PUBLISHED: i64 = 3;
 
@@ -73,9 +69,12 @@ const CLOSED_PERIODS_PUBLISHED: i64 = 3;
 /// publishes, the span the first evaluation of a written alarm is owed
 /// (`crate::state::alarm_evaluation::WRITE_EVALUATION_DELAY_SECS`) and the read that follows them
 /// to happen inside the SAME period on a loaded host. Nothing is asserted about how long any of
-/// that took — a period that closed in between would only make the row's own publish graded, which
-/// is the other side of the rule — so this is room, not a deadline.
+/// that took, so this is room, not a deadline.
 const PERIOD_ROOM_SECS: f64 = 10.0;
+
+/// How far a reported instant may sit from the one a row computed, in seconds: a document carries
+/// whole seconds.
+const INSTANT_TOLERANCE_SECS: f64 = 1.0;
 
 /// The statistic a row grades its windows by.
 #[derive(Debug, Clone, Copy)]
@@ -101,9 +100,6 @@ struct Row {
     history_resolution: i32,
     /// The `StorageResolution` the reading in the OPEN period is published at.
     open_period_resolution: i32,
-    /// Whether the period the clock is in is one this evaluation grades — so whether the breaching
-    /// reading inside it decides the alarm.
-    open_period_graded: bool,
 }
 
 /// The table: one row per shape the rule generalises over.
@@ -115,7 +111,6 @@ const ROWS: &[Row] = &[
         statistic: Statistic::Aggregate("Average"),
         history_resolution: REGULAR_RESOLUTION,
         open_period_resolution: REGULAR_RESOLUTION,
-        open_period_graded: true,
     },
     Row {
         case: "a regular-resolution series read at a multiple of the minute, whose period still \
@@ -125,7 +120,6 @@ const ROWS: &[Row] = &[
         statistic: Statistic::Percentile("p90"),
         history_resolution: REGULAR_RESOLUTION,
         open_period_resolution: REGULAR_RESOLUTION,
-        open_period_graded: false,
     },
     Row {
         case: "a high-resolution series read at a sub-minute period",
@@ -134,7 +128,6 @@ const ROWS: &[Row] = &[
         statistic: Statistic::Percentile("p90"),
         history_resolution: HIGH_RESOLUTION,
         open_period_resolution: HIGH_RESOLUTION,
-        open_period_graded: false,
     },
     Row {
         case: "a series backfilled at regular resolution and published live at high resolution, \
@@ -144,7 +137,6 @@ const ROWS: &[Row] = &[
         statistic: Statistic::Percentile("p90"),
         history_resolution: REGULAR_RESOLUTION,
         open_period_resolution: HIGH_RESOLUTION,
-        open_period_graded: false,
     },
     Row {
         case: "the same backfilled-then-live series read at the minute",
@@ -153,9 +145,36 @@ const ROWS: &[Row] = &[
         statistic: Statistic::Aggregate("Average"),
         history_resolution: REGULAR_RESOLUTION,
         open_period_resolution: HIGH_RESOLUTION,
-        open_period_graded: false,
     },
 ];
+
+/// The granularity a datapoint published at `resolution` is stored at, in seconds.
+fn stored_granularity(resolution: i32) -> f64 {
+    f64::from(resolution).max(1.0)
+}
+
+/// The instant a reading stamped at `at` and stored at `resolution` is AGGREGATED at: the start of
+/// the minute it was published in for a regular-resolution reading, its own time stamp for a
+/// high-resolution one.
+fn aggregated_instant(at: f64, resolution: i32) -> f64 {
+    let granularity = stored_granularity(resolution);
+    if granularity <= 1.0 {
+        return at;
+    }
+    (at / granularity).floor() * granularity
+}
+
+/// The instant a read starting at `from` reports the `period`-second window holding `instant`
+/// under.
+///
+/// "The windows a metric read answers run in `Period`-long steps from the start time CloudWatch
+/// rounded the request's to" — "Start time less than 15 days ago - Round down to the nearest whole
+/// minute" (`GetMetricStatisticsInput$StartTime`) — "and the time stamp used for the data point"
+/// (`Datapoint$Timestamp`) is that window's start.
+fn reported_window(from: f64, instant: f64, period: f64) -> f64 {
+    let grid_start = (from / 60.0).floor() * 60.0;
+    grid_start + ((instant - grid_start) / period).floor() * period
+}
 
 /// The dimension set one row's series is published and read under.
 fn dimensions(row: &Row) -> Value {
@@ -211,14 +230,14 @@ async fn declare(router: &smithy_server_runtime::MultiServiceRouter, row: &Row, 
     ok(router, "PutMetricAlarm", &body).await;
 }
 
-/// The highest reading `GetMetricStatistics` reports for `row`'s series over the span around now,
-/// read at the alarm's own period — what says the publishes really landed in the store.
-async fn highest_reading(
+/// The windows `GetMetricStatistics` reports for `row`'s series over the span around now, read at
+/// the alarm's own period: the instant each window opened and the highest reading in it.
+async fn read_windows(
     router: &smithy_server_runtime::MultiServiceRouter,
     row: &Row,
     from: f64,
     to: f64,
-) -> Option<f64> {
+) -> Vec<(f64, f64)> {
     let body = ok(
         router,
         "GetMetricStatistics",
@@ -234,18 +253,22 @@ async fn highest_reading(
     )
     .await;
     body["Datapoints"]
-        .as_array()?
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
         .iter()
-        .filter_map(|point| point["Maximum"].as_f64())
-        .fold(None, |highest: Option<f64>, value| {
-            Some(highest.map_or(value, |held| held.max(value)))
+        .filter_map(|point| {
+            let at = point["Timestamp"].as_f64()?;
+            let highest = point["Maximum"].as_f64()?;
+            Some((at, highest))
         })
+        .collect()
 }
 
-/// RULE: the period the clock is in is graded only where the series can hold no further value
-/// inside it, which the FINEST granularity that series is stored at decides.
+/// RULE: the resolution a reading is stored at decides which period it lands in, and the period the
+/// clock is in is withheld whatever that resolution is.
 #[tokio::test]
-async fn the_open_period_is_graded_only_for_a_series_that_can_hold_no_more_of_it() {
+async fn the_resolution_places_the_reading_and_the_open_period_is_withheld_regardless() {
     for row in ROWS {
         let router = build_router();
         let period = f64::from(row.period);
@@ -254,6 +277,7 @@ async fn the_open_period_is_graded_only_for_a_series_that_can_hold_no_more_of_it
         // evaluation runs.
         wait_for_period_room(period, PERIOD_ROOM_SECS).await;
         let at = now_secs();
+        let read_from = at - period * 4.0;
 
         // The periods that have CLOSED hold a reading inside the threshold...
         for back in 1..=CLOSED_PERIODS_PUBLISHED {
@@ -283,35 +307,41 @@ async fn the_open_period_is_graded_only_for_a_series_that_can_hold_no_more_of_it
         .await;
         let reported = alarm["MetricAlarms"][0].clone();
         let state = reported["StateValue"].as_str().unwrap_or_default();
-        let wanted = if row.open_period_graded {
-            "ALARM"
-        } else {
-            "OK"
-        };
         assert_eq!(
-            state,
-            wanted,
+            state, "OK",
             "case {:?}: with a breaching reading in the period the clock is in and the periods \
-             before it inside the threshold, expected the alarm to report {wanted} (the open \
-             period {} graded), got {state:?} with {:?}",
+             before it inside the threshold, expected the alarm to report OK (the open period not \
+             being graded), got {state:?} with {:?}",
             row.case,
-            if row.open_period_graded {
-                "being"
-            } else {
-                "not being"
-            },
             reported["StateReason"].as_str().unwrap_or_default(),
         );
 
-        // ...and either way the breaching reading IS in the store: what the row asserts is which
-        // period the alarm graded, not whether the publish landed.
-        let highest = highest_reading(&router, row, at - period * 4.0, at + period).await;
-        assert_eq!(
-            highest,
-            Some(BREACHING_READING),
-            "case {:?}: expected the series to hold the breaching reading {BREACHING_READING} \
-             whatever the alarm graded, got {highest:?}",
-            row.case
+        // ...and the breaching reading IS in the store, in the window the resolution it was stored
+        // at puts it in: what the state above says is which period the ALARM graded, not whether
+        // the publish landed or where.
+        let windows = read_windows(&router, row, read_from, at + period).await;
+        let wanted = reported_window(
+            read_from,
+            aggregated_instant(at, row.open_period_resolution),
+            period,
+        );
+        let found = windows
+            .iter()
+            .find(|(_, highest)| (*highest - BREACHING_READING).abs() < f64::EPSILON)
+            .copied();
+        let Some((reported_at, _)) = found else {
+            panic!(
+                "case {:?}: expected the series to hold the breaching reading {BREACHING_READING} \
+                 whatever the alarm graded, got {windows:?}",
+                row.case
+            );
+        };
+        assert!(
+            (reported_at - wanted).abs() < INSTANT_TOLERANCE_SECS,
+            "case {:?}: a reading stored at {}-second granularity falls in the {period}-second \
+             window opening at {wanted}, got {reported_at} in {windows:?}",
+            row.case,
+            stored_granularity(row.open_period_resolution),
         );
     }
 }

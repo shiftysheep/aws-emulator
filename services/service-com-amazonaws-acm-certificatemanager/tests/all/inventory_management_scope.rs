@@ -45,7 +45,7 @@ const NOT_CONFIRMED_MESSAGE: &str = "The caller could not be confirmed as the or
 
 /// Where the account stands in an organization when a case begins.
 #[derive(Debug, Clone, Copy)]
-enum Standing {
+pub(crate) enum Standing {
     /// Belongs to an organization ANOTHER account manages — the standing accepting the
     /// invitation the AWS Organizations control plane presents reaches.
     MemberAccount,
@@ -74,7 +74,7 @@ async fn router_with_standing(standing: Standing) -> MultiServiceRouter {
 }
 
 /// Take the account to `standing` through AWS Organizations' own operations.
-async fn place_in_standing(router: &MultiServiceRouter, standing: Standing) {
+pub(crate) async fn place_in_standing(router: &MultiServiceRouter, standing: Standing) {
     match standing {
         Standing::MemberAccount => accept_the_invitation(router).await,
         // What mounting that control plane leaves, so there is nothing to call.
@@ -134,7 +134,7 @@ async fn delete_organization(router: &MultiServiceRouter) {
 
 /// Call one AWS Organizations operation over the wire, as a client of THAT service does
 /// (`X-Amz-Target: AWSOrganizationsV20161128.<Op>`, awsJson1_1).
-async fn call_organizations(
+pub(crate) async fn call_organizations(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
@@ -170,13 +170,13 @@ async fn call_organizations(
 /// The `Message` member of a refusal body: `AccessDeniedException` models it with a capital
 /// M (`smithy_query(query="shape", shape="com.amazonaws.acm#AccessDeniedException")`), so
 /// that is the member a client reads the unmet condition from.
-fn capital_message(body: &Value) -> String {
+pub(crate) fn capital_message(body: &Value) -> String {
     body["Message"].as_str().unwrap_or_default().to_string()
 }
 
 /// A `PutInventoryConfiguration` body that turns collection on over every account and
 /// Region, naming the lower plan: the shortest request that operation accepts.
-fn enable_everything() -> Value {
+pub(crate) fn enable_everything() -> Value {
     json!({
         "RegionalScope": { "Mode": "ALL_REGIONS" },
         "AccountScope": { "Mode": "ALL_ACCOUNTS" },

@@ -695,8 +695,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
                         crate::state::throughput_exceeded(
-                            &crate::state::table_arn(&region, table_name),
-                            throttle,
+                            &crate::state::write_throttled_resource(
+                                &region, table_name, &throttle,
+                            ),
+                            &throttle,
                         ),
                     )
                     .into(),
@@ -727,8 +729,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
                         crate::state::throughput_exceeded(
-                            &crate::state::table_arn(&region, &table_name),
-                            throttle,
+                            &crate::state::write_throttled_resource(
+                                &region,
+                                &table_name,
+                                &throttle,
+                            ),
+                            &throttle,
                         ),
                     )
                     .into(),
@@ -936,11 +942,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request that reaches one of them while the transaction is still in flight observes
         // it and is answered the refusal that fact earns
         // ([`crate::state::TRANSACTION_COMMIT_WINDOW`]); the lease is given back before this
-        // call answers, so a caller that serialises its own writes never meets it.
+        // call answers, so a caller that serialises its own writes never meets it. It travels
+        // as a guard, so the items also go back when this future is DROPPED at the await
+        // below rather than staying held until the lease expires on the clock
+        // ([`crate::state::HeldTransactionItems`]).
         (lease, committed)
         };
+        let held = crate::state::HeldTransactionItems::new(&state, lease);
         ::tokio::time::sleep(crate::state::TRANSACTION_COMMIT_WINDOW).await;
-        state.lock().transaction_locks.release(&lease);
+        drop(held);
         committed
     }
 }

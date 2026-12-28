@@ -187,21 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(StartConfigurationChecksErrorModeled::ValidationException)?;
 
-        let Some(application) = state
+        // The application the run is started against, registered in THIS Region — an id
+        // that names none being the `ResourceNotFoundException` this operation models,
+        // decided and worded in the one place this service answers that condition from.
+        // Cloned, so the checks below read it with no borrow of the store held.
+        let application = state
             .region(&region)
-            .applications
-            .get(&input.application_id)
+            .existing_application(&input.application_id)
             .cloned()
-        else {
-            return Err(
-                StartConfigurationChecksErrorModeled::ResourceNotFoundException(
-                    crate::state::not_found(crate::state::application_not_found_message(
-                        &input.application_id,
-                    )),
-                )
-                .into(),
-            );
-        };
+            .map_err(StartConfigurationChecksErrorModeled::ResourceNotFoundException)?;
         let application_id = application.id.clone();
 
         // A configuration check inspects the configuration of an application the service

@@ -27,6 +27,14 @@ pub use management_account::*;
 mod organization_roster;
 pub use organization_roster::*;
 
+/// Which organizational units of the caller's organization hold which of its
+/// accounts, and which accounts an `AdminScope`'s `OrganizationalUnitScope`
+/// therefore grants: one concern of this store's own, in its own file,
+/// re-exported so a handler reaches it as `crate::state::…` like everything else
+/// here.
+mod organizational_unit_scope;
+pub use organizational_unit_scope::*;
+
 /// The shape a page boundary of ONE third-party firewall vendor's firewall
 /// policies has, and the decoder that holds a `NextToken` to it: one concern of
 /// this store's own, in its own file, re-exported so a handler reaches it as
@@ -57,6 +65,12 @@ pub use shield_attack_log::*;
 /// are asserted against.
 #[cfg(test)]
 mod admin_scope_creation_gate_tests;
+
+/// The store's own tests for the statuses the administrator role holds while a
+/// requested tear-down is in flight, held beside the derivation they are
+/// asserted against.
+#[cfg(test)]
+mod admin_role_teardown_sequence_tests;
 
 use crate::ops::types::{
     AccountScope, AdminAccountSummary, AdminScope, AppsListData, AppsListDataSummary,
@@ -136,7 +150,10 @@ pub fn settle_pending_transition(
 ///
 /// `removal_due` is the instant a requested disassociation completes — see
 /// [`ComAmazonawsFmsAwsfms20180101State::settle_admin_account`]. It is `None`
-/// for an association no caller has asked to tear down.
+/// for an association no caller has asked to tear down. It is the ONE instant a
+/// tear-down stores: every status the role holds on its way out follows from it
+/// ([`Self::role_status_at`]), so no two readers can place the same tear-down at
+/// different points of its sequence.
 #[derive(Debug, Clone)]
 pub struct AdminAccountRecord {
     pub account_id: String,
@@ -167,6 +184,42 @@ impl AdminAccountRecord {
         self.role_status != ROLE_STATUS_DELETED && self.removal_due.is_none_or(|due| now < due)
     }
 
+    /// The `AccountRoleStatus` this association holds AT `now`.
+    ///
+    /// A tear-down is a SEQUENCE, not a single step: the role a caller asked to
+    /// delete holds each non-terminal status the model carries for a deletion in
+    /// flight, in order, before the terminal one, and each of those transitions
+    /// is owed at its own instant whether or not anybody has materialised it. So
+    /// the role is `PENDING_DELETION` while the deletion has only been recorded,
+    /// `DELETING` for the last [`ROLE_DELETING_SPAN`] before the completion
+    /// instant ([`Self::removal_due`]), and `DELETED` from that instant onwards.
+    /// A role that is already `DELETED` is terminal, so no derivation puts a
+    /// non-terminal status back on it.
+    ///
+    /// It takes `now` for the reason [`Self::is_active_at`] does, and it is the
+    /// status
+    /// [`ComAmazonawsFmsAwsfms20180101State::settle_admin_account_at`] persists,
+    /// so a reader that settles the record and one that only derives from it
+    /// cannot disagree about where in the sequence a tear-down has got to.
+    pub fn role_status_at(&self, now: SystemTime) -> &str {
+        if self.role_status == ROLE_STATUS_DELETED {
+            return ROLE_STATUS_DELETED;
+        }
+        let Some(due) = self.removal_due else {
+            return self.role_status.as_str();
+        };
+        if now >= due {
+            ROLE_STATUS_DELETED
+        } else if due
+            .checked_sub(ROLE_DELETING_SPAN)
+            .is_some_and(|deleting_from| now >= deleting_from)
+        {
+            ROLE_STATUS_DELETING
+        } else {
+            self.role_status.as_str()
+        }
+    }
+
     /// Whether a disassociation of this association has been requested and has
     /// not completed yet.
     pub fn removal_pending(&self) -> bool {
@@ -193,17 +246,33 @@ pub const ROLE_STATUS_DELETING: &str = "DELETING";
 /// [`crate::ops::types::ACCOUNT_ROLE_STATUS_VALUES`].
 pub const ROLE_STATUS_DELETED: &str = "DELETED";
 
-/// How long a requested disassociation stays `PENDING_DELETION` before the role
-/// is `DELETED`.
+/// How long a requested disassociation takes IN WHOLE: the role is
+/// `PENDING_DELETION` when the request is recorded, `DELETING` for the last
+/// [`ROLE_DELETING_SPAN`] of this span, and `DELETED` once it has passed.
 ///
 /// A CHOSEN span, not a documented one: neither the model nor the Firewall
 /// Manager documentation states how long tearing the administrator role down
 /// takes, only that the role passes through the non-terminal
 /// `PENDING_DELETION` / `DELETING` statuses of `AccountRoleStatus` on the way.
-/// It is deliberately non-zero, so a caller reading the association straight
-/// after asking for the disassociation still observes that transient status,
-/// and short enough that a caller that waits does not wait long.
-pub const DISASSOCIATION_SPAN: Duration = Duration::from_millis(500);
+/// Each leg of it is deliberately non-zero, so a caller polling the association
+/// observes BOTH of those statuses, and the whole tear-down is short enough that
+/// a caller that waits does not wait long.
+pub const DISASSOCIATION_SPAN: Duration = Duration::from_millis(1_000);
+
+/// How long the administrator role stays `DELETING` — the LAST leg of the
+/// tear-down [`DISASSOCIATION_SPAN`] covers — before it is `DELETED`.
+///
+/// A CHOSEN span for the same reason [`DISASSOCIATION_SPAN`] is one, and one leg
+/// long: nothing published says how long the role spends being deleted, only
+/// that `DELETING` is a status it passes through, so it is the same 250-750 ms
+/// leg every other chosen span of this crate is, and the tear-down the two legs
+/// make up is twice one. It is
+/// deliberately non-zero and the tail of the tear-down, so the second
+/// non-terminal status of a deletion in flight is one a caller polling
+/// `GetAdminAccount` really observes rather than one only the store could show.
+/// The instant it starts at is derived from the stored completion instant
+/// ([`AdminAccountRecord::role_status_at`]); nothing sleeps for it.
+pub const ROLE_DELETING_SPAN: Duration = Duration::from_millis(500);
 
 /// `OrganizationStatus` of an administrator account the service is onboarding
 /// as a Firewall Manager administrator ("the account is onboarding to Firewall
@@ -1292,11 +1361,12 @@ pub struct ComAmazonawsFmsAwsfms20180101State {
 /// The administrator gate every organisation-scoped Firewall Manager operation
 /// runs FIRST lives beside the state it reads: see [`require_administrator`].
 impl ComAmazonawsFmsAwsfms20180101State {
-    /// Materialise, as of `now`, the disassociation the CLOCK has already made
-    /// due: once [`AdminAccountRecord::removal_due`] has passed the administrator
-    /// role IS `DELETED` ([`AdminAccountRecord::is_active_at`] already reads it
-    /// that way), and this writes that status into the record so a reader reports
-    /// it.
+    /// Materialise, as of `now`, the step of a disassociation the CLOCK has
+    /// already made due: the role status that holds at this instant is
+    /// [`AdminAccountRecord::role_status_at`] — `DELETING` once the tear-down has
+    /// reached its last leg, `DELETED` once its completion instant has passed
+    /// ([`AdminAccountRecord::is_active_at`] already reads that one that way) —
+    /// and this writes it into the record so a reader reports it.
     ///
     /// It is the one write a reporting operation (`GetAdminAccount`) may make:
     /// the transition was owed at this instant whether or not anybody called, so
@@ -1308,8 +1378,13 @@ impl ComAmazonawsFmsAwsfms20180101State {
         let Some(admin) = self.admin_account.as_mut() else {
             return;
         };
-        if !admin.is_active_at(now) && admin.role_status != ROLE_STATUS_DELETED {
-            admin.role_status = ROLE_STATUS_DELETED.to_string();
+        let due_status = admin.role_status_at(now).to_string();
+        if due_status == admin.role_status {
+            return;
+        }
+        admin.role_status = due_status;
+        if admin.role_status == ROLE_STATUS_DELETED {
+            // The tear-down has completed, so nothing is owed on it any more.
             admin.removal_due = None;
         }
     }
@@ -1577,13 +1652,9 @@ impl ComAmazonawsFmsAwsfms20180101State {
             })
             .collect();
         if let Some(admin) = self.admin_account.as_ref() {
-            // A tear-down the clock has already completed IS a deleted role,
-            // whether or not it has been written yet.
-            let role_status = if admin.is_active_at(now) {
-                admin.role_status.as_str()
-            } else {
-                ROLE_STATUS_DELETED
-            };
+            // Whichever step of a tear-down the clock has already made due IS the
+            // role's status, whether or not it has been written yet.
+            let role_status = admin.role_status_at(now);
             summaries.insert(
                 admin.account_id.clone(),
                 AdminAccountSummary {
@@ -1643,17 +1714,27 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// so it is left out.
     ///
     /// An administrator `PutAdminAccount` onboarded manages only what its
-    /// `AdminScope` says it may, so it is reported here exactly when its
-    /// `AccountScope` covers the calling account
-    /// ([`admin_scope_manages_account`]) — the store's own answer to "which
-    /// administrators manage this account", rather than a second reading of the
-    /// scopes it holds.
+    /// `AdminScope` says it may, so it is reported here exactly when that scope
+    /// covers the calling account ([`admin_scope_manages_account`] — either its
+    /// `AccountScope` or its `OrganizationalUnitScope` granting it) — the store's
+    /// own answer to "which administrators manage this account", rather than a
+    /// second reading of the scopes it holds.
+    ///
+    /// `organizational_units` is the hierarchy AWS Organizations holds the
+    /// organization's accounts in ([`caller_organization_account_units`]), read
+    /// by the caller BEFORE this store's guard is taken: an administrator
+    /// granted organizational units manages the accounts those units hold, and
+    /// which accounts those are is that service's own state.
     ///
     /// It takes `now` for the same reason [`AdminAccountRecord::is_active_at`]
     /// does: one request decides from ONE reading of a clock that is not
     /// monotonic, so two reads inside one handler cannot straddle a settle
     /// boundary.
-    pub fn managing_admin_accounts(&self, now: SystemTime) -> Vec<String> {
+    pub fn managing_admin_accounts(
+        &self,
+        organizational_units: &AccountOrganizationalUnits,
+        now: SystemTime,
+    ) -> Vec<String> {
         let caller = ::engine::emulator_account_id();
         let mut accounts: BTreeSet<String> = self
             .admin_account
@@ -1666,7 +1747,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
                 .values()
                 .filter(|admin| {
                     admin.status_at(now) == ORGANIZATION_STATUS_ONBOARDING_COMPLETE
-                        && admin_scope_manages_account(&admin.admin_scope, caller)
+                        && admin_scope_manages_account(
+                            &admin.admin_scope,
+                            caller,
+                            organizational_units,
+                        )
                 })
                 .map(|admin| admin.account_id.clone()),
         );
@@ -1778,7 +1863,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// policies to" (`AccountScope`), so an account that scope does not cover
     /// ([`admin_scope_manages_account`]) is an account this administrator's
     /// policies are not applied to: the policy was never evaluated against it,
-    /// whatever its own maps name. That is the account half of `AdminScope` read
+    /// whatever its own maps name. An `OrganizationalUnitScope` grants accounts
+    /// the same way — "the Organizations organizational units (OUs) that the
+    /// specified Firewall Manager administrator can apply policies to" are units
+    /// holding accounts — so the two members are read together, by that one
+    /// predicate. That is the account half of `AdminScope` read
     /// on a policy exactly as its policy-type and Region halves already are
     /// ([`Self::policy_status`]), and through the same one helper that answers
     /// "may this scope apply policies to this account?" for
@@ -1810,8 +1899,18 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// service holds ([`organization_member_accounts`]) — the one answer every
     /// surface of this crate gives to "is this account a member account of the
     /// organization?".
-    pub fn policy_scope_accounts(&self, policy: &Policy, now: SystemTime) -> BTreeSet<String> {
-        self.policy_scope_accounts_within(policy, self.member_accounts(now), now)
+    pub fn policy_scope_accounts(
+        &self,
+        policy: &Policy,
+        organizational_units: &AccountOrganizationalUnits,
+        now: SystemTime,
+    ) -> BTreeSet<String> {
+        self.policy_scope_accounts_within(
+            policy,
+            self.member_accounts(now),
+            organizational_units,
+            now,
+        )
     }
 
     /// [`Self::policy_scope_accounts`] with the organisation's accounts handed
@@ -1831,6 +1930,7 @@ impl ComAmazonawsFmsAwsfms20180101State {
         &self,
         policy: &Policy,
         organization: BTreeSet<String>,
+        organizational_units: &AccountOrganizationalUnits,
         now: SystemTime,
     ) -> BTreeSet<String> {
         /// The account ids a scope map names, or none when it names no account.
@@ -1867,14 +1967,16 @@ impl ComAmazonawsFmsAwsfms20180101State {
         };
         // The accounts the administrator in force "can apply policies to" are
         // the only ones its policies are applied to, so the policy's own scope
-        // is intersected with its `AccountScope`. With none in force the default
+        // is intersected with the accounts that administrative scope grants —
+        // through its `AccountScope` or through the organizational units its
+        // `OrganizationalUnitScope` grants. With none in force the default
         // administrator's scope governs, and that covers every account.
         let Some(scope) = self.governing_admin_scope(now) else {
             return policy_scope;
         };
         policy_scope
             .into_iter()
-            .filter(|account| admin_scope_manages_account(scope, account))
+            .filter(|account| admin_scope_manages_account(scope, account, organizational_units))
             .collect()
     }
 
@@ -1901,9 +2003,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
         &self,
         policy: &Policy,
         account: &str,
+        organizational_units: &AccountOrganizationalUnits,
         now: SystemTime,
     ) -> bool {
-        self.policy_scope_accounts(policy, now).contains(account)
+        self.policy_scope_accounts(policy, organizational_units, now)
+            .contains(account)
     }
 
     /// The `AdminScope` that narrows what the CALLING account may manage AT
@@ -2976,8 +3080,12 @@ pub fn require_administrator<'store, E>(
 /// all policy types, accounts, organizational units, and Regions"
 /// (`AssociateAdminAccount`), so each of `AdminScope`'s four scopes grants
 /// everything that scope can grant — stated so that this service's own reading
-/// of the document ([`admin_scope_manages_policy_type`] and its siblings) grants
-/// it all back. Nothing can narrow it, so no stored copy can drift from the role.
+/// of the document grants it all back: one reading per scope, and all four exist
+/// ([`admin_scope_manages_account`] over the `AccountScope`,
+/// [`admin_scope_manages_organizational_units`] over the
+/// `OrganizationalUnitScope`, [`admin_scope_manages_policy_type`] and
+/// [`admin_scope_manages_region`]). Nothing can narrow it, so no stored copy can
+/// drift from the role.
 pub fn default_admin_scope() -> AdminScope {
     AdminScope {
         account_scope: Some(AccountScope {
@@ -3032,13 +3140,43 @@ pub fn default_admin_organization_status(role_status: &str) -> &'static str {
 /// Whether an administrator holding `scope` may apply policies to
 /// `account_id`.
 ///
+/// The ONE answer to "may this scope apply policies to this account?", read off
+/// the TWO members of an `AdminScope` that grant accounts. Each is a grant of
+/// its own — `AccountScope` "configures the accounts within the administrator's
+/// Organizations organization that the specified Firewall Manager administrator
+/// can apply policies to" and `OrganizationalUnitScope` "defines the
+/// Organizations organizational units (OUs) that the specified Firewall Manager
+/// administrator can apply policies to", and nothing in the model makes the two
+/// exclusive — so an account EITHER of them covers is an account this scope may
+/// apply policies to:
+///
+/// * the account half, [`account_scope_manages_account`];
+/// * the organizational-unit half,
+///   [`admin_scope_manages_organizational_units`], read over the units the
+///   organization holds this account in.
+///
+/// `organizational_units` is the hierarchy AWS Organizations records
+/// ([`caller_organization_account_units`]), read before this store's guard is
+/// taken; an account it places under no unit is granted by the account half
+/// alone, except by a unit scope that grants the organization wholesale.
+pub fn admin_scope_manages_account(
+    scope: &AdminScope,
+    account_id: &str,
+    organizational_units: &AccountOrganizationalUnits,
+) -> bool {
+    account_scope_manages_account(scope, account_id)
+        || admin_scope_manages_organizational_units(scope, organizational_units.of(account_id))
+}
+
+/// Whether the `AccountScope` of `scope` covers `account_id`.
+///
 /// This is `AccountScope`'s own documented reading, in one place so no reader
 /// re-derives it: `AllAccountsEnabled` covers every account in the
 /// organization; otherwise the listed `Accounts` are the accounts covered, or —
 /// when `ExcludeSpecifiedAccounts` is set — the accounts NOT covered. An
 /// administrator whose scope configures no `AccountScope` at all has been
-/// granted no account, so it covers none.
-pub fn admin_scope_manages_account(scope: &AdminScope, account_id: &str) -> bool {
+/// granted no account through this member, so it covers none.
+fn account_scope_manages_account(scope: &AdminScope, account_id: &str) -> bool {
     let Some(account_scope) = scope.account_scope.as_ref() else {
         return false;
     };
@@ -3372,10 +3510,20 @@ pub fn resolve_resource_set_id(
 }
 
 /// What a batch membership call classifies its items against: the resource
-/// set's own declared `ResourceTypeList` and the membership it currently holds,
-/// both read ONCE from the stored record.
+/// set's own Region, its declared `ResourceTypeList` and the membership it
+/// currently holds, all read ONCE from the stored record.
 #[derive(Debug, Clone)]
 pub struct ResourceSetBatchBasis {
+    /// The Region the resource set BELONGS TO ([`ResourceSetRecord::region`]):
+    /// the one its ARN names, the one its `ResourceSetStatus` and the refusal
+    /// that follows from it are derived from
+    /// ([`ComAmazonawsFmsAwsfms20180101State::resource_set_status`]), and so the
+    /// one [`resource_set_item_failure_reason`] weighs an item's ARN Region
+    /// against. A resource set is a REGIONAL resource holding the resources of
+    /// its own Region, so which resources it can hold is a property of the SET,
+    /// not of the caller: the same stored set admits and refuses the same items
+    /// whichever Region the call that edits it was signed for.
+    pub region: String,
     /// The set's declared `ResourceTypeList`, the catalog
     /// [`resource_set_item_failure_reason`] classifies an item against.
     pub resource_types: Vec<String>,
@@ -3399,6 +3547,12 @@ pub struct ResourceSetBatchBasis {
 /// which [`resource_set_item_failure_reason`] fails every item. The caller
 /// lifts the returned exception into its own modelled `ResourceNotFoundException`
 /// variant.
+///
+/// The set's own Region comes back with them ([`ResourceSetBatchBasis::region`])
+/// because it is read from the SAME record under the SAME held lock as the
+/// mutation gate's ([`ComAmazonawsFmsAwsfms20180101State::resource_set_status`])
+/// — so one call cannot weigh the set's Region when it decides whether the set
+/// may be edited and the caller's when it decides what the set may hold.
 pub fn resource_set_batch_basis(
     store: &ComAmazonawsFmsAwsfms20180101State,
     id: &str,
@@ -3407,6 +3561,7 @@ pub fn resource_set_batch_basis(
         return Err(resource_not_found());
     };
     Ok(ResourceSetBatchBasis {
+        region: record.region.clone(),
         resource_types: record.resource_set.resource_type_list.clone(),
         held: record.resources.clone(),
     })
@@ -3622,7 +3777,15 @@ fn arn_names_one_of_resource_types(arn: &ParsedArn<'_>, declared: &[String]) -> 
 }
 
 /// Why `uri` cannot be a member of a resource set that holds `resource_types`
-/// in `region`, or `None` when it can.
+/// and belongs to `region`, or `None` when it can.
+///
+/// `region` is the Region of the SET — the one its own record carries
+/// ([`ResourceSetBatchBasis::region`]) — and not the Region the calling request
+/// was signed for: a resource set is a regional resource holding the resources
+/// of its Region, which is the same Region its `ResourceSetStatus` and the
+/// refusal that governs editing it are derived from, so one call cannot decide
+/// whether the set may be edited from the set's Region and which resources it
+/// may hold from the caller's.
 ///
 /// Every reason is a value of the model's `FailedItemReason`
 /// (`crate::ops::types::FAILED_ITEM_REASON_VALUES`), and the checks run from the
@@ -3632,8 +3795,9 @@ fn arn_names_one_of_resource_types(arn: &ParsedArn<'_>, declared: &[String]) -> 
 /// * not an ARN at all -> `NOT_VALID_ARN`;
 /// * another partition than the one this emulator's resources live in
 ///   (`partition`) -> `NOT_VALID_PARTITION`;
-/// * another Region than the one the request addresses -> `NOT_VALID_REGION`,
-///   because a resource set holds the resources of the administrator's Region;
+/// * another Region than the one the resource set belongs to ->
+///   `NOT_VALID_REGION`, because a resource set holds the resources of its own
+///   Region;
 /// * an account that is not in this organization (`accounts`) ->
 ///   `NOT_VALID_ACCOUNT_ID`;
 /// * a resource whose type no entry of the set's `ResourceTypeList` names ->

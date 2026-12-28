@@ -207,16 +207,37 @@ pub fn expression_size_exceeded(member: &str) -> RequestError {
 /// parses them under this name).
 pub(super) const STATEMENT_MEMBER: &str = "Statement";
 
+/// The "member" a STAGED RECORD's own condition is read as: a record inside an input object
+/// staged in Amazon S3 is no member of any request either, so its refusals are stated the way
+/// the statement surface's are — the bare clause, with no request member named in front of it
+/// and no `<N> validation error(s) detected: ` envelope around it
+/// ([`envelopes_expression_refusals`] admits neither of these two names). This constant is
+/// never rendered: it only tells the readers below which shape the sentence takes
+/// ([`expression_clause`]).
+pub const STAGED_RECORD_CONDITION_MEMBER: &str = "StagedRecordCondition";
+
+/// Whether a refusal about an expression carried under `member` is stated as the BARE clause,
+/// with no `Invalid <member>: ` in front of it.
+///
+/// The clause names a member of the REQUEST, which is what tells a caller where in its
+/// request the mistake is — so the two "members" that are no request member at all state the
+/// clause alone: a PartiQL statement, whose clauses are lowered onto this grammar
+/// ([`STATEMENT_MEMBER`]), and the condition one STAGED record of a bulk operation states its
+/// own write under ([`STAGED_RECORD_CONDITION_MEMBER`]), whose refusal is reported against
+/// that record rather than answered to a caller.
+fn states_clauses_bare(member: &str) -> bool {
+    member == STATEMENT_MEMBER || member == STAGED_RECORD_CONDITION_MEMBER
+}
+
 /// One clause about an expression, stated for the member it travelled in.
 ///
 /// Every refusal the expression languages raise names the member that carried the text —
 /// `Invalid <member>: <clause>` — because that is what tells a caller which member of its
-/// request holds the mistake. The PartiQL surface has no such member: the request carries
-/// a `Statement`, whose clauses are lowered onto this grammar, so AWS states those
-/// refusals as the bare clause and a client reading one gets the defect class without a
-/// member name in front of it ([`STATEMENT_MEMBER`]).
+/// request holds the mistake. The two "members" that are no member of a request state
+/// those refusals as the bare clause instead ([`states_clauses_bare`]), so a client reading
+/// one gets the defect class with no member name in front of it.
 fn expression_clause(member: &str, detail: &str) -> String {
-    if member == STATEMENT_MEMBER {
+    if states_clauses_bare(member) {
         return detail.to_string();
     }
     format!("Invalid {member}: {detail}")

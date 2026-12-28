@@ -77,13 +77,14 @@ impl<S: Operation> StatingEveryBrokenRule<S> {
     /// ([`service_common::validation::refusing_violations`]), so this gate cannot find a
     /// different set from the walk that follows it, and the re-reading walk is asked only
     /// where a read that stopped at the first absent member may be hiding the rest
-    /// ([`service_common::unstated_members::worth_walking`]).
+    /// ([`service_common::unstated_members::worth_walking_absences`]) — which a request
+    /// breaking no rule at all does not, so such a request is never read a second time here.
     async fn every_broken_rule(
         protocol: &dyn ServerHttpProtocol,
         req: &RtRequest,
     ) -> Option<Vec<Violation>> {
         let violations = ::service_common::validation::refusing_violations::<S>(protocol, req);
-        if !::service_common::unstated_members::worth_walking(&violations) {
+        if !::service_common::unstated_members::worth_walking_absences(&violations) {
             return None;
         }
         let unstated = ::service_common::unstated_members::unstated_members::<S>(protocol, req).await;
@@ -128,5 +129,180 @@ impl<S: Operation> ErasedOperation for StatingEveryBrokenRule<S> {
     /// not change which schemes sign it.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use ::aws_smithy_types::body::SdkBody;
+
+    /// The operation this route serves, over the one store the router mounts it on — the
+    /// type this gate judges a request against.
+    type Served = crate::ops::get_revocation_status::GetRevocationStatus<::engine::InMemoryEngine>;
+
+    /// The region the ARNs below name, which decides nothing here: this gate reads the
+    /// request against the input's modelled constraints alone.
+    const REGION: &str = "us-east-1";
+
+    /// A `signatureTimestamp` the schema the framework builds for an `@httpQuery` timestamp
+    /// reads — RFC 3339 zoned `Z`, the form the reading this gate sits inside
+    /// (`service_common::query_timestamps`) hands on.
+    const INSTANT: &str = "2023-11-14T22:13:20Z";
+
+    /// A `platformId` the model's `^[a-zA-Z0-9_-]+$` admits
+    /// (`smithy_query(query="shape", shape="PlatformId")`).
+    const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
+
+    /// A `certificateHashes` entry inside `CertificateHash`'s `@length(1, 2048)`.
+    const HASH: &str = "a1b2";
+
+    /// A value SHORTER than `Arn`'s modelled minimum of 20 characters, so the member it is
+    /// sent for is outside its declared bound while naming an absence of nothing.
+    const SHORT_ARN: &str = "arn:short";
+
+    /// A `platformId` outside the pattern that shape declares.
+    const UNPATTERNED_PLATFORM: &str = "bad!platform";
+
+    /// One row of the guard's table: the case, the members the request leaves out, the member
+    /// it sends a value outside its constraints for, and the positions of the clauses only
+    /// this gate can state (`None` where it states none and hands the request on).
+    type Row = (
+        &'static str,
+        &'static [&'static str],
+        Option<(&'static str, &'static str)>,
+        Option<&'static [&'static str]>,
+    );
+
+    /// The complete query of one read: a value for each of the five `@required`
+    /// `@httpQuery` members, every one inside its member's constraints.
+    fn complete() -> Vec<(&'static str, String)> {
+        vec![
+            ("signatureTimestamp", INSTANT.to_string()),
+            ("platformId", PLATFORM.to_string()),
+            (
+                "profileVersionArn",
+                ::engine::emulator_arn("signer", REGION, "/signing-profiles/Gate/v1"),
+            ),
+            (
+                "jobArn",
+                ::engine::emulator_arn("signer", REGION, "/signing-jobs/gate"),
+            ),
+            ("certificateHashes", HASH.to_string()),
+        ]
+    }
+
+    /// [`complete`] with the members `omitted` names left out and, where `broken` names one,
+    /// that member's value replaced by one outside its constraints.
+    fn query(omitted: &[&str], broken: Option<(&str, &str)>) -> Vec<(&'static str, String)> {
+        complete()
+            .into_iter()
+            .filter(|(name, _)| !omitted.contains(name))
+            .map(|(name, value)| match broken {
+                Some((member, outside)) if member == name => (name, outside.to_string()),
+                _ => (name, value),
+            })
+            .collect()
+    }
+
+    /// One `GET /revocations?…` carrying `params`, as the runtime hands it to this gate.
+    /// Names and values go onto the query string exactly as written, which is the wire.
+    fn request(params: &[(&'static str, String)]) -> RtRequest {
+        let query = params
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let uri = if query.is_empty() {
+            "/revocations".to_string()
+        } else {
+            format!("/revocations?{query}")
+        };
+        RtRequest::try_from(
+            ::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .body(SdkBody::empty())
+                .expect("a well-formed read of this route"),
+        )
+        .expect("a runtime-api request")
+    }
+
+    /// RULE: this gate answers only where a read that stopped at the first absent member may
+    /// be hiding the rest — so a request that breaks no rule, and one whose single broken
+    /// rule the layers behind state in the same words, are handed straight on.
+    ///
+    /// The rows span what the guard generalises over: how many members the request left out,
+    /// whether a value it DID send is outside its member's constraints beside them, and which
+    /// class of constraint that is.
+    #[tokio::test]
+    async fn only_a_request_hiding_rules_behind_an_absence_is_answered_by_this_gate() {
+        let service = crate::EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()));
+        let protocol = service.definition().protocol();
+
+        let rows: Vec<Row> = vec![
+            ("every rule kept, so nothing is hidden", &[], None, None),
+            (
+                "one member absent, which the layers behind state for themselves",
+                &["jobArn"],
+                None,
+                None,
+            ),
+            (
+                "one value outside its bound, already stated in full",
+                &[],
+                Some(("profileVersionArn", SHORT_ARN)),
+                None,
+            ),
+            (
+                "one value outside its pattern, already stated in full",
+                &[],
+                Some(("platformId", UNPATTERNED_PLATFORM)),
+                None,
+            ),
+            (
+                "two members absent",
+                &["jobArn", "platformId"],
+                None,
+                Some(&["platformId", "jobArn"]),
+            ),
+            (
+                "three members absent",
+                &["jobArn", "platformId", "signatureTimestamp"],
+                None,
+                Some(&["signatureTimestamp", "platformId", "jobArn"]),
+            ),
+            (
+                "one member absent beside a value outside its bound",
+                &["jobArn"],
+                Some(("profileVersionArn", SHORT_ARN)),
+                Some(&["jobArn", "profileVersionArn"]),
+            ),
+            (
+                "one member absent beside a value outside its pattern",
+                &["jobArn"],
+                Some(("platformId", UNPATTERNED_PLATFORM)),
+                Some(&["jobArn", "platformId"]),
+            ),
+        ];
+
+        for (case, omitted, broken, expected) in rows {
+            let req = request(&query(omitted, broken));
+            let stated = StatingEveryBrokenRule::<Served>::every_broken_rule(protocol, &req).await;
+            let clauses: Option<Vec<&str>> = stated.as_ref().map(|violations| {
+                violations
+                    .iter()
+                    .map(|violation| violation.path.as_str())
+                    .collect()
+            });
+            let wanted = expected.map(<[&str]>::to_vec);
+            assert_eq!(
+                clauses, wanted,
+                "case {case:?}: expected the clauses {wanted:?} from the gate, got {stated:?}"
+            );
+        }
     }
 }

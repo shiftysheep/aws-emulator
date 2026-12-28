@@ -19,7 +19,8 @@
 //! 3. **`jobStatus` is `InProgress` and a read changes nothing**: the job is reported
 //!    running from the create onwards, and two reads of one job answer identically.
 //! 4. **A replayed `clientToken` mints nothing**: the replay answers with the job the first
-//!    call minted, whatever else its body carries.
+//!    call minted where it carries THAT request, and is refused where it carries another —
+//!    the token is bound to the request it was first used with.
 //! 5. **An identifier no stored job answers to is refused** with 404
 //!    `ResourceNotFoundException` in this service's own wording for the family — including
 //!    a bare id read in another region, because the ARN a bare id completes to carries the
@@ -442,30 +443,49 @@ async fn a_created_job_round_trips_through_a_read() {
 async fn a_replayed_client_token_mints_nothing() {
     let emu = emulator();
 
-    // Rows differ in what the REPLAY carries beside the token: the same body, another name,
-    // and another set of model configurations — the token decides, not the body.
-    let rows: Vec<(&str, &str, &str, Value)> = vec![
+    // Rows differ in what the REPLAY carries beside the token: the request the token was
+    // bound to — which the replay answers with — and requests differing in one member each,
+    // which the token is NOT bound to and which are refused.
+    // (case, the token, the replay's jobName, the replay's input URI, its model configurations,
+    //  whether the replay carries the request the token was bound to)
+    let rows: Vec<(&str, &str, &str, &str, Value, bool)> = vec![
         (
             "the same body",
             "token-one",
-            "replay-one",
-            model_configurations(1, false),
+            "first-token-one",
+            INPUT_URIS[0],
+            model_configurations(2, false),
+            true,
         ),
         (
             "another job name",
             "token-two",
             "replay-two-other",
-            model_configurations(1, false),
+            INPUT_URIS[0],
+            model_configurations(2, false),
+            false,
         ),
         (
             "another set of model configurations",
             "token-three",
-            "replay-three",
+            "first-token-three",
+            INPUT_URIS[0],
             model_configurations(4, true),
+            false,
+        ),
+        (
+            "another input location",
+            "token-four",
+            "first-token-four",
+            INPUT_URIS[1],
+            model_configurations(2, false),
+            false,
         ),
     ];
 
-    for (case, token, replay_name, replay_configurations) in rows {
+    for (case, token, replay_name, replay_input, replay_configurations, is_the_same_request) in
+        rows
+    {
         let first_name = format!("first-{token}");
         let first = create(
             &emu,
@@ -490,24 +510,48 @@ async fn a_replayed_client_token_mints_nothing() {
             json!({
                 "jobName": replay_name,
                 "clientToken": token,
-                "inputConfig": { "s3Uri": INPUT_URIS[1] },
-                "outputConfig": { "s3Uri": OUTPUT_URIS[1] },
+                "inputConfig": { "s3Uri": replay_input },
+                "outputConfig": { "s3Uri": OUTPUT_URIS[0] },
                 "modelConfigurations": replay_configurations,
             }),
         )
         .await;
-        assert_eq!(
-            replay.status, 200,
-            "case {case}: the replay must answer 200, got {} {:?}",
-            replay.status, replay.body
-        );
-        assert_eq!(
-            replay.text("jobArn"),
-            arn,
-            "case {case}: the replay must answer with the job the first call minted ({arn}), \
-             got {:?}",
-            replay.get("jobArn")
-        );
+        if is_the_same_request {
+            assert_eq!(
+                replay.status, 200,
+                "case {case}: the replay must answer 200, got {} {:?}",
+                replay.status, replay.body
+            );
+            assert_eq!(
+                replay.text("jobArn"),
+                arn,
+                "case {case}: the replay must answer with the job the first call minted \
+                 ({arn}), got {:?}",
+                replay.get("jobArn")
+            );
+        } else {
+            // The token is bound to the FIRST request: a create carrying it with any other
+            // content asks for work the token has not been used for, so it is refused and
+            // mints nothing.
+            assert_eq!(
+                (replay.status, replay.error.as_deref()),
+                (400, Some("ConflictException")),
+                "case {case}: a token already bound to another request must be refused, got \
+                 {} {:?}",
+                replay.status,
+                replay.body
+            );
+            assert!(
+                replay.text("message").starts_with("Client token already exists"),
+                "case {case}: the refusal is worded about the token, got {:?}",
+                replay.body
+            );
+            assert!(
+                replay.get("jobArn").is_null(),
+                "case {case}: a refused create mints no job, got {:?}",
+                replay.body
+            );
+        }
 
         // The replay minted nothing, so the stored job is still the FIRST request's.
         let read = get(&emu, &arn).await;

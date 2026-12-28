@@ -258,7 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let arn = crate::state::accept_auto_ml_job(
-            &*self.engine,
+            &self.engine,
             ctx,
             &state,
             Self::NAME,

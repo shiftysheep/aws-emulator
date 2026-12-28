@@ -559,26 +559,29 @@ async fn no_published_default_suffix_path_names_the_generic_resource_variable() 
 
 /// The record an Amazon Bedrock AgentCore resource's logs and traces are vended as, field by
 /// field in the published order: the envelope that attributes the record to the resource and the
-/// moment it came from, then the call that was served — the account, the request, the session,
-/// span and trace, the service and operation, and the payloads exchanged — then the resource and
-/// attribute documents, and last the OpenTelemetry log record the resource emits.
+/// moment it came from, then the call that was served — the request, its trace and span, the
+/// operation and its kind, when it started and ended and how long it took, the account it ran in
+/// and the request and response exchanged — then the resource and attribute documents, and last
+/// the OpenTelemetry log record the resource emits.
 ///
 /// This is the vocabulary the catalogue publishes for this sender's log types (recorded AWS
 /// behaviour: the model enumerates no template's contents). The record's own ingestion timestamp
 /// and the bare resource id are allowed around it without being delivered by default, so they are
 /// not here.
-const AGENTCORE_VENDED_RECORD: [&str; 19] = [
+const AGENTCORE_VENDED_RECORD: [&str; 21] = [
     "resource_arn",
     "event_timestamp",
-    "account_id",
     "request_id",
-    "session_id",
-    "span_id",
     "trace_id",
-    "service_name",
-    "operation",
-    "request_payload",
-    "response_payload",
+    "span_id",
+    "operation_name",
+    "operation_type",
+    "start_time",
+    "end_time",
+    "duration_ms",
+    "account_id",
+    "request",
+    "response",
     "resource",
     "attributes",
     "timeUnixNano",

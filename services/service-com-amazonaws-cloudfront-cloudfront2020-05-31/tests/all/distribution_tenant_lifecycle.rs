@@ -38,7 +38,7 @@ use std::time::Instant;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::ops::types::VALIDATION_TOKEN_HOST_VALUES;
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
     CONNECTION_GROUP_ID_PREFIX, DISTRIBUTION_TENANT_ID_PREFIX,
-    DOMAIN_STATUS_ACTIVE, DOMAIN_STATUS_INACTIVE, MAX_DOMAINS_PER_TENANT, MAX_DOMAIN_LABEL_LEN,
+    DOMAIN_STATUS_INACTIVE, MAX_DOMAINS_PER_TENANT, MAX_DOMAIN_LABEL_LEN,
     MAX_DOMAIN_NAME_LEN,
     MAX_GEO_RESTRICTION_LOCATIONS, MAX_PARAMETERS_PER_TENANT, STATUS_DEPLOYED,
     STATUS_IN_PROGRESS, VALIDATION_TOKEN_HOST_CLOUDFRONT,
@@ -1360,10 +1360,14 @@ async fn a_connection_group_must_exist_to_be_named() {
     );
 }
 
-/// Look again until the distribution tenant `id` reports itself [`STATUS_DEPLOYED`] with every
-/// domain it holds [`DOMAIN_STATUS_ACTIVE`] — the two things the CLOCK owes a fresh tenant, its
-/// propagation and the issuance of the certificate its create asked CloudFront for — or
-/// [`READY_DEADLINE`] passes, which fails the case.
+/// Look again until the distribution tenant `id` reports itself [`STATUS_DEPLOYED`] — the
+/// transition the CLOCK owes a fresh tenant, its propagation — or [`READY_DEADLINE`] passes,
+/// which fails the case.
+///
+/// The domains it holds are NOT waited for: a domain this service's DNS view resolves nothing
+/// for is one whose control CloudFront has not established, so it stays
+/// [`DOMAIN_STATUS_INACTIVE`] however long the clock runs ([`crate::tenant_domain_status_reason`]
+/// owns that rule), and every create here claims a name in a customer's zone.
 ///
 /// The CONDITION is what is waited for, never a span of the host's clock: the read is what
 /// materialises what the clock already owes the record.
@@ -1375,11 +1379,7 @@ async fn awaited_settled_tenant(
     let deadline = Instant::now() + READY_DEADLINE;
     loop {
         let read = get_distribution_tenant(router, id).await;
-        let settled = read.root().text_at("Status") == Some(STATUS_DEPLOYED)
-            && domains_of(read.root())
-                .iter()
-                .all(|(_, status)| status == DOMAIN_STATUS_ACTIVE);
-        if settled {
+        if read.root().text_at("Status") == Some(STATUS_DEPLOYED) {
             return read;
         }
         assert!(
@@ -1436,15 +1436,16 @@ async fn the_clock_settles_a_tenant_to_deployed() {
     );
 
     // The transition is the CLOCK's to owe, so what this waits for is the CONDITION: the read
-    // is made again until the tenant reports itself deployed with the domain its certificate
-    // covers served, or a generous deadline passes.
+    // is made again until the tenant reports itself deployed, or a generous deadline passes.
+    // The domain it claims is a name in a customer's zone, which nothing here resolves, so it
+    // stays inactive across the transition.
     let settled = awaited_settled_tenant(&router, create.case, &id).await;
     let (settled_id, settled_arn, _) = assert_record(
         &settled,
         &create,
         &distribution_id,
         STATUS_DEPLOYED,
-        DOMAIN_STATUS_ACTIVE,
+        DOMAIN_STATUS_INACTIVE,
         "after the span",
     );
     assert_eq!(

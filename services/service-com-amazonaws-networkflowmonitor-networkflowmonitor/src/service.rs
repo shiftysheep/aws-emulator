@@ -42,6 +42,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! A sixth seam, `override_protocol`, is the one this service also takes, for the
+//! members whose model declares the `date-time` form and whose generated schema dropped
+//! it ([`date_time_members`]). Every OTHER timestamp of this model declares no format,
+//! so it keeps the form `restJson1` gives it.
 
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
@@ -49,6 +54,7 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod date_time_members;
 pub mod sdk_envelope;
 
 /// `refusal` with every enum requirement's value set listed in ASCENDING ORDER of
@@ -94,6 +100,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// produce ([`sdk_envelope`]). Held on the service because that seam returns a borrow of
     /// `self`.
     served: sdk_envelope::SdkEnvelopeOperation,
+    /// This service's wire protocol — the model's own `restJson1`, with the `date-time`
+    /// form supplied for the members that declare it ([`date_time_members`]) — built ONCE
+    /// here because [`Service::override_protocol`] hands back a borrow of it.
+    protocol: ::service_common::date_time_json::DateTimeRestJson,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -109,6 +119,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 sdk_envelope::report,
             ),
             served: sdk_envelope::SdkEnvelopeOperation,
+            // Only the members whose model declares `date-time`: the instants this service
+            // REPORTS declare no format at all, so they are written in the protocol's own
+            // form, and the resolution they carry is the record's
+            // (`crate::state::reported_instant`).
+            protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
+                date_time_members::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }
@@ -205,5 +222,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // THE RULE: a timestamp member travels in the form its MODEL declares. The members
+        // this service reads a query window from declare `@timestampFormat("date-time")`, so
+        // they carry an RFC 3339 STRING — including the numeric-UTC-offset rendering a stock
+        // client writes, which this codec reads and the library's `Z`-only reader refuses.
+        // The members this service REPORTS an instant in declare no format (they target its
+        // own `Iso8601Timestamp`, a bare `timestamp`), so they are left to the protocol's own
+        // form: the epoch-seconds NUMBER `restJson1` writes a format-less timestamp as.
+        Some(&self.protocol)
     }
 }

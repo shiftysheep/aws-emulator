@@ -42,7 +42,9 @@
 //! The write is then ADMITTED against the capacity the table is provisioned for and the
 //! per-partition-key ceiling beneath it ([`crate::state::Table::admit_item_write`]): a
 //! write neither covers is `ProvisionedThroughputExceededException`, carrying the
-//! `ThrottlingReasons` entry of the ceiling that bound and the table's ARN, and stores
+//! `ThrottlingReasons` entry of the ceiling that bound and the ARN of the resource that
+//! bound — the table, or the global secondary index whose own provisioning ran out
+//! ([`crate::state::write_throttled_resource`]) — and stores
 //! nothing.
 //!
 //! `ReturnConsumedCapacity=INDEXES` reports the capacity the write consumed on the table
@@ -639,8 +641,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(PutItemErrorModeled::ProvisionedThroughputExceededException(
                 crate::state::throughput_exceeded(
-                    &crate::state::table_arn(&region, &name),
-                    throttle,
+                    &crate::state::write_throttled_resource(&region, &name, &throttle),
+                    &throttle,
                 ),
             )
             .into());

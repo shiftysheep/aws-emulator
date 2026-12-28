@@ -39,7 +39,7 @@ use crate::worker_tier_queues::{sqs, worker_solution_stack, WORKER_TIER};
 
 /// The application every environment below is launched under, and the version it
 /// deploys.
-const APPLICATION: &str = "worker-daemon-app";
+pub(crate) const APPLICATION: &str = "worker-daemon-app";
 pub(crate) const VERSION: &str = "v1";
 
 /// The bucket the source bundle is uploaded into, and the key under it.

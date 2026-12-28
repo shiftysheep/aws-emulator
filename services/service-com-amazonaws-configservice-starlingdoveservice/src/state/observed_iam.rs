@@ -103,6 +103,7 @@ pub async fn observed_iam_roles(
     region: &str,
     now: SystemTime,
     only: Option<&::std::collections::BTreeSet<String>>,
+    plan: &super::ObservationPlan,
 ) -> Option<super::ObservedResources> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
@@ -139,6 +140,13 @@ pub async fn observed_iam_roles(
     for role in listed {
         // An observation narrowed to named resources speaks about those alone.
         if only.is_some_and(|wanted| !wanted.contains(&role.role_id)) {
+            continue;
+        }
+        // And one about the whole type re-reads the roles it already holds an item for in
+        // TURNS (`super::ObservationPlan`): a role whose turn this is not is spoken about
+        // and not read, so its held item stands and it is not reported gone either.
+        if !plan.reads(&role.role_id) {
+            unread.insert(role.role_id.clone());
             continue;
         }
         // `ListRoleTags`' `Tags`: the tags a rule's scope can narrow by, which the
@@ -285,6 +293,7 @@ pub async fn observed_iam_policies(
     region: &str,
     now: SystemTime,
     only: Option<&::std::collections::BTreeSet<String>>,
+    plan: &super::ObservationPlan,
 ) -> Option<super::ObservedResources> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
@@ -326,6 +335,13 @@ pub async fn observed_iam_policies(
         };
         // An observation narrowed to named resources speaks about those alone.
         if only.is_some_and(|wanted| !wanted.contains(&policy_id)) {
+            continue;
+        }
+        // And one about the whole type re-reads the policies it already holds an item for
+        // in TURNS (`super::ObservationPlan`), so what the observation costs does not grow
+        // with the number of policies the account holds.
+        if !plan.reads(&policy_id) {
+            unread.insert(policy_id);
             continue;
         }
 

@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let (Some(kms_key_arn), Some(wrapped)) =
             (job.kms_key_arn.as_deref(), job.data_key_ciphertext.as_deref())
         {
-            if let Some(unusable) = crate::state::decrypt_denial(
+            if let Some(denied_key) = crate::state::decrypt_denial(
                 &*self.engine,
                 ctx,
                 &region,
@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(GetBatchEvaluationErrorModeled::AccessDeniedException(
                     AccessDeniedException {
-                        message: Some(unusable.message().to_string()),
+                        message: Some(crate::state::key_use_denied_message(&denied_key)),
                     },
                 )
                 .into());

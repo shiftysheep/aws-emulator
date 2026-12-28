@@ -525,6 +525,24 @@ impl Provisioner {
             Self::RedshiftEventSubscription => {
                 Box::pin(update_event_subscription(ctx, region, resource, declared)).await
             }
+            // `ModifySnapshotSchedule` replaces a schedule's definitions, `ModifyUsageLimit`
+            // carries the amount a limit bounds and its breach action, `ModifyScheduledAction`
+            // carries everything an action holds beside its name, and `ModifyClusterSnapshot`
+            // re-dates a manual snapshot — so a changed declaration of each reaches the
+            // resource the stack created rather than replacing it, and a change the call cannot
+            // carry is that arm's own refusal.
+            Self::RedshiftSnapshotSchedule => {
+                Box::pin(update_snapshot_schedule(ctx, region, resource, declared)).await
+            }
+            Self::RedshiftUsageLimit => {
+                Box::pin(update_usage_limit(ctx, region, resource, declared)).await
+            }
+            Self::RedshiftScheduledAction => {
+                Box::pin(update_redshift_scheduled_action(ctx, region, resource, declared)).await
+            }
+            Self::RedshiftSnapshot => {
+                Box::pin(update_cluster_snapshot(ctx, region, resource, declared)).await
+            }
             // Every member of a health check's configuration that can change on a live one
             // is a member of `UpdateHealthCheck`, so a changed declaration is applied to the
             // health check the stack created — under the id its `Ref` resolves to — rather
@@ -920,6 +938,19 @@ impl Provisioner {
             Self::BraketSpendingLimit => update_braket_spending_limit(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateMonitor` takes every member of the create but the monitor's own name — the
+            // two caps, the log delivery, the health-event thresholds and the configuration state
+            // — beside the difference the observed resource set changed by, so a changed
+            // declaration reaches the monitor the stack created rather than replacing it
+            // ([`internetmonitor_monitors`]). Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::InternetMonitorMonitor => {
+                Box::pin(update_internetmonitor_monitor(
+                    ctx, region, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             // `UpdateApplication` takes the author, the description, the home page, the labels
             // and the readme of an application that exists, so a changed declaration of one of
             // them reaches the published application rather than replacing it
@@ -1106,6 +1137,25 @@ impl Provisioner {
                 declared,
             ))
             .await,
+            // Amazon AppStream 2.0 publishes an `Update…` for three of the seven types of its
+            // application-and-identity estate: `UpdateApplication` carries an application's
+            // launch details, icon, app block and the attributes a declaration asks to be
+            // taken off it; `UpdateEntitlement` an entitlement's description, visibility and
+            // attributes; and `UpdateDirectoryConfig` a Directory Config object's
+            // organizational units, service account and certificate-based authentication. An
+            // app block, a user and either binding have no update at all, so a changed
+            // declaration of one of those replaces the resource
+            // ([`super::template::replacement_properties`]).
+            Self::AppStreamEstate(resource_kind) => {
+                Box::pin(update_appstream_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // Either `Update…` of AWS Direct Connect renames the resource the stack created,
             // by the identifier that service minted for it — the one thing either call
             // changes — so a declaration stating another name is applied to the gateway or
@@ -1912,6 +1962,18 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // Each AWS Glue DataBrew resource has an `Update…` of its own, which takes the
+            // resource's NAME as its URI label together with the configuration it is to end up
+            // with — so a changed declaration is applied to the resource the stack created and
+            // everything that service recorded of its creation, its `CreateDate` included, goes
+            // on reading as it did.
+            Self::DataBrewResource(kind) => {
+                Box::pin(update_databrew_resource(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
+                .map(Some)
+            }
             _ => Ok(None),
         }
     }
@@ -1970,6 +2032,25 @@ impl Provisioner {
             Self::CloudWatchMetricStream => {
                 retag_metric_stream(ctx, region, resource, declared, propagated).await
             }
+            // An Amazon AppStream 2.0 APP BLOCK's and APPLICATION's tags are that service's own
+            // `TagResource`/`UntagResource`: either create's `Tags` map applies to the resource
+            // that call makes and to none that already exists, and `UpdateApplication` carries
+            // no tag member at all — so this is where the set either is to end up carrying is
+            // reconciled, and a key a later deployment no longer declares comes off the live
+            // resource. The family's other five types publish no `Tags` property, so nothing is
+            // asked of that service about any of them
+            // ([`appstream_estate::retag_appstream_estate_resource`]).
+            Self::AppStreamEstate(resource_kind) => {
+                Box::pin(appstream_estate::retag_appstream_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
+            }
             // A hosted zone's and a health check's tags are Route 53's own
             // `ChangeTagsForResource`: neither `CreateHostedZone` nor `CreateHealthCheck` takes
             // a tag at all, so that call is how the resources were tagged when they were made
@@ -2001,6 +2082,17 @@ impl Provisioner {
             // set a repository is to end up carrying is reconciled.
             Self::EcrRepository => {
                 retag_repository(ctx, region, resource, declared, propagated).await
+            }
+            // A monitor's tags are Amazon CloudWatch Internet Monitor's own
+            // `TagResource`/`UntagResource`: `CreateMonitor`'s `Tags` map applies to the monitor
+            // that call creates and to no monitor that already exists, and `UpdateMonitor` carries
+            // no tag member at all — so this is where the set a monitor is to end up carrying is
+            // reconciled ([`internetmonitor_monitors::retag_internetmonitor_monitor`]).
+            Self::InternetMonitorMonitor => {
+                Box::pin(retag_internetmonitor_monitor(
+                    ctx, region, resource, declared, propagated,
+                ))
+                .await
             }
             // A cluster's tags are Amazon EKS's own `TagResource`/`UntagResource`:
             // `CreateCluster`'s `tags` map applies to the cluster that call creates and to no
@@ -2513,6 +2605,17 @@ impl Provisioner {
             | Self::SsmOpsItem => {
                 Box::pin(ssm_tag_plane::retag_ssm_resource(
                     ctx, region, self, resource, declared, propagated,
+                ))
+                .await
+            }
+            // Every AWS Glue DataBrew resource's tags are that service's own `TagResource` and
+            // `UntagResource`: each create's `Tags` map applies to the resource that call makes,
+            // and no update of that service carries tags at all, so this is where the set a
+            // carried-forward resource is to end up carrying is reconciled — by the
+            // `ResourceArn` that service reports for it, which is the handle its tag plane takes.
+            Self::DataBrewResource(kind) => {
+                Box::pin(retag_databrew_resource(
+                    ctx, region, kind, resource, declared, propagated,
                 ))
                 .await
             }

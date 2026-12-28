@@ -214,15 +214,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         // `resourceIdentifier` carries `skip_validation` (see
-        // [`crate::ops::types::AssociateKmsKeyInput`]), so the character class the member
-        // declares is judged HERE, in the position the boundary walk would have reported it:
-        // before anything is read or resolved, as the member's own constraint failure under
-        // this operation's parameter error
-        // ([`crate::state::resource_identifier_class_refusal`]).
+        // [`crate::ops::types::AssociateKmsKeyInput`]), so the constraints the member declares —
+        // the characters it admits and the length it may be — are judged HERE, in the position
+        // the boundary walk would have reported them: before anything is read or resolved, as the
+        // member's own constraint failure under this operation's parameter error
+        // ([`crate::state::resource_identifier_refusal`]).
         if let Some(message) = input
             .resource_identifier
             .as_deref()
-            .and_then(crate::state::resource_identifier_class_refusal)
+            .and_then(crate::state::resource_identifier_refusal)
         {
             return Err(AssociateKmsKeyErrorModeled::InvalidParameterException(
                 InvalidParameterException {

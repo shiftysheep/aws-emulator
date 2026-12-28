@@ -11,6 +11,10 @@ use super::*;
 /// Every map here is bounded, and each bound holds by construction rather than by
 /// convention:
 ///
+/// * `create_request_bindings` holds what each admitted create's `@idempotencyToken` is
+///   bound to, and is capped at [`MAX_CREATE_REQUEST_BINDINGS`] entries by evicting its
+///   oldest binding ([`CreateRequestBindings::bind`]) — the one index here keyed by a token
+///   rather than by a resource, which is why it carries its own cap.
 /// * `guardrails` and `guardrail_names` hold one entry per live guardrail, capped at
 ///   [`MAX_GUARDRAILS_PER_ACCOUNT`] by the quota `CreateGuardrail` enforces.
 /// * each guardrail's `versions` holds one entry per live version, capped at
@@ -156,11 +160,14 @@ use super::*;
 ///   `DataRetentionStorageModelProvider` publishes and `projects` caps the projects, so a
 ///   further retention storage write replaces the entry it addresses rather than adding one.
 ///
-/// * `trusted_access_enrollments` holds at most one entry per (writable scope, PUBLISHED
-///   program) pair: the programs are the fixed catalog [`TRUSTED_ACCESS_PROGRAMS`], and the
-///   writable scopes are the organization, the account and the account's projects — which
-///   `projects` already caps — so a further enrollment write replaces the entry it addresses
-///   rather than adding one.
+/// * `trusted_access_enrollments` holds at most one entry per (writable scope, program) pair,
+///   and at most [`MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`] entries per scope: the entry is
+///   keyed by the program the request named rather than by the published catalog
+///   ([`TRUSTED_ACCESS_PROGRAMS`] decides which preference may be `enabled`, not which program a
+///   scope may hold a preference for), so that per-scope bound is what caps the entries a caller
+///   can add with fresh program identifiers, and the writable scopes are the organization, the
+///   account and the account's projects — which `projects` already caps. A further enrollment
+///   write replaces the entry it addresses rather than adding one.
 ///
 /// * `retention_storage_approvals` holds at most one entry per (writable scope, PUBLISHED
 ///   model provider) pair, both of which are bounded the same way, and a grant that is
@@ -174,6 +181,17 @@ use super::*;
 /// tokens — can grow it past them.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
+    /// What every CREATE's `@idempotencyToken` is BOUND to: the request it was first used
+    /// with, keyed by `(operation, scope, token)`
+    /// ([`CreateRequestBindings`], `crate::state::create_request_bindings`).
+    ///
+    /// ONE index for every create of this service rather than one per family, because the
+    /// rule is one: a token answers for the request it was first bound to, so a later create
+    /// carrying it with other content is told its token is already bound. It is bounded by
+    /// its own cap ([`MAX_CREATE_REQUEST_BINDINGS`]), since it is keyed by a token rather
+    /// than by a resource; the per-family indexes below hold WHICH resource each token
+    /// minted.
+    pub create_request_bindings: CreateRequestBindings,
     /// Every stored guardrail, keyed by its `guardrailId`.
     pub guardrails: HashMap<String, Guardrail>,
     /// `name` -> `guardrailId`, so a duplicate name is a `ConflictException`.
@@ -552,12 +570,14 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// Every enrollment preference stored for a trusted access program, keyed by the
     /// `(scope, programId)` pair it was stored at — the scopes
     /// `TrustedAccessProgramScope` names as writable ([`TrustedAccessEnrollmentScope`]) and
-    /// the published program it is a preference for.
+    /// the program it is a preference for.
     ///
     /// The programs themselves are not in here: they are published rather than created
     /// ([`TRUSTED_ACCESS_PROGRAMS`]), so what a request can change is only the preference a
     /// scope stores for one — which is what every read of a program resolves its
-    /// participation over ([`Self::trusted_access_participation`]).
+    /// participation over ([`Self::trusted_access_participation`]). A scope holds at most
+    /// [`MAX_TRUSTED_ACCESS_ENROLLMENTS_PER_SCOPE`] of them
+    /// ([`Self::trusted_access_enrollment_has_room`]).
     pub trusted_access_enrollments:
         BTreeMap<(TrustedAccessEnrollmentScope, String), TrustedAccessEnrollment>,
     /// The account's data retention setting, as `PutAccountDataRetention` last stored it,

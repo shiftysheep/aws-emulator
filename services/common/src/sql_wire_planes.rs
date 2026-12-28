@@ -759,6 +759,28 @@ impl OpenedSqlPlane {
     /// assigned keeps answering either way. `None` records that address alone, which
     /// is a resource that publishes the core's own port.
     pub fn publish_on(&self, published_port: Option<u16>) {
+        self.publish_announced(published_port, ::std::iter::empty::<String>());
+    }
+
+    /// [`Self::publish_on`] for a resource ANNOUNCED under an address of its OWN beside the
+    /// one the core assigned: `announced` is every such `host:port`, and each is recorded as
+    /// one more address this plane answers at.
+    ///
+    /// What needs it is a resource whose control plane publishes a PER-RESOURCE name rather
+    /// than the interface the core bound — a database reached at a name of its own, which a
+    /// client resolves and then dials on the engine's own port. Recording the name completed
+    /// with that port is what makes the address the control plane published the address this
+    /// plane answers at, and a per-resource name keeps one resource's address its own where
+    /// the bound interface and one port can hold only the resource that published there last.
+    ///
+    /// The whole set is held together and withdrawn together, exactly as
+    /// [`Self::publish_on`]'s is: a later call replaces it, and dropping the plane withdraws
+    /// it.
+    pub fn publish_announced<I, S>(&self, published_port: Option<u16>, announced: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         let Some(planes) = self.published.planes.as_ref() else {
             return;
         };
@@ -769,6 +791,7 @@ impl OpenedSqlPlane {
                 port,
             ));
         }
+        authorities.extend(announced.into_iter().map(Into::into));
         // The records this plane holds are swapped under this guard, so recording the new
         // addresses and withdrawing the ones they replace is ONE step however many callers
         // publish at once: the newer recording owns an address both name, which is the

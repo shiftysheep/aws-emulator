@@ -6,29 +6,25 @@
 //! `destinationArn` under `roleArn` ("an IAM role that grants CloudWatch Logs permissions to
 //! deliver ingested log events to the destination stream"), so a configuration that record could
 //! not be delivered for is refused HTTP 400 `InvalidParameterException` and nothing is stored. The
-//! sentence states which condition the probe found, because the three ask different things of a
-//! client:
+//! sentence is this service's own fixed text — the delivery it could not make, closed by the state
+//! of that kind of stream to check — for every condition it DECIDED:
 //!
 //! * the stream's OWN SERVICE reports it in a status other than the one it takes records in
-//!   (`StreamStatus` — "ACTIVE: the stream exists and is ready for read and write operations"), so
-//!   the refusal is this service's stream-state sentence, the answer a look again once the stream
-//!   is ready resolves;
-//! * that service reports it holds NO such resource, so the refusal is this service's
-//!   undeliverable sentence for that kind of stream closed by the sentence that service answers a
-//!   resource it does not hold with — which names the stream and the account, the one thing a
-//!   client cannot read off the other two answers;
+//!   (`StreamStatus` — "ACTIVE: the stream exists and is ready for read and write operations"), the
+//!   answer a look again once the stream is ready resolves;
 //! * the stream is one a record CAN be put on and a document in force on the configured role would
-//!   not AUTHORIZE the write, so the refusal passes the destination service's own authorization
-//!   answer on — the session the write is made as, the action it is authorized under, the
-//!   destination resource and the rule that withheld it.
+//!   not AUTHORIZE the write — the same sentence, because the service reports nothing of that
+//!   decision: no session, no action, no destination resource and no account.
+//!
+//! The one answer it passes through instead is the owning service's own: that service reporting it
+//! holds NO such resource, where the refusal is this service's
+//! undeliverable sentence for that kind of stream closed by the sentence that service answers a
+//! resource it does not hold with — which names the stream and the account, a destination that is
+//! not there rather than one the probe could not deliver to.
 //!
 //! The stream's own state is read FIRST, so a configuration whose stream could not take a record is
-//! answered about the stream whatever its role is allowed: no service judged a write that was never
-//! attempted, so there is no grant to name. A READY stream is the other way round: the write is
-//! attempted under the role and the destination's service answers it, so the refusal is that
-//! service's authorization answer however the role's policy set is spelled — a role carrying no
-//! identity-based policy at all earns the same default deny as one whose documents grant the write
-//! nowhere, because neither has a policy allowing it.
+//! answered about the stream whatever its role is allowed; a READY stream under a role nothing
+//! allows the write for is answered with that same sentence, however its policy set is spelled.
 //!
 //! The rows differ along what the rule generalises over: the state the destination stream is in
 //! when the put arrives (never created, deleted and reported gone, still being created, its shard
@@ -40,8 +36,8 @@
 //! This suite needs CloudWatch Logs, IAM and Kinesis on one engine — CloudWatch Logs reaches IAM
 //! and the destination over the in-process callback, so a single-service router has neither to ask
 //! — which is why it lives here. It reuses the harness and the wordings of
-//! `logs_subscription_filter_test_delivery_authorization.rs`, whose own rows grade the
-//! authorization half of the same rule, so the two cannot drift apart.
+//! `logs_subscription_filter_test_delivery_authorization.rs`, whose own rows grade WHICH
+//! configurations the write is authorized for, so the two cannot drift apart.
 
 use std::time::{Duration, Instant};
 
@@ -51,8 +47,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use super::logs_subscription_filter_test_delivery_authorization::{
-    error_code, identity_policy, no_identity_policy_allows, not_deliverable_stream_state, role_arn,
-    stream_arn, trust, undeliverable, Emulator, INVALID_PARAMETER, PUT_RECORD,
+    error_code, identity_policy, not_deliverable_stream_state, role_arn, stream_arn, trust,
+    Emulator, INVALID_PARAMETER, PUT_RECORD,
 };
 
 /// The kind of stream every row here delivers to, as a refusal names it. Source:
@@ -135,14 +131,13 @@ enum Grant {
 enum Answer {
     /// Served: the filter is stored and reported back.
     Configured,
-    /// Refused with this service's own sentence about the state of the named kind of stream.
+    /// Refused with this service's own sentence about the state of the named kind of stream — which
+    /// is also what a write the documents in force withheld from the delivery role earns, the
+    /// service reporting nothing of that decision.
     StreamState,
     /// Refused with its undeliverable sentence for the kind of stream, closed by the owning
     /// service's own sentence for a resource it does not hold — which names the stream.
     UndeliverableDestination,
-    /// Refused with the authorization answer of the service that owns the stream, closed by the
-    /// default deny that names the action nothing granted.
-    AuthorizationNothingAllows,
 }
 
 /// One row: the state of the destination stream, what the role may do, and the answer the put owes.
@@ -200,22 +195,23 @@ fn rows() -> Vec<Row> {
         },
         // The stream CAN take a record, so the write is attempted under the role and the
         // destination's own service judges it: a role carrying no identity-based policy has none
-        // allowing the write, which is the default deny its answer names.
+        // allowing the write, so the put is refused — with the same fixed sentence, which reports
+        // nothing of that decision.
         Row {
             case: "a ready stream under a role carrying no permissions document",
             name: "ready-and-ungranted",
             stream: Stream::Ready,
             grant: Grant::Nothing,
-            answer: Answer::AuthorizationNothingAllows,
+            answer: Answer::StreamState,
         },
-        // The stream CAN take a record and a document in force refused the write, so what the
-        // refusal states is the destination service's own authorization answer.
+        // The stream CAN take a record and a document in force refused the write, and the refusal is
+        // the same fixed sentence: the service reports nothing of that decision.
         Row {
             case: "a ready stream under a role allowed another action of that service",
             name: "ready-and-judged",
             stream: Stream::Ready,
             grant: Grant::AnotherAction,
-            answer: Answer::AuthorizationNothingAllows,
+            answer: Answer::StreamState,
         },
         Row {
             case: "a ready stream under a role allowed the write on it",
@@ -336,25 +332,19 @@ async fn described_status(aws: &Emulator, stream: &str) -> Option<String> {
         .map(::std::string::ToString::to_string)
 }
 
-/// The whole message a row's refusal must carry, for the put against `stream` at `destination`.
-fn expected_message(row: &Row, stream: &str, destination: &str) -> String {
+/// The whole message a row's refusal must carry, for the put against `stream`.
+fn expected_message(row: &Row, stream: &str) -> String {
     match row.answer {
         Answer::Configured => unreachable!("a served row is asserted against the stored filter"),
         Answer::StreamState => not_deliverable_stream_state(KINESIS),
         Answer::UndeliverableDestination => undeliverable_absent_stream(stream),
-        Answer::AuthorizationNothingAllows => undeliverable(
-            KINESIS,
-            row.name,
-            PUT_RECORD,
-            destination,
-            &no_identity_policy_allows(PUT_RECORD),
-        ),
     }
 }
 
-/// RULE: the refusal states the condition the probe found — the stream's own state where the stream
-/// could not take the record, the destination where its service holds no such resource, and the
-/// authorization answer where the write itself was refused — and a refused put stores no filter.
+/// RULE: the refusal states the one answer this service gives a test delivery it could not make —
+/// the stream state to check, whether the stream could not take the record or a document in force
+/// withheld the write — and passes the owning service's own statement through only where that
+/// service holds no such resource; a refused put stores no filter.
 #[tokio::test]
 async fn the_refusal_states_the_stream_s_state_only_where_the_stream_could_not_take_the_record() {
     let aws = Emulator::new();
@@ -403,7 +393,7 @@ async fn the_refusal_states_the_stream_s_state_only_where_the_stream_could_not_t
             continue;
         }
 
-        let expected = expected_message(&row, &stream, &destination);
+        let expected = expected_message(&row, &stream);
         assert_eq!(
             (
                 status,

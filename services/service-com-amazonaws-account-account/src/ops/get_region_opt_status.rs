@@ -194,10 +194,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `^\d{12}$` were already enforced at the boundary. WHICH strings name a
         // Region is not modelled: a code the Region catalog does not hold is the
         // `None` that rule answers with, and it is refused here — on the account
-        // the composition above resolved.
+        // the composition above resolved — with the ONE Region-opt refusal of
+        // that member (`state::region_not_opt_target`), the same sentence
+        // `EnableRegion` and `DisableRegion` word their own refusals of it with.
         let Some(status) = account.reported_region_status(&input.region_name, now) else {
             return Err(GetRegionOptStatusErrorModeled::ValidationException(
-                crate::state::unknown_region(&input.region_name),
+                crate::state::region_not_opt_target(&input.region_name),
             )
             .into());
         };

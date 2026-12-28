@@ -645,6 +645,15 @@ pub const EMPTY_INTEGRATION_HTTP_METHOD: &str =
 /// neither is the integration type.
 pub const INVALID_HTTP_ENDPOINT: &str = "Invalid HTTP endpoint specified for URI";
 
+/// The refusal for a `cacheKeyParameters` entry the method the integration is put on does not
+/// declare as a request parameter.
+///
+/// "To be valid values for cacheKeyParameters, these parameters must also be specified for
+/// Method requestParameters" (`Integration$cacheKeyParameters`), and API Gateway states the
+/// refusal with ENTIRELY FIXED TEXT about the member: neither the offending parameter nor the
+/// method's verb is echoed.
+pub const INVALID_CACHE_KEY_PARAMETER: &str = "Invalid cache key parameter specified";
+
 /// Whether the HTTP(S) endpoint `uri` names a host that can never be resolved to an address,
 /// which is the one class of unreachable endpoint that is knowable without resolving
 /// anything: a name under a top-level domain the root zone never delegates, whose absence the
@@ -1088,11 +1097,7 @@ pub fn validate_integration(
     // must also be specified for Method requestParameters."
     for parameter in integration.cache_key_parameters.iter().flatten() {
         if !method.request_parameters.contains_key(parameter) {
-            return Err(format!(
-                "Invalid cache key parameter specified: {parameter}; a cache key parameter must \
-                 also be a request parameter of the {} method",
-                method.http_method
-            ));
+            return Err(INVALID_CACHE_KEY_PARAMETER.to_string());
         }
     }
 

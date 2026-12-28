@@ -14,9 +14,12 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the adverse-event, AI-component, compliance-driven, comprehensive-logging,
-//! continuous-risk-management, forensic-readiness, holistic-coverage and
-//! incident-response-communication requirements below — the last of which the corpus now
-//! quotes through to its close). The statements the corpus has not quoted are
+//! continuous-risk-management, forensic-readiness, holistic-coverage,
+//! incident-response-communication and least-privilege-and-separation-of-duties
+//! requirements below — the last two of which the corpus now
+//! quotes through to its close), its own punctuation included: the published prose sets an
+//! aside off with an em dash, so an ASCII hyphen in its place is already a different string.
+//! The statements the corpus has not quoted are
 //! written in this pack's published voice — a workload-design statement opening "Workloads
 //! should be designed to ...", "Workloads that ... should ...", "Workload architectures
 //! should ..." or "A workload's ... is expected to ...", the enumerated specifics it
@@ -250,20 +253,17 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
     },
     AwsManagedRequirement {
         name: "least-privilege-and-separation-of-duties-for-workload-access",
-        description: "Workloads should be designed so that access is granted at the \
-                      minimum scope each task requires and duties whose combination would \
-                      let a single identity act unchecked are separated. This includes \
-                      enumerating the human, service, and automation roles that reach the \
-                      workload, the permissions each holds, the privileged actions that \
-                      require a second identity to authorize or review them, and the \
-                      process by which a grant is requested, approved, reviewed, and \
-                      withdrawn once the task no longer needs it. Least privilege and \
-                      separation of duties together limit how far a compromised credential \
-                      or a mistaken action can reach, and they are what makes privileged \
-                      activity attributable to an individual. Granting broad standing \
-                      access, or allowing one identity to both make and approve a change, \
-                      leaves the workload exposed to insider misuse and to a single \
-                      credential compromise escalating into full control.",
+        description: "Workload access permissions, entitlements, and authorizations \
+                      should be designed and enforced according to the principles of least \
+                      privilege and separation of duties. Each user, service identity, and \
+                      component should be granted only the minimum permissions necessary \
+                      to perform its authorized function — no more. Sensitive or \
+                      high-impact operations (such as data deletion, privilege escalation, \
+                      or production deployments) should require involvement from more than \
+                      one role or identity, preventing any single actor from completing a \
+                      critical action unilaterally. Access permissions should also be \
+                      reviewed periodically to ensure they remain appropriate as the \
+                      workload evolves, roles change, and team members transition.",
         domain: "Protect",
         evaluation: "Check that each role's permissions match the task it performs, that \
                      conflicting duties are held by different identities, and that grants \

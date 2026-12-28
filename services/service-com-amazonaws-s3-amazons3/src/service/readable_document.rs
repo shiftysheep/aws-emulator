@@ -89,6 +89,33 @@ pub const SCHEMA_REFUSAL: UnreadableDocument = UnreadableDocument {
     message: crate::state::MALFORMED_XML_MESSAGE,
 };
 
+/// What the two ACL writes answer one with instead: a document S3 cannot read as an access
+/// control list is refused as the ACL that did not validate
+/// ([`crate::state::MALFORMED_ACL_CODE`]) rather than as a document that did not — the code says
+/// WHICH document the caller has to fix, which is what tooling keying on an ACL refusal reads,
+/// and the sentence is the one that code publishes, the same text the schema refusal carries
+/// ([`crate::state::MALFORMED_ACL_MESSAGE`]). The same refusal the boundary answers a value of
+/// that document it cannot hold with (`crate::service::published_refusal`) and the one the two
+/// handlers answer a document they find malformed with
+/// (`crate::state::acl_document_is_malformed`), so one document is refused one way whichever
+/// layer reads it.
+pub const ACL_REFUSAL: UnreadableDocument = UnreadableDocument {
+    code: crate::state::MALFORMED_ACL_CODE,
+    message: crate::state::MALFORMED_ACL_MESSAGE,
+};
+
+/// What the TRANSFER-ACCELERATION write answers one with instead: a body S3 can read no
+/// acceleration state out of is refused by naming the element that must be specified
+/// ([`crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE`], under that code's own fixed
+/// sentence) rather than as a document that did not validate — the same refusal that operation's
+/// own handler answers a container stating no `Status` with, so one body is refused one way
+/// whether the codec could read it or not. A document that DOES state a state and still does not
+/// validate keeps the schema refusal, which the handler and the boundary answer.
+pub const ACCELERATE_REFUSAL: UnreadableDocument = UnreadableDocument {
+    code: crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_CODE,
+    message: crate::state::ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE,
+};
+
 /// What the METADATA-CONFIGURATION family answers one with instead: recorded behaviour for
 /// every call of that family is the code of a request S3 cannot carry out as given, under that
 /// refusal's own terse fixed sentence
@@ -103,18 +130,36 @@ pub const TERSE_REFUSAL: UnreadableDocument = UnreadableDocument {
 
 /// The refusal `operation` answers a request document its published schema cannot read with.
 ///
-/// The METADATA-CONFIGURATION family answers [`TERSE_REFUSAL`] and every other operation the
+/// The METADATA-CONFIGURATION family answers [`TERSE_REFUSAL`], the transfer-acceleration write
+/// [`ACCELERATE_REFUSAL`], the two ACL writes [`ACL_REFUSAL`] and every other operation the
 /// schema refusal: the code and the sentence belong to the API FAMILY the payload is part of
 /// rather than to one of its calls, which is why this is one catalog rather than a row per
-/// operation ([`METADATA_CONFIGURATION_CALLS`] is that catalog, and it is the same set
-/// `crate::service::published_refusal` words a value of those documents by).
+/// operation ([`METADATA_CONFIGURATION_CALLS`] and [`ACL_DOCUMENT_CALLS`] are those catalogs,
+/// and the first is the same set `crate::service::published_refusal` words a value of those
+/// documents by).
 #[must_use]
 pub fn unreadable_document_refusal(operation: &str) -> UnreadableDocument {
-    match METADATA_CONFIGURATION_CALLS.contains(&operation) {
-        true => TERSE_REFUSAL,
+    if METADATA_CONFIGURATION_CALLS.contains(&operation) {
+        return TERSE_REFUSAL;
+    }
+    if operation == ACCELERATE_CALL {
+        return ACCELERATE_REFUSAL;
+    }
+    match ACL_DOCUMENT_CALLS.contains(&operation) {
+        true => ACL_REFUSAL,
         false => SCHEMA_REFUSAL,
     }
 }
+
+/// The call whose payload is an `AccelerateConfiguration` document.
+const ACCELERATE_CALL: &str = "PutBucketAccelerateConfiguration";
+
+/// Every call whose payload is an `AccessControlPolicy` document: the two writes that replace a
+/// resource's access control list.
+///
+/// Named as the operations rather than as their payload member because this wrapper is per
+/// operation, exactly as [`METADATA_CONFIGURATION_CALLS`] is.
+const ACL_DOCUMENT_CALLS: [&str; 2] = ["PutBucketAcl", "PutObjectAcl"];
 
 /// Every call whose payload is a document of the S3 METADATA CONFIGURATION family: the create
 /// that settles a configuration and the three updates of the tables one holds.
@@ -316,7 +361,7 @@ impl ReadableDocument {
         // wrapper refuses, reach no handler, which is exactly where the order S3 answers in has
         // to be kept here instead.
         //
-        // The walk is only asked for an operation that HAS a judge (three of them), and it is
+        // The walk is only asked for an operation that HAS a judge, and it is
         // the shared collecting walk the framework itself refuses by
         // (`service_common::front_door::body_violations`), so this cannot find a different
         // verdict from the sequence behind it.

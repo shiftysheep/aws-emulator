@@ -16,7 +16,10 @@
 //! 3. **the request's own members**, against the constraints the model declares
 //!    ([`super::validation`]) — the modelled `ValidationException` with its `reason` and
 //!    `fieldList`;
-//! 4. **the operation**, which is where a pagination token, an identifier and the account's
+//! 4. **the arity of a union-typed value** the request carries ([`super::union_arity`]) —
+//!    the one rule the model documents that is decided while the request is READ rather than
+//!    by the validating walk, and so is reported in no violation list;
+//! 5. **the operation**, which is where a pagination token, an identifier and the account's
 //!    records are looked at.
 //!
 //! The framework's centralized sequence owns stages 2 and 3 together (deserialize → validate →
@@ -44,7 +47,7 @@ use ::smithy_server_runtime::{
     ServerHttpProtocol, Service,
 };
 
-use super::{authorization, unreadable_values, validation};
+use super::{authorization, union_arity, unreadable_values, validation};
 use crate::ops::types::{GetPaymentInstrumentInput, ValidationException};
 
 /// The media type an awsJson1_0 client is answered in, as the model's protocol trait declares
@@ -76,6 +79,10 @@ pub struct Gated<Eng> {
     input: &'static Schema,
     judged: JudgedResource,
     refusal: MemberRefusal,
+    /// How this operation's union-typed input values are judged, and `None` for an operation
+    /// whose input reaches no union — there is no arity for such a request to break, so its
+    /// requests are not re-read ([`super::union_arity::refusal_of`]).
+    arity: Option<union_arity::ArityRefusal>,
 }
 
 impl<Eng: Send + Sync + 'static> Gated<Eng> {
@@ -88,6 +95,17 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
             input: Op::INPUT_SCHEMA,
             judged: |_, _| authorization::account_resources(),
             refusal: validation::refusal_of::<Op>,
+            arity: None,
+        }
+    }
+
+    /// The same, for an operation whose input reaches a UNION: `arity` states the exactly-one
+    /// rule such a value carries, which the validating walk cannot report
+    /// ([`super::union_arity`]).
+    pub fn carrying_a_union<Op: Operation>(engine: Arc<Eng>) -> Self {
+        Self {
+            arity: Some(union_arity::refusal_of::<Op>),
+            ..Self::gating::<Op>(engine)
         }
     }
 
@@ -154,6 +172,27 @@ impl<Eng: Send + Sync + 'static> Gated<Eng> {
             &refused.message,
         ))
     }
+
+    /// What a union-typed value of this request is refused with, or `None` to serve it.
+    ///
+    /// Separate from [`Self::refusal`] because the walk behind it re-reads the request and
+    /// yields between its passes, so this stage is awaited; it is asked only after that one
+    /// has nothing to say, so a request breaking one of the MODEL's own constraints is stated
+    /// as those constraints and not as an arity.
+    async fn arity_refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
+        let arity = self.arity?;
+        let protocol = svc.definition().wire_protocol(req).protocol();
+        let refused = arity(protocol, req).await?;
+        Some(stated(
+            protocol,
+            &refused,
+            &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
+            validation::VALIDATION_EXCEPTION,
+            validation::VALIDATION_STATUS,
+            MODELLED_MESSAGE_MEMBER,
+            &refused.message,
+        ))
+    }
 }
 
 impl<Eng: Send + Sync + 'static> ErasedOperation for Gated<Eng> {
@@ -165,6 +204,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Gated<Eng> {
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             if let Some(refusal) = self.refusal(svc, req, ctx) {
+                return refusal;
+            }
+            if let Some(refusal) = self.arity_refusal(svc, req).await {
                 return refusal;
             }
             match svc.definition().routing_table().get(self.operation) {

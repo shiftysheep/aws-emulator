@@ -427,9 +427,29 @@ async fn a_declared_object_size_that_is_not_the_assembled_size_names_both_counts
     );
 }
 
-/// RULE (4): a completion's checksum member under an algorithm the upload was not created
-/// with is refused for the KIND, naming both kinds; one under the object's own algorithm is
-/// judged by its VALUE.
+/// The sentence S3 refuses a completion stating a checksum under an algorithm an upload that
+/// named NONE could not have composed with: the two kinds, each as the `x-amz-checksum-*`
+/// headers spell them (lower case), the upload's own being `null`.
+fn kind_mismatch_message(expected: &str, actual: &str) -> String {
+    format!(
+        "Checksum Type mismatch occurred, expected checksum Type: {expected}, actual checksum \
+         Type: {actual}"
+    )
+}
+
+/// The sentence S3 refuses a whole-object checksum that is not the one the assembled object
+/// carries with — named for the algorithm the object's checksum is computed in, whichever
+/// member the value arrived in.
+fn object_digest_mismatch_message(algorithm: &str) -> String {
+    format!("The {algorithm} you specified did not match the calculated checksum.")
+}
+
+/// RULE (4): what a completion states about the OBJECT's checksum is judged against the
+/// checksum the assembly carries — the value whichever member carried it, with a mismatch
+/// reported under the algorithm the object's checksum is computed in — except for an upload
+/// that named NO algorithm, which declared no such checksum at all: there a member naming an
+/// algorithm other than the default S3 protects every object with states a kind the object has
+/// none of, and is refused for the KIND, naming both.
 ///
 /// The rows differ along the algorithm the upload was CREATED with — none, and three the
 /// model publishes — and the algorithm the completion names.
@@ -440,47 +460,47 @@ async fn a_checksum_under_another_algorithm_is_refused_for_the_kind() {
     bucket(&router, name).await;
 
     let body = b"the bytes the upload assembles".to_vec();
-    // (case, the algorithm the initiation names, the algorithm the completion names, the
-    // `expected`/`actual` pair the sentence must state)
-    let rows: [(&str, Option<&str>, &str, &str, &str); 5] = [
+    // (case, the algorithm the initiation names, the algorithm the completion names, the code
+    // and the sentence the refusal must carry)
+    let rows: [(&str, Option<&str>, &str, &str, String); 5] = [
         (
             "no algorithm at create, SHA512 at completion",
             None,
             "SHA512",
-            "null",
-            "sha512",
+            INVALID_REQUEST,
+            kind_mismatch_message("null", "sha512"),
         ),
         (
             "no algorithm at create, SHA256 at completion",
             None,
             "SHA256",
-            "null",
-            "sha256",
+            INVALID_REQUEST,
+            kind_mismatch_message("null", "sha256"),
         ),
         (
             "CRC32 at create, SHA256 at completion",
             Some("CRC32"),
             "SHA256",
-            "crc32",
-            "sha256",
+            "BadDigest",
+            object_digest_mismatch_message("crc32"),
         ),
         (
             "SHA256 at create, CRC32 at completion",
             Some("SHA256"),
             "CRC32",
-            "sha256",
-            "crc32",
+            "BadDigest",
+            object_digest_mismatch_message("sha256"),
         ),
         (
             "CRC64NVME at create, XXHASH64 at completion",
             Some("CRC64NVME"),
             "XXHASH64",
-            "crc64nvme",
-            "xxhash64",
+            "BadDigest",
+            object_digest_mismatch_message("crc64nvme"),
         ),
     ];
 
-    for (index, (case, created_with, named, expected, actual)) in rows.iter().enumerate() {
+    for (index, (case, created_with, named, code, sentence)) in rows.iter().enumerate() {
         let key = format!("checksum-kind/{index}/assembled.bin");
         let create_headers: Vec<(&str, &str)> = created_with
             .map(|algorithm| vec![("x-amz-checksum-algorithm", algorithm)])
@@ -519,17 +539,13 @@ async fn a_checksum_under_another_algorithm_is_refused_for_the_kind() {
         );
         assert_eq!(
             refused.error_code(),
-            INVALID_REQUEST,
-            "case {case:?}: expected the wire code {INVALID_REQUEST:?}, got {:?}",
+            *code,
+            "case {case:?}: expected the wire code {code:?}, got {:?}",
             refused.error_code()
-        );
-        let sentence = format!(
-            "Checksum Type mismatch occurred, expected checksum Type: {expected}, actual \
-             checksum Type: {actual}"
         );
         assert_eq!(
             refused.error_message(),
-            sentence,
+            *sentence,
             "case {case:?}: expected {sentence:?}, got {:?}",
             refused.error_message()
         );

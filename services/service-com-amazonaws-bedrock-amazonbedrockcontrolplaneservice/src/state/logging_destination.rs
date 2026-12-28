@@ -27,11 +27,21 @@
 //! Logs destination spills a large record into — the two `S3Config` members the modelled
 //! `LoggingConfig` and `CloudWatchConfig` shapes of this service declare.
 //!
-//! WHERE a bucket lives is a question the object store ANSWERS
-//! ([`super::model_invocation_run::s3_client`]). The answer is `GetBucketLocation`'s own,
-//! whose `locationConstraint` is the bucket's Region and is absent for the one Region S3
-//! reports no constraint for (`GetBucketLocationOutput$LocationConstraint`: "Buckets in
-//! Region us-east-1 have a LocationConstraint of null").
+//! WHERE a bucket lives is a question the object store ANSWERS. The answer is
+//! `GetBucketLocation`'s own, whose `locationConstraint` is the bucket's Region and is absent
+//! for the one Region S3 reports no constraint for
+//! (`GetBucketLocationOutput$LocationConstraint`: "Buckets in Region us-east-1 have a
+//! LocationConstraint of null").
+//!
+//! A configuration states a destination bucket by NAME alone, so the Region it lives in is
+//! exactly what this question has yet to establish — and Amazon S3 serves a bucket at the
+//! endpoint of the Region it lives in, refusing a request signed for another Region for its
+//! authorization header rather than answering about the bucket. Asking at a Region's own
+//! endpoint would therefore be answerable only for the buckets already in that Region, which
+//! is the one case the question does not need answered. So it is put at the endpoint that is
+//! "not an endpoint for any one Region"
+//! ([`::service_common::s3_client::s3_global_client`]), which serves a bucket wherever it
+//! lives.
 //!
 //! # The CloudWatch Logs destination
 //!
@@ -57,8 +67,6 @@
 //! this account's IAM holds nothing under.
 
 use crate::ops::types::LoggingConfig;
-
-use super::model_invocation_run::s3_client;
 
 /// The INFERENCE plane's invocation-logging destination: the one home of where this
 /// account's invocation records are delivered, which this control plane writes on the put
@@ -221,7 +229,7 @@ pub async fn cross_region_logging_bucket(
     ];
     for destination in destinations.into_iter().flatten() {
         let bucket = destination.bucket_name.as_str();
-        let Some(bucket_region) = bucket_region(ctx, region, bucket).await else {
+        let Some(bucket_region) = bucket_region(ctx, bucket).await else {
             continue;
         };
         if bucket_region != region {
@@ -234,12 +242,17 @@ pub async fn cross_region_logging_bucket(
 /// The Region this emulator's own Amazon S3 says `bucket` lives in, or `None` when it
 /// established none: it holds no such bucket, there was no object store to ask, or the
 /// answer could not be read.
+///
+/// Asked at Amazon S3's GLOBAL endpoint, the one that serves a bucket wherever it lives: a
+/// configuration names its destination by bucket name alone, and a request addressed to one
+/// Region's endpoint about a bucket living in another is refused for its authorization header
+/// instead of being answered, so a Region-addressed question could establish nothing about
+/// exactly the destinations this check exists to judge.
 async fn bucket_region(
     ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
     bucket: &str,
 ) -> Option<String> {
-    match s3_client(ctx.callback(), region)
+    match ::service_common::s3_client::s3_global_client(ctx.callback())
         .get_bucket_location()
         .bucket(bucket)
         .send()

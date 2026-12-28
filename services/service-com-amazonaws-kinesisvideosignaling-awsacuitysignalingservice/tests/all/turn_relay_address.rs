@@ -10,7 +10,9 @@
 //! > reached, port and all, where this process answers on the host it names, else the base the
 //! > core publishes post-bind, else the address it is configured to serve on — never a host AWS
 //! > publishes an endpoint at and never an authority this process does not answer on, in the
-//! > `turn:`/`turns:` URI form `IceServer$Uris` documents.
+//! > `turn:`/`turns:` URI form `IceServer$Uris` documents. An address that states NO port of
+//! > its own is completed with the port this process is SERVED on, never with the one `https`
+//! > merely implies.
 //!
 //! So a case asserts the announced authority as a PROPERTY as well as a value: it is READ
 //! back out of each announced URI by the tree's own reading of which address a URI names
@@ -280,11 +282,11 @@ async fn every_announced_relay_uri_names_the_socket_this_emulator_answers_on() {
             expected_authority: "[::1]:9297",
         },
         AddressCase {
-            case: "an addressing naming no port is dialled on the port https implies",
+            case: "an addressing naming no port takes the port this process is served on",
             arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/no-port/1700000002",
             addressed: "localhost",
             served_base: Some("https://127.0.0.1:9297"),
-            expected_authority: "localhost:443",
+            expected_authority: "localhost:9297",
         },
         AddressCase {
             case: "a routable host this process is not bound on is not announced",
@@ -614,7 +616,9 @@ struct ReachedRow {
 /// an address OTHER than the socket this process reports for itself — a published port mapping
 /// it dialled, or a forwarding front end that states where its own client dialled it — is
 /// announced THAT address, on every offered relay and on every transport of each, and again on
-/// a repeat call inside the issuance's `Ttl` (where the held credentials are re-addressed).
+/// a repeat call inside the issuance's `Ttl` (where the held credentials are re-addressed). A
+/// caller that stated no PORT of its own is announced the port this process is SERVED on, the
+/// one port of this emulator anything here knows.
 ///
 /// This is the half of the rule a served socket alone cannot show: the socket this process
 /// reports is spelled in its own namespace, and announcing it sends such a caller at a port
@@ -622,15 +626,16 @@ struct ReachedRow {
 ///
 /// The rows differ along how that address reaches the handler (the `Host` the client wrote, a
 /// front end's forwarded host carrying the port, the same split across the forwarded host and
-/// port fields, a loopback NAME on a mapped port) and along the base this process is served at
-/// behind it (another port of this host, a name carrying no port).
+/// port fields, a loopback NAME on a mapped port, a forwarded host carrying no port at all) and
+/// along the base this process is served at behind it (another port of this host, a name
+/// carrying no port).
 #[tokio::test]
 async fn a_caller_reached_through_a_mapping_or_a_front_end_is_announced_the_address_it_reached() {
     use service_common::data_plane_addressing as addressing;
 
     // The `Host` the call carries, what a front end states about its own client, the base this
     // process is served at, the authority every announced URI must then name, and the channel.
-    let cases: [ReachedRow; 4] = [
+    let cases: [ReachedRow; 5] = [
         ReachedRow {
             case: "a published port mapping the client dialled",
             addressed: "127.0.0.1:31001",
@@ -665,6 +670,15 @@ async fn a_caller_reached_through_a_mapping_or_a_front_end_is_announced_the_addr
             base: "https://localhost",
             expected: "localhost:31002",
             arn: "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/mapped-name/1700000002",
+        },
+        ReachedRow {
+            case: "a front end stating a host and no port at all: the port this process is \
+                   served on",
+            addressed: "127.0.0.1:35713",
+            stated: &[(addressing::FORWARDED_HOST_HEADER, "localhost")],
+            base: "https://127.0.0.1:35713",
+            expected: "localhost:35713",
+            arn: "arn:aws:kinesisvideo:ca-central-1:123456789012:channel/front-door-portless/9",
         },
     ];
 
@@ -702,9 +716,36 @@ async fn a_caller_reached_through_a_mapping_or_a_front_end_is_announced_the_addr
             "case {case:?}: the socket this process reports for itself is no address this \
              caller can dial, got {authority:?}"
         );
+        // The PORT, stated as the rule rather than as this row's literal: the one this call
+        // stated it reached this emulator at — a front end's statement, else the `Host` the
+        // client wrote — and the port this process is SERVED on for a call that stated none,
+        // never the port `https` merely implies while a served port is known.
+        let front_end_host = stated
+            .iter()
+            .find(|(name, _)| *name == addressing::FORWARDED_HOST_HEADER)
+            .map(|(_, value)| *value);
+        let front_end_port = stated
+            .iter()
+            .find(|(name, _)| *name == addressing::FORWARDED_PORT_HEADER)
+            .and_then(|(_, value)| value.parse::<i32>().ok());
+        let stated_port = match front_end_host {
+            Some(host) => addressing::addressed_port(Some(host)).or(front_end_port),
+            None => addressing::addressed_port(Some(addressed)),
+        };
+        let served_port = addressing::addressed_port(Some(addressing::url_authority(base)));
+        let dialled_port = stated_port
+            .or(served_port)
+            .unwrap_or(i32::from(addressing::IMPLICIT_HTTPS_PORT));
+        assert_eq!(
+            addressing::addressed_port(Some(authority.as_str())),
+            Some(dialled_port),
+            "case {case:?}: expected the relay authority to carry the port this call stated \
+             ({stated_port:?}), else the one this process is served on ({served_port:?}), got \
+             {authority:?}"
+        );
 
         // The repeat call inside the issuance's lifetime re-addresses the HELD set, so it is
-        // answered the same address rather than the one the served base names.
+        // answered the same address.
         let (repeat_status, repeated) =
             get_ice_server_config_stating(&router, addressed, stated, arn).await;
         assert_eq!(

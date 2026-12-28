@@ -3469,8 +3469,8 @@ impl Interpreter<'_> {
         // what the failure names.
         match (state.get("Items"), state.get("ItemsPath")) {
             (Some(_), _) => Err(runtime(format!(
-                "the 'Items' field of the 'Map' state '{name}' is not an array of items to \
-                 iterate"
+                "the 'Items' field of {} is not an array of items to iterate",
+                named_state(MAP_STATE_SUBJECT, name)
             ))),
             (None, items_path) => Err(runtime(reference_path_must_point_to_array(
                 items_path
@@ -3501,9 +3501,12 @@ impl Interpreter<'_> {
             None => Value::Object(Map::new()),
         };
         let max_items = self.reader_max_items(reader, language, effective, context)?;
-        let dataset = super::super::item_reader::read(name, reader, &parameters, max_items)
+        // The diagnosis of a read that failed NAMES the state it is about, which a state
+        // tested by itself has no name of its own for ([`named_state`]).
+        let subject = named_state(MAP_STATE_SUBJECT, name);
+        let dataset = super::super::item_reader::read(&subject, reader, &parameters, max_items)
             .map_err(reported)?;
-        dataset.items(name, self.tasks).map_err(reported)
+        dataset.items(&subject, self.tasks).map_err(reported)
     }
 
     /// The items the DATA a caller supplied for a `Map` state's `ItemReader` holds,
@@ -3512,24 +3515,29 @@ impl Interpreter<'_> {
     /// The dataset is in hand, so its location is not resolved and no call is made for
     /// it: how the reader's own `ReaderConfig` says the data is written is what decides
     /// its items ([`super::super::item_reader::supplied_items`]), under the same
-    /// `MaxItems` bound a dataset that WAS read is delivered under.
+    /// `MaxItems` bound a dataset that WAS read is delivered under — resolved by the
+    /// caller ([`Interpreter::reader_max_items`]), because that bound is the reader's own
+    /// configuration and is read whether or not there is data to deliver.
     pub(super) fn supplied_dataset_items(
         &self,
         name: &str,
         reader: &Value,
-        language: &'static str,
         data: &str,
-        effective: &Value,
-        context: &Value,
+        max_items: usize,
     ) -> Result<Vec<Value>, Failure> {
-        let max_items = self.reader_max_items(reader, language, effective, context)?;
-        super::super::item_reader::supplied_items(name, reader, data, max_items).map_err(reported)
+        super::super::item_reader::supplied_items(
+            &named_state(MAP_STATE_SUBJECT, name),
+            reader,
+            data,
+            max_items,
+        )
+        .map_err(reported)
     }
 
     /// "MaxItems — limits the number of data items passed", and `MaxItemsPath` reads
     /// that figure from the state's input instead: one member of the reader's
     /// `ReaderConfig`, resolved the same way every other numeric member of a state is.
-    fn reader_max_items(
+    pub(super) fn reader_max_items(
         &self,
         reader: &Value,
         language: &'static str,
@@ -3713,6 +3721,26 @@ impl Interpreter<'_> {
         effective: &Value,
         context: &Value,
     ) -> Result<Vec<Value>, Failure> {
+        let batching = self.item_batching(batcher, language, effective, context)?;
+        self.batches_of(name, state, language, &batching, items, effective, context)
+    }
+
+    /// How a `Map` state's `ItemBatcher` says its items are GROUPED, as that member's
+    /// own fields resolve: the two bounds on one batch and the `BatchInput` every batch
+    /// carries.
+    ///
+    /// Read apart from the items themselves because it is the state's own CONFIGURATION:
+    /// the fields are the definition's, and each numeric one is resolved from the member
+    /// or from its `*Path` form in the state's query language
+    /// ([`Interpreter::number_member`]) — so a field the state cannot be configured from
+    /// is the state's failure whether or not there were items to group.
+    pub(super) fn item_batching(
+        &self,
+        batcher: &Value,
+        language: &'static str,
+        effective: &Value,
+        context: &Value,
+    ) -> Result<super::super::item_batcher::Batching, Failure> {
         let Some(members) = batcher.as_object() else {
             return Err(runtime(format!(
                 "'ItemBatcher' must be an object, not {batcher}"
@@ -3727,21 +3755,7 @@ impl Interpreter<'_> {
                  interpret, so nothing was run for it"
             )));
         }
-        let selected = match state.get("ItemSelector").or_else(|| state.get("Parameters")) {
-            None => items,
-            Some(template) => {
-                let mut selected = Vec::with_capacity(items.len());
-                for (index, item) in items.iter().enumerate() {
-                    let map_item = serde_json::json!({ "Index": index, "Value": item });
-                    let item_context = with_map_item(context, &map_item);
-                    selected.push(
-                        self.render_selector(language, template, effective, &item_context)?,
-                    );
-                }
-                selected
-            }
-        };
-        let batching = super::super::item_batcher::Batching {
+        Ok(super::super::item_batcher::Batching {
             max_items: self.number_member(
                 members,
                 language,
@@ -3764,8 +3778,42 @@ impl Interpreter<'_> {
                     Some(self.render_selector(language, template, effective, context)?)
                 }
             },
+        })
+    }
+
+    /// `items` grouped as `batching` says, with the state's own `ItemSelector` spent on
+    /// each item on its way into its batch.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn batches_of(
+        &self,
+        name: &str,
+        state: &Map<String, Value>,
+        language: &'static str,
+        batching: &super::super::item_batcher::Batching,
+        items: Vec<Value>,
+        effective: &Value,
+        context: &Value,
+    ) -> Result<Vec<Value>, Failure> {
+        let selected = match state.get("ItemSelector").or_else(|| state.get("Parameters")) {
+            None => items,
+            Some(template) => {
+                let mut selected = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    let map_item = serde_json::json!({ "Index": index, "Value": item });
+                    let item_context = with_map_item(context, &map_item);
+                    selected.push(
+                        self.render_selector(language, template, effective, &item_context)?,
+                    );
+                }
+                selected
+            }
         };
-        super::super::item_batcher::batches(name, selected, &batching).map_err(reported)
+        super::super::item_batcher::batches(
+            &named_state(MAP_STATE_SUBJECT, name),
+            selected,
+            batching,
+        )
+        .map_err(reported)
     }
 
     /// Run every item of a `Map` state and collect what the iterations produced.
@@ -4151,7 +4199,7 @@ impl Interpreter<'_> {
     /// * a figure that WAS read and is negative is reported under the bound's own member
     ///   whichever form named it ([`concurrency_cannot_be_negative`]), because what is
     ///   wrong with it is the figure rather than where it was written.
-    fn map_concurrency(
+    pub(super) fn map_concurrency(
         &self,
         state: &Map<String, Value>,
         language: &'static str,
@@ -4251,22 +4299,54 @@ impl Interpreter<'_> {
         context: &Value,
         default: f64,
     ) -> Result<f64, Failure> {
-        let Some((member, value)) = self.declared_number(state, language, member, input, context)?
-        else {
+        let Some(declared) = self.declared_number(state, language, member, input, context)? else {
             return Ok(default);
         };
-        value
-            .as_f64()
-            .filter(|number| *number >= 0.0)
-            .ok_or_else(|| {
-                self.invalid_field_value(
-                    language,
-                    state.get(member.as_str()),
-                    &member,
-                    NON_NEGATIVE_NUMBER,
-                    &value,
-                )
-            })
+        // WHICH figures can be read follows from WHERE the figure came from, exactly as
+        // it does for a `Map` state's concurrency bound
+        // ([`Interpreter::map_concurrency`]): a figure the DEFINITION states was accepted
+        // with the definition and is read as the figure the member carries, while one a
+        // REFERENCE PATH resolved is the run's own data and is read as the WHOLE NUMBER
+        // the member holds — so a value carrying a fraction, or one no number at all, is
+        // no figure of that member however the path reached it.
+        let read = match declared.path.is_some() {
+            true => whole_number_below(&declared.value, STATED_BOUND_CEILING)
+                .filter(|number| *number >= 0.0),
+            false => declared.value.as_f64().filter(|number| *number >= 0.0),
+        };
+        read.ok_or_else(|| self.unreadable_number(language, state, &declared))
+    }
+
+    /// What a numeric member of a state whose value the whole number that member carries
+    /// cannot be read from reports.
+    ///
+    /// WHERE the value came from is what the diagnosis has to say: a figure a REFERENCE
+    /// PATH resolved is the run's own data, so the sentence quotes that value and names
+    /// the path it came from beside the `*Path` member that read it
+    /// ([`path_value_not_an_integer`]) — the same reading a `Map` state's concurrency
+    /// bound is held to ([`Interpreter::map_concurrency`]) — while a value the DEFINITION
+    /// wrote is the definition's own type error, reported under the member it was written
+    /// in ([`Interpreter::invalid_field_value`]).
+    fn unreadable_number(
+        &self,
+        language: &'static str,
+        state: &Map<String, Value>,
+        declared: &DeclaredNumber,
+    ) -> Failure {
+        match &declared.path {
+            Some(path) => runtime(path_value_not_an_integer(
+                &declared.member,
+                &declared.value,
+                path,
+            )),
+            None => self.invalid_field_value(
+                language,
+                state.get(declared.member.as_str()),
+                &declared.member,
+                NON_NEGATIVE_NUMBER,
+                &declared.value,
+            ),
+        }
     }
 
     /// A `Map` state's tolerated-failure threshold `member`, held to the range the
@@ -4291,20 +4371,15 @@ impl Interpreter<'_> {
         input: &Value,
         context: &Value,
     ) -> Result<f64, Failure> {
-        let Some((written, value)) = self.declared_number(state, language, member, input, context)?
-        else {
+        let Some(declared) = self.declared_number(state, language, member, input, context)? else {
             return Ok(0.0);
         };
         // A value the member's number cannot be read from at all is the same type error
-        // every other numeric member reports, under the member the definition wrote.
-        let Some(number) = value.as_f64().filter(|number| number.is_finite()) else {
-            return Err(self.invalid_field_value(
-                language,
-                state.get(written.as_str()),
-                &written,
-                NON_NEGATIVE_NUMBER,
-                &value,
-            ));
+        // every other numeric member reports, under the member the definition wrote —
+        // and, for the `*Path` form, naming the path and the value it referred to
+        // ([`Interpreter::unreadable_number`]).
+        let Some(number) = declared.value.as_f64().filter(|number| number.is_finite()) else {
+            return Err(self.unreadable_number(language, state, &declared));
         };
         match threshold_out_of_range(member, maximum, number) {
             Some(diagnosis) => Err(runtime(diagnosis)),
@@ -4326,11 +4401,12 @@ impl Interpreter<'_> {
         member: &str,
         input: &Value,
         context: &Value,
-    ) -> Result<Option<(String, Value)>, Failure> {
+    ) -> Result<Option<DeclaredNumber>, Failure> {
         let path_member = format!("{member}Path");
-        let (member, value) = match (state.get(member), state.get(&path_member)) {
+        let (member, path, value) = match (state.get(member), state.get(&path_member)) {
             (Some(value), _) => (
                 member.to_string(),
+                None,
                 // The member is a figure in both languages, so a JSONata expression
                 // written in it is held to that type.
                 self.typed_field(
@@ -4344,6 +4420,7 @@ impl Interpreter<'_> {
             ),
             (None, Some(Value::String(path))) => (
                 path_member.clone(),
+                Some(path.clone()),
                 expression(path, input, context).map_err(|failure| {
                     let Failure {
                         error,
@@ -4366,8 +4443,29 @@ impl Interpreter<'_> {
             }
             (None, None) => return Ok(None),
         };
-        Ok(Some((member, value)))
+        Ok(Some(DeclaredNumber {
+            member,
+            path,
+            value,
+        }))
     }
+}
+
+/// A numeric member of a state as the DEFINITION declared it: which of the two forms it
+/// wrote, and what that form resolved to.
+///
+/// The two forms are alternatives, and what a diagnosis about an unusable value has to
+/// say differs between them ([`Interpreter::unreadable_number`]), so the reading that
+/// resolves either keeps them apart ([`Interpreter::declared_number`]).
+#[derive(Debug, Clone)]
+struct DeclaredNumber {
+    /// The member the definition wrote: the member itself, or its `*Path` form.
+    member: String,
+    /// The reference path the `*Path` form carried, as the definition wrote it; `None`
+    /// for the literal member.
+    path: Option<String>,
+    /// What that member resolved to.
+    value: Value,
 }
 
 /// Which retrier of `state` answers for `failure`, given `taken` — how many attempts

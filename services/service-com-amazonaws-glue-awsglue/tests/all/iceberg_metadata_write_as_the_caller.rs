@@ -7,10 +7,11 @@
 //! written as part of the catalog write that mints or advances the table — with the CALLER's own
 //! credentials. So the object store authorizes the write like any other signed `PutObject` of that
 //! principal, and a caller the policies in force do not permit it to cannot have the file written:
-//! the catalog write is refused with the store's own refusal quoted — `InvalidInputException`
-//! whose message carries `Error Code: AccessDenied` — and registers NOTHING, while a caller they
-//! permit is served and the object the catalog points at is really there. Granting the write makes
-//! the identical request succeed.
+//! what the catalog write failed on is an AUTHORIZATION decision, so it is refused as one — HTTP
+//! 400 `AccessDeniedException` whose message is the fixed sentence `Access denied while creating
+//! metadata file in s3`, with no principal, bucket, key, request id or store name interpolated
+//! into it — and registers NOTHING, while a caller they permit is served and the object the
+//! catalog points at is really there. Granting the write makes the identical request succeed.
 //!
 //! IAM and STS are mounted beside the two services because the policies the decision is taken from
 //! are the records `iam:CreateRole` / `iam:PutRolePolicy` wrote and the principal a request speaks
@@ -47,9 +48,47 @@ const DATABASE: &str = "iceberg_caller_db";
 /// to add an object to a bucket.
 const PUT_OBJECT: &str = "s3:PutObject";
 
-/// The Amazon S3 error code the object store names a request its policies do not permit under,
-/// which the catalog's refusal quotes from that store's own answer.
-const ACCESS_DENIED_CODE: &str = "Error Code: AccessDenied";
+/// The error the catalog states for a metadata file the object store did not permit the caller to
+/// write: the authorization class, and the whole fixed sentence it carries.
+const ACCESS_DENIED: &str = "AccessDeniedException";
+const ACCESS_DENIED_SENTENCE: &str = "Access denied while creating metadata file in s3";
+
+/// Assert the refusal of a write the object store did not permit: the authorization class, the
+/// fixed sentence exactly, and nothing of the run's own values interpolated into it — neither the
+/// principal, the bucket, the key, a status nor the store's own diagnostic clause.
+fn assert_access_denied(case: &str, status: u16, answered: &Value, table: &str, prefix: &str) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: the write must be refused with HTTP 400, got {status} with {answered}"
+    );
+    assert!(
+        error_code(answered).ends_with(ACCESS_DENIED),
+        "case {case:?}: expected {ACCESS_DENIED}, got {status} with {answered}"
+    );
+    let refusal = error_message(answered);
+    assert_eq!(
+        refusal, ACCESS_DENIED_SENTENCE,
+        "case {case:?}: expected the fixed sentence, got {refusal:?}"
+    );
+    for part in [
+        table,
+        prefix,
+        BUCKET,
+        PUT_OBJECT,
+        "arn:aws:",
+        "metadata.json",
+        "Service:",
+        "Status Code:",
+        "Error Code:",
+        "Request ID:",
+    ] {
+        assert!(
+            !refusal.contains(part),
+            "case {case:?}: the sentence interpolates nothing of the run, got {part:?} in \
+             {refusal:?}"
+        );
+    }
+}
 
 /// One emulator carrying Glue, IAM, STS and Amazon S3 over ONE shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -241,9 +280,9 @@ fn rows() -> Vec<Row> {
 
 /// RULE: the Iceberg metadata file of an open-table-format create is written with the CALLER's own
 /// credentials, so a caller the object store's policies do not permit that write is refused
-/// `InvalidInputException` quoting that store's own `AccessDenied` answer and registers no table
-/// and no object, while one they permit is served and the object the catalog points at is really
-/// there.
+/// `AccessDeniedException` with the fixed sentence for a metadata file access was denied it, and
+/// registers no table and no object, while one they permit is served and the object the catalog
+/// points at is really there.
 #[tokio::test]
 async fn an_iceberg_create_writes_its_metadata_file_as_the_caller() {
     let router = emulator();
@@ -289,18 +328,7 @@ async fn an_iceberg_create_writes_its_metadata_file_as_the_caller() {
             );
             continue;
         }
-        assert_eq!(
-            error_code(&answered),
-            "InvalidInputException",
-            "case {:?}: expected the modelled refusal, got {status} with {answered}",
-            row.case
-        );
-        let refusal = error_message(&answered);
-        assert!(
-            refusal.contains(ACCESS_DENIED_CODE) && refusal.contains(PUT_OBJECT),
-            "case {:?}: the refusal must quote the object store's own answer, got {refusal:?}",
-            row.case
-        );
+        assert_access_denied(row.case, status, &answered, &table, row.prefix);
         assert_eq!(
             stored, None,
             "case {:?}: a refused create registers no table, got {stored:?}",
@@ -363,16 +391,7 @@ async fn the_same_create_is_refused_until_the_object_write_is_granted() {
     let body = create_body(table, prefix);
 
     let (status, answered) = glue_as(&router, &key, "CreateTable", &body).await;
-    assert_eq!(
-        error_code(&answered),
-        "InvalidInputException",
-        "before the grant: the create must be refused, got {status} with {answered}"
-    );
-    assert!(
-        error_message(&answered).contains(ACCESS_DENIED_CODE),
-        "before the grant: the refusal must quote the object store's own answer, got {:?}",
-        error_message(&answered)
-    );
+    assert_access_denied("before the grant", status, &answered, table, prefix);
     assert_eq!(
         metadata_location(&router, table).await,
         None,
@@ -383,6 +402,25 @@ async fn the_same_create_is_refused_until_the_object_write_is_granted() {
             .await
             .is_empty(),
         "before the grant: the refused create must write no object"
+    );
+    // The catalog holds NO row for the refused create, which is what the read of it answers: the
+    // service's absent-entity refusal for a table it holds nothing for.
+    let (status, missed) = glue_as(
+        &router,
+        ACCOUNT_KEY,
+        "GetTable",
+        &json!({ "DatabaseName": DATABASE, "Name": table }),
+    )
+    .await;
+    assert!(
+        error_code(&missed).ends_with("EntityNotFoundException"),
+        "before the grant: the read of the unregistered table must miss, got {status} with \
+         {missed}"
+    );
+    assert_eq!(
+        error_message(&missed),
+        "Entity Not Found",
+        "before the grant: unexpected miss wording, got {missed}"
     );
 
     // The grant the writer was missing, written onto the SAME role through IAM's own API, so what
@@ -422,11 +460,18 @@ async fn the_same_create_is_refused_until_the_object_write_is_granted() {
         "after the grant: the object the catalog points at ({stored}) must be one the store \
          holds, got {written:?}"
     );
+    // An Iceberg table's metadata files live in the `metadata` directory of the table's own
+    // location, which is where the served create named this one.
+    assert!(
+        stored.starts_with(&format!("s3://{BUCKET}/{prefix}metadata/")),
+        "after the grant: the metadata file must be named under the table's own metadata \
+         directory, got {stored:?}"
+    );
 }
 
 /// RULE: the commit an `UpdateTable` makes writes the table's NEXT metadata file as the caller
-/// too, so a caller that may not write it is refused and the catalog still points at the file the
-/// table stood in.
+/// too, so a caller that may not write it is refused the same way — `AccessDeniedException` with
+/// the fixed sentence — and the catalog still points at the file the table stood in.
 #[tokio::test]
 async fn an_iceberg_commit_writes_its_metadata_file_as_the_caller() {
     let router = emulator();
@@ -513,16 +558,7 @@ async fn an_iceberg_commit_writes_its_metadata_file_as_the_caller() {
             );
             continue;
         }
-        assert_eq!(
-            error_code(&answered),
-            "InvalidInputException",
-            "case {case:?}: expected the modelled refusal, got {status} with {answered}"
-        );
-        assert!(
-            error_message(&answered).contains(ACCESS_DENIED_CODE),
-            "case {case:?}: the refusal must quote the object store's own answer, got {:?}",
-            error_message(&answered)
-        );
+        assert_access_denied(case, status, &answered, table, prefix);
         assert_eq!(
             now.as_deref(),
             Some(first.as_str()),

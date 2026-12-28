@@ -5,16 +5,17 @@
 //!
 //! * `SamplingTargetDocument$Interval` is "the number of seconds for the service
 //!   to wait before getting sampling targets again": the cadence the SHARE of a
-//!   rule's reservoir that the document grants comes with — come back for the
-//!   next share when the one just granted expires. So a document that grants a
-//!   `ReservoirQuota` carries it, and a document that grants none assigns no
-//!   cadence at all and carries no `Interval`: the reporting service keeps the
-//!   one it came with, whose statistics are then "for the last 10 seconds unless
-//!   the service has been assigned a longer reporting interval after a previous
-//!   call"
+//!   rule's reservoir that the document reports comes with — come back for the
+//!   next share when the one just reported expires. So a document that reports a
+//!   `ReservoirQuota` carries it, and a document that reports none at all —
+//!   before the rule's reservoir has been divided, or for a rule answered a
+//!   document for a boost alone — assigns no cadence and carries no `Interval`:
+//!   the reporting service keeps the one it came with, whose statistics are then
+//!   "for the last 10 seconds unless the service has been assigned a longer
+//!   reporting interval after a previous call"
 //!   (`smithy_query(query="shape",shape="SamplingStatisticsDocument")`). The
-//!   table below drives every path that produces a target document, granting
-//!   and not granting.
+//!   table below drives every path that produces a target document, reporting a
+//!   share and reporting none.
 //!
 //! * `GetTraceSummaries$TracesProcessedCount` is "the total number of traces
 //!   processed, including traces that did not match the specified filter
@@ -214,8 +215,8 @@ async fn an_interval_is_served_with_the_share_a_target_document_grants_and_only_
             let quota = document.get("ReservoirQuota").and_then(Value::as_i64);
             let interval = document.get("Interval").and_then(Value::as_i64);
             match quota {
-                // A granted share comes with the cadence to come back for the
-                // next one at, which is the span the granted share stays live
+                // A reported share comes with the cadence to come back for the
+                // next one at, which is the span the reported share stays live
                 // for: the service is told to ask again no later than when what
                 // it holds expires.
                 Some(_) => {
@@ -223,22 +224,22 @@ async fn an_interval_is_served_with_the_share_a_target_document_grants_and_only_
                     assert_eq!(
                         interval,
                         Some(i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
-                        "case {path:?}: a document granting a share of {quota:?} must tell the service to come back in {SAMPLING_TARGET_INTERVAL_SECONDS}s, got {document:?}"
+                        "case {path:?}: a document reporting a share of {quota:?} must tell the service to come back in {SAMPLING_TARGET_INTERVAL_SECONDS}s, got {document:?}"
                     );
                     let ttl = document.get("ReservoirQuotaTTL").and_then(Value::as_f64);
                     let seconds = f64::from(SAMPLING_TARGET_INTERVAL_SECONDS);
                     assert!(
                         ttl.is_some_and(|ttl| ttl > asked_at && ttl - asked_at <= seconds + 1.0),
-                        "case {path:?}: the interval of {interval:?}s must not outlast the share it is granted with (expiring at {ttl:?}, asked at {asked_at}), got {document:?}"
+                        "case {path:?}: the interval of {interval:?}s must not outlast the share it is reported with (expiring at {ttl:?}, asked at {asked_at}), got {document:?}"
                     );
                 }
-                // Nothing was granted, so no cadence was assigned with it and
-                // the reporting service keeps its own.
+                // No share was reported at all, so no cadence was assigned with
+                // one and the reporting service keeps its own.
                 None => {
                     granting_none += 1;
                     assert!(
                         document.get("Interval").is_none(),
-                        "case {path:?}: a document granting no share assigns no interval, so Interval must not be serialized at all, got {document:?}"
+                        "case {path:?}: a document reporting no share assigns no interval, so Interval must not be serialized at all, got {document:?}"
                     );
                 }
             }
@@ -247,15 +248,15 @@ async fn an_interval_is_served_with_the_share_a_target_document_grants_and_only_
 
     assert!(
         granting > 0 && granting_none > 0,
-        "both sides of the rule must be exercised: {granting} granting document(s), {granting_none} granting none"
+        "both sides of the rule must be exercised: {granting} document(s) reporting a share, {granting_none} reporting none"
     );
 }
 
 #[tokio::test]
 async fn a_target_document_keeps_every_other_member_it_computes() {
-    // The member's presence tracks the share, so the same answer is checked to
-    // still carry what it computes: the rule's stored rate and the share of the
-    // reservoir the preceding cycle granted.
+    // The member's presence tracks the division, so the same answer is checked
+    // to still carry what it computes: the rule's stored rate and the share of
+    // the reservoir the preceding cycle allocated.
     let answer = targets_for(Path::AfterACycle).await;
     let target = target_for(&answer, "after-a-cycle")
         .unwrap_or_else(|| panic!("the reported rule must be answered a target, got {answer:?}"));

@@ -218,7 +218,8 @@ async fn deleting_the_configuration_leaves_the_repositories_and_images_alone() {
     let manifest = format!(
         "{{\"schemaVersion\":2,\
          \"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\
-         \"config\":{{\"size\":7023,\"digest\":\"{config_digest}\"}}}}"
+         \"config\":{{\"size\":7023,\"digest\":\"{config_digest}\"}},\
+         \"layers\":[{{\"size\":7023,\"digest\":\"{config_digest}\"}}]}}"
     );
     let pushed = ok(
         &router,

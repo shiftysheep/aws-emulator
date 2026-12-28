@@ -41,7 +41,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 ///
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
-const CAP_WORK_SPANS: u32 = 9;
+const CAP_WORK_SPANS: u32 = 10;
 const FLOOR_WORK_SPANS: u32 = 1;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
@@ -124,52 +124,52 @@ const ROWS: &[Row] = &[
         spends_millis: 24_000,
     },
     Row {
+        // Exactly at the cap, which the reading reaches at two and a half times the cap in seconds
+        // named and never rises past.
         case: "a wait of seventy-five seconds",
         stated_millis: 75_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of ninety seconds",
         stated_millis: 90_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
-        // Past the cap, which is where the reading stops rising — it reaches it at two and a half
-        // times the cap in seconds named.
         case: "a wait of a hundred and eight seconds",
         stated_millis: 108_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         // The band a recorded batch workload names its own dwell in.
         case: "a wait of two minutes",
         stated_millis: 120_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of two and a half minutes",
         stated_millis: 150_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of three minutes",
         stated_millis: 180_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of four minutes",
         stated_millis: 240_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of an hour",
         stated_millis: 3_600_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
     Row {
         case: "a wait of a day",
         stated_millis: 86_400_000,
-        spends_millis: 27_000,
+        spends_millis: 30_000,
     },
 ];
 

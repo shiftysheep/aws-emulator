@@ -193,8 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // will do while it owns children — so it is stated as a 400 naming the kind of
         // dependent that keeps it alive.
         let user_panels = guard
-            .ordered_control_panels(Some(&input.cluster_arn))
-            .iter()
+            .control_panels_in_cluster(&input.cluster_arn)
             .filter(|panel| !panel.default_control_panel)
             .count();
         if user_panels > 0 {

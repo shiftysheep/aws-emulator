@@ -29,6 +29,22 @@ const LATEST_GRAFANA_VERSION: &str = "13.2";
 /// `@length(min: 2, max: 65536)` admits.
 const DEFAULT_CONFIGURATION: &str = "{}";
 
+/// The Grafana versions this service OFFERS, oldest first: the catalogue `ListVersions`
+/// publishes, and therefore the set one workspace's upgrade targets are drawn from.
+///
+/// SOURCE: the versions the service answers `ListVersions` with. `GrafanaVersionList`'s
+/// member is bounded only by its length (1..255) and the model names no value set
+/// (`smithy_query(query="shape",shape="GrafanaVersionList")`), so the offered set is the
+/// service's own behaviour rather than a modelled enumeration. Spelled out here rather
+/// than imported from `src/state.rs`, so a wrong catalogue in the implementation fails
+/// instead of agreeing with itself; `list_versions` owns the set itself.
+const SUPPORTED_VERSIONS: [&str; 4] = ["9.4", "10.4", "12.4", "13.2"];
+
+/// A Grafana major this service no longer offers, so it is not in the catalogue — and a
+/// workspace may still be pinned to it, because `CreateWorkspace` stores the version it
+/// is given.
+const RETIRED_VERSION: &str = "8.4";
+
 /// `OverridableConfigurationJson`'s published upper length bound, from
 /// `smithy_query(query="shape", shape="OverridableConfigurationJson")`:
 /// `@length(min: 2, max: 65536)`.
@@ -334,7 +350,9 @@ async fn a_created_workspace_reports_the_configuration_the_create_stored() {
 /// downgrade (for example, from 9.4 to 8.4)", and "If not specified, keeps the current
 /// version of the workspace". The rows differ along the ordering relation between the two
 /// versions, the number of components and whether the string is a numbered version at
-/// all.
+/// all; every version a row expects to be STORED is one the catalogue holds, which is the
+/// other half of the member's rule and is pinned on its own by
+/// `the_version_member_moves_only_to_a_version_list_versions_publishes`.
 #[tokio::test]
 async fn the_version_member_upgrades_only() {
     // (case, created version, requested version, accepted, version afterwards)
@@ -344,18 +362,19 @@ async fn the_version_member_upgrades_only() {
         ("a minor upgrade", "8.4", Some("9.4"), true, "9.4"),
         ("a major upgrade", "9.4", Some("10.4"), true, "10.4"),
         (
-            "components are ordered numerically, so 9.10 is later than 9.4",
+            "components are ordered numerically, so 12.4 is later than 9.4 \
+             although byte order puts it first",
             "9.4",
-            Some("9.10"),
+            Some("12.4"),
             true,
-            "9.10",
+            "12.4",
         ),
         (
-            "a longer version with the same prefix is later",
-            "10.4",
-            Some("10.4.1"),
+            "an upgrade may skip the catalogue entries in between",
+            "9.4",
+            Some("13.2"),
             true,
-            "10.4.1",
+            "13.2",
         ),
         ("a minor downgrade is refused", "9.4", Some("8.4"), false, "9.4"),
         ("a major downgrade is refused", "10.4", Some("9.4"), false, "10.4"),
@@ -439,6 +458,200 @@ async fn the_version_member_upgrades_only() {
             described.grafana_version()
         );
     }
+}
+
+/// The versions `ListVersions` reports for `id`: "the versions to which it can be
+/// upgraded", read over the same wire a client reads them over.
+async fn published_upgrade_targets(router: &MultiServiceRouter, id: &str) -> Vec<String> {
+    let answer = call(router, "GET", &format!("/versions?workspace-id={id}"), None).await;
+    assert_eq!(
+        answer.status, 200,
+        "ListVersions for {id} must succeed, got {} with {:?}",
+        answer.status, answer.body
+    );
+    answer.body["grafanaVersions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListVersions must carry grafanaVersions: {:?}", answer.body))
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .unwrap_or_else(|| panic!("grafanaVersions must carry strings, got {item:?}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Create a workspace running `version` and answer its id, WITHOUT waiting for it to
+/// settle: a caller driving many workspaces mints them all and then waits once, since the
+/// transition every one of them is owed runs on the same clock.
+async fn created_workspace(router: &MultiServiceRouter, version: &str) -> String {
+    let created = create(router, create_request(json!({"grafanaVersion": version}))).await;
+    assert_eq!(
+        created.status, 202,
+        "the fixture create for {version} must succeed, got {} with {:?}",
+        created.status, created.body
+    );
+    created.body["workspace"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateWorkspace must answer an id: {:?}", created.body))
+        .to_string()
+}
+
+/// `grafanaVersion` names a version the workspace can be MOVED to, and the member's own
+/// documentation states the admissible set: "To know what versions are available to
+/// upgrade to for a specific workspace, see the ListVersions operation". So the update is
+/// accepted exactly when the requested version is one `ListVersions` publishes for that
+/// workspace, or the version it already runs (which keeps it where it is), and any other
+/// version — including one later than the workspace's that the service does not offer —
+/// is a `ValidationException` that stores nothing.
+///
+/// The rows differ along the relation between the requested version and the catalogue
+/// (an entry, a value between two entries, a value past every entry, a longer string
+/// whose prefix is an entry, an unnumbered string), the ordering relation between it and
+/// the workspace's version, and the version the workspace itself runs (the oldest entry,
+/// a middle one, the newest one, and a retired version no entry holds).
+#[tokio::test]
+async fn the_version_member_moves_only_to_a_version_list_versions_publishes() {
+    // (case, the version the workspace runs, the version requested)
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("the next catalogue entry", SUPPORTED_VERSIONS[0], SUPPORTED_VERSIONS[1]),
+        ("a catalogue entry further along", SUPPORTED_VERSIONS[0], SUPPORTED_VERSIONS[3]),
+        ("the newest catalogue entry", SUPPORTED_VERSIONS[2], SUPPORTED_VERSIONS[3]),
+        ("the oldest catalogue entry, from a retired pin", RETIRED_VERSION, SUPPORTED_VERSIONS[0]),
+        ("the version the workspace already runs", SUPPORTED_VERSIONS[1], SUPPORTED_VERSIONS[1]),
+        ("the retired version a pinned workspace already runs", RETIRED_VERSION, RETIRED_VERSION),
+        ("a catalogue entry the workspace is already past", SUPPORTED_VERSIONS[2], SUPPORTED_VERSIONS[1]),
+        ("the retired version, which the catalogue dropped", SUPPORTED_VERSIONS[0], RETIRED_VERSION),
+        ("a later version between two catalogue entries", SUPPORTED_VERSIONS[1], "11.7"),
+        ("a later minor the catalogue does not hold", SUPPORTED_VERSIONS[0], "9.10"),
+        ("a longer version whose prefix is a catalogue entry", SUPPORTED_VERSIONS[1], "10.4.1"),
+        ("a version later than every catalogue entry", SUPPORTED_VERSIONS[1], "99.0"),
+        ("from the newest entry there is nothing to upgrade to", SUPPORTED_VERSIONS[3], "99.0"),
+        ("an unnumbered version", SUPPORTED_VERSIONS[1], "preview"),
+    ];
+
+    let router = emulator();
+    // Every row gets its own workspace, so no row is refused for a change another row
+    // left in flight; they are minted together and settle on one span of the clock.
+    let mut ids = Vec::with_capacity(cases.len());
+    for (_, created, _) in &cases {
+        ids.push(created_workspace(&router, created).await);
+    }
+    settled().await;
+
+    for ((case, created, requested), id) in cases.into_iter().zip(ids) {
+        let published = published_upgrade_targets(&router, &id).await;
+        // The expectation is the published set, not a second hand-written list: the
+        // writer admits what the reader offers, plus the version the workspace runs.
+        let accepted = requested == created || published.iter().any(|target| target == requested);
+
+        let document = json!({"was": case}).to_string();
+        let answer = update_configuration(
+            &router,
+            &id,
+            json!({"configuration": document, "grafanaVersion": requested}),
+        )
+        .await;
+        let described = describe_configuration(&router, &id).await;
+
+        if accepted {
+            assert_eq!(
+                answer.status, 202,
+                "case {case:?}: {requested} is published for a workspace on {created} \
+                 ({published:?}), so the update must be accepted, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                described.grafana_version(),
+                requested,
+                "case {case:?}: expected the workspace to run {requested}, got {:?}",
+                described.grafana_version()
+            );
+            assert_eq!(
+                described.configuration(),
+                document.as_str(),
+                "case {case:?}: an accepted update stores the document, got {:?}",
+                described.configuration()
+            );
+        } else {
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: {requested} is not published for a workspace on {created} \
+                 ({published:?}), so the update must be refused, got {} with {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.body["reason"].as_str().unwrap_or_default(),
+                "FIELD_VALIDATION_FAILED",
+                "case {case:?}: the refusal is about a member's value, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.body["fieldList"][0]["name"].as_str().unwrap_or_default(),
+                "grafanaVersion",
+                "case {case:?}: the refusal must name the member at fault, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                described.grafana_version(),
+                created,
+                "case {case:?}: a refused update must leave the version alone, got {:?}",
+                described.grafana_version()
+            );
+            assert_eq!(
+                described.configuration(),
+                DEFAULT_CONFIGURATION,
+                "case {case:?}: a refused update must store nothing, got {:?}",
+                described.configuration()
+            );
+        }
+    }
+}
+
+/// A version the writer accepted is a position the reader can resume a listing from: both
+/// read the same catalogue, so whatever `UpdateWorkspaceConfiguration` stored is a
+/// `nextToken` `ListVersions` honours rather than one it says it never issued.
+#[tokio::test]
+async fn a_stored_version_is_a_position_list_versions_can_resume_from() {
+    let router = emulator();
+    let id = new_workspace(&router, json!({"grafanaVersion": SUPPORTED_VERSIONS[0]})).await;
+
+    let moved = update_configuration(
+        &router,
+        &id,
+        json!({"configuration": "{\"a\":1}", "grafanaVersion": SUPPORTED_VERSIONS[2]}),
+    )
+    .await;
+    assert_eq!(
+        moved.status, 202,
+        "the upgrade to a published version must be accepted, got {} with {:?}",
+        moved.status, moved.body
+    );
+
+    let stored = describe_configuration(&router, &id).await.grafana_version().to_string();
+    assert_eq!(
+        stored, SUPPORTED_VERSIONS[2],
+        "the workspace must run the version the update stored, got {stored:?}"
+    );
+
+    let resumed = call(
+        &router,
+        "GET",
+        &format!("/versions?nextToken={stored}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        resumed.status, 200,
+        "the stored version must be a token ListVersions honours, got {} with {:?}",
+        resumed.status, resumed.body
+    );
 }
 
 /// `OverridableConfigurationJson` is `@mediaType("application/json")`: a `configuration`

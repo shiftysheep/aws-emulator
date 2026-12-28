@@ -164,7 +164,7 @@
 //! client would consume it through.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use ::serde_json::{json, Value};
@@ -822,6 +822,14 @@ struct PollerWork {
     /// The shard iterator each shard is being read through ([`HeldIterators`]), so a pass
     /// carries the reader it already has rather than asking the shard for a new one.
     iterators: HeldIterators,
+    /// The records of each shard whose EXPIRY has already been recorded at the mapping's
+    /// failure destination, by sequence number, keyed by shard id: the record of a batch the
+    /// mapping gave up on is owed once per batch, so a pass that reads records it has already
+    /// recorded the expiry of — because the shard's position has not moved past them yet —
+    /// records nothing more for them. Bounded by the records one pass reads off one shard,
+    /// since what a read no longer holds is behind that position for good
+    /// ([`Self::newly_expired`]).
+    recorded_expiry: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// When the batch at the head of ONE shard was first read, and which batch that is.
@@ -939,6 +947,26 @@ impl PollerWork {
         self.attempts.remove(shard);
         self.bisected.remove(shard);
         self.gathering.remove(shard);
+    }
+
+    /// Which of `aged_out` this poller has NOT yet recorded the expiry of for `shard`, claiming
+    /// them so a later pass that reads the same records records nothing more for them.
+    ///
+    /// The record of a batch the mapping gave up on is owed ONCE per batch, and a pass can read
+    /// a record it has already given up on again — the shard's position moves past a record only
+    /// once the pass that read it is through with it, so a batch still gathering or one whose
+    /// hand-over failed is read again. What `read` no longer holds is behind that position for
+    /// good, so it is given up here: the records of one read are all this ever remembers.
+    fn newly_expired(&mut self, shard: &str, read: &[String], aged_out: &[String]) -> Vec<String> {
+        let recorded = self.recorded_expiry.entry(shard.to_string()).or_default();
+        recorded.retain(|sequence_number| read.contains(sequence_number));
+        let newly: Vec<String> = aged_out
+            .iter()
+            .filter(|sequence_number| !recorded.contains(*sequence_number))
+            .cloned()
+            .collect();
+        recorded.extend(newly.iter().cloned());
+        newly
     }
 }
 
@@ -1235,35 +1263,34 @@ async fn move_batches(
         // instant the batch was read, so a record past that age is handed to no invocation
         // and the pass itself accounts for it ([`record_age`]).
         let aged_out = record_age::aged_out(run.maximum_record_age, &records, SystemTime::now());
-        // A batch the mapping has been ATTEMPTING whose records have now passed that age is
-        // one it GIVES UP on, exactly as one whose `MaximumRetryAttempts` are spent: the
-        // attempts stop, the shard reads on past those records below, and the only thing a
-        // client can still learn about them is the record written where the mapping's
-        // `DestinationConfig$OnFailure` points ([`failure_destination`]). A record that passed
-        // the age before any invocation was made with it is no batch the function failed on —
-        // "Lambda reads items from the event source and invokes the function" never happened
-        // for it — so nothing is recorded for it, exactly as nothing is recorded for a record
-        // the criteria rejected.
-        let expired_at_the_position = aged_out
-            .iter()
-            .any(|sequence_number| sequence_number == position)
-            && work
-                .attempts
-                .get(shard)
-                .is_some_and(|held| held.head == position);
-        if let Some(attempted) = expired_at_the_position
-            .then(|| work.attempts.remove(shard))
-            .flatten()
-        {
-            // The records of the batch those attempts were made with that the age discards:
-            // the batch started at the shard's own position and held at most the records one
-            // batch of this mapping holds.
-            let discarded: Vec<ShardRecord> = records
-                .iter()
-                .take(limit)
-                .filter(|record| aged_out.contains(&record.sequence_number))
-                .cloned()
-                .collect();
+        // A batch whose records have passed that age is one the mapping GIVES UP on, exactly
+        // as one whose `MaximumRetryAttempts` are spent: the records are handed to no
+        // invocation, the shard reads on past them below, and the only thing a client can
+        // still learn about them is the record written where the mapping's
+        // `DestinationConfig$OnFailure` points ([`failure_destination`]) — one record per batch
+        // given up on, whether the mapping had been attempting that batch when the clock
+        // passed the age or met records already past it on its first read of the shard, since
+        // a client accounting for every record by that destination loses a skipped batch
+        // without trace either way. The record is owed ONCE per batch, so what this poller has
+        // already recorded the expiry of is recorded no second time when the pass reads it
+        // again ([`PollerWork::newly_expired`]).
+        let newly_expired = work.newly_expired(shard, &sequence_numbers, &aged_out);
+        for discarded in record_age::expired_batches(&records, &newly_expired, limit) {
+            // The attempts the batch at the shard's own POSITION had, for the batch that
+            // starts there: the attempts stopped because the records expired, so they are
+            // spent on nothing further. A batch the mapping met past the age before any
+            // invocation was made with it had none at all — "Lambda reads items from the event
+            // source and invokes the function" never happened for it — so the record of it
+            // counts none and reports no answer of one.
+            let starts_at_the_position = discarded
+                .first()
+                .is_some_and(|record| record.sequence_number == position);
+            let attempted = match work.attempts.get(shard) {
+                Some(held) if starts_at_the_position && held.head == position => {
+                    work.attempts.remove(shard)
+                }
+                _ => None,
+            };
             // What the invocations of that batch were MADE WITH, which a BUCKET destination's
             // record carries whole beside the pointer to the batch
             // ([`failure_destination::object_record`]).
@@ -1277,19 +1304,20 @@ async fn move_batches(
                     run,
                     shard,
                     records: &discarded,
-                    attempts: attempted.made,
+                    attempts: attempted.as_ref().map_or(0, |held| held.made),
                     // The age the mapping allows its records is what ended this batch, not the
-                    // count of attempts it allows: the attempts stopped because the records
-                    // expired.
+                    // count of attempts it allows.
                     gave_up: failure_destination::GaveUp::RecordsExpired,
-                    answered: attempted.answered.as_ref(),
+                    answered: attempted.as_ref().and_then(|held| held.answered.as_ref()),
                     event: &handed_over,
                 },
             )
             .await;
             // The batch is gone from the shard's reach, so a split it was being read in is
             // over with it: the records behind it are read at the mapping's own `BatchSize`.
-            work.bisected.remove(shard);
+            if starts_at_the_position {
+                work.bisected.remove(shard);
+            }
         }
         // What the mapping's criteria admit of the records it did not discard, decided
         // before anything is handed over: a record no pattern matches is not handed to the

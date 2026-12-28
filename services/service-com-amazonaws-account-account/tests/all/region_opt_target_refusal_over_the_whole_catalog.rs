@@ -25,6 +25,14 @@
 //! The wording is additionally pinned as a TEMPLATE: across rows, the sentence
 //! with the requested Region code masked out must be one and the same string, so
 //! the only thing that varies with the request is the Region code it named.
+//!
+//! The last table widens the rule to the OTHER way a `RegionName` can fail to
+//! name something the Region-opt path can act on — a value no Region of the
+//! partition carries at all — and to the third operation that decides on that
+//! member, `GetRegionOptStatus`: whenever a Region-opt operation cannot act on
+//! the `RegionName` it was given, the refusal is that ONE sentence, carried
+//! identically by the top-level `message` and by the single `fieldList` entry,
+//! whichever of the two ways the value failed and whichever operation answered.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -384,5 +392,167 @@ async fn the_opt_target_sentence_is_fixed_text_with_the_requested_region_interpo
         masked.iter().next(),
         Some(&fixed_text),
         "case \"the sentence's fixed text\": unexpected fixed text, got {masked:?}"
+    );
+}
+
+/// `RegionName`'s modelled `@length(min: 1, max: 50)`, from
+/// `smithy_query(query="shape", shape="RegionName")`: the longest string the
+/// boundary admits reaches the service's own Region rule rather than being
+/// refused before it.
+const REGION_NAME_MAX: usize = 50;
+
+/// Values that name no Region of this partition at all, one per form the rule
+/// generalises over: a plausible-looking code no Region carries, a Region code of
+/// another partition (`aws-us-gov`, which this API does not opt into), a
+/// catalogued code in the wrong case (Region codes are lower case), a bare word,
+/// a code whose geography prefix exists nowhere, and the longest string the
+/// modelled length admits.
+fn not_region_codes() -> Vec<String> {
+    vec![
+        "eu-west-9".to_string(),
+        "us-gov-west-1".to_string(),
+        "US-EAST-1".to_string(),
+        "somewhere".to_string(),
+        "qq-middle-3".to_string(),
+        "r".repeat(REGION_NAME_MAX),
+    ]
+}
+
+/// Every operation that decides on `RegionName`, as the name this suite reports
+/// it by and the URI it is reached at, from each operation's `@http` binding
+/// (`POST /getRegionOptStatus`, `POST /enableRegion`, `POST /disableRegion`).
+const REGION_NAME_OPERATIONS: [(&str, &str); 3] = [
+    ("GetRegionOptStatus", "/getRegionOptStatus"),
+    ("EnableRegion", "/enableRegion"),
+    ("DisableRegion", "/disableRegion"),
+];
+
+/// Assert `answer` is the whole refusal the rule states for `region_name`: 400
+/// `ValidationException`, reason `fieldValidationFailed`, and the one sentence
+/// carried identically by `message` and by the single `fieldList` entry naming
+/// `RegionName`.
+fn assert_the_one_sentence(case: &str, answer: &Answer, region_name: &str) {
+    let sentence = not_an_opt_target(region_name);
+    assert_eq!(
+        answer.status, VALIDATION_STATUS,
+        "case {case:?}: expected {VALIDATION_STATUS}, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        VALIDATION_EXCEPTION,
+        "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.member("message"),
+        sentence,
+        "case {case:?}: expected message {sentence:?}, got {:?}",
+        answer.member("message")
+    );
+    assert_eq!(
+        answer.member("reason"),
+        FIELD_VALIDATION_FAILED,
+        "case {case:?}: expected reason {FIELD_VALIDATION_FAILED}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.field_list(),
+        vec![(REGION_NAME_MEMBER.to_string(), sentence.clone())],
+        "case {case:?}: fieldList must hold one entry naming {REGION_NAME_MEMBER} with that \
+         same sentence, got {:?}",
+        answer.body
+    );
+}
+
+/// Whichever way a `RegionName` fails to name something the called operation can
+/// act on, and whichever operation was called, the refusal is that ONE sentence —
+/// never a complaint about the value's form, and never a different wording in
+/// `message` than in `fieldList`.
+///
+/// The table spans both ways the value can fail (a code no Region of the
+/// partition carries, in six forms, and a Region the partition turns on for every
+/// account) crossed with every operation that decides on the member, and it
+/// carries each class's counter-case: a Region turned on by default IS reportable,
+/// so `GetRegionOptStatus` answers it 200, and an opt-in Region is an opt target
+/// for all three.
+#[tokio::test]
+async fn a_region_name_no_opt_call_can_act_on_is_refused_with_the_one_sentence() {
+    let router = emulator();
+    let rows = catalog(&router).await;
+    let opt_in: Vec<String> = rows
+        .iter()
+        .filter(|(_, status)| status == DISABLED)
+        .map(|(region, _)| region.clone())
+        .collect();
+    assert!(
+        !opt_in.is_empty(),
+        "case \"the catalog\": the opt-in column must be populated, got {rows:?}"
+    );
+
+    let mut masked: BTreeSet<String> = BTreeSet::new();
+
+    // A value that names no Region at all: every operation that decides on the
+    // member refuses it, because none of them can act on it.
+    for value in not_region_codes() {
+        for (operation, uri) in REGION_NAME_OPERATIONS {
+            let case = format!("{operation} on {value:?}, which names no Region");
+            let answer = call(&router, uri, json!({ REGION_NAME_MEMBER: &value })).await;
+            assert_the_one_sentence(&case, &answer, &value);
+            masked.insert(answer.member("message").replace(value.as_str(), MASK));
+        }
+    }
+
+    // A Region the partition turns on for every account: no opt CHANGE can act on
+    // it, so both opt calls refuse it with the same sentence — while the report of
+    // its status can, which is this class's counter-case.
+    for region in DEFAULT_ENABLED {
+        for (operation, uri) in OPT_OPERATIONS {
+            let case = format!("{operation} on {region:?}, which is turned on for every account");
+            let answer = call(&router, uri, json!({ REGION_NAME_MEMBER: region })).await;
+            assert_the_one_sentence(&case, &answer, region);
+            masked.insert(answer.member("message").replace(region, MASK));
+        }
+        assert_eq!(
+            status_of(&router, region).await,
+            ENABLED_BY_DEFAULT,
+            "case {region:?}/GetRegionOptStatus: a Region turned on for every account has a \
+             status to report, so the read must answer it rather than refuse"
+        );
+    }
+
+    // One sentence for both classes and every operation: masking the Region code
+    // the request named leaves one and the same fixed text.
+    assert_eq!(
+        masked.len(),
+        1,
+        "case \"the sentence's fixed text\": every refusal of a RegionName no opt call can act \
+         on must be one and the same sentence with the requested value interpolated, got {masked:?}"
+    );
+    assert_eq!(
+        masked.iter().next(),
+        Some(&format!("{MASK} is not a valid region for opt-in or opt-out.")),
+        "case \"the sentence's fixed text\": unexpected fixed text, got {masked:?}"
+    );
+
+    // The counter-case of the other class: an opt-in Region is something all
+    // three operations can act on, so none of them answers that sentence.
+    let region = &opt_in[0];
+    assert_eq!(
+        status_of(&router, region).await,
+        DISABLED,
+        "case {region:?}: an opt-in Region nobody enabled must report {DISABLED}"
+    );
+    let accepted = call(
+        &router,
+        "/enableRegion",
+        json!({ REGION_NAME_MEMBER: region }),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case {region:?}/EnableRegion: an opt-in Region is an opt target, so the call must \
+         answer 200, got {} with {:?}",
+        accepted.status, accepted.body
     );
 }

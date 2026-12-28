@@ -29,19 +29,12 @@
 //! CreateClusterV2,UpdateBrokerCount")` on the kafka model — `BadRequestException`,
 //! `errorKind` client, `httpError` 400.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+// The wire calls every Amazon MSK placement suite of this directory shares, in one copy.
+use crate::kafka_ec2_placement_calls::{ec2, emulator, kafka, Reply};
 use crate::query_wire::{element, form_encode};
-
-/// The region every request below is signed for.
-const REGION: &str = "us-west-2";
-
-/// The EC2 API version a client sends in an ec2Query body.
-const EC2_API_VERSION: &str = "2016-11-15";
 
 /// The Apache Kafka version and broker type every create below asks for: a
 /// version Amazon MSK still takes for a NEW cluster, since each create has to be
@@ -70,110 +63,6 @@ const ZONE_MULTIPLE_MESSAGE: &str =
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// See [`POLL_INTERVAL`]: 600 looks at that interval is half a minute of looking.
 const POLLS: usize = 600;
-
-/// One emulator carrying Amazon EC2 and Amazon MSK over ONE shared engine, as the
-/// production router mounts them.
-fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(service_com_amazonaws_kafka_kafka::EmulatedService::new(
-        engine,
-    ));
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `signing_name`, which
-/// is what routes the request here; the signature is never checked.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}\
-         /aws4_request, SignedHeaders=host, Signature=0000"
-    )
-}
-
-/// One answer: its HTTP status and its body as JSON (`Value::Null` when it is not
-/// JSON).
-struct Reply {
-    status: u16,
-    body: Value,
-}
-
-impl Reply {
-    /// The wire error code (`__type` of the restJson1 error envelope), or `""` on
-    /// success.
-    fn error_code(&self) -> &str {
-        self.body
-            .get("__type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
-
-    /// The error envelope's message, or `""` when there is none.
-    fn message(&self) -> &str {
-        self.body
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
-
-    /// The text at `pointer`, or `""` when the answer carries nothing there.
-    fn at(&self, pointer: &str) -> &str {
-        self.body
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    }
-}
-
-/// Call one Amazon MSK operation over its restJson1 wire.
-async fn kafka(router: &MultiServiceRouter, method: &str, uri: &str, body: Option<Value>) -> Reply {
-    let payload = body
-        .map(|value| serde_json::to_vec(&value).expect("serialize the request body"))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", format!("kafka.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("kafka"))
-        .body(Bytes::from(payload))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    Reply { status, body }
-}
-
-/// One ec2Query action that must succeed, answered with its XML body.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
-    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(&form_encode(name));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("ec2.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("ec2"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "setup: EC2 {action} must succeed, got {status} with {text}"
-    );
-    text
-}
 
 /// The network every case runs over: four subnets of one VPC, minted by EC2 itself —
 /// three in three DIFFERENT Availability Zones, and a fourth sharing the first

@@ -16,16 +16,19 @@ pub fn write_capacity_units(size: i64) -> f64 {
 /// The capacity units a read of `size` bytes consumes: one unit per 4 KB when the
 /// read is strongly consistent, half that when it is eventually consistent.
 ///
-/// `size` is the WHOLE size the read is charged over, so the 4 KB boundary is crossed once
-/// per operation and not once per row: a reader that evaluated several rows hands in the
-/// summed size of what its source held for them ([`Table::metered_item_size`]), because
-/// "one read capacity unit represents one strongly
+/// `size` is the WHOLE size ONE read is charged over, so the 4 KB boundary is crossed once
+/// per read and not once per row: a reader that evaluated several rows of one partition
+/// hands in the summed size of what its source held for them
+/// ([`Table::metered_item_size`]), because "one read capacity unit represents one strongly
 /// consistent read per second, or two eventually consistent reads per second, for an item
 /// up to 4 KB" ("Read/write capacity mode", Amazon DynamoDB Developer Guide) is a statement
 /// about the data an operation read, and a `Query` or `Scan` "calculates the number of read
 /// capacity units consumed on the aggregate size of the items read, rounded up to the next
 /// 4 KB boundary". A read that found nothing still spends the one unit a read takes at
 /// least ([`units_of`]).
+///
+/// A read that NAMES no partition reads every partition of its source, and each of those
+/// reads is one read of this rule's own ([`Sweep`]).
 pub fn read_capacity_units(size: i64, consistent_read: bool) -> f64 {
     let units = units_of(size, READ_UNIT_BYTES);
     if consistent_read {

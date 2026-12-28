@@ -124,7 +124,7 @@ const ROWS: &[Row] = &[
 /// A `CreateApplication` body whose `autoStartConfiguration` is enabled, which is what lets a
 /// submit start the application it reaches, and whose `autoStopConfiguration` the caller
 /// decides.
-fn auto_starting_create(token: &str, auto_stop_disabled: bool) -> serde_json::Value {
+pub(crate) fn auto_starting_create(token: &str, auto_stop_disabled: bool) -> serde_json::Value {
     let mut body = json!({
         "clientToken": token,
         "releaseLabel": "emr-7.0.0",
@@ -140,7 +140,7 @@ fn auto_starting_create(token: &str, auto_stop_disabled: bool) -> serde_json::Va
 /// A `StartJobRun` body whose entry point names an object no bucket of this emulator holds:
 /// the work is submitted for real and the object store answers about it, which is the
 /// submission the teardown under test cancels.
-fn submission(token: &str, ordinal: usize) -> serde_json::Value {
+pub(crate) fn submission(token: &str, ordinal: usize) -> serde_json::Value {
     json!({
         "clientToken": token,
         "executionRoleArn": EXECUTION_ROLE,
@@ -508,8 +508,9 @@ async fn cancel_fleet_together(
 }
 
 /// Ask every application of the fleet to stop AT ONCE, and answer what each was answered, in
-/// the order the applications were given.
-async fn stop_fleet_together(
+/// the order the applications were given. Shared with the suites beside this one, so copies of
+/// one application's stop and the stops of a whole fleet go in flight the same way.
+pub(crate) async fn stop_fleet_together(
     router: &Arc<MultiServiceRouter>,
     applications: &[String],
 ) -> Vec<Answer> {
@@ -529,7 +530,7 @@ async fn stop_fleet_together(
 }
 
 /// The state one job run reports now.
-async fn job_run_state(
+pub(crate) async fn job_run_state(
     router: &MultiServiceRouter,
     application_id: &str,
     job_run_id: &str,

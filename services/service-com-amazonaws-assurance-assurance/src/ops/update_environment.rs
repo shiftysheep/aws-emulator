@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the members the request carries into the environment's stored record
+//! in [`crate::state`] — the one `GetEnvironment` reads — leaving every member the request
+//! omits as it was, and reports the instant of the change as the environment's `updatedAt`.
+//! A reference naming no environment is the modelled `ResourceNotFoundException`, and
+//! organizational unit scoping on an environment that does not evaluate an organization is
+//! the modelled `ValidationException`, worded as `CreateEnvironment` words it.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +169,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEnvironment"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateEnvironmentErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The instant this update changed the environment, read before the store is locked so
+        // the lock is held for no longer than the write needs.
+        let updated_at = crate::state::now();
+
+        // The Regions an environment evaluates are a set, so a Region named twice in the
+        // replacement scope is refused before the store is touched, leaving the record as it
+        // was — the same rule `CreateEnvironment` holds its list to.
+        if let Some(repeated) =
+            crate::state::duplicate_region(input.regions.as_deref().unwrap_or(&[]))
+        {
+            return Err(UpdateEnvironmentErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::duplicate_region_message(repeated),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // "Updates a governance environment": a reference naming none is reported rather than
+        // minting one, so no update creates an environment a create did not.
+        let environment = &mut store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                UpdateEnvironmentErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::environment_not_found_message(
+                            &input.environment_arn,
+                        ),
+                    },
+                )
+            })?
+            .environment;
+
+        // The scope this call LEAVES the environment in — the one it sets, or the one the
+        // environment already evaluates — decides whether organizational unit scoping may be
+        // set at all: `organizationalUnitIds` is "Only valid on an organization environment,
+        // or together with a scope change to ORGANIZATION". The combination is refused before
+        // anything is written, so a refused update leaves the record exactly as it was.
+        let scope = input
+            .environment_scope
+            .clone()
+            .or_else(|| environment.environment_scope.clone())
+            .unwrap_or_else(|| crate::state::DEFAULT_ENVIRONMENT_SCOPE.to_string());
+        if input.organizational_unit_ids.is_some()
+            && scope != crate::state::ORGANIZATION_ENVIRONMENT_SCOPE
+        {
+            return Err(UpdateEnvironmentErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::organizational_unit_scope_message(),
+                },
+            )
+            .into());
+        }
+
+        // "Null or omitted leaves it unchanged": each member is written only when the request
+        // carried one, so an update that said nothing about a member leaves the value the
+        // environment already holds rather than clearing it.
+        if let Some(description) = input.description {
+            environment.description = Some(description);
+        }
+        if let Some(operator_role) = input.operator_role {
+            environment.operator_role = Some(operator_role);
+        }
+        // `kmsKeyArn`: "To change the key, specify a new ARN. To remove the key, specify an
+        // empty string" — and an environment with no key reports the member as absent, which
+        // is not what an empty one would state.
+        if let Some(kms_key_arn) = input.kms_key_arn {
+            environment.kms_key_arn = (!kms_key_arn.is_empty()).then_some(kms_key_arn);
+        }
+        // `regions`: "Replaces existing list. Send empty list to revert to all generally
+        // available Regions in the partition" — the list is reported as the request wrote it,
+        // exactly as a create reports the list it was given.
+        if let Some(regions) = input.regions {
+            environment.regions = Some(regions);
+        }
+        match input.identity_store {
+            // `IdentityStoreUpdate`: "Provide a new configuration or set disabled to remove
+            // the current configuration." A configuration replaces whatever the environment
+            // held, reported as the read shape states it; `applicationArn` is the IAM
+            // Identity Center application, a resource of that service which this update does
+            // not make.
+            Some(IdentityStoreUpdate::Config(config)) => {
+                environment.identity_store = Some(IdentityStoreInfo {
+                    application_arn: None,
+                    instance_arn: Some(config.instance_arn),
+                    identity_center_role: Some(config.identity_center_role),
+                    // The instance was named by a request signed for this region, which is
+                    // the region the read shape reports it in — the same statement
+                    // `CreateEnvironment` makes about the configuration it stored.
+                    region: Some(crate::state::request_region(ctx.parts())),
+                });
+            }
+            // "Specifies whether to disable or remove identity store configuration": the
+            // configuration is removed only when the arm says to remove it.
+            Some(IdentityStoreUpdate::Disabled(true)) => environment.identity_store = None,
+            Some(IdentityStoreUpdate::Disabled(false)) | None => {}
+        }
+        match input.organizational_unit_ids {
+            // "Provide a replacement OU list or set cleared to evaluate the entire
+            // organization": a replacement list is what the environment is scoped to from
+            // here, and cleared scoping is the absent member, which is the environment
+            // evaluating its whole organization.
+            Some(OrganizationalUnitIdsUpdate::organizationalUnitIds(ids)) => {
+                environment.organizational_unit_ids = Some(ids);
+            }
+            Some(OrganizationalUnitIdsUpdate::Cleared(true)) => {
+                environment.organizational_unit_ids = None;
+            }
+            Some(OrganizationalUnitIdsUpdate::Cleared(false)) | None => {}
+        }
+        if input.environment_scope.is_some() {
+            environment.environment_scope = Some(scope.clone());
+            // SINGLE_ACCOUNT: "After this change, the environment no longer evaluates
+            // organization member accounts." Scoping to organizational units is valid only on
+            // an organization environment, so an environment that evaluates none reports no
+            // scoping to them either.
+            if scope != crate::state::ORGANIZATION_ENVIRONMENT_SCOPE {
+                environment.organizational_unit_ids = None;
+            }
+        }
+        // The role the environment assumes to discover and evaluate resources follows the
+        // accounts it evaluates, so a scope change is reflected in it and an update that left
+        // the scope alone leaves it as it was (see [`crate::state::service_role_for_scope`]).
+        environment.service_role = crate::state::service_role_for_scope(&scope);
+        // `Environment$updatedAt` is "The timestamp when the environment was last updated",
+        // so this call is what it now reports.
+        environment.updated_at = Some(updated_at);
+
+        Ok(UpdateEnvironmentOutput {})
     }
 }

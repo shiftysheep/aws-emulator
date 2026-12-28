@@ -221,6 +221,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         let store = state.lock();
         let Some(bucket) = store.bucket(&input.bucket) else {
+            // A name spelled as an ACCESS POINT's ALIAS is an ADDRESS rather than a bucket's
+            // name: "access points - when you use this action with an access point for general
+            // purpose buckets, you must provide the alias of the access point in place of the
+            // bucket name" (`HeadBucketRequest$Bucket`), and the naming rules reserve that
+            // suffix so no bucket may carry it
+            // ([`crate::service::names_an_access_point_alias`]). An alias that reaches no access
+            // point — every address this emulator serves one at is resolved before this handler
+            // runs ([`crate::state::access_points`]) — is therefore a request S3 cannot read as
+            // a HEAD of a bucket rather than a bucket that is not there: "the HEAD request
+            // returns a generic 400 Bad Request, 403 Forbidden, or 404 Not Found HTTP status
+            // code" (this operation's own documentation), and 400 is the one of the three that
+            // means the request itself. A caller told 404 would retry the create forever under a
+            // name no bucket may carry.
+            //
+            // Asked only of a name this emulator holds no bucket under, so a bucket that IS
+            // there is reported whatever its name.
+            if crate::service::names_an_access_point_alias(&input.bucket) {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::INVALID_BUCKET_NAME_CODE,
+                    crate::state::INVALID_ARGUMENT_STATUS,
+                    crate::state::INVALID_BUCKET_NAME_MESSAGE,
+                ));
+            }
             // "If the bucket doesn't exist or you don't have permission to access it, the
             // HEAD request returns a generic 400 Bad Request, 403 Forbidden, or 404 Not
             // Found HTTP status code. A message body isn't included, so you can't determine

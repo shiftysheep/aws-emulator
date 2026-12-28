@@ -432,7 +432,7 @@ async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard_ori
             );
             assert_eq!(
                 created.get("corsConfiguration"),
-                Some(&crate::api_lifecycle::carried_cors(&row.cors)),
+                Some(&row.cors),
                 "case {:?}: the stored configuration must be the one the api carries, got \
                  {created}",
                 row.case
@@ -486,7 +486,7 @@ async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard_ori
             );
             assert_eq!(
                 updated.get("corsConfiguration"),
-                Some(&crate::api_lifecycle::carried_cors(&row.cors)),
+                Some(&row.cors),
                 "case {:?}: the patched configuration must be the one the api carries, got \
                  {updated}",
                 row.case

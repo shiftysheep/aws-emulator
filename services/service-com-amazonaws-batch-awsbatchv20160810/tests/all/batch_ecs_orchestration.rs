@@ -575,7 +575,8 @@ async fn placeable() -> Placeable {
             "PutImage",
             json!({
                 "repositoryName": "team/app",
-                "imageManifest": json!({"schemaVersion": 2}).to_string(),
+                "imageManifest": json!({"schemaVersion": 2, "layers": [{"size": 1}]})
+                    .to_string(),
                 "imageTag": HELD_TAG,
             }),
         )
@@ -1098,7 +1099,8 @@ async fn a_job_whose_role_cannot_get_the_registry_token_fails_the_resource_retri
             "PutImage",
             json!({
                 "repositoryName": "app",
-                "imageManifest": json!({"schemaVersion": 2}).to_string(),
+                "imageManifest": json!({"schemaVersion": 2, "layers": [{"size": 1}]})
+                    .to_string(),
                 "imageTag": HELD_TAG,
             }),
         )

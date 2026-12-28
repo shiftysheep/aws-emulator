@@ -282,11 +282,12 @@ async fn an_activation_is_in_force_from_the_call_that_makes_it() {
             json!(STATUS_ENABLED),
             "case {case:?}: expected the active status right after the activation, got {recorded}"
         );
-        // Nothing failed on the way, so there is no state change to describe.
-        assert!(
-            recorded["LDAPSStatusReason"].is_null(),
-            "case {case:?}: expected no LDAPSStatusReason on a switch nothing failed for, \
-             got {recorded}"
+        // The activation IS the state change the reason describes, so the setting carries
+        // the sentence Directory Service words a completed activation with.
+        assert_eq!(
+            recorded["LDAPSStatusReason"],
+            json!("LDAPS is enabled successfully."),
+            "case {case:?}: expected the sentence for a completed activation, got {recorded}"
         );
         let updated = recorded["LastUpdatedDateTime"].as_f64().unwrap_or_else(|| {
             panic!("case {case:?}: expected a LastUpdatedDateTime, got {recorded}")

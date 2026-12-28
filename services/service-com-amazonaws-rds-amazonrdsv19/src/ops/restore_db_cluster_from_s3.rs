@@ -877,6 +877,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         .map_err(RestoreDBClusterFromS3Error::invalid_parameter_combination)?;
+        // And the DOMAIN itself: the `Domain` this restore names has to be a directory the
+        // plane that OWNS directories holds ([`crate::state::check_domain_is_held`]), so an id
+        // the account holds none for is the modelled `DomainNotFoundFault` — answered after
+        // the role, the half Amazon RDS resolves first, and before anything is stored, so no
+        // restored cluster comes up reporting a Kerberos membership that can never be served.
+        if let Err(message) =
+            crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref())
+        {
+            return Err(RestoreDBClusterFromS3ErrorModeled::DomainNotFoundFault(
+                DomainNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         if let Some(message) = unpublished_feature_name {
             return Err(RestoreDBClusterFromS3Error::invalid_parameter_value(message));
         }
@@ -1101,7 +1116,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Enhanced Monitoring, Performance Insights and the database insights mode are
             // not members of this operation, so the restored cluster carries what a created
             // one carries without them.
-            monitoring_interval: crate::state::DEFAULT_MONITORING_INTERVAL,
+            monitoring_interval: None,
             monitoring_role_arn: None,
             database_insights_mode: crate::state::DEFAULT_DATABASE_INSIGHTS_MODE.to_string(),
             performance_insights_enabled: None,
@@ -1129,7 +1144,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status: Some(crate::state::DB_CLUSTER_ROLE_STATUS_ACTIVE.to_string()),
                 })
                 .collect(),
-            domain: input.domain.clone(),
+            domain: crate::state::DomainJoin::requested(input.domain.as_deref()),
             domain_iam_role_name: input.domain_iam_role_name.clone(),
             // The points a cluster can be backtracked to are its own, kept once its storage
             // exists; a cluster restored with backtracking off keeps none.

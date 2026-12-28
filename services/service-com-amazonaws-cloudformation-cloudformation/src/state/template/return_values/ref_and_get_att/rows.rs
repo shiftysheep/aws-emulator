@@ -544,80 +544,27 @@ pub(crate) fn return_values(
             );
             (name.to_string(), attributes)
         }
-        // "Ref returns the connection function's ID"; Fn::GetAtt: ConnectionFunctionArn, Id,
-        // Stage, Status, CreatedTime, LastModifiedTime. CloudFront mints the `cf_`-prefixed id
-        // and builds the ARN around it. The id is what the function's own describe, update,
-        // publish and delete each take, and what a distribution's
-        // `ConnectionFunctionAssociation` names it by, so it is the identity; the ARN is what a
-        // tag call on the function takes. Its status, its stage and the two
-        // instants are that service's own report of the function, which only it can state.
-        CLOUDFRONT_CONNECTION_FUNCTION => {
-            let id = cloudfront_namespaced_id(
-                CLOUDFRONT_CONNECTION_FUNCTION_ID_SALT,
-                CLOUDFRONT_CONNECTION_FUNCTION_ID_LABEL,
-                name,
-            );
-            attributes.insert(
-                "ConnectionFunctionArn".to_string(),
-                cloudfront_arn(&format!("connection-function/{id}")),
-            );
-            attributes.insert("Id".to_string(), id.clone());
-            for attribute in ["CreatedTime", "LastModifiedTime", "Stage", "Status"] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
+        // The three Amazon CloudFront EDGE-ENTITY types — the connection function, the
+        // connection group and the VPC origin — whose rows live beside each other
+        // ([`cloudfront_edge_rows`]) rather than inline here.
+        CLOUDFRONT_CONNECTION_FUNCTION | CLOUDFRONT_CONNECTION_GROUP | CLOUDFRONT_VPC_ORIGIN => {
+            cloudfront_edge_rows::cloudfront_edge_return_values(resource_type, name, attributes)
         }
-        // "Ref returns the ID of the connection group"; Fn::GetAtt: Arn, Id, RoutingEndpoint.
-        // The id is the one CloudFront mints, the ARN is built around it, and the routing
-        // endpoint is the DNS name that service assigns the group
-        // ([`cloudfront_routing_endpoint`]). Its status, whether it is the account's default
-        // group and the two instants are that service's own report of the group, which only it
-        // can state.
-        CLOUDFRONT_CONNECTION_GROUP => {
-            let id = cloudfront_namespaced_id(
-                CLOUDFRONT_CONNECTION_GROUP_ID_SALT,
-                CLOUDFRONT_CONNECTION_GROUP_ID_LABEL,
-                name,
-            );
-            attributes.insert(
-                "Arn".to_string(),
-                cloudfront_arn(&format!("connection-group/{id}")),
-            );
-            attributes.insert("Id".to_string(), id.clone());
-            attributes.insert(
-                "RoutingEndpoint".to_string(),
-                cloudfront_routing_endpoint(name),
-            );
-            for attribute in ["CreatedTime", "IsDefault", "LastModifiedTime", "Status"] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
-        }
-        // "Ref returns the VPC origin ID"; Fn::GetAtt: Arn, CreatedTime, Id, LastModifiedTime,
-        // Status. CloudFront mints the id in its own namespace-labelled entity form
-        // ([`cloudfront_vpc_origin_id`]) and builds the ARN around it; a template declares the
-        // endpoint the origin fronts, never an identifier. The status and the two instants are
-        // that service's own report of the origin, which only it can state.
-        CLOUDFRONT_VPC_ORIGIN => {
-            let id = cloudfront_vpc_origin_id(name);
-            attributes.insert(
-                "Arn".to_string(),
-                cloudfront_arn(&format!("{CLOUDFRONT_VPC_ORIGIN_ARN_TYPE}/{id}")),
-            );
-            attributes.insert("Id".to_string(), id.clone());
-            for attribute in ["CreatedTime", "LastModifiedTime", "Status"] {
-                attributes.insert(
-                    attribute.to_string(),
-                    service_assigned_document(name, attribute),
-                );
-            }
-            (id, attributes)
+        // The three Amazon AppStream 2.0 APPLICATION-and-IDENTITY estate types that publish a
+        // read-only value — the app block and the application, each identified by the ARN that
+        // service builds around their name, and the entitlement, whose clock it reports —
+        // whose rows live beside each other ([`appstream_estate`]) rather than inline here.
+        other
+            if matches!(
+                crate::state::provisioner::appstream_estate::resource_of(other),
+                Some(
+                    crate::state::provisioner::appstream_estate::Resource::AppBlock
+                        | crate::state::provisioner::appstream_estate::Resource::Application
+                        | crate::state::provisioner::appstream_estate::Resource::Entitlement
+                )
+            ) =>
+        {
+            appstream_estate::appstream_estate_return_values(other, name, region, attributes)
         }
         // "Ref returns the real-time log config ARN"; Fn::GetAtt: Arn. The ARN is the one a
         // cache behaviour's `RealtimeLogConfigArn` names the configuration by, built around
@@ -3974,6 +3921,9 @@ pub(crate) fn return_values(
             (name.to_string(), attributes)
         }
         appflow_connectors::APPFLOW_CONNECTOR => appflow_connectors::row(region, name, attributes),
+        internetmonitor_monitors::INTERNETMONITOR_MONITOR => {
+            internetmonitor_monitors::row(region, name, attributes)
+        }
         // Amazon AppIntegrations' own control plane: the data integration an
         // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration Id"
         // — the type's primary identifier — and `Fn::GetAtt` reads the ARN built around that id
@@ -4981,6 +4931,15 @@ pub(crate) fn return_values(
         // beside each other ([`transcribe`]) rather than inline here.
         other if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() => {
             transcribe::transcribe_return_values(other, region, name, attributes)
+        }
+        // The POLICY on a Multi-Region Access Point: "Ref returns the MrapName".
+        s3control::S3_MULTI_REGION_ACCESS_POINT_POLICY => {
+            mrap_policy_return_values(properties, name, scope, budget, attributes)
+        }
+        // Amazon Translate's own control plane: the parallel data resource and the custom
+        // terminology, whose rows live beside each other ([`translate`]).
+        other if crate::state::provisioner::translate_resources::resource_of(other).is_some() => {
+            translate::translate_return_values(other, region, name, attributes)
         }
         _ => (name.to_string(), attributes),
     }

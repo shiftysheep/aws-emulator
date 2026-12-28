@@ -2866,7 +2866,9 @@ fn change_bucket_tags<Eng: Send + Sync + 'static, E>(
 /// `/v20180820/tags/{ResourceArn+}`
 /// (`smithy_query(query="operation",operation="ListTagsForResource")`), so the
 /// path a refusal of an unparsable one echoes is this followed by the ARN the
-/// request addressed the resource by.
+/// request addressed the resource by — an ARN in no form this surface addresses
+/// a resource in was READ, so what the refusal echoes is the resource path that
+/// label addresses rather than the request target (`crate::service::envelope`).
 const TAGS_RESOURCE_PATH: &str = "tags/";
 
 /// The resource path a generic tagging call addressing `resource_arn` names,
@@ -3124,8 +3126,20 @@ pub const STORAGE_LENS_CONFIG_ID_LEN: ::std::ops::RangeInclusive<usize> = 1..=64
 /// the URI: a segment breaking either names no configuration for the path to
 /// address.
 pub fn addressable_storage_lens_config_id(config_id: &str) -> bool {
-    STORAGE_LENS_CONFIG_ID_LEN.contains(&config_id.chars().count())
+    storage_lens_config_id_within_addressable_length(config_id)
         && config_id.chars().all(storage_lens_config_id_character)
+}
+
+/// Whether `config_id` is short enough for one path segment to CARRY as a
+/// Storage Lens configuration id: within [`STORAGE_LENS_CONFIG_ID_LEN`].
+///
+/// Half of [`addressable_storage_lens_config_id`], named on its own because the
+/// length and the character set are two separate readings of the same segment —
+/// exactly as they are for an access point's name
+/// ([`access_point_name_within_addressable_length`]) — and a refusal says which
+/// of the two it answered (`crate::service::envelope`).
+pub fn storage_lens_config_id_within_addressable_length(config_id: &str) -> bool {
+    STORAGE_LENS_CONFIG_ID_LEN.contains(&config_id.chars().count())
 }
 
 /// The ARN of an S3 Storage Lens configuration.

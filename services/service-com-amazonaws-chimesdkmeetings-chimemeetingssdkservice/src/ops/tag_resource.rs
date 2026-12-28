@@ -185,15 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The reserved tag-key namespace is the platform's own: a call that would write a key
         // in it is refused as a WHOLE — before the directory is touched — so an ordinary key
         // sent in the same list is not applied either. The namespace, its casing and the
-        // sentence are the family's one statement of the rule
-        // (`::service_common::chime_tags`); the shape and the `Code` are this model's.
-        if ::service_common::chime_tags::mutates_a_system_tag(
-            input.tags.iter().map(|tag| tag.key.as_str()),
-        ) {
-            return Err(TagResourceErrorModeled::BadRequestException(
-                crate::state::bad_request(::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED),
-            )
-            .into());
+        // sentence come from the one place this crate states that rule for every route that
+        // writes or removes a caller's pairs, the two creates included
+        // (`crate::state::system_tag_mutation_refusal`); this handler only lifts the payload
+        // into the variant THIS operation's model declares for it.
+        if let Some(refusal) =
+            crate::state::system_tag_mutation_refusal(input.tags.iter().map(|tag| tag.key.as_str()))
+        {
+            return Err(TagResourceErrorModeled::BadRequestException(refusal).into());
         }
 
         let pairs = input

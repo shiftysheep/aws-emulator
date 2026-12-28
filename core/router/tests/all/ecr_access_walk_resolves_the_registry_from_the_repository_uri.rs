@@ -104,7 +104,7 @@ const TAG: &str = "release";
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
     r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
-    r#""layers":[]}"#
+    r#""layers":[{"size":1}]}"#
 );
 
 /// The two fixed labels every Amazon ECR registry authority carries between the owning account's

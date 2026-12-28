@@ -1122,3 +1122,283 @@ fn a_record_answers_for_exactly_the_keys_it_is_indexed_under() {
         }
     }
 }
+
+/// The same two spellings of the HOUR key stay in step: a record answers for exactly the hour keys
+/// it is indexed under, so the walk an eviction takes over a record's members
+/// (`MeteringRecord::occupies_hour`) and the keys `record_usage` writes the hour's entry under
+/// (`MeteringRecord::hour_keys`) cannot drift apart either.
+///
+/// The records span what an hour key is built from, the same ground the instant-keyed spelling is
+/// driven over: two instants of ONE hour are one key here, and another hour is another key.
+#[test]
+fn a_record_answers_for_exactly_the_hours_it_is_indexed_under() {
+    let account = caller_account();
+    let hour = 1_765_000_000 - 1_765_000_000 % USAGE_BUCKET_SECS;
+    let records = [
+        (
+            "no agreement, named by its account id",
+            stored_record(None, "", Some(&account), DIMENSIONS[0], hour + 10),
+        ),
+        (
+            "no agreement, the same hour and dimension, named by both forms",
+            stored_record(
+                None,
+                CUSTOMER_BY_IDENTIFIER,
+                Some(&account),
+                DIMENSIONS[0],
+                hour + 2_000,
+            ),
+        ),
+        (
+            "no agreement, named by its legacy identifier alone",
+            stored_record(None, CUSTOMER_BY_IDENTIFIER, None, DIMENSIONS[1], hour + 30),
+        ),
+        (
+            "metered under an agreement",
+            stored_record(
+                Some("arn:aws:license-manager:us-east-1:315241236658:license/l-6f2b9a"),
+                "",
+                Some(&account),
+                DIMENSIONS[0],
+                hour + 10,
+            ),
+        ),
+        (
+            "metered under another agreement, in another hour",
+            stored_record(
+                Some("arn:aws:license-manager:us-east-1:408211309955:license/l-91ccde"),
+                "",
+                Some(&account),
+                DIMENSIONS[2],
+                hour - USAGE_BUCKET_SECS,
+            ),
+        ),
+    ];
+
+    let keys: Vec<_> = records
+        .iter()
+        .flat_map(|(_, record)| record.hour_keys())
+        .collect();
+
+    for (case, record) in &records {
+        let own: Vec<_> = record.hour_keys().collect();
+        assert!(
+            !own.is_empty(),
+            "case {case:?}: a record that names its buyer is indexed under at least one hour key"
+        );
+        for key in &keys {
+            let indexed = own.contains(key);
+            assert_eq!(
+                record.occupies_hour(key),
+                indexed,
+                "case {case:?}: the record must answer for the hour {key:?} exactly where it is \
+                 indexed under it ({indexed}), got {}",
+                record.occupies_hour(key)
+            );
+        }
+        // The hour key is the record's own key with its instant rounded down to the hour.
+        let instant_keys: Vec<_> = record.dedup_keys().collect();
+        for (hour_key, instant_key) in own.iter().zip(&instant_keys) {
+            assert_eq!(
+                (
+                    &hour_key.0,
+                    &hour_key.1,
+                    &hour_key.2,
+                    &hour_key.3,
+                    hour_key.4
+                ),
+                (
+                    &instant_key.0,
+                    &instant_key.1,
+                    &instant_key.2,
+                    &instant_key.3,
+                    instant_key.4 - instant_key.4.rem_euclid(USAGE_BUCKET_SECS)
+                ),
+                "case {case:?}: the hour key is the instant key rounded down to the hour, got \
+                 {hour_key:?} against {instant_key:?}"
+            );
+        }
+    }
+}
+
+/// One row of the backdated-report table: the report that meters the hour, the further reports the
+/// token regime adds to that SAME hour afterwards — placed BEFORE the first one in the hour as
+/// readily as after it — and where in the hour the token-less probe falls.
+struct BackdatedRow {
+    case: &'static str,
+    dimension: &'static str,
+    first: Report,
+    later: Vec<Report>,
+    /// Seconds into the hour the token-less probe of the metered hour names.
+    probe_at: i64,
+}
+
+/// The backdated-report table. Every row meters one hour and then adds further records to it under
+/// fresh tokens, differing from the others along what the hour rule generalises over: where in the
+/// hour each further record falls relative to the record the hour was metered with (earlier by
+/// seconds, at the hour's first second, both sides of it, every one of them earlier), how many
+/// join, whether they repeat the first quantity, which member spells it, whether they split it —
+/// and where the probe itself falls, before or after everything the hour holds.
+fn backdated_rows() -> Vec<BackdatedRow> {
+    vec![
+        BackdatedRow {
+            case: "one report backdated inside the metered hour",
+            dimension: DIMENSIONS[0],
+            first: Report::whole(2_000, 10),
+            later: vec![Report::whole(100, 4)],
+            probe_at: 2_900,
+        },
+        BackdatedRow {
+            case: "a report backdated to the first second of the hour, probed at that second",
+            dimension: DIMENSIONS[1],
+            first: Report::whole(1_800, 7),
+            // The first second of the hour sorts before every other key in it.
+            later: vec![Report::whole(0, 3)],
+            probe_at: 0,
+        },
+        BackdatedRow {
+            case: "reports on both sides of the record the hour was metered with",
+            dimension: DIMENSIONS[2],
+            first: Report::whole(1_200, 5),
+            later: vec![
+                Report::whole(30, 2),
+                Report::whole(600, 3),
+                // The last second of the hour is still in it: the bucket is [start, start+3600).
+                Report::whole(3_599, 8),
+            ],
+            probe_at: 2_500,
+        },
+        BackdatedRow {
+            case: "a backdated report respelling the first quantity in the decimal member",
+            dimension: DIMENSIONS[0],
+            first: Report::whole(2_400, 6),
+            later: vec![Report {
+                at: 90,
+                quantity: json!({"UsageQuantityAsDecimal": "6.000"}),
+                allocations: None,
+            }],
+            probe_at: 1_000,
+        },
+        BackdatedRow {
+            case: "a backdated report splitting another quantity into allocations",
+            dimension: DIMENSIONS[1],
+            first: Report::whole(2_700, 9),
+            later: vec![Report {
+                at: 150,
+                quantity: json!({"UsageQuantity": 4}),
+                allocations: Some(json!([
+                    {"AllocatedUsageQuantity": 1, "Tags": [{"Key": "team", "Value": "blue"}]},
+                    {"AllocatedUsageQuantity": 3, "Tags": [{"Key": "team", "Value": "green"}]},
+                ])),
+            }],
+            probe_at: 3_300,
+        },
+        BackdatedRow {
+            case: "an hour metered at its last second, every further report earlier",
+            dimension: DIMENSIONS[2],
+            first: Report::whole(3_599, 1),
+            later: vec![Report::whole(10, 2), Report::whole(1_500, 3)],
+            probe_at: 0,
+        },
+    ]
+}
+
+/// What the once-per-hour rule replays for an hour is the record that hour was FIRST METERED with,
+/// whatever second of the hour a further record of it reports: a record is recorded as it arrives
+/// and `MeterUsage` states "You can't modify values after they're recorded", so a further record —
+/// which only the `ClientToken` regime can add, the hour being no de-duplication key there — joins
+/// the ledger without repointing what the hour answers, backdated inside the hour as readily as
+/// stamped later in it.
+///
+/// So after the hour has taken backdated records, a token-less report of the quantity the hour was
+/// metered with still replays the FIRST record's id — it is not refused as a duplicate — and a
+/// token-less report of a quantity only a backdated record carries is a duplicate of that hour
+/// rather than a replay of that record.
+#[tokio::test]
+async fn a_backdated_report_of_a_metered_hour_does_not_repoint_what_it_replays() {
+    for row in backdated_rows() {
+        // A store of its own per row, so the hour is free when the row begins.
+        let (router, engine) = seeded();
+        let hour_start = shared_hour_start();
+        let case = row.case;
+
+        // The hour is metered by a token-less report, the regime the rule belongs to.
+        let first = token_less_report(row.dimension, hour_start, row.first.at, &row.first.quantity);
+        let answer = ok_call(&router, "MeterUsage", &first).await;
+        let first_id = metering_record_id(case, &answer);
+
+        let mut later_ids: Vec<String> = Vec::new();
+        for (index, report) in row.later.iter().enumerate() {
+            let later_case = format!("{case} (further report {})", index + 1);
+            let request = request_for(row.dimension, report, hour_start, index + 1);
+            let later = ok_call(&router, "MeterUsage", &request).await;
+            let later_id = metering_record_id(&later_case, &later);
+            assert_ne!(
+                later_id, first_id,
+                "case {later_case:?}: a report under a fresh ClientToken takes a record of its \
+                 own, got {later}"
+            );
+            assert!(
+                !later_ids.contains(&later_id),
+                "case {later_case:?}: every further report takes a record of its own, but it \
+                 replayed {later_id} out of {later_ids:?}"
+            );
+            later_ids.push(later_id);
+        }
+        let metered = 1 + row.later.len();
+        assert_eq!(
+            ledger_len(&engine),
+            metered,
+            "case {case:?}: the hour holds every report the row sent, got {} record(s)",
+            ledger_len(&engine)
+        );
+
+        // The hour still replays the record it was FIRST metered with, whichever second of the
+        // hour the probe names.
+        let probe = token_less_report(
+            row.dimension,
+            hour_start,
+            row.probe_at,
+            &row.first.quantity,
+        );
+        let replay = ok_call(&router, "MeterUsage", &probe).await;
+        assert_eq!(
+            metering_record_id(case, &replay),
+            first_id,
+            "case {case:?}: a token-less report of the metered hour replays the record it was \
+             first metered with ({first_id}), got {replay}"
+        );
+
+        // And the quantity it is compared against is that record's: a quantity only a backdated
+        // record of the hour carries is a duplicate, never a replay of it.
+        for (index, report) in row.later.iter().enumerate() {
+            if fragment_quantity(&report.quantity) == fragment_quantity(&row.first.quantity) {
+                continue;
+            }
+            let later_case = format!("{case} (the quantity of further report {})", index + 1);
+            let other = token_less_report(
+                row.dimension,
+                hour_start,
+                3_000 + i64::try_from(index).expect("a report index fits in an i64"),
+                &report.quantity,
+            );
+            expect_error(
+                &router,
+                &later_case,
+                "MeterUsage",
+                &other,
+                400,
+                "DuplicateRequestException",
+            )
+            .await;
+        }
+
+        assert_eq!(
+            ledger_len(&engine),
+            metered,
+            "case {case:?}: a token-less report meters nothing further in a metered hour, got {} \
+             record(s)",
+            ledger_len(&engine)
+        );
+    }
+}

@@ -71,6 +71,11 @@ pub use auto_ml_job_admission::*;
 pub mod auto_ml_run;
 pub use auto_ml_run::*;
 
+/// The PUBLICATION of what an AutoML job's run produced, and the stage of the work at which
+/// it appears in Amazon S3: see `state/auto_ml_artifact.rs`.
+pub mod auto_ml_artifact;
+pub use auto_ml_artifact::*;
+
 /// SERVING an inference from a model this emulator's own training produced: the variant an
 /// invocation routes to, the artifact behind it, and the prediction it computes. See
 /// `state/model_serving.rs`.
@@ -203,10 +208,23 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    job_already_exists, job_not_running, Job, JobSecondaryStatusPeriod, JOB_ARN_KIND,
-    JOB_KIND_LABEL, JOB_QUOTA, JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED,
-    JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
+    job_already_exists, job_not_deletable, job_not_found, job_not_running, job_type_of_category,
+    Job, JobRun, JobSecondaryStatusPeriod, JobStage, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA,
+    JOB_RUN_ENDS_AFTER, JOB_RUN_STAGE_SPAN, JOB_RUN_WORK_STAGES, JOB_SECONDARY_STATUS_COMPLETED,
+    JOB_SECONDARY_STATUS_EVALUATING, JOB_SECONDARY_STATUS_FAILED, JOB_SECONDARY_STATUS_PUBLISHING,
+    JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED, JOB_SECONDARY_STATUS_STOPPING,
+    JOB_STATUS_COMPLETED, JOB_STATUS_FAILED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED,
     JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
+};
+
+/// The RUN of a job whose workload this service performs: the evaluation its configuration
+/// document declares, the records it reads and the reports it writes. Re-exported below, so a
+/// handler names them as `crate::state::…` like every other slice.
+pub mod job_run;
+pub use job_run::{
+    declared_evaluation, evaluated_dataset_locations, evaluation_failed,
+    record_dataset_job_metadata, run_evaluation_job, DeclaredEvaluation, DeclaredOperation,
+    EvaluatedJob, JobRunOutcome,
 };
 
 /// The job configuration SCHEMA slice: the schemas `DescribeJobSchemaVersion` reports and
@@ -225,8 +243,9 @@ pub use admission::{
     could_not_access_model_data, could_not_assume_role, could_not_find_model_data,
     execution_role_failure_reason, execution_role_is_unassumable, failed_to_download_model_data,
     names_an_s3_location, no_s3_objects_found, s3_input_prefix_does_not_exist, s3_listing_refusal,
-    transform_input_refusal, vpc_placement_refusal, EXECUTION_ROLE_SESSION,
-    PROCESSING_VALIDATION_SESSION, SECURITY_GROUPS_NOT_SPECIFIED, SERVICE_PRINCIPAL,
+    transform_input_refusal, vpc_placement_is_incomplete, vpc_placement_refusal,
+    EXECUTION_ROLE_SESSION, PROCESSING_VALIDATION_SESSION, SECURITY_GROUPS_NOT_SPECIFIED,
+    SERVICE_PRINCIPAL,
 };
 
 /// The Amazon S3 ACCESS slice: the one reading of an Amazon S3 location a request names and
@@ -235,10 +254,11 @@ pub use admission::{
 pub mod s3_access;
 pub use s3_access::{
     arn_partition, first_unreadable_location, first_unreadable_location_as_role,
-    location_no_object, object_action_is_unauthorized_through, object_name_under,
-    object_read_is_unauthorized, object_write_is_unauthorized, ordinary_name, s3_client,
-    s3_client_through, NoObjectAnswer, S3Location, UnreadableLocation, DEFAULT_PARTITION,
-    DELETE_OBJECT_ACTION, GET_OBJECT_ACTION, LIST_BUCKET_ACTION, PUT_OBJECT_ACTION,
+    first_unreadable_required_location_as_role, location_no_object,
+    object_action_is_unauthorized_through, object_name_under, object_read_is_unauthorized,
+    object_write_is_unauthorized, ordinary_name, s3_client, s3_client_through, NoObjectAnswer,
+    RequiredLocation, S3Location, UnreadableLocation, DEFAULT_PARTITION, DELETE_OBJECT_ACTION,
+    GET_OBJECT_ACTION, LIST_BUCKET_ACTION, PUT_OBJECT_ACTION,
 };
 
 /// The OBJECT KEY slice: whether the AWS KMS key an Amazon S3 object is sealed under lets the
@@ -1458,6 +1478,11 @@ pub use app::*;
 pub mod jobs;
 pub use jobs::*;
 
+/// The one sentence every job family refuses a name the account already holds with: see
+/// `state/job_name.rs`.
+pub mod job_name;
+pub use job_name::*;
+
 /// The server-side RUN of an accepted training job — the training data it reads, the model
 /// it fits, the artifact it writes and the metrics it measures: see `state/training_run.rs`.
 pub mod training_run;
@@ -1581,6 +1606,11 @@ pub use lineage_vertex::*;
 /// endpoint produces by itself: see `state/deployment_lineage.rs`.
 pub mod deployment_lineage;
 pub use deployment_lineage::*;
+
+/// The lineage a TRAINING JOB auto-tracks — the entities and edges the run of a job produces by
+/// itself: see `state/training_lineage.rs`.
+pub mod training_lineage;
+pub use training_lineage::*;
 
 /// Every lineage slice under one name, the way `state/lineage.rs` gathers them.
 pub mod lineage;
@@ -4149,6 +4179,20 @@ pub fn mint_opaque_resource_id() -> String {
 /// The `ContainerMode` a model's container hosts its models in when the request named
 /// none: one model per container, as the model's `ContainerMode` enum spells it.
 pub const CONTAINER_MODE_SINGLE_MODEL: &str = "SingleModel";
+
+/// The `ContainerMode` of a container that "hosts … multiple models"
+/// (`ContainerDefinition$Mode`), loading each out of its model-data location ON DEMAND.
+pub const CONTAINER_MODE_MULTI_MODEL: &str = "MultiModel";
+
+/// Whether `container` hosts MULTIPLE models, i.e. its `Mode` is
+/// [`CONTAINER_MODE_MULTI_MODEL`].
+///
+/// A container that states no mode hosts one model ([`materialise_container_mode`]), so the
+/// reading is the same before and after the create's own defaulting step.
+#[must_use]
+pub fn container_hosts_multiple_models(container: &ContainerDefinition) -> bool {
+    container.mode.as_deref() == Some(CONTAINER_MODE_MULTI_MODEL)
+}
 
 /// Fill in what SageMaker itself resolves for a model's container: whether it "hosts a
 /// single model or multiple models" (`ContainerDefinition$Mode`), which a request that

@@ -17,10 +17,11 @@
 //! surfaces read one published revision and each reports its own document from it.
 //!
 //! Every assertion is made on the HTTP answer alone: the subscription-request create and its
-//! reader, the accept that grants a pending ask, and the list, the read, the cancel and the
-//! revoke the granted subscription is reported through. A handler that rebuilds the document
-//! from the producer's entity record as it stands now, or that projects the producer's forms
-//! into a subscription, fails here.
+//! reader, the LISTING of the asks a domain holds, the accept that grants a pending ask, and
+//! the list, the read, the cancel and the revoke the granted subscription is reported through.
+//! A handler that rebuilds the document from the producer's entity record as it stands now,
+//! that projects the producer's forms into a subscription, or that leaves the member out of a
+//! summary, fails here.
 
 use crate::harness::{attribute_project_to, Emulator, DESIGNATION_PROJECT_CONTRIBUTOR};
 use serde_json::{json, Value};
@@ -452,6 +453,141 @@ async fn a_subscribed_listing_reports_the_published_revisions_form_output() {
             catalog.body
         );
     }
+}
+
+/// The asks `domain` holds with the status `status`, as `ListSubscriptionRequests` reports
+/// them: a listing names its filter explicitly, because a request naming no `status` is
+/// answered with the PENDING asks alone ([`crate::subscription_request_listing`]).
+async fn listed_asks(dz: &Emulator, domain: &str, status: &str) -> Vec<Value> {
+    let listed = dz
+        .call(
+            "GET",
+            &format!("/v2/domains/{domain}/subscription-requests?status={status}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "listing the {status} asks: expected 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    listed
+        .body
+        .get("items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_else(|| panic!("the listing reports its asks under items, got {:?}", listed.body))
+}
+
+/// The listed summary of the ask `request` among `items`.
+fn summary_of<'a>(items: &'a [Value], request: &str, label: &str) -> &'a Value {
+    items
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(request))
+        .unwrap_or_else(|| {
+            panic!("case {label:?}: the listing reports the ask {request:?}, got {items:?}")
+        })
+}
+
+#[tokio::test]
+async fn the_listing_of_subscription_requests_reports_each_asks_published_forms() {
+    let (dz, engine) = Emulator::with_engine();
+    let domain = dz
+        .available_domain("listed-subscribed-listing-forms")
+        .await;
+    let producer = dz.project(&domain, "producer").await;
+    let consumer = dz.project(&domain, "consumer").await;
+
+    // One ask per published entity, each awaiting a decision, so one listing reports them all.
+    let mut asked: Vec<(String, &'static str, Option<Value>)> = Vec::new();
+    for (index, case) in forms_cases().into_iter().enumerate() {
+        let type_name = format!("ListedFormsCaseType{index}");
+        asset_type(&dz, &domain, &producer, &type_name).await;
+        let (_, listing) = publish(&dz, &domain, &producer, &type_name, case.asset.clone()).await;
+        // The producing project belongs to somebody else, so the ask awaits a decision; the
+        // caller keeps a membership in it, which is who a decision over what it publishes is
+        // taken by.
+        attribute_project_to(&engine, &domain, &producer, ANOTHER_OWNER);
+        dz.add_member(
+            &domain,
+            &producer,
+            service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID,
+            DESIGNATION_PROJECT_CONTRIBUTOR,
+        )
+        .await;
+        let expected = Some(subscribed_forms_document(
+            &case.expect_name,
+            &case.expect_description,
+        ));
+
+        let created = ask(&dz, &domain, &listing, &consumer).await;
+        assert_eq!(
+            created.get("status").and_then(Value::as_str),
+            Some(SUBSCRIPTION_REQUEST_STATUS_PENDING),
+            "case {:?}: an ask against somebody else's listing awaits a decision, got \
+             {created:?}",
+            case.label
+        );
+        assert_eq!(
+            forms_at(&created, "/subscribedListings/0/item/assetListing/forms"),
+            expected,
+            "case {:?}: the create reports the form DataZone writes about the published \
+             entity, got {created:?}",
+            case.label
+        );
+        let request_id = created
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("the created request reports an id")
+            .to_string();
+        asked.push((request_id, case.label, expected));
+    }
+
+    // The LISTING of those asks reports, for every one of them, the document its own create
+    // reported: the summary projection reads the same published revision, so no ask is
+    // listed without the member and none is listed with another ask's forms.
+    let pending = listed_asks(&dz, &domain, SUBSCRIPTION_REQUEST_STATUS_PENDING).await;
+    assert_eq!(
+        pending.len(),
+        asked.len(),
+        "the listing reports every ask that was made, got {pending:?}"
+    );
+    for (request_id, label, expected) in &asked {
+        let summary = summary_of(&pending, request_id, label);
+        assert_eq!(
+            forms_at(summary, "/subscribedListings/0/item/assetListing/forms"),
+            *expected,
+            "case {label:?}: the listed summary reports the forms the create reported, got \
+             {summary:?}"
+        );
+    }
+
+    // A decision does not change what is published, so the same document is listed once the
+    // ask is resolved — on the other side of the status filter.
+    let (decided_id, decided_label, decided_forms) = asked
+        .first()
+        .cloned()
+        .expect("the table holds at least one case");
+    let accepted = dz
+        .call(
+            "PUT",
+            &format!("/v2/domains/{domain}/subscription-requests/{decided_id}/accept"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case {decided_label:?}: accepting the ask: expected 200, got {} {:?}",
+        accepted.status, accepted.body
+    );
+    let resolved = listed_asks(&dz, &domain, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED).await;
+    let summary = summary_of(&resolved, &decided_id, decided_label);
+    assert_eq!(
+        forms_at(summary, "/subscribedListings/0/item/assetListing/forms"),
+        decided_forms,
+        "case {decided_label:?}: the resolved ask is listed with that same document, got \
+         {summary:?}"
+    );
 }
 
 #[tokio::test]

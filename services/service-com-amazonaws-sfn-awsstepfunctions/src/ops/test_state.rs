@@ -301,6 +301,14 @@ const VARIABLES_NOT_AN_OBJECT: &str = "The value of 'variables' must be a valid 
 /// specified, the default value is `STRICT`."
 const DEFAULT_FIELD_VALIDATION_MODE: &str = "STRICT";
 
+/// What this operation answers a request that carries a `context` and no `mock`.
+///
+/// RECORDED text, and a FIXED sentence with no variable part: "This field may only be
+/// specified if a mock is specified in the same request" (`TestStateInput$context`) is
+/// the rule, and this is the sentence the service states it in.
+const CONTEXT_WITHOUT_MOCK: &str =
+    "TestState does not support context when a mock is not specified.";
+
 /// What this operation answers a `mock` that names BOTH a mocked result and a mocked
 /// error output.
 ///
@@ -662,12 +670,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request."
         let context_override = match (input.context.as_deref(), input.mock.as_ref()) {
             (None, _) => None,
-            (Some(_), None) => {
-                return Err(refuse(
-                    "context may only be specified if a mock is specified in the same request"
-                        .to_string(),
-                ))
-            }
+            (Some(_), None) => return Err(refuse(CONTEXT_WITHOUT_MOCK.to_string())),
             (Some(text), Some(_)) => match serde_json::from_str::<Value>(text) {
                 Ok(value) if value.is_object() => Some(value),
                 Ok(_) => {
@@ -1024,6 +1027,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 after_items_path: inspection.after_items_path,
                 after_item_selector: inspection.after_item_selector,
                 after_item_batcher: inspection.after_item_batcher,
+                after_items_pointer: inspection.after_items_pointer,
                 max_concurrency: inspection.max_concurrency,
                 tolerated_failure_count: inspection.tolerated_failure_count,
                 tolerated_failure_percentage: inspection.tolerated_failure_percentage,

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeactivateCampaignAsset
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeactivateCampaignAsset`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeactivateCampaignAsset::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -116,10 +107,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralmarketing
 // here — hence the `DeactivateCampaignAssetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.partnercentralmarketing#DeactivateCampaignAsset")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it
+// as one of its service-wide errors and this operation's own error list does not name it,
+// so the one failure that is not about the request — a store that is not mounted, a clock
+// that falls on no UTC calendar date — is answered as the modelled server fault rather
+// than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.partnercentralmarketing#DeactivateCampaignAsset",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DeactivateCampaignAssetErrorModeled {
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -174,18 +174,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeactivateCampaignAsset` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeactivateCampaignAssetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeactivateCampaignAsset"))
+        // "Stops a live campaign asset" and "does not delete the asset record": the stored
+        // asset is moved to `INACTIVE` and stays in the campaign, so it can be started
+        // again. Synchronous, so the answer reports the asset as this call leaves it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeactivateCampaignAssetErrorModeled::InternalServerException(
+                crate::state::no_store(),
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        // Whether the campaign has completed is "the UTC date is after its `EndOn`", the
+        // same comparison the reported `CampaignState` makes.
+        let Some(today) = crate::state::utc_date(now) else {
+            return Err(DeactivateCampaignAssetErrorModeled::InternalServerException(
+                crate::state::clock_unavailable(),
+            )
+            .into());
+        };
+        let campaign_not_found = || {
+            DeactivateCampaignAssetErrorModeled::ResourceNotFoundException(
+                crate::state::campaign_not_found(&input.campaign_identifier),
+            )
+        };
+        // A `CampaignIdentifier` names its campaign "by its id or its ARN", so both forms
+        // resolve to the same stored record.
+        let campaign_id = crate::state::campaign_id_of(&input.catalog, &input.campaign_identifier)
+            .ok_or_else(campaign_not_found)?;
+        let mut store = state.lock();
+        let campaign = store
+            .campaign_mut(&input.catalog, &campaign_id)
+            .ok_or_else(campaign_not_found)?;
+
+        // An asset "lives under a campaign", so the stop is authorized on the campaign the
+        // request named: an asset of another campaign, or of the other catalog, is absent
+        // here, as is one that was never minted.
+        let position = campaign
+            .assets
+            .iter()
+            .position(|asset| asset.id == input.campaign_asset_identifier)
+            .ok_or_else(|| {
+                DeactivateCampaignAssetErrorModeled::ResourceNotFoundException(
+                    crate::state::campaign_asset_not_found(&input.campaign_asset_identifier),
+                )
+            })?;
+
+        // "A document, a banner or a landing page is refused with `ASSET_NOT_DEACTIVATABLE`
+        // until the campaign has completed": what such an asset published keeps serving
+        // while the campaign can still activate it again, and the partner fixes one in
+        // place instead. An asset that merely arms a later send has nothing published to
+        // keep, so it is withdrawn at any point in the run window.
+        let completed = crate::state::campaign_state(campaign, &today)
+            == crate::state::CAMPAIGN_STATE_COMPLETED;
+        if !completed && crate::state::stop_awaits_campaign_completion(&campaign.assets[position]) {
+            return Err(DeactivateCampaignAssetErrorModeled::ConflictException(
+                crate::state::asset_not_deactivatable(
+                    &campaign.assets[position].id,
+                    &campaign.id,
+                ),
+            )
+            .into());
+        }
+
+        // "Safe to repeat": the stop writes only where it moves the asset, so repeating it
+        // on an asset already stopped leaves the record exactly as it stands — `UpdatedAt`
+        // included. The campaign's own `State` follows from its assets, so a campaign whose
+        // last live asset this stopped reports itself as no longer `ACTIVE` on the next read
+        // without anything being written for it.
+        let asset = &mut campaign.assets[position];
+        if asset.state != crate::state::CAMPAIGN_ASSET_STATE_INACTIVE {
+            asset.state = crate::state::CAMPAIGN_ASSET_STATE_INACTIVE.to_string();
+            asset.updated_at = now;
+        }
+        Ok(DeactivateCampaignAssetOutput {
+            id: asset.id.clone(),
+            state: asset.state.clone(),
+            // "How the most recent activation attempt ended, which a stop does not change",
+            // and "omitted until a first activation has been attempted". Nothing in this
+            // slice hands an asset to a delivery platform — the same reason the asset a read
+            // reports carries no `LastActivationStatus` — so no attempt has been made and
+            // there is no outcome to report.
+            last_activation_status: None,
+            // `CampaignAssetStateReason` is "why an asset could not be, or was not,
+            // activated or delivered", and carries no member for a stop the partner asked
+            // for; no activation of this store has failed either, so nothing is reported
+            // rather than a reason from that vocabulary that does not hold.
+            state_reason: None,
+        })
     }
 }

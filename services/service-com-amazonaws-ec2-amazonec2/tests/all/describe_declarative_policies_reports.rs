@@ -543,9 +543,11 @@ async fn pages_walk_the_whole_set_exactly_once() {
         );
     }
 
-    // A page size outside the published range (`DeclarativePoliciesMaxResults`, range
-    // 1..1000) is refused rather than clamped.
-    for size in ["0", "1001"] {
+    // A page size BELOW the published range (`DeclarativePoliciesMaxResults`, range 1..1000) is
+    // refused rather than clamped. The other end is not a refusal: this read SERVES a page above
+    // the ceiling its member publishes ([`super::served_page_sizes`]), which is the window the
+    // service behind it checks.
+    for size in ["0", "-1"] {
         let case = format!("a page size of {size}");
         let (status, body) = describe(&router, &[param("MaxResults", size)]).await;
         assert_eq!(

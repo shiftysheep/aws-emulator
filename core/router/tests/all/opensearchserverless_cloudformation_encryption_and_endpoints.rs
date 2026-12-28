@@ -103,14 +103,21 @@ fn emulator() -> MultiServiceRouter {
 
 /// Run `case` on a thread sized for the provisioning walk, so a panic inside it fails the
 /// test.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(name: &str, case: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(DEPLOY_STACK_SIZE)
-        .spawn(case)
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the case runs to completion");
+    fn driven(name: &str, case: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(DEPLOY_STACK_SIZE)
+            .spawn(case)
+            .expect("spawn the sized thread")
+            .join()
+            .expect("the case runs to completion");
+    }
+    driven(name, Box::new(case));
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is what

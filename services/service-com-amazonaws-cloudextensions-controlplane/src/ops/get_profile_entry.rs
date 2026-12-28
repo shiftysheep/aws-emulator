@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(entry) = profile.entry(&input.identifier) else {
             return Err(GetProfileEntryErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(
-                    crate::state::PROFILE_ENTRY_RESOURCE_TYPE,
+                    crate::state::ENTRY_RESOURCE_TYPE,
                     &input.identifier,
                 ),
             )

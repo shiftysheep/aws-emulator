@@ -748,28 +748,71 @@ pub fn model_declares_containers(model: &Model) -> bool {
 /// none holds no model data, which the model's own image may well supply, so it contributes
 /// nothing to settle.
 ///
+/// Whether a location has to HOLD an object follows the container's `Mode`, which is what that
+/// location MEANS: for a `SingleModel` container the value "must point to a single gzip
+/// compressed tar archive" (`ContainerDefinition$ModelDataUrl`), so a location holding no object
+/// names no artifact at all; a container that "hosts … multiple models"
+/// (`ContainerDefinition$Mode`) loads each model out of that location ON DEMAND, so it is a
+/// prefix the caller fills — before or after the model is created — and a prefix holding nothing
+/// yet backs a valid container ([`RequiredLocation`]).
+///
 /// The ONE reading of where a model's model data is, so `CreateModel`'s synchronous resolution
-/// and the deployment's own cannot disagree about which locations a model needs.
+/// and the deployment's own cannot disagree about which locations a model needs, nor about which
+/// of them an empty answer refuses.
 #[must_use]
 pub fn model_data_locations(
     primary: Option<&ContainerDefinition>,
     containers: Option<&[ContainerDefinition]>,
-) -> Vec<String> {
+) -> Vec<DeclaredModelData> {
     primary
         .into_iter()
         .chain(containers.unwrap_or_default())
         .flat_map(|container| {
             let source = container.model_data_source.as_ref();
             let s3_source = source.and_then(|source| source.s3_data_source.as_ref());
+            // Every location of ONE container is read the way that container hosts its
+            // models, because the mode is a statement about the container's model data as a
+            // whole rather than about one member of it.
+            let must_hold_an_object = !super::container_hosts_multiple_models(container);
             [
                 container.model_data_url.clone(),
                 s3_source.map(|source| source.s3_uri.clone()),
                 s3_source.and_then(|source| source.manifest_s3_uri.clone()),
             ]
+            .into_iter()
+            .flatten()
+            .filter(|uri| !uri.is_empty())
+            .map(move |uri| DeclaredModelData {
+                uri,
+                must_hold_an_object,
+            })
+            .collect::<Vec<DeclaredModelData>>()
         })
-        .flatten()
-        .filter(|uri| !uri.is_empty())
         .collect()
+}
+
+/// One Amazon S3 location a model's containers declare their model data at
+/// ([`model_data_locations`]), and whether a location holding no object refuses the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredModelData {
+    /// The location, as the request wrote it.
+    pub uri: String,
+    /// See [`model_data_locations`]: a `SingleModel` container's model data is one archive and
+    /// has to be there; a `MultiModel` container's is the prefix it loads models out of on
+    /// demand, which may still be empty.
+    pub must_hold_an_object: bool,
+}
+
+impl DeclaredModelData {
+    /// This location as the Amazon S3 reading takes one ([`RequiredLocation`]), so the create
+    /// and the deployment ask the same questions about it.
+    #[must_use]
+    pub fn required_location(&self) -> RequiredLocation<'_> {
+        RequiredLocation {
+            uri: self.uri.as_str(),
+            must_hold_an_object: self.must_hold_an_object,
+        }
+    }
 }
 
 /// Where a model's artifacts are: the model data the first of its containers that names any

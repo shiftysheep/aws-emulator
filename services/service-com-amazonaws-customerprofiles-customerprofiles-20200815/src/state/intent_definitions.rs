@@ -266,33 +266,67 @@ pub const INTENT_ERROR_INTENT_NOT_ENABLED: &str = "INTENT_NOT_ENABLED";
 pub const INTENT_ERROR_INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 
 /// The `IntentError$Message` for a requested intent type the intent definition does not
-/// enable: the rule `BatchGetIntentForProfileRequest$Intents` documents ("Intent types that
-/// aren't enabled in the intent definition are returned in Errors with the
-/// INTENT_NOT_ENABLED error code"), as one sentence about the type the entry already names.
+/// enable: the service's own fixed sentence for that failure class, which states the
+/// remediation — enable the intent on the domain and ask again — rather than restating the
+/// rule `BatchGetIntentForProfileRequest$Intents` documents.
 ///
-/// Each of the three sentences interpolates nothing: `IntentError$IntentType` carries the
-/// request-derived half of an entry and `IntentError$Code` its classification, exactly as
-/// the per-item entries of `BatchGetCalculatedAttributeForProfile` are worded.
-pub const INTENT_TYPE_NOT_ENABLED: &str =
-    "The intent type isn't enabled in the intent definition.";
+/// Each of the three sentences below interpolates nothing: `IntentError$IntentType` carries
+/// the request-derived half of an entry and `IntentError$Code` its classification, so the
+/// sentence is fixed per code and selected by [`intent_error_message`] alone.
+pub const INTENT_ERROR_MESSAGE_INTENT_NOT_ENABLED: &str =
+    "This intent is not enabled for the domain. Enable the intent, and try again.";
 
 /// The `IntentError$Message` for an enabled intent type the profile has no recent web
-/// clickstream activity for: "Intents that can't be generated, for example because ... the
-/// profile doesn't have enough recent activity, are returned in Errors"
-/// (`BatchGetIntentForProfile`).
-pub const INTENT_WITHOUT_RECENT_ACTIVITY: &str =
-    "The profile doesn't have enough recent activity to generate this intent.";
+/// clickstream activity for: the service's own fixed sentence for that failure class, which
+/// states that the profile's data is what is missing and that more recorded activity is what
+/// resolves it.
+pub const INTENT_ERROR_MESSAGE_INSUFFICIENT_DATA: &str =
+    "There is not enough profile data to resolve this intent. Try again after more activity \
+     is recorded for the profile.";
 
 /// The `IntentError$Message` for an enabled intent type the service could not generate an
 /// intent for: the sentence the model states for that failure class, which is the
 /// documentation of `InternalServerException` ("An internal service error occurred").
-pub const INTENT_NOT_GENERATED: &str = "An internal service error occurred.";
+pub const INTENT_ERROR_MESSAGE_INTERNAL_SERVER_ERROR: &str = "An internal service error occurred.";
+
+/// The one table the `IntentError$Message` of an entry is read out of, keyed by the
+/// `IntentError$Code` that classifies it: one row per value the `IntentErrorCode` enum
+/// declares (`smithy_query(query="shape", shape="IntentErrorCode")`, also generated as
+/// [`crate::ops::types::INTENT_ERROR_CODE_VALUES`]), so one code always reads the same way
+/// whatever was asked for and whichever operation answered.
+pub const INTENT_ERROR_MESSAGES: [(&str, &str); 3] = [
+    (
+        INTENT_ERROR_INTENT_NOT_ENABLED,
+        INTENT_ERROR_MESSAGE_INTENT_NOT_ENABLED,
+    ),
+    (
+        INTENT_ERROR_INSUFFICIENT_DATA,
+        INTENT_ERROR_MESSAGE_INSUFFICIENT_DATA,
+    ),
+    (
+        INTENT_ERROR_INTERNAL_SERVER_ERROR,
+        INTENT_ERROR_MESSAGE_INTERNAL_SERVER_ERROR,
+    ),
+];
+
+/// The fixed sentence one `IntentErrorCode` is reported with — the row
+/// [`INTENT_ERROR_MESSAGES`] holds for `code`, and nothing at all for a code the enum does
+/// not declare, since every entry this service reports is classified by
+/// [`ungenerated_intent`] into one of those values.
+pub fn intent_error_message(code: &str) -> &'static str {
+    INTENT_ERROR_MESSAGES
+        .iter()
+        .find(|(classified, _)| *classified == code)
+        .map(|(_, message)| *message)
+        .unwrap_or_default()
+}
 
 /// Why one requested intent type is reported in `Errors` rather than as an `IntentResult`:
-/// its `IntentError$Code` and `IntentError$Message`, classified from the state the answer is
-/// read off — whether the intent definition ENABLES the type, and whether the domain holds
-/// recent web clickstream activity for the profile
-/// ([`super::Domain::has_recent_web_analytics_activity`]).
+/// its `IntentError$Code`, classified from the state the answer is read off — whether the
+/// intent definition ENABLES the type, and whether the domain holds recent web clickstream
+/// activity for the profile ([`super::Domain::has_recent_web_analytics_activity`]). The
+/// entry's `IntentError$Message` follows from that code alone
+/// ([`intent_error_message`]).
 ///
 /// "Predictive Intent analyzes the recent web clickstream activity of the profile to
 /// generate the requested intents", so the three classifications are: a type no
@@ -303,34 +337,39 @@ pub const INTENT_NOT_GENERATED: &str = "An internal service error occurred.";
 /// `IntentResult` is the output of the Predictive Intent model, and nothing here runs one —
 /// which is the service's internal-failure class rather than a statement about the profile's
 /// data (`INTERNAL_SERVER_ERROR`).
-pub fn ungenerated_intent(enabled: bool, recent_activity: bool) -> (&'static str, &'static str) {
+pub fn ungenerated_intent(enabled: bool, recent_activity: bool) -> &'static str {
     match (enabled, recent_activity) {
-        (false, _) => (INTENT_ERROR_INTENT_NOT_ENABLED, INTENT_TYPE_NOT_ENABLED),
-        (true, false) => (
-            INTENT_ERROR_INSUFFICIENT_DATA,
-            INTENT_WITHOUT_RECENT_ACTIVITY,
-        ),
-        (true, true) => (INTENT_ERROR_INTERNAL_SERVER_ERROR, INTENT_NOT_GENERATED),
+        (false, _) => INTENT_ERROR_INTENT_NOT_ENABLED,
+        (true, false) => INTENT_ERROR_INSUFFICIENT_DATA,
+        (true, true) => INTENT_ERROR_INTERNAL_SERVER_ERROR,
     }
 }
 
 /// The `ResourceNotFoundException` message for a search key no profile of the domain
 /// matches: "If no profile matches the search key, the operation returns a
-/// ResourceNotFoundException" (`BatchGetIntentForProfile`).
+/// ResourceNotFoundException" (`BatchGetIntentForProfile`), as this surface words that
+/// refusal — the resource kind, the identifier the caller searched BY, and "was not found."
 ///
-/// The `KeyName` the request carried is its only variable part. `KeyValues` is `@sensitive`,
-/// so the values the key was searched by are withheld, exactly as a constraint clause about
-/// a sensitive member withholds its value.
-pub fn intent_search_key_matched_nothing(key_name: &str) -> String {
-    format!("No profile matches the search key '{key_name}'.")
+/// The variable part is what the request searched for, which is the `KeyValues` entry rather
+/// than the `KeyName`: the name is the same for every value of a batch, so naming it would
+/// leave a caller unable to tell WHICH of the values it submitted resolved to nothing. The
+/// values are "one value for each field of the search key"
+/// (`BatchGetIntentForProfileRequest$KeyValues`), so a key with more than one field names
+/// them all, comma-separated in the order the request carried them.
+pub fn intent_search_key_matched_nothing(key_values: &[String]) -> String {
+    format!("Profile {} was not found.", key_values.join(", "))
 }
 
 /// The `BadRequestException` message for a search key more than one profile of the domain
 /// matches: "If more than one profile matches the search key, the operation returns a
-/// BadRequestException" (`BatchGetIntentForProfile`). Worded, and withholding the searched
-/// values, as [`intent_search_key_matched_nothing`] is.
+/// BadRequestException" (`BatchGetIntentForProfile`), as this surface words that refusal —
+/// the input members that together were ambiguous, `KeyName` with the given `KeyValues`,
+/// named as the API spells them.
+///
+/// The `KeyName` the request carried is its only variable part: the values are referred to
+/// as a whole, since what is ambiguous is the key rather than any one of its fields.
 pub fn intent_search_key_matched_many(key_name: &str) -> String {
-    format!("The search key '{key_name}' matches more than one profile.")
+    format!("KeyName {key_name} with the given KeyValues matches more than one profile.")
 }
 
 /// The `StandardIdentifier` naming the web analytics object — the standard object the web
@@ -606,6 +645,129 @@ mod tests {
                 None,
                 "case {case:?}: expected no repeat, got {:?}",
                 duplicate_intent_type(&intents)
+            );
+        }
+    }
+
+    /// RULE: a requested intent type that is not generated is classified into one of the
+    /// values the model's `IntentErrorCode` enum declares, and the sentence the entry carries
+    /// follows from that code alone — one fixed sentence per code, the same whatever state
+    /// the classification was read off.
+    #[test]
+    fn a_classification_names_a_modelled_code_whose_sentence_follows_from_it() {
+        // The values the model's `IntentErrorCode` enum declares, as the generated module
+        // renders them.
+        let published = crate::ops::types::INTENT_ERROR_CODE_VALUES;
+
+        // (case, whether the definition enables the type, whether the profile has recent
+        // activity, the code the pair is classified into)
+        let rows: Vec<(&str, bool, bool, &str)> = vec![
+            (
+                "a type nothing enables, over a profile with no activity",
+                false,
+                false,
+                INTENT_ERROR_INTENT_NOT_ENABLED,
+            ),
+            (
+                "a type nothing enables, over a profile with activity",
+                false,
+                true,
+                INTENT_ERROR_INTENT_NOT_ENABLED,
+            ),
+            (
+                "an enabled type over a profile with no activity",
+                true,
+                false,
+                INTENT_ERROR_INSUFFICIENT_DATA,
+            ),
+            (
+                "an enabled type over a profile with activity",
+                true,
+                true,
+                INTENT_ERROR_INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (case, enabled, recent_activity, expected) in rows {
+            let code = ungenerated_intent(enabled, recent_activity);
+            assert_eq!(
+                code, expected,
+                "case {case:?}: expected the code {expected:?}, got {code:?}"
+            );
+            assert!(
+                published.contains(&code),
+                "case {case:?}: expected a modelled IntentErrorCode, got {code:?}"
+            );
+            assert_eq!(
+                intent_error_message(code),
+                intent_error_message(expected),
+                "case {case:?}: expected one sentence per code, got {:?}",
+                intent_error_message(code)
+            );
+        }
+
+        // Every published code has its own sentence, inside the length
+        // `IntentError$Message` declares (`@length(0..1024)`).
+        let mut sentences: BTreeSet<&str> = BTreeSet::new();
+        for code in published {
+            let message = intent_error_message(code);
+            assert!(
+                (1..=1024).contains(&message.chars().count()),
+                "case {code:?}: expected a sentence inside the declared length, got {message:?}"
+            );
+            assert!(
+                sentences.insert(message),
+                "case {code:?}: expected a sentence of its own, got {message:?} again"
+            );
+        }
+        assert_eq!(
+            sentences.len(),
+            published.len(),
+            "expected one sentence per published code, got {sentences:?}"
+        );
+    }
+
+    /// RULE: the refusals of a search key name different halves of the input — the values
+    /// searched for when nothing matched, the key name when more than one profile matched —
+    /// each in the fixed wording of its error class.
+    #[test]
+    fn the_search_key_refusals_name_the_values_and_the_key_name() {
+        // (case, the values the request carried, the sentence)
+        let unresolved: Vec<(&str, Vec<&str>, &str)> = vec![
+            (
+                "one opaque identifier",
+                vec!["00008044"],
+                "Profile 00008044 was not found.",
+            ),
+            (
+                "one address",
+                vec!["ada@example.com"],
+                "Profile ada@example.com was not found.",
+            ),
+            (
+                "every field of a composite key",
+                vec!["s-1", "s-2"],
+                "Profile s-1, s-2 was not found.",
+            ),
+        ];
+        for (case, values, expected) in unresolved {
+            let values: Vec<String> = values.into_iter().map(str::to_string).collect();
+            let actual = intent_search_key_matched_nothing(&values);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        for (case, key_name) in [
+            ("a predefined key", "_account"),
+            ("a key a caller defined", "SessionKey"),
+        ] {
+            let expected =
+                format!("KeyName {key_name} with the given KeyValues matches more than one profile.");
+            let actual = intent_search_key_matched_many(key_name);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

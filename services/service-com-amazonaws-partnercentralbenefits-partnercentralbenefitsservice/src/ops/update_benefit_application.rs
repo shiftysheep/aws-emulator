@@ -378,7 +378,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Ok(UpdateBenefitApplicationOutput {
                     id: Some(replayed.id),
                     arn: Some(replayed.arn),
-                    revision: Some(replayed.revision.to_string()),
+                    revision: Some(replayed.revision),
                 })
             }
             Ok(None) => {}
@@ -536,10 +536,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             revision,
         });
 
+        // The `Revision` this operation reports is the one rendering of that wire value
+        // this crate has — the rendering every sibling report goes through, and the one
+        // [`crate::state::revision_conflict_refusal`] accepts when the client echoes it on
+        // its next write (see [`crate::state::revision_text`]). The replay path above
+        // reports the same rendering, carried already rendered on
+        // [`crate::state::ReplayedWrite`].
         Ok(UpdateBenefitApplicationOutput {
             id: Some(application.id.clone()),
             arn: Some(application.arn.clone()),
-            revision: Some(revision.to_string()),
+            revision: Some(application.revision_text()),
         })
     }
 }

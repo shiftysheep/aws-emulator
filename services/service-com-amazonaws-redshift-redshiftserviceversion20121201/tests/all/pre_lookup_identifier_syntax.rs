@@ -16,12 +16,19 @@
 //! are told apart by the request alone: a malformed parameter is never reported as
 //! a missing resource.
 //!
+//! The sentence names the parameter the way the validator that judged it reports
+//! it, which is a per-operation attribute: most operations name the member as the
+//! model does, while the paths judged by the check shared with the rest of the RDS
+//! family name it under that family's member, in the spelling that path answers
+//! with.
+//!
 //! The rows span what the rule generalises over: the identifier KIND, the
-//! operation that resolves it (reads, mutations and credential issuance), the way
-//! the value breaks the syntax (past the maximum length, outside the grammar,
-//! outside the modelled expression), and the ADMITTED values either side of each
-//! refusal. The expected sentences are spelled out in this suite rather than taken
-//! from the crate under test, so wording that drifts fails here.
+//! operation that resolves it (reads, mutations and credential issuance), the name
+//! that operation's validator reports, the way the value breaks the syntax (past
+//! the maximum length, outside the grammar, outside the modelled expression), and
+//! the ADMITTED values either side of each refusal. The expected sentences are
+//! spelled out in this suite rather than taken from the crate under test, so
+//! wording that drifts fails here.
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
@@ -72,6 +79,15 @@ fn name_of_length(len: usize) -> String {
         .collect()
 }
 
+/// Which of the two identifier sentences a value is refused with.
+#[derive(Debug, Clone, Copy)]
+enum Refusal {
+    /// Past the documented maximum length.
+    TooLong,
+    /// Inside the maximum length but outside the identifier grammar.
+    OutsideGrammar,
+}
+
 /// POST one action with owned parameters.
 async fn call(emulator: &Emulator, action: &str, params: &[(String, String)]) -> Answer {
     let borrowed: Vec<(&str, &str)> = params
@@ -98,33 +114,62 @@ async fn ask_about_cluster(
     call(emulator, action, &params).await
 }
 
-/// The operations that RESOLVE a `ClusterIdentifier`, with the other members each
-/// needs to reach its own validator: the two the recorded divergence was filed
-/// about, the reads that take the identifier as a filter, the mutations, and the
-/// credential issuance.
-const CLUSTER_SCOPED: &[(&str, &[(&str, &str)])] = &[
-    ("ResumeCluster", &[]),
-    ("PauseCluster", &[]),
+/// One row of [`CLUSTER_SCOPED`]: the operation, the name its validator reports
+/// the offending parameter under, and the other members its request has to carry.
+type ClusterScopedRow = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// The operations that RESOLVE a `ClusterIdentifier`, each with the NAME its own
+/// validator reports the offending parameter under and the other members the
+/// request has to carry to reach that validator: the ones the recorded
+/// divergences were filed about, the reads that take the identifier as a filter,
+/// the mutations, and the credential issuance.
+///
+/// The reported name is a per-operation attribute: most operations name the
+/// member as the model does, while the paths judged by the validator shared with
+/// the rest of the RDS family name it under that family's member, in the spelling
+/// that path answers with.
+const CLUSTER_SCOPED: &[ClusterScopedRow] = &[
+    ("ResumeCluster", "ClusterIdentifier", &[]),
+    ("PauseCluster", "ClusterIdentifier", &[]),
     (
         "ModifyClusterSnapshotSchedule",
+        "ClusterIdentifier",
         &[("ScheduleIdentifier", "nightly-schedule")],
     ),
-    ("RebootCluster", &[]),
-    ("DescribeResize", &[]),
-    ("DescribeClusterDbRevisions", &[]),
-    ("DescribeUsageLimits", &[]),
-    ("DescribeEndpointAccess", &[]),
-    ("DescribeEndpointAuthorization", &[]),
-    ("DescribeTableRestoreStatus", &[]),
-    ("ListRecommendations", &[]),
-    ("ModifyClusterIamRoles", &[]),
-    ("RotateEncryptionKey", &[]),
-    ("CancelResize", &[]),
-    ("FailoverPrimaryCompute", &[]),
-    ("DisableLogging", &[]),
-    ("DeleteCluster", &[("SkipFinalClusterSnapshot", "true")]),
+    ("RebootCluster", "DBInstanceIdentifer", &[]),
+    ("ResizeCluster", "DBInstanceIdentifier", &[]),
+    ("DescribeClusters", "DBInstanceIdentifier", &[]),
+    ("DescribeResize", "ClusterIdentifier", &[]),
+    ("DescribeClusterDbRevisions", "ClusterIdentifier", &[]),
+    ("DescribeUsageLimits", "ClusterIdentifier", &[]),
+    ("DescribeEndpointAccess", "ClusterIdentifier", &[]),
+    ("DescribeEndpointAuthorization", "ClusterIdentifier", &[]),
+    ("DescribeTableRestoreStatus", "ClusterIdentifier", &[]),
+    ("ListRecommendations", "ClusterIdentifier", &[]),
+    ("ModifyClusterIamRoles", "ClusterIdentifier", &[]),
+    ("ModifyCluster", "ClusterIdentifier", &[]),
+    ("ModifyClusterMaintenance", "ClusterIdentifier", &[]),
+    (
+        "ModifyClusterDbRevision",
+        "ClusterIdentifier",
+        &[("RevisionTarget", "1.0.21262")],
+    ),
+    ("RotateEncryptionKey", "ClusterIdentifier", &[]),
+    ("CancelResize", "ClusterIdentifier", &[]),
+    ("FailoverPrimaryCompute", "ClusterIdentifier", &[]),
+    ("DisableLogging", "ClusterIdentifier", &[]),
+    (
+        "DeleteCluster",
+        "ClusterIdentifier",
+        &[("SkipFinalClusterSnapshot", "true")],
+    ),
     (
         "DescribeNodeConfigurationOptions",
+        "ClusterIdentifier",
         &[("ActionType", "resize-cluster")],
     ),
 ];
@@ -144,66 +189,61 @@ async fn a_cluster_identifier_outside_its_documented_syntax_is_refused_before_th
     // The documented maximum of a cluster identifier, read off the rule the crate
     // states it on rather than restated here.
     let max_len = state::CLUSTER_IDENTIFIER_RULE.max_len;
-    let over_long = too_long_message("ClusterIdentifier", max_len);
-    let outside_grammar = invalid_identifier_message("ClusterIdentifier");
 
-    // The forms a value can be outside the syntax in, and the sentence each is
-    // refused with: the LENGTH is judged first, so a value breaking both carries
-    // the length sentence.
-    let malformed: Vec<(String, String, &String)> = vec![
+    // The forms a value can be outside the syntax in, and WHICH of the two
+    // sentences each is refused with: the LENGTH is judged first, so a value
+    // breaking both carries the length sentence.
+    let malformed: Vec<(&str, String, Refusal)> = vec![
         (
-            "one character past the maximum".to_string(),
+            "one character past the maximum",
             name_of_length(max_len + 1),
-            &over_long,
+            Refusal::TooLong,
         ),
         (
-            "far past the maximum".to_string(),
+            "far past the maximum",
             name_of_length(max_len + 192),
-            &over_long,
+            Refusal::TooLong,
         ),
         (
-            "past the maximum and ending in a hyphen".to_string(),
+            "past the maximum and ending in a hyphen",
             format!("{}-", name_of_length(max_len)),
-            &over_long,
+            Refusal::TooLong,
         ),
         (
-            "an underscore".to_string(),
+            "an underscore",
             "has_underscore".to_string(),
-            &outside_grammar,
+            Refusal::OutsideGrammar,
         ),
         (
-            "a trailing hyphen".to_string(),
+            "a trailing hyphen",
             "trailing-hyphen-".to_string(),
-            &outside_grammar,
+            Refusal::OutsideGrammar,
         ),
         (
-            "two consecutive hyphens".to_string(),
+            "two consecutive hyphens",
             "double--hyphen".to_string(),
-            &outside_grammar,
+            Refusal::OutsideGrammar,
         ),
         (
-            "a leading digit".to_string(),
+            "a leading digit",
             "7leading-digit".to_string(),
-            &outside_grammar,
+            Refusal::OutsideGrammar,
         ),
-        (
-            "a dot".to_string(),
-            "dot.name".to_string(),
-            &outside_grammar,
-        ),
+        ("a dot", "dot.name".to_string(), Refusal::OutsideGrammar),
     ];
 
-    for (action, extra) in CLUSTER_SCOPED {
-        for (why, identifier, expected) in &malformed {
+    for (action, parameter, extra) in CLUSTER_SCOPED {
+        for (why, identifier, refusal) in &malformed {
             let case = format!("{action} with {why}");
+            // Each operation's validator names the parameter the way that
+            // operation reports it, so the expected sentence is assembled from
+            // the row's own name.
+            let expected = match refusal {
+                Refusal::TooLong => too_long_message(parameter, max_len),
+                Refusal::OutsideGrammar => invalid_identifier_message(parameter),
+            };
             let answer = ask_about_cluster(&emulator, action, extra, identifier).await;
-            assert_refusal(
-                &case,
-                &answer,
-                400,
-                INVALID_PARAMETER_VALUE,
-                expected.as_str(),
-            );
+            assert_refusal(&case, &answer, 400, INVALID_PARAMETER_VALUE, &expected);
             // The sentence is fixed text: nothing of the value reaches it, so a
             // caller matching it sees the same sentence whatever it sent.
             let message = answer.text("Message").unwrap_or_default();

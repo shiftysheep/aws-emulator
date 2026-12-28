@@ -343,7 +343,13 @@ pub(super) fn call(
         // "fromMillis — Interprets the input field as the number of milliseconds since the Unix
         // epoch and converts it to a timestamp", which is the rendering every timestamp of a
         // result carries ([`format_timestamp`]).
-        "frommillis" => number(0)
+        //
+        // The conversion is defined over a NUMBER, so an operand that is no number has no
+        // instant to name and the call answers nothing for that record: text the document wrote
+        // as a STRING is text whatever digits it spells ([`holds_text`]), so a field holding a
+        // quoted epoch converts to no timestamp — and every function composed over the absent
+        // timestamp answers nothing in turn.
+        "frommillis" => number_operand(args.first(), record, &value(0))
             .and_then(epoch_millis)
             .map(format_timestamp)
             .filter(|rendered| !rendered.is_empty())
@@ -400,20 +406,37 @@ pub(super) fn call(
 /// that group matched, so how long the result would be is a product of the subject's own length
 /// and what the query wrote, and a replacement past that ceiling computes nothing rather than
 /// being built first.
+///
+/// One match's SUBSTITUTION is held to the same ceiling BEFORE it is built: how long it would be
+/// is read off the operands' own lengths ([`substitution_ceiling`]) — the two values a request
+/// chooses, the references the replacement writes and the text one match covers — so the
+/// expansion of a replacement that would repeat a match more times than a computed value may
+/// carry is never allocated at all, which is the same pre-build projection the literal `replace`
+/// above is held to.
 fn pattern_replaced(pattern: &::regex::Regex, subject: &str, replacement: &str) -> Value {
     let mut built = String::new();
     let mut read = 0usize;
+    // How many places the replacement could substitute a captured group at, counted once: a
+    // reference is written with this character, so no expansion can repeat a match more often
+    // than the replacement writes it.
+    let references = replacement.matches(GROUP_REFERENCE).count();
     for captures in pattern.captures_iter(subject) {
         let Some(whole) = captures.get(0) else {
             continue;
         };
-        let mut expanded = String::new();
-        captures.expand(replacement, &mut expanded);
-        let projected = built
+        let kept = built
             .len()
             .saturating_add(whole.start().saturating_sub(read))
-            .saturating_add(expanded.len())
             .saturating_add(subject.len().saturating_sub(whole.end()));
+        // What the substitution could grow to, before it is built: every group a reference names
+        // stands inside the match, so one reference substitutes at most the match's own length.
+        let could_grow_to = substitution_ceiling(replacement.len(), references, whole.len());
+        if !within_value_ceiling(kept.saturating_add(could_grow_to)) {
+            return Value::Null;
+        }
+        let mut expanded = String::new();
+        captures.expand(replacement, &mut expanded);
+        let projected = kept.saturating_add(expanded.len());
         if !within_value_ceiling(projected) {
             return Value::Null;
         }
@@ -425,6 +448,20 @@ fn pattern_replaced(pattern: &::regex::Regex, subject: &str, replacement: &str) 
     Value::Text(built)
 }
 
+/// What a reference to a captured group opens with, in the replacement of a pattern substitution
+/// (`$1`, `${name}`).
+const GROUP_REFERENCE: char = '$';
+
+/// The MOST bytes one substitution could hold: the replacement's own text, plus the text each of
+/// its `references` could stand for — a group named by one stands inside the match, so `matched`
+/// is as long as any one of them can be.
+///
+/// Read off the operands' lengths alone, so a substitution too long to compute is known to be too
+/// long before it is built ([`pattern_replaced`]).
+fn substitution_ceiling(replacement: usize, references: usize, matched: usize) -> usize {
+    replacement.saturating_add(references.saturating_mul(matched))
+}
+
 /// Whether the call's argument names a FIELD the record carries a parsed STRUCTURE under
 /// ([`Record::holds_a_structure`]).
 ///
@@ -434,6 +471,29 @@ fn pattern_replaced(pattern: &::regex::Regex, subject: &str, replacement: &str) 
 /// that is no field of the record is the value it computes, and no structure.
 fn holds_a_structure(argument: Option<&Expr>, record: &Record) -> bool {
     matches!(argument, Some(Expr::Field(field)) if record.holds_a_structure(field))
+}
+
+/// The NUMBER a call's operand names, for a function the query language defines over one: the
+/// number `held` is, and NONE for an operand whose value is TEXT the event's document wrote as a
+/// string ([`Record::texts`]).
+///
+/// A quoted member carries the characters it spells and no number, however much those characters
+/// look like one, so a function defined over a number has nothing to compute from for such a
+/// field and answers nothing for that record — a client cannot tell a field that genuinely holds
+/// a number from one holding text that resembles one unless the two are read by the type the
+/// document gave them. An operand that is no field of the record is the value it computes, read
+/// as the number it is.
+fn number_operand(argument: Option<&Expr>, record: &Record, held: &Value) -> Option<f64> {
+    if holds_text(argument, record) {
+        return None;
+    }
+    held.number()
+}
+
+/// Whether the call's argument names a FIELD the record carries TEXT under
+/// ([`Record::holds_text`]).
+fn holds_text(argument: Option<&Expr>, record: &Record) -> bool {
+    matches!(argument, Some(Expr::Field(field)) if record.holds_text(field))
 }
 
 /// How a NULL value reads as the text a record's field carries: a record's fields are text, so

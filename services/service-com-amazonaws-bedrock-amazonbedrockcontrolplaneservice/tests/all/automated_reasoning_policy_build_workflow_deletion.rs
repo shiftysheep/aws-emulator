@@ -850,7 +850,9 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
     }
 
     // A policy holds as many build workflows as it may, and deleting one frees it for another
-    // build: the start refused while both were there is accepted once one is gone.
+    // build: the start refused while both were there is accepted once one is gone. A policy
+    // builds ONE workflow at a time, so each accepted build is carried past the completion the
+    // clock owes it before the next start.
     let working = start(&emu, &policy_arn, INGEST_CONTENT, Some("build-token-1")).await;
     assert_eq!(
         working.status, 200,
@@ -858,6 +860,7 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
         working.status, working.body
     );
     let working_id = working.text("buildWorkflowId");
+    age_build_workflow(&emu, &policy_arn, &working_id, PAST_THE_BUILD);
     // A second build is admitted; it is the one past the cap that is refused.
     let alongside = start(&emu, &policy_arn, INGEST_CONTENT, Some("build-token-2")).await;
     assert_eq!(
@@ -867,6 +870,7 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
         alongside.status, alongside.body
     );
     let alongside_id = alongside.text("buildWorkflowId");
+    age_build_workflow(&emu, &policy_arn, &alongside_id, PAST_THE_BUILD);
     let blocked = start(&emu, &policy_arn, INGEST_CONTENT, None).await;
     assert_eq!(
         (blocked.status, blocked.error.as_deref()),
@@ -889,6 +893,7 @@ async fn a_deleted_build_workflow_takes_its_artifacts_with_it() {
         freed.status, freed.body
     );
     let freed_id = freed.text("buildWorkflowId");
+    age_build_workflow(&emu, &policy_arn, &freed_id, PAST_THE_BUILD);
 
     // The `clientRequestToken` of a deleted workflow no longer names it: a replay mints a
     // NEW workflow rather than answering with the one that is gone. The workflow started

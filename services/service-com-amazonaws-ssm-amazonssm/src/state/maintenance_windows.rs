@@ -790,6 +790,24 @@ pub fn states_a_schedule_form(schedule: &str) -> bool {
     form_of(schedule).is_some()
 }
 
+/// The DAY-OF-WEEK field the `cron(...)` body of `schedule` states, or `None` for a schedule of
+/// another form or a body stating neither of the two cron layouts.
+///
+/// Read off the six documented fields whichever layout the body states, because the seconds a
+/// seconds-first body states stand in FRONT of those six ([`cron_body_fields`]): the day of the
+/// week is the same field either way. What that field states is what tells one occurrence
+/// pattern from another, which is a question about the resource the schedule is for rather than
+/// about the grammar — so the field is handed out and read where that resource's rule lives
+/// ([`super::associations::schedule_rejection`]).
+#[must_use]
+pub fn stated_cron_day_of_week(schedule: &str) -> Option<&str> {
+    let (ScheduleForm::Cron, body) = form_of(schedule)? else {
+        return None;
+    };
+    let (_, documented) = cron_body_fields(body)?;
+    documented.get(DAY_OF_WEEK_FIELD).copied()
+}
+
 /// The period a `rate(...)` expression states, or `None` for an expression of another form or
 /// one whose period this service cannot read.
 ///
@@ -1747,20 +1765,6 @@ impl ComAmazonawsSsmAmazonssmState {
     pub fn next_maintenance_window_id(&mut self, at: SystemTime) -> String {
         self.maintenance_window_sequence += 1;
         mint_window_id(self.maintenance_window_sequence, at)
-    }
-
-    /// The window `region` holds under the idempotency token `client_token`, or `None`
-    /// when no create carrying that token has run there.
-    pub fn maintenance_window_with_client_token(
-        &self,
-        region: &str,
-        client_token: &str,
-    ) -> Option<&MaintenanceWindowRecord> {
-        self.maintenance_windows
-            .iter()
-            .filter(|((held, _), _)| held == region)
-            .map(|(_, record)| record)
-            .find(|record| record.client_token.as_deref() == Some(client_token))
     }
 }
 

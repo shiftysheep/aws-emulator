@@ -23,6 +23,10 @@
 /// The Avro schema of a MANIFEST, as the Iceberg table specification's manifest-entry schema
 /// declares it: one entry per data file, with the status the commit writing it gave the
 /// entry, the snapshot and sequence number the file was added at, and the file itself.
+///
+/// The schema of a manifest holding the files of a PARTITIONED table carries that table's
+/// partition fields inside the entry's `partition` record ([`manifest_entry_schema`]); this is
+/// the schema of a manifest whose table partitions nothing, whose `partition` record is empty.
 pub const MANIFEST_ENTRY_SCHEMA: &str = r#"{
   "type": "record",
   "name": "manifest_entry",
@@ -47,6 +51,80 @@ pub const MANIFEST_ENTRY_SCHEMA: &str = r#"{
     } }
   ]
 }"#;
+
+/// The member of the entry whose record carries WHICH PARTITION the data file holds, and the
+/// member of the data file that carries that record — the two names a generated schema puts a
+/// table's own partition fields under ([`manifest_entry_schema`]).
+const DATA_FILE_MEMBER: &str = "data_file";
+
+/// See [`DATA_FILE_MEMBER`].
+const PARTITION_MEMBER: &str = "partition";
+
+/// The manifest-entry schema of a table partitioned by `partition_fields` — each as the field's
+/// name and the storage its values are held in — which is [`MANIFEST_ENTRY_SCHEMA`] with those
+/// fields declared inside the entry's `partition` record.
+///
+/// A manifest entry records WHICH PARTITION its data file holds, as a record whose fields are
+/// the table's partition spec, so the schema of a manifest is the table's own: a reader of the
+/// container reads the fields out of the schema the container declares. Every field is optional,
+/// because a transform answers no value for a row whose source column holds none, and each
+/// carries the partition field id Iceberg assigns a spec's fields from. A table that partitions
+/// nothing gets the schema above, whose partition record is empty.
+///
+/// The declaration is written through the JSON writer, into the document the schema above
+/// PARSES to: the fields are placed by the member names they live under rather than by editing
+/// that text, so no spelling of the constant decides whether they are placed at all, and neither
+/// a field's name nor its type can splice anything of its own into the document.
+#[must_use]
+pub fn manifest_entry_schema(
+    partition_fields: &[(String, super::iceberg_partitioning::Kind)],
+) -> String {
+    if partition_fields.is_empty() {
+        return MANIFEST_ENTRY_SCHEMA.to_string();
+    }
+    let declared: Vec<::serde_json::Value> = partition_fields
+        .iter()
+        .enumerate()
+        .map(|(position, (name, kind))| {
+            let id = super::iceberg_partitioning::FIRST_PARTITION_FIELD_ID
+                + i64::try_from(position).unwrap_or_default();
+            ::serde_json::json!({
+                "name": name,
+                // The field is OPTIONAL, which Avro declares as a union of the null type and the
+                // value's own — the branch a value is written in ([`partition_record`]).
+                "type": ["null", kind.avro_type()],
+                "default": ::serde_json::Value::Null,
+                "field-id": id,
+            })
+        })
+        .collect();
+    let written = partitioned_entry_document(declared)
+        .as_ref()
+        .map(::serde_json::Value::to_string);
+    written.unwrap_or_else(|| MANIFEST_ENTRY_SCHEMA.to_string())
+}
+
+/// The entry schema above as the document it parses to, with `declared` as the fields of its
+/// `partition` record — or `None` where that document holds no such record to place them in,
+/// which is a schema this writer does not produce.
+fn partitioned_entry_document(
+    declared: Vec<::serde_json::Value>,
+) -> Option<::serde_json::Value> {
+    let mut document: ::serde_json::Value = ::serde_json::from_str(MANIFEST_ENTRY_SCHEMA).ok()?;
+    let named = |fields: &mut ::serde_json::Value, name: &str| -> Option<usize> {
+        fields.as_array()?.iter().position(|field| {
+            field.get("name").and_then(::serde_json::Value::as_str) == Some(name)
+        })
+    };
+    let entry_fields = document.get_mut("fields")?;
+    let at = named(entry_fields, DATA_FILE_MEMBER)?;
+    let data_file = entry_fields.get_mut(at)?.get_mut("type")?;
+    let file_fields = data_file.get_mut("fields")?;
+    let at = named(file_fields, PARTITION_MEMBER)?;
+    let partition = file_fields.get_mut(at)?.get_mut("type")?;
+    *partition.get_mut("fields")? = ::serde_json::Value::Array(declared);
+    Some(document)
+}
 
 /// The Avro schema of a MANIFEST LIST, as that specification's manifest-file schema declares
 /// it: one entry per manifest a snapshot names, with the counts that manifest holds.
@@ -121,6 +199,12 @@ pub struct ManifestFileEntry {
 
 /// The MANIFEST container holding `entries`, or `None` when the Avro implementation refused
 /// to write it.
+///
+/// UNPARTITIONED tables only: the entries are written under [`MANIFEST_ENTRY_SCHEMA`], whose
+/// partition record holds no field, and a [`DataFileEntry`] states no partition. A writer of a
+/// PARTITIONED table declares the table's own fields ([`manifest_entry_schema`]) and records each
+/// file's partition ([`partition_record`]), which is what a reader resolves a file's partition
+/// through.
 #[must_use]
 pub fn manifest(entries: &[DataFileEntry]) -> Option<Vec<u8>> {
     use ::apache_avro::types::Value;
@@ -225,6 +309,75 @@ fn parsed(document: &str) -> Option<::apache_avro::Schema> {
     ::apache_avro::Schema::parse_str(document).ok()
 }
 
+/// The `partition` record of a manifest entry whose data file holds the partition `values`,
+/// each as the spec field's name and the value that field gives the file's rows.
+///
+/// Every field of the record is declared optional ([`manifest_entry_schema`]), so a value is
+/// written in the branch of that union it belongs to: the null branch for a field whose
+/// transform answered no value, and the value's own branch otherwise.
+#[must_use]
+pub fn partition_record(
+    values: &[(String, super::iceberg_partitioning::Value)],
+) -> ::apache_avro::types::Value {
+    use super::iceberg_partitioning::Value as PartitionValue;
+    use ::apache_avro::types::Value;
+
+    let fields = values
+        .iter()
+        .map(|(name, value)| {
+            let held = match value {
+                PartitionValue::Null => Value::Union(0, Box::new(Value::Null)),
+                PartitionValue::Int(number) => Value::Union(1, Box::new(Value::Int(*number))),
+                PartitionValue::Long(number) => Value::Union(1, Box::new(Value::Long(*number))),
+                PartitionValue::Boolean(flag) => Value::Union(1, Box::new(Value::Boolean(*flag))),
+                PartitionValue::Text(text) => {
+                    Value::Union(1, Box::new(Value::String(text.clone())))
+                }
+            };
+            (name.clone(), held)
+        })
+        .collect();
+    Value::Record(fields)
+}
+
+/// The partition the `partition` record of a manifest entry states, as the fields it holds in
+/// the order the manifest's own schema declares them.
+///
+/// The inverse of [`partition_record`]: a reader of such a container is handed the record the
+/// entry carries, and what each field holds is read out of the union branch it was written in.
+/// A field holding a value of no storage a partition value has carries none.
+#[must_use]
+pub fn partition_values(
+    record: &::apache_avro::types::Value,
+) -> Vec<(String, super::iceberg_partitioning::Value)> {
+    use super::iceberg_partitioning::Value as PartitionValue;
+    use ::apache_avro::types::Value;
+
+    let Value::Record(fields) = record else {
+        return Vec::new();
+    };
+    fields
+        .iter()
+        .map(|(name, held)| {
+            let mut value = held;
+            // An optional field is carried in a union, which the format hands back as the
+            // branch it was written in.
+            while let Value::Union(_, inner) = value {
+                value = inner.as_ref();
+            }
+            let read = match value {
+                Value::Int(number) => PartitionValue::Int(*number),
+                Value::Long(number) => PartitionValue::Long(*number),
+                Value::Boolean(flag) => PartitionValue::Boolean(*flag),
+                Value::String(text) | Value::Enum(_, text) => PartitionValue::Text(text.clone()),
+                Value::Date(days) => PartitionValue::Int(*days),
+                _ => PartitionValue::Null,
+            };
+            (name.clone(), read)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +404,125 @@ mod tests {
                 })
             })
             .collect()
+    }
+
+    /// One row of the manifest table below: what the row is, the fields the table's partition
+    /// spec holds, and the partition one data file of it holds.
+    type PartitionedManifestCase = (
+        &'static str,
+        Vec<(String, super::super::iceberg_partitioning::Kind)>,
+        Vec<(String, super::super::iceberg_partitioning::Value)>,
+    );
+
+    /// RULE: the manifest schema of a partitioned table declares that table's partition fields
+    /// inside the entry's partition record, and a partition written under it reads back as the
+    /// values it was written with.
+    ///
+    /// The rows differ along what the rule generalises over: how many fields the spec holds,
+    /// the storage each one is held in, and a field that holds no value at all.
+    #[test]
+    fn a_manifest_entry_records_the_partition_its_data_file_holds() {
+        use super::super::iceberg_partitioning::{Kind, Value as PartitionValue};
+
+        // (case, the spec's fields, the partition one data file holds)
+        let cases: Vec<PartitionedManifestCase> = vec![
+            ("a table that partitions nothing", Vec::new(), Vec::new()),
+            (
+                "one field, the day of a timestamp",
+                vec![("ts_day".to_string(), Kind::Int)],
+                vec![("ts_day".to_string(), PartitionValue::Int(19_832))],
+            ),
+            (
+                "two fields of different storage",
+                vec![
+                    ("id".to_string(), Kind::String),
+                    ("ts_day".to_string(), Kind::Int),
+                ],
+                vec![
+                    ("id".to_string(), PartitionValue::Text("r-1".to_string())),
+                    ("ts_day".to_string(), PartitionValue::Int(19_832)),
+                ],
+            ),
+            (
+                "a field whose transform answered no value",
+                vec![("ts_day".to_string(), Kind::Int)],
+                vec![("ts_day".to_string(), PartitionValue::Null)],
+            ),
+        ];
+        for (case, spec, partition) in cases {
+            let declared: Vec<(String, Kind)> = spec
+                .iter()
+                .map(|(name, kind)| (name.clone(), *kind))
+                .collect();
+            let schema = manifest_entry_schema(&declared);
+            let parsed_schema = parsed(&schema)
+                .unwrap_or_else(|| panic!("case {case:?}: the schema parses: {schema}"));
+            let mut writer = ::apache_avro::Writer::new(&parsed_schema, Vec::new());
+            let data_file = ::apache_avro::types::Value::Record(vec![
+                (
+                    "content".to_string(),
+                    ::apache_avro::types::Value::Int(CONTENT_DATA),
+                ),
+                (
+                    "file_path".to_string(),
+                    ::apache_avro::types::Value::String("s3://b/t/data/0.parquet".to_string()),
+                ),
+                (
+                    "file_format".to_string(),
+                    ::apache_avro::types::Value::String(DATA_FILE_FORMAT.to_string()),
+                ),
+                ("partition".to_string(), partition_record(&partition)),
+                ("record_count".to_string(), ::apache_avro::types::Value::Long(2)),
+                (
+                    "file_size_in_bytes".to_string(),
+                    ::apache_avro::types::Value::Long(512),
+                ),
+            ]);
+            let entry = ::apache_avro::types::Value::Record(vec![
+                (
+                    "status".to_string(),
+                    ::apache_avro::types::Value::Int(STATUS_ADDED),
+                ),
+                (
+                    "snapshot_id".to_string(),
+                    ::apache_avro::types::Value::Union(
+                        1,
+                        Box::new(::apache_avro::types::Value::Long(7)),
+                    ),
+                ),
+                (
+                    "sequence_number".to_string(),
+                    ::apache_avro::types::Value::Union(
+                        1,
+                        Box::new(::apache_avro::types::Value::Long(1)),
+                    ),
+                ),
+                (
+                    "file_sequence_number".to_string(),
+                    ::apache_avro::types::Value::Union(
+                        1,
+                        Box::new(::apache_avro::types::Value::Long(1)),
+                    ),
+                ),
+                ("data_file".to_string(), data_file),
+            ]);
+            writer
+                .append(entry)
+                .unwrap_or_else(|error| panic!("case {case:?}: the entry is written: {error}"));
+            let body = writer
+                .into_inner()
+                .unwrap_or_else(|error| panic!("case {case:?}: the container closes: {error}"));
+            let read = entries(&body, case);
+            let [entry] = read.as_slice() else {
+                panic!("case {case:?}: one entry was written, got {read:?}");
+            };
+            let held = member(&member(entry, "data_file"), "partition");
+            let actual = partition_values(&held);
+            assert_eq!(
+                actual, partition,
+                "case {case:?}: expected the partition {partition:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a manifest holds one entry per data file the commit added, each naming that

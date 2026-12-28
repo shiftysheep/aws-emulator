@@ -212,6 +212,14 @@ pub struct ContainerRun {
     /// the container (a health-check probe, an execute-command shell) joins it through this, and
     /// a namespace no run names any longer is forgotten with those runs.
     pid_namespace_key: String,
+    /// The INIT PROCESS of this container, for one whose definition asked for one
+    /// ([`StartedRun::init_process`]) — held here because it belongs to the CONTAINER: an init
+    /// "forwards signals and reaps processes" for as long as the container runs, so it is in the
+    /// container's process table for as long as the run is, and it leaves that table when the run
+    /// is forgotten. Held for its LIFETIME alone — dropping the entry is that process ending — so
+    /// nothing reads it, which is what the leading underscore says. `None` for a container that
+    /// asked for none, whose own program is the first process of its namespace.
+    _init_process: Option<ProcessEntry>,
     /// When this run was STARTED, which is the order the ceiling on how many are performed at
     /// once is reclaimed in (see this module's `Bounds`): the run that has been going longest
     /// is the one given up to make room for a container that has just started.
@@ -237,6 +245,41 @@ impl ContainerRun {
         self.layer.held_bytes()
     }
 }
+
+/// The INIT PROCESS of a container whose definition asked for one, started in `namespace` — and
+/// `None` for a container that asked for none, or one with no program of its own to run beside.
+///
+/// `LinuxParameters$initProcessEnabled` is "run an init process inside the container that
+/// forwards signals and reaps processes. This parameter maps to the `--init` option to docker
+/// run", and the init a container runtime runs for that option is the process it execs FIRST,
+/// with the container's own program as its child: so the init takes the first process id of the
+/// container's namespace ([`super::container_pid_namespace::INIT_PID`]) and the program the
+/// container declares runs beside it. Its command line is the init's own over that program,
+/// which is how a runtime execs the two ([`INIT_PROCESS_PROGRAM`]).
+fn container_init_process(
+    stored: &ContainerDefinition,
+    program: Option<&ContainerProgram>,
+    namespace: &ContainerPidNamespace,
+) -> Option<ProcessEntry> {
+    let enabled = stored
+        .linux_parameters
+        .as_ref()
+        .and_then(|parameters| parameters.init_process_enabled)
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let program = program?;
+    namespace.start_container_process(&format!(
+        "{INIT_PROCESS_PROGRAM} -- {}",
+        program.command_line()
+    ))
+}
+
+/// The program a container runtime runs as the init process of a container started with that
+/// option: the init binary the runtime mounts into the container for it, which is where a
+/// container's PID 1 comes from when its own program is not PID 1.
+const INIT_PROCESS_PROGRAM: &str = "/sbin/docker-init";
 
 /// One run this pass may GIVE UP to make room for a container that has just started, as the
 /// candidate the walk picks from: which container it is of, the task it belongs to — so the
@@ -271,6 +314,13 @@ struct StartedRun {
     /// The key of the PROCESS NAMESPACE the container's processes are in
     /// ([`super::container_pid_namespace::pid_namespace_key`]).
     pid_namespace_key: String,
+    /// The INIT PROCESS this container runs beside its own program, for a container whose
+    /// `LinuxParameters$initProcessEnabled` asked for one: "run an init process inside the
+    /// container that forwards signals and reaps processes", which the runtime starts BEFORE the
+    /// container's program — so the init is the first process of the container's namespace and
+    /// the program is one beside it ([`super::container_pid_namespace::INIT_PID`]). Holding the
+    /// entry is what keeps it in that table.
+    init_process: Option<ProcessEntry>,
 }
 
 /// What ONE container's run needs, taken out of the store under its lock.
@@ -297,6 +347,14 @@ pub struct ContainerLaunch {
     /// sit UNDER everything the revision and the launch state, so a name one of those spells is
     /// what the process sees.
     environment: BTreeMap<String, String>,
+    /// The environment its IMAGE declares, as the pull of that image reported it
+    /// ([`ContainerRecord::image_declared_environment`]): `config.Env`, whose entries "act as
+    /// defaults and are merged with any specified when creating a container". They sit UNDER
+    /// everything above — the variables Amazon ECS injects, the ones the container's environment
+    /// files state and the ones the revision and the launch declare — so a name any of those
+    /// spells is the value the process sees, and a name only the image spells is the value the
+    /// image baked in.
+    image_environment: BTreeMap<String, String>,
     /// The environment the revision and the launch DECLARE: the container definition's own
     /// `environment` with the launch's `ContainerOverride$environment` applied. It sits over the
     /// variables injected above and over the ones the container's environment FILES state, which
@@ -400,6 +458,13 @@ pub struct ContainerLaunch {
     /// against ([`super::container_python::guest_aws_access`]). Empty for a task holding none,
     /// whose programs then open a connection from no address of the account.
     interface_ids: Vec<String>,
+    /// The process id of this container's INIT PROCESS, for a container whose
+    /// `LinuxParameters$initProcessEnabled` asked for one: the program the container declares is
+    /// a child of that process rather than the first process of the namespace, which is what the
+    /// option does — "run an init process inside the container that forwards signals and reaps
+    /// processes". `None` for a container that asked for none, whose program IS that first
+    /// process.
+    init_process_pid: Option<i64>,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -744,6 +809,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .get(&container.container_arn)
                     .cloned()
                     .unwrap_or_default();
+                // And the INIT PROCESS it runs beside its own program, for a container whose
+                // definition asked for one: `LinuxParameters$initProcessEnabled` "run an init
+                // process inside the container that forwards signals and reaps processes. This
+                // parameter maps to the `--init` option to docker run", and an init process is
+                // the one the runtime starts FIRST — so it takes the first process id of the
+                // container's namespace and the container's own program is a child of it, which
+                // is what makes that program not PID 1
+                // ([`super::container_pid_namespace::INIT_PID`]). Forked here, under this
+                // store's lock and before the session performing the program is built, so the
+                // order the two processes are started in is the runtime's own.
+                let init_process = container_init_process(stored, program.as_ref(), &pid_namespace);
+                let init_process_pid = init_process.as_ref().map(ProcessEntry::pid);
                 started.push(StartedRun {
                     container_arn: container.container_arn.clone(),
                     signals: Arc::clone(&signals),
@@ -751,12 +828,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     layer: layer.clone(),
                     consumption: Arc::clone(&consumption),
                     pid_namespace_key: namespace_key.clone(),
+                    init_process,
                 });
                 launches.push(ContainerLaunch {
                     container_arn: container.container_arn.clone(),
                     task_arn: task.task_arn.clone(),
                     program,
                     environment,
+                    // What its IMAGE declares, which the variables above are merged over.
+                    image_environment: container
+                        .image_declared_environment
+                        .iter()
+                        .cloned()
+                        .collect(),
                     declared_environment,
                     // The environment files this container takes, read where the run is
                     // performed for the same reason its secrets are: reading one is a call to
@@ -840,6 +924,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // ([`super::container_insights`]).
                     watched_over_published_periods: task.container_instance_arn.is_some()
                         || self.cluster_collects_container_insights(&task.cluster_arn),
+                    // And the init process it runs beside its own program, forked above: the
+                    // program is a child of it rather than the first process of the namespace.
+                    init_process_pid,
                 });
             }
             for started in started {
@@ -854,6 +941,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         layer: started.layer,
                         consumption: started.consumption,
                         pid_namespace_key: started.pid_namespace_key,
+                        _init_process: started.init_process,
                         started_at: Instant::now(),
                     },
                 );
@@ -1492,14 +1580,16 @@ async fn run_container<Eng: Send + Sync + 'static>(
     // it could not retrieve starts NO program, so the container reports no exit code —
     // nothing ran to produce one ([`super::container_secrets::fetched_environment`]).
     //
-    // What they are fetched ON TOP OF is the environment the launch composed: the variables
-    // Amazon ECS injects, then the ones the container's environment FILES state
-    // ([`super::container_secrets::environment_file_variables`], read here because reading one
-    // is a call to the service holding the object), then the ones the revision and the launch
-    // declare — "if there are environment variables specified using the `environment` parameter
-    // in a container definition, they take precedence over the variables contained within an
-    // environment file".
-    let mut composed = launch.environment.clone();
+    // What they are fetched ON TOP OF is the environment the launch composed: the variables the
+    // IMAGE declares ("these values act as defaults and are merged with any specified when
+    // creating a container"), then the ones Amazon ECS injects, then the ones the container's
+    // environment FILES state ([`super::container_secrets::environment_file_variables`], read
+    // here because reading one is a call to the service holding the object), then the ones the
+    // revision and the launch declare — "if there are environment variables specified using the
+    // `environment` parameter in a container definition, they take precedence over the variables
+    // contained within an environment file".
+    let mut composed = launch.image_environment.clone();
+    composed.extend(launch.environment.clone());
     composed.extend(environment_file_variables(&callback, &launch.environment_files).await);
     composed.extend(launch.declared_environment.clone());
     let environment = match fetched_environment(&callback, &composed, &launch.secrets).await {
@@ -1574,7 +1664,11 @@ async fn run_container<Eng: Send + Sync + 'static>(
     // process of it for as long as it runs, and so is every utility the program runs, which is
     // what a program reading the process table inside the container sees
     // ([`super::container_pid_namespace`]).
-    .in_pid_namespace(launch.pid_namespace.clone(), &program.command_line())
+    .in_pid_namespace_under(
+        launch.pid_namespace.clone(),
+        &program.command_line(),
+        launch.init_process_pid,
+    )
     // Where this session accounts for what the container's run consumes
     // ([`super::container_consumption`]).
     .with_consumption(Arc::clone(&launch.consumption));

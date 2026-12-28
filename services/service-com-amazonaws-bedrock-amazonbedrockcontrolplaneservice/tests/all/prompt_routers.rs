@@ -503,9 +503,12 @@ async fn a_name_is_unique_per_region() {
              minted is refused as the taken name it asks for, got {:?}",
             again.error
         );
-        // The refusal states the name the request asked for, its one variable part.
-        let expected =
-            crate::prompt_router_name_collision_is_a_conflict::already_exists(name);
+        // The refusal states the name the request asked for and the router holding it, its two
+        // variable parts.
+        let expected = crate::prompt_router_name_collision_is_a_conflict::already_exists(
+            name,
+            crate::prompt_router_name_collision_is_a_conflict::router_id(&held_by),
+        );
         let stated = again
             .body
             .get("message")

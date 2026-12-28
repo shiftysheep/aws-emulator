@@ -16,6 +16,12 @@
 //! it"), then Route 53 is creating it, then it is ready to use; a delete moves the source
 //! through the same three phases. Deriving it means no caller has to poll the source for it
 //! to make progress, and a read never advances it.
+//!
+//! A creating source is also what a REFUSAL is keyed to — a delete of it is refused until the
+//! create has finished — and that refusal is one an AWS SDK client retries by itself, so the
+//! creating phases last longer than such a client's whole retry window
+//! ([`CLIENT_RETRY_WINDOW`]); otherwise the refusal would be answered with a success on the
+//! client's last attempt and no caller would ever observe it.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -25,8 +31,19 @@ use crate::ops::types::{
 };
 use crate::state::{tags_to_list, ComAmazonawsRoute53Awsdnsv20130401State};
 
-/// How long after an accepted create or delete a health check source reaches the terminal
-/// status of that request.
+/// The longest a default AWS SDK client can spend on the automatic retries of ONE refused
+/// call before it raises the refusal to the caller.
+///
+/// `PriorRequestNotComplete` is in the class an AWS SDK retries by itself: the client sends
+/// the same call again rather than reporting it, backing off exponentially — up to five
+/// attempts, the first retry about a second after the call and each following one double the
+/// one before (1 s, 2 s, 4 s, 8 s), so the LAST attempt of such a client can land this long
+/// after the first. A refusal the service stops giving inside this window is one the caller
+/// never sees: the client's last attempt is answered as a success and the refusal is
+/// swallowed by its own retries.
+pub const CLIENT_RETRY_WINDOW: Duration = Duration::from_secs(15);
+
+/// How long after an accepted create a health check source reaches `CREATE_COMPLETED`.
 ///
 /// Nothing in the model documents a duration: "Route 53 creates a health check source
 /// asynchronously, and the initial `HealthCheckSourceStatus` is `CREATE_PENDING`. Call
@@ -34,14 +51,33 @@ use crate::state::{tags_to_list, ComAmazonawsRoute53Awsdnsv20130401State};
 /// checks that use the source" states the progression and no span, so the span is this
 /// emulator's own.
 ///
-/// It is NEVER zero, so a caller that reads the source straight back still observes the
-/// status its request started and the delete of a source still being created is still
-/// refused; and it is SHORT, because a source is provisioned in order to be USED: one client
-/// session has to observe the whole progression a source is created for — `CREATE_PENDING` /
+/// It is LONGER than [`CLIENT_RETRY_WINDOW`], because the creating statuses are the ones a
+/// REFUSAL is keyed to — "the request also fails … if the status of the health check source
+/// is CREATE_PENDING or CREATE_IN_PROGRESS. Wait until the status is CREATE_COMPLETED or
+/// CREATE_FAILED, and then try again" (`DeleteHealthCheckSource`), which this service answers
+/// with `PriorRequestNotComplete` — and that refusal is one a client retries on its own. A
+/// source that settled inside the window of those retries would answer the client's last
+/// attempt with a success, so the refusal a caller is supposed to wait out would reach no
+/// caller at all.
+///
+/// It is still SHORT, because a source is provisioned in order to be USED: one client session
+/// has to observe the whole progression a source is created for — `CREATE_PENDING` /
 /// `CREATE_IN_PROGRESS` -> `CREATE_COMPLETED`, the private health checks that name it, then
 /// `DELETE_PENDING` / `DELETE_IN_PROGRESS` -> the id answering `NoSuchHealthCheckSource` —
-/// which is two of these spans back to back, inside the budget a client allows that sequence.
-pub const SOURCE_PROVISIONING: Duration = Duration::from_secs(3);
+/// which is this span, the retries of a refused delete, and [`SOURCE_DELETE_SPAN`] back to
+/// back, inside the budget a client allows that sequence.
+pub const SOURCE_CREATE_SPAN: Duration = Duration::from_secs(20);
+
+/// How long after an accepted delete a health check source reaches `DELETE_COMPLETED`.
+///
+/// The model documents no duration for the deleting phases either, and no refusal is keyed to
+/// them: a delete of a source that is already being deleted is not refused but answered with
+/// "the current status if deletion of the health check source was already in progress"
+/// (`DeleteHealthCheckSourceResponse$HealthCheckSourceStatus`), and every other operation
+/// addressing such a source answers from the status it reads. Nothing a client retries
+/// therefore has to survive these phases, so the span is the SHORT one — never zero, so a
+/// caller that reads the source straight back still observes the phase its delete started.
+pub const SOURCE_DELETE_SPAN: Duration = Duration::from_secs(3);
 
 /// The status of a source Route 53 has accepted the request to create and has not started
 /// creating (`HealthCheckSourceStatus$CREATE_PENDING`).
@@ -119,6 +155,7 @@ impl StoredHealthCheckSource {
             Some(accepted_at) => phase_of(
                 accepted_at,
                 now,
+                SOURCE_DELETE_SPAN,
                 DELETE_PENDING,
                 DELETE_IN_PROGRESS,
                 DELETE_COMPLETED,
@@ -126,6 +163,7 @@ impl StoredHealthCheckSource {
             None => phase_of(
                 self.created_at,
                 now,
+                SOURCE_CREATE_SPAN,
                 CREATE_PENDING,
                 CREATE_IN_PROGRESS,
                 CREATE_COMPLETED,
@@ -191,23 +229,24 @@ impl StoredHealthCheckSource {
     }
 }
 
-/// Which of the three phases of an accepted request the clock stood in at `now`.
+/// Which of the three phases of an accepted request the clock stood in at `now`, for a
+/// request whose phases take `span` in all.
 ///
 /// The first half of the span is the accepted-but-not-started phase, the second half the
 /// in-progress one, and from the end of the span the request is complete. The span is never
 /// zero, so a caller that reads straight back still sees the first phase and the refusals it
-/// carries, and it is over soon enough for one client session to observe both halves of a
-/// source's lifecycle ([`SOURCE_PROVISIONING`]).
+/// carries ([`SOURCE_CREATE_SPAN`], [`SOURCE_DELETE_SPAN`]).
 fn phase_of(
     accepted_at: Instant,
     now: Instant,
+    span: Duration,
     pending: &'static str,
     in_progress: &'static str,
     completed: &'static str,
 ) -> &'static str {
-    if now >= accepted_at + SOURCE_PROVISIONING {
+    if now >= accepted_at + span {
         completed
-    } else if now >= accepted_at + SOURCE_PROVISIONING / 2 {
+    } else if now >= accepted_at + span / 2 {
         in_progress
     } else {
         pending
@@ -329,24 +368,25 @@ mod tests {
     }
 
     /// RULE: an accepted create holds the source in a creating status — `CREATE_PENDING`,
-    /// then `CREATE_IN_PROGRESS` — for the whole provisioning span and reports
-    /// `CREATE_COMPLETED` from its end, and that span is short enough that one client session
-    /// observes the whole lifecycle a source is created for: a create AND the delete that
-    /// follows it, back to back.
+    /// then `CREATE_IN_PROGRESS` — for the whole creating span and reports `CREATE_COMPLETED`
+    /// from its end, and that span is short enough that one client session observes the whole
+    /// lifecycle a source is created for: a create AND the delete that follows it, back to
+    /// back.
     ///
     /// The rows span what the rule generalises over — how far the clock has moved since the
     /// create was accepted — with each boundary of the span and one instant either side of
     /// it. Nothing waits for the clock: the instant the status is read at is named.
     #[test]
     fn a_created_source_reaches_the_usable_status_within_one_client_session() {
-        // What bounds the span: a caller provisions a source in order to use it and then to
-        // take it down again, so BOTH phases together have to fit in one client's call
-        // sequence, which no AWS SDK gives longer than its own default per-call attempts.
+        // What bounds the spans: a caller provisions a source in order to use it and then to
+        // take it down again, so the create, the retries of the delete refused while it is
+        // creating, and the delete all have to fit in ONE client's call sequence.
+        let whole_session = SOURCE_CREATE_SPAN + CLIENT_RETRY_WINDOW + SOURCE_DELETE_SPAN;
         assert!(
-            SOURCE_PROVISIONING * 2 <= Duration::from_secs(10),
-            "case the span itself: a create and the delete after it take {:?} together, which \
-             no single client session can wait out",
-            SOURCE_PROVISIONING * 2
+            whole_session <= Duration::from_secs(60),
+            "case the spans themselves: a create, the retries of a delete refused while it is \
+             creating, and the delete take {whole_session:?} together, which no single client \
+             session can wait out"
         );
 
         let accepted_at = Instant::now();
@@ -360,27 +400,27 @@ mod tests {
             ),
             (
                 "the last instant before Route 53 starts creating",
-                SOURCE_PROVISIONING / 2 - tick,
+                SOURCE_CREATE_SPAN / 2 - tick,
                 CREATE_PENDING,
             ),
             (
                 "the instant Route 53 starts creating",
-                SOURCE_PROVISIONING / 2,
+                SOURCE_CREATE_SPAN / 2,
                 CREATE_IN_PROGRESS,
             ),
             (
                 "the last instant before the create finishes",
-                SOURCE_PROVISIONING - tick,
+                SOURCE_CREATE_SPAN - tick,
                 CREATE_IN_PROGRESS,
             ),
             (
                 "the instant the create finishes",
-                SOURCE_PROVISIONING,
+                SOURCE_CREATE_SPAN,
                 CREATE_COMPLETED,
             ),
             (
                 "long after the create finished",
-                SOURCE_PROVISIONING * 10,
+                SOURCE_CREATE_SPAN * 10,
                 CREATE_COMPLETED,
             ),
         ];
@@ -402,7 +442,7 @@ mod tests {
         // Every instant inside the span is a creating one, wherever in it a caller's attempt
         // falls, which is what the delete of such a source is refused for.
         for tenth in 0..10 {
-            let elapsed = SOURCE_PROVISIONING * tenth / 10;
+            let elapsed = SOURCE_CREATE_SPAN * tenth / 10;
             let source = creating(accepted_at);
             let got = source.status_at(accepted_at + elapsed);
             assert!(
@@ -413,14 +453,14 @@ mod tests {
         }
     }
 
-    /// RULE: an accepted delete moves the source through the same three phases of the same
+    /// RULE: an accepted delete moves the source through the same three phases of its own
     /// span, and the source is one the account still holds until the last of them, from which
     /// instant every read of it is a not-found.
     ///
     /// The rows are the delete half of the table above: the same boundaries, read through the
     /// same seam.
     #[test]
-    fn an_accepted_delete_moves_the_source_through_the_deleting_phases_of_the_same_span() {
+    fn an_accepted_delete_moves_the_source_through_the_deleting_phases_of_its_span() {
         let accepted_at = Instant::now();
         let tick = Duration::from_millis(1);
         // (case, how far the clock has moved since the delete was accepted, the status)
@@ -432,27 +472,27 @@ mod tests {
             ),
             (
                 "the last instant before Route 53 starts deleting",
-                SOURCE_PROVISIONING / 2 - tick,
+                SOURCE_DELETE_SPAN / 2 - tick,
                 DELETE_PENDING,
             ),
             (
                 "the instant Route 53 starts deleting",
-                SOURCE_PROVISIONING / 2,
+                SOURCE_DELETE_SPAN / 2,
                 DELETE_IN_PROGRESS,
             ),
             (
                 "the last instant before the delete finishes",
-                SOURCE_PROVISIONING - tick,
+                SOURCE_DELETE_SPAN - tick,
                 DELETE_IN_PROGRESS,
             ),
             (
                 "the instant the delete finishes",
-                SOURCE_PROVISIONING,
+                SOURCE_DELETE_SPAN,
                 DELETE_COMPLETED,
             ),
             (
                 "long after the delete finished",
-                SOURCE_PROVISIONING * 10,
+                SOURCE_DELETE_SPAN * 10,
                 DELETE_COMPLETED,
             ),
         ];
@@ -460,7 +500,7 @@ mod tests {
             // A delete is accepted only once the create has finished, so the source's create
             // is already behind it.
             let mut source = creating(accepted_at);
-            let deleting_at = accepted_at + SOURCE_PROVISIONING;
+            let deleting_at = accepted_at + SOURCE_CREATE_SPAN;
             source.deleting_at = Some(deleting_at);
             let now = deleting_at + elapsed;
             let got = source.status_at(now);
@@ -475,5 +515,76 @@ mod tests {
                  account for as long as it has not reached {DELETE_COMPLETED}"
             );
         }
+    }
+
+    /// RULE: a creating source is what the refusal of its delete is keyed to, and that
+    /// refusal is one an AWS SDK client retries by itself, so the source stays in a creating
+    /// status for longer than such a client spends on the whole of those retries: EVERY
+    /// attempt it makes — the last one included, the one whose answer the caller is given —
+    /// reads a source that is still being created.
+    ///
+    /// The rows span what the rule generalises over: how many attempts the client makes. An
+    /// AWS SDK retries a throttling-class refusal three times over by default in its standard
+    /// retry mode and five in its legacy one, each retry backing off about twice as long as
+    /// the one before from about a second, so the rows are three, four and five attempts and
+    /// each attempt lands at the running sum of that backoff. Nothing waits for the clock: the
+    /// instant of every attempt is named.
+    #[test]
+    fn a_source_is_still_creating_at_every_attempt_of_a_client_retrying_a_refused_delete() {
+        // (case, how many attempts the client makes before it raises the refusal)
+        let rows: [(&str, u32); 3] = [
+            (
+                "a client of three attempts, the standard retry mode default",
+                3,
+            ),
+            ("a client of four attempts", 4),
+            (
+                "a client of five attempts, the legacy retry mode default",
+                5,
+            ),
+        ];
+        let accepted_at = Instant::now();
+        for (case, attempts) in rows {
+            // Where each attempt of this client falls, measured from the create it follows:
+            // the first right after it, and every retry one backoff further on.
+            let mut lands_at = Vec::with_capacity(attempts as usize);
+            let mut at = Duration::ZERO;
+            let mut backoff = Duration::from_secs(1);
+            for _ in 0..attempts {
+                lands_at.push(at);
+                at += backoff;
+                backoff *= 2;
+            }
+            let last = *lands_at.last().expect("a client makes at least one attempt");
+            assert!(
+                last <= CLIENT_RETRY_WINDOW,
+                "case {case:?}: its last attempt lands {last:?} after the create, which is \
+                 outside the window the spans are chosen against ({CLIENT_RETRY_WINDOW:?})"
+            );
+            for (attempt, at) in lands_at.into_iter().enumerate() {
+                let source = creating(accepted_at);
+                let got = source.status_at(accepted_at + at);
+                assert!(
+                    matches!(got, CREATE_PENDING | CREATE_IN_PROGRESS),
+                    "case {case:?}: attempt {} lands {at:?} after the create and must still \
+                     read a source being created, got {got}",
+                    attempt + 1
+                );
+                assert!(
+                    !source.is_usable_at(accepted_at + at),
+                    "case {case:?}: attempt {} lands {at:?} after the create, when the source \
+                     is still {got} and so not one a health check may use",
+                    attempt + 1
+                );
+            }
+        }
+
+        // What the rows stand on: the creating span outlasts the whole retry window, so there
+        // is no client whose last attempt is answered with a success.
+        assert!(
+            SOURCE_CREATE_SPAN > CLIENT_RETRY_WINDOW,
+            "the creating span is {SOURCE_CREATE_SPAN:?}, which does not outlast the \
+             {CLIENT_RETRY_WINDOW:?} a client spends retrying the refusal it carries"
+        );
     }
 }

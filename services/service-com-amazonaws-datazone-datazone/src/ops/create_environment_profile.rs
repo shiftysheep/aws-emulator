@@ -189,11 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         use crate::state::{
-            caller_user_id, now_ms, EnvironmentProfile, ResourceKind, DOMAIN_STATUS_AVAILABLE,
+            acting_identity_arn, now_ms, EnvironmentProfile, ResourceKind, DOMAIN_STATUS_AVAILABLE,
             MAX_ENVIRONMENT_PROFILES_PER_DOMAIN,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateEnvironmentProfileErrorModeled::InternalServerException(
@@ -286,6 +289,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the profile, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let profile = EnvironmentProfile {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -296,7 +302,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             aws_account_id: input.aws_account_id,
             aws_account_region: input.aws_account_region,
             user_parameters: input.user_parameters,
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             // Nothing has updated the profile yet, so its last update IS its creation.
             updated_at_ms: now,

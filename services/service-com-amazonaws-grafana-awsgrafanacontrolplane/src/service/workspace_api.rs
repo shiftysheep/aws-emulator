@@ -396,7 +396,10 @@ fn org_response(workspace: &Workspace) -> Response {
 
 /// One `{"message": ...}` answer, the envelope the Grafana HTTP API states a
 /// refusal in.
-fn json(status: u16, message: &str) -> Response {
+///
+/// Reached from this service's front door as well, which answers a request to this API that
+/// arrived while the store was not mounted: that answer is this same envelope.
+pub(crate) fn json(status: u16, message: &str) -> Response {
     let body = ::serde_json::json!({ "message": message });
     Response {
         status,

@@ -6,10 +6,9 @@
 //! RULE: **every WAFv2 operation addressed by a protected resource's ARN answers a
 //! well-formed ARN of a documented resource form whose owning service holds no such resource
 //! with HTTP 400 and that answer's one fixed sentence, and binds nothing — the ASSOCIATION
-//! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, in the
-//! class the KIND of resource is refused in (the catalogue of protected-resource forms
-//! carries it: `WAFNonexistentItemException` for a load balancer ARN that names no load
-//! balancer, `WAFUnavailableEntityException` for the other kinds), and the reads of a binding
+//! (`AssociateWebACL`), which is the call that has to RETRIEVE the resource itself, as a
+//! target it could not retrieve (`WAFUnavailableEntityException`, whatever KIND of resource
+//! the ARN names), and the reads of a binding
 //! this service holds (`GetWebACLForResource`, `DisassociateWebACL`) with
 //! `WAFNonexistentItemException` for every kind, the binding being what does not exist for
 //! them.**
@@ -49,7 +48,7 @@ pub(crate) const NONEXISTENT_ITEM_SENTENCE: &str =
     "AWS WAF couldn’t perform the operation because your resource doesn’t exist.";
 
 /// The same, for `WAFUnavailableEntityException` — the class the ASSOCIATION answers for an
-/// unresolvable ARN of every kind but a load balancer.
+/// unresolvable ARN, whatever kind of resource it names.
 pub(crate) const UNAVAILABLE_ENTITY: &str = "WAFUnavailableEntityException";
 pub(crate) const UNAVAILABLE_ENTITY_SENTENCE: &str =
     "AWS WAF couldn’t retrieve the resource that you requested. Retry your request.";
@@ -331,8 +330,8 @@ struct Kind {
 
 /// Every operation of the association surface that is addressed by a protected resource's
 /// ARN, the request body it takes for one, and the refusal class it answers an ARN whose
-/// owner holds nothing with — the association write, in the class `absent_association` names
-/// for this resource KIND, beside the two reads, which report the binding's absence for every
+/// owner holds nothing with — the association write, in the class `absent_association` names,
+/// beside the two reads, which report the binding's absence for every
 /// kind alike, so the classes are pinned across the surface rather than on one handler.
 fn addressed_by_resource(
     web_acl_arn: &str,
@@ -434,7 +433,7 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
         Kind {
             case: "an Application Load Balancer",
             resource_type: "APPLICATION_LOAD_BALANCER",
-            absent_association: NONEXISTENT_ITEM,
+            absent_association: UNAVAILABLE_ENTITY,
             ghost: sibling_arn(&load_balancer, "loadbalancer/app/ghost-alb/0123456789abcdef"),
             held: load_balancer,
         },
@@ -513,8 +512,8 @@ async fn an_arn_no_owning_service_holds_is_refused_across_the_association_surfac
 }
 
 /// Which identifier of the ARN names nothing does not change the answer: a load balancer ARN
-/// with an unused name, an unused id, or both is refused by the association as a resource that
-/// does not exist, and the load balancer that really exists keeps its binding across every
+/// with an unused name, an unused id, or both is refused by the association as a resource it
+/// could not retrieve, and the load balancer that really exists keeps its binding across every
 /// refusal.
 #[tokio::test]
 async fn any_unused_identifier_in_a_load_balancer_arn_is_refused_the_same_way() {
@@ -551,7 +550,7 @@ async fn any_unused_identifier_in_a_load_balancer_arn_is_refused_the_same_way() 
             row,
             "AssociateWebACL",
             json!({ "ResourceArn": &ghost, "WebACLArn": &web_acl }),
-            NONEXISTENT_ITEM,
+            UNAVAILABLE_ENTITY,
         )
         .await;
         // The refusal changed nothing: the binding the held load balancer carries is still

@@ -93,6 +93,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 automod = { workspace = true }
 hex = { workspace = true }
+# AWS STS, mounted beside this service in the suite that holds the two to one principal: the
+# identity `GetCallerIdentity` attributes to a credential is a record THIS service holds, so
+# the pair is what that rule is observable on. Test-only — nothing in `src/` reaches for STS.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # Generates the real certificates and key pairs the server-certificate tests feed the
 # service, independently of the DER this crate reads.
 rcgen = "0.13"

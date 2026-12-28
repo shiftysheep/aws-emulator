@@ -2,16 +2,18 @@
 
 //! `CreateTokenWithIAM`'s `grantType`, end to end over the wire.
 //!
-//! RULE: a token operation of this API serves exactly the grants its `grantType`
-//! member enumerates, and a `grantType` carrying any other value names no grant flow
-//! of that operation at all — so the REQUEST is malformed and is refused as that:
-//! HTTP 400, `InvalidRequestException`, OAuth `error` `invalid_request` and the fixed
-//! text of that class, whatever client the request names, whatever grant members it
-//! carries and whatever the rejected value looks like. The refusal is never a
-//! credential-level one: `CreateTokenWithIAMRequest` models no client credential, and
-//! the two token operations answer the identical mistake identically. Each served
-//! grant keeps flowing to grant resolution and gets its own modeled refusal (or a
-//! token).
+//! RULE: `CreateTokenWithIAM` serves exactly the grants its `grantType` member
+//! enumerates, and a `grantType` carrying any other value names no grant flow of this
+//! operation at all — so the request names no client this endpoint can issue a token
+//! to (a `clientId` "is an application ARN that has OAuth grants configured", and no
+//! application of this API is configured for a grant flow it does not serve) and the
+//! request is turned away as that: HTTP 401, `InvalidClientException`, OAuth `error`
+//! `invalid_client` and the fixed text of that class, whatever client the request
+//! names, whatever grant members it carries and whatever the rejected value looks
+//! like. Each served grant keeps flowing to grant resolution and gets its own modeled
+//! refusal (or a token). The sibling `CreateToken` authenticates a client credential
+//! of its own and answers ITS unserved `grantType` as the malformed request it is, so
+//! the two routes genuinely differ on this one class.
 //!
 //! Every case drives the service through the router the production emulator serves,
 //! using the harness the device-flow suite beside this file builds.
@@ -22,7 +24,7 @@ use service_com_amazonaws_ssooidc_awsssooidcservice as ssooidc;
 use ssooidc::state::{
     DESCRIPTION_ASSERTION_REQUIRED, DESCRIPTION_AUTHORIZATION_CODE_REQUIRED,
     DESCRIPTION_INVALID_ASSERTION, DESCRIPTION_INVALID_AUTHORIZATION_CODE,
-    DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
+    DESCRIPTION_INVALID_CLIENT, DESCRIPTION_INVALID_REFRESH_TOKEN, DESCRIPTION_INVALID_REQUEST,
     DESCRIPTION_INVALID_SUBJECT_TOKEN, DESCRIPTION_REFRESH_TOKEN_REQUIRED,
     DESCRIPTION_SUBJECT_TOKEN_REQUIRED, GRANT_TYPE_AUTHORIZATION_CODE, GRANT_TYPE_DEVICE_CODE,
     GRANT_TYPE_JWT_BEARER, GRANT_TYPE_REFRESH_TOKEN, GRANT_TYPE_TOKEN_EXCHANGE,
@@ -91,31 +93,31 @@ fn unserved_grant_types() -> Vec<Unserved> {
 /// Assert the whole refusal of one unserved `grantType`: the status, the modeled
 /// shape named by both the body and the error-type header, the OAuth `error` code,
 /// the fixed text of the class, and that the rejected value is not echoed back.
-async fn assert_malformed_request(emulator: &Emulator, case: &str, body: &Value) {
+async fn assert_unusable_client(emulator: &Emulator, case: &str, body: &Value) {
     let (status, error_type, response) = emulator
         .post_with_error_type(IAM_TOKEN_PATH, REGION, body)
         .await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400, got {status} with {response}"
+        status, 401,
+        "case {case:?}: expected HTTP 401, got {status} with {response}"
     );
     assert!(
-        error_shape(&response).contains("InvalidRequestException"),
-        "case {case:?}: expected the InvalidRequestException shape, got {response}"
+        error_shape(&response).contains("InvalidClientException"),
+        "case {case:?}: expected the InvalidClientException shape, got {response}"
     );
     assert!(
         error_type
             .as_deref()
-            .is_some_and(|named| named.contains("InvalidRequestException")),
-        "case {case:?}: expected the InvalidRequestException error-type header, got {error_type:?}"
+            .is_some_and(|named| named.contains("InvalidClientException")),
+        "case {case:?}: expected the InvalidClientException error-type header, got {error_type:?}"
     );
     assert_eq!(
         (
             response["error"].as_str(),
             response["error_description"].as_str(),
         ),
-        (Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
-        "case {case:?}: expected the fixed invalid-request refusal, got {response}"
+        (Some("invalid_client"), Some(DESCRIPTION_INVALID_CLIENT)),
+        "case {case:?}: expected the fixed invalid-client refusal, got {response}"
     );
     let rejected = body["grantType"].as_str().unwrap_or_default();
     assert!(
@@ -128,13 +130,13 @@ async fn assert_malformed_request(emulator: &Emulator, case: &str, body: &Value)
     );
 }
 
-/// RULE (above): a `grantType` outside the four `CreateTokenWithIAM` serves refuses
-/// the request as the malformed one it is, whatever client it names and whatever that
-/// client registered. The table spans the unserved values; the clients span an
-/// ARN this service holds nothing for, a registration that named every grant it can
-/// and one restricted to the grant the sibling operation serves.
+/// RULE (above): a `grantType` outside the four `CreateTokenWithIAM` serves turns the
+/// request away as a client this endpoint cannot issue a token to, whatever client it
+/// names and whatever that client registered. The table spans the unserved values; the
+/// clients span an ARN this service holds nothing for, a registration that named every
+/// grant it can and one restricted to the grant the sibling operation serves.
 #[tokio::test]
-async fn an_unserved_grant_type_refuses_the_request_as_a_malformed_request() {
+async fn an_unserved_grant_type_refuses_the_request_as_an_unusable_client() {
     let emulator = Emulator::new();
 
     let (every_grant_id, _) = emulator
@@ -178,7 +180,7 @@ async fn an_unserved_grant_type_refuses_the_request_as_a_malformed_request() {
                  got {grant_type:?}"
             );
             let case = format!("{case} presented by {client_case}");
-            assert_malformed_request(
+            assert_unusable_client(
                 &emulator,
                 &case,
                 &json!({"clientId": client_id, "grantType": grant_type}),
@@ -246,7 +248,7 @@ async fn an_unserved_grant_type_is_refused_whatever_else_the_request_carries() {
     ];
 
     for (case, body) in rows {
-        assert_malformed_request(&emulator, case, &body).await;
+        assert_unusable_client(&emulator, case, &body).await;
     }
 
     // Nothing was spent and nothing was minted by the refused requests: the served
@@ -405,13 +407,14 @@ fn refusal(status: u16, response: &Value) -> Refusal {
     }
 }
 
-/// RULE (above): a `grantType` neither token operation serves is the same malformed
-/// request on both of them, so an SDK sees ONE status and ONE error class for the
-/// identical mistake whichever route it sent it to. The rows span every table value
-/// outside both served catalogs; the device-code grant is left out because
-/// `CreateToken` serves it.
+/// RULE (above): the two token routes do NOT answer an unserved `grantType` alike —
+/// `CreateTokenWithIAM` has no client credential to judge and turns the request away as
+/// a client it cannot issue a token to (401 `invalid_client`), while `CreateToken`,
+/// which authenticates a `clientSecret`, refuses the same value as the malformed
+/// request it is (400 `invalid_request`). The rows span every table value outside both
+/// served catalogs; the device-code grant is left out because `CreateToken` serves it.
 #[tokio::test]
-async fn both_token_routes_answer_an_unserved_grant_type_alike() {
+async fn each_token_route_answers_an_unserved_grant_type_with_its_own_class() {
     let emulator = Emulator::new();
     let (client_id, client_secret) = emulator.registered_client(json!({})).await;
 
@@ -441,18 +444,29 @@ async fn both_token_routes_answer_an_unserved_grant_type_alike() {
         let on_iam_route = refusal(iam_status, &iam_response);
         let on_token_route = refusal(status, &response);
         assert_eq!(
-            on_iam_route, on_token_route,
-            "case {case:?}: the two token routes must answer the identical mistake alike, \
-             got {on_iam_route:?} on {IAM_TOKEN_PATH} and {on_token_route:?} on /token"
-        );
-        assert_eq!(
             (
                 on_iam_route.status,
                 on_iam_route.error.as_deref(),
                 on_iam_route.description.as_deref(),
             ),
+            (401, Some("invalid_client"), Some(DESCRIPTION_INVALID_CLIENT)),
+            "case {case:?}: expected the fixed invalid-client refusal on {IAM_TOKEN_PATH}, \
+             got {iam_response}"
+        );
+        assert_eq!(
+            (
+                on_token_route.status,
+                on_token_route.error.as_deref(),
+                on_token_route.description.as_deref(),
+            ),
             (400, Some("invalid_request"), Some(DESCRIPTION_INVALID_REQUEST)),
-            "case {case:?}: expected the fixed malformed-request refusal, got {iam_response}"
+            "case {case:?}: expected the fixed malformed-request refusal on /token, \
+             got {response}"
+        );
+        assert_ne!(
+            on_iam_route, on_token_route,
+            "case {case:?}: the two routes answer this mistake differently, got \
+             {on_iam_route:?} on both"
         );
     }
 

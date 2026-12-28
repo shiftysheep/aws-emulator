@@ -577,30 +577,24 @@ const SAML_KEY_DESCRIPTOR_ANCESTRY: usize = 4;
 /// — publishes nothing of its values but a length and an alphabet (len 22..64, pattern
 /// `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`), and AWS
 /// publishes no entity-type prefix for it the way the "IAM identifiers" page of the IAM User
-/// Guide does for a user, a role or a certificate. So an id of this type is OPAQUE: every
+/// Guide does for a user, a role or a certificate. So a key id of this type is OPAQUE: every
 /// character is base32 ([`BASE32_ALPHABET`], uppercase alphanumerics), none of them spelling
 /// out what minted the value, and the count is the type's minimum length.
 ///
-/// The alphabet is the type's own in either id family this type covers: an id whose
+/// `SAMLPrivateKey$KeyId` names the value nothing but "the unique identifier for the SAML
+/// private key", so nothing narrows its characters below the type's own alphabet: an id whose
 /// characters were narrowed to the sixteen a digest is written in would publish the shape of
 /// a value COMPUTED over the resource's inputs rather than of one the service MINTED, and
-/// telling those two apart is exactly what a client keying off an opaque id does.
+/// telling those two apart is exactly what a client keying off an opaque id does. The other
+/// member of this type names its value a uuid, which is a narrower family: see
+/// [`uuid_hex_from_counter`].
 pub const PRIVATE_KEY_ID_CHARACTERS: usize = 22;
-
-/// How many characters a minted `GetSAMLProvider$SAMLProviderUUID` carries.
-///
-/// The member names the provider's identifier a uuid, and a uuid is 32 characters once the
-/// four `-` separators `privateKeyIdType`'s `^[A-Z0-9]+$` admits none of are dropped, which
-/// sits inside that type's len 22..64. Only the WIDTH comes from the uuid spelling: the
-/// characters are drawn from the type's own alphabet, as every id of this type is
-/// ([`PRIVATE_KEY_ID_CHARACTERS`]).
-const SAML_PROVIDER_UUID_CHARACTERS: usize = 32;
 
 /// What the counter behind a minted `SAMLProviderUUID` is keyed with, so the provider uuids
 /// and the private key ids — two id families of one opaque type, each counted from its own
 /// sequence — are drawn from independent mixes and a key id is never a provider uuid
-/// ([`opaque_id`]). Keying the counter is what a visible prefix would
-/// otherwise have to do, and it leaves no trace of the family in the value.
+/// ([`opaque_id`], [`uuid_hex_from_counter`]). Keying the counter is what a visible prefix
+/// would otherwise have to do, and it leaves no trace of the family in the value.
 const SAML_PROVIDER_UUID_FAMILY_KEY: u64 = 0x5A4D_4C50_524F_5649;
 
 /// What the counter behind a minted `SAMLPrivateKey$KeyId` is keyed with, for the same
@@ -3879,6 +3873,25 @@ fn unique_id_of_length(prefix: &str, seq: u64, suffix_len: usize) -> String {
 /// counted from their own sequences do not spell one id twice.
 fn opaque_id(family: u64, seq: u64, characters: usize) -> String {
     unique_id_of_length("", seq ^ family, characters)
+}
+
+/// The uuid at position `seq` of the id family keyed by `family`, spelled as the 32 hex
+/// digits of its 128 bits in upper case and nothing else.
+///
+/// An identifier member whose name says the value is a UUID carries a uuid, so its value is
+/// 128 bits written in hex ([`uuid_from_counter`]'s spelling); where the member's type admits
+/// no `-` (`GetSAMLProvider$SAMLProviderUUID` targets `privateKeyIdType`, pattern
+/// `^[A-Z0-9]+$`, `smithy_query(query="shape", shape="privateKeyIdType")`) the separators are
+/// dropped and the digits are upper-cased, which is the only spelling that is both a uuid and
+/// a value of the type — 32 characters, inside its len 22..64.
+///
+/// Unique for the same reason [`opaque_id`] is: `seq` is bijectively mixed into the value and
+/// `family` keys the counter, so two families counted from their own sequences do not spell
+/// one id twice.
+fn uuid_hex_from_counter(family: u64, seq: u64) -> String {
+    uuid_from_counter(seq ^ family)
+        .replace('-', "")
+        .to_ascii_uppercase()
 }
 
 /// SplitMix64's finalizer: a bijection on `u64` that scatters consecutive inputs.

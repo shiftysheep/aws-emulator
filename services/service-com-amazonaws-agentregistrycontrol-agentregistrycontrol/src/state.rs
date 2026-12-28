@@ -17,13 +17,14 @@ use ::aws_smithy_types::DateTime;
 use crate::ops::types::{
     ApprovalConfiguration, AutoDetection, AutoDetectionConfiguration,
     CustomMetadataSchemaConfiguration, Descriptors, DiscoveryConfiguration,
-    EncryptionConfiguration, Provenance, PublisherAssociation, RegistryRecordPublisherAssociation,
+    EncryptionConfiguration, Provenance, RegistryRecordPublisherAssociation,
 };
 
 mod artifact;
 mod custom_metadata;
 mod descriptor_payload;
 mod mcp_server_schema;
+mod paging;
 mod patch;
 mod publishers;
 mod quarantine;
@@ -57,6 +58,16 @@ pub use quarantine::*;
 pub use record_visibility::{
     document_refusal as record_visibility_document_refusal, RecordVisibility,
     RecordVisibilityRefusal, NO_CONFIG,
+};
+
+/// The paging rule every paginated list of this service follows: the opaque `nextToken` it
+/// hands out and the cursor one resumes at, how a token from elsewhere is refused, how many
+/// entries a page carries, and the lookahead that decides whether a token is owed. See
+/// [`paging`].
+pub use paging::{
+    decode_page_token, encode_page_token, page_size, resume_after, take_page,
+    ASSOCIATIONS_PAGE_SCOPE, CANNOT_PARSE, COLLECTION_SCOPE_NOUN, DEFAULT_PAGE_SIZE,
+    PUBLISHERS_PAGE_SCOPE, REGISTRIES_PAGE_SCOPE, REGISTRY_SCOPE_NOUN,
 };
 
 /// Applying the PATCH wrappers an update operation of this service takes: a leaf wrapper
@@ -168,21 +179,6 @@ pub fn record_not_found_message(record_id: &str) -> String {
     format!("Registry record with ID {record_id} not found.")
 }
 
-/// How this service states that a registry cannot be deleted while it still holds
-/// registry records.
-///
-/// The ONE place this sentence is written, for the same reason as the not-found sentences
-/// above. Its fixed text names the precondition and what the caller has to do about it;
-/// the one variable part is the registry's own ARN, taken from the stored registry (the
-/// value its create answered) rather than from the request, since `RegistryIdentifier`
-/// also admits the bare id and the sentence quotes an ARN.
-pub fn registry_not_empty_message(registry_arn: &str) -> String {
-    format!(
-        "Cannot delete registry '{registry_arn}' because it contains registry records. \
-         Delete all registry records before deleting the registry."
-    )
-}
-
 /// How this service states that a name a create asked for is already held by a live
 /// resource of the same class in the same scope: the class, the requested name in single
 /// quotes so a client can read it back out of the sentence, and the scope the name has to
@@ -228,12 +224,6 @@ pub const NOT_SUBMITTABLE_IN_STATUS: &str =
 /// when the resource they name is removed; this cap bounds what is left, oldest first,
 /// so a long-lived process cannot accumulate tokens for ever.
 const MAX_IDEMPOTENCY_ENTRIES: usize = 4_096;
-
-/// The page `ListRegistryRecords` returns when the caller names no `maxResults`, so one
-/// small request cannot serialise an entire registry. It is `MaxResults`' own documented
-/// maximum (range 1..100), and the caller pages on with `nextToken` exactly as it would
-/// with an explicit `maxResults`.
-pub const DEFAULT_PAGE_SIZE: usize = 100;
 
 // Status values below are the wire values of `RegistryStatus` and
 // `RegistryRecordStatus`; the full catalogues are
@@ -852,7 +842,7 @@ pub struct ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
     /// Every publisher association, keyed by the ARN of the registry record it binds — "a
     /// registry record can have only one publisher association". Ordered for the same reason
     /// as [`Self::publishers`].
-    pub associations: BTreeMap<String, PublisherAssociation>,
+    pub associations: BTreeMap<String, StoredAssociation>,
     /// `<operation>#<clientToken>` -> what that call answered, and the parameters it
     /// answered them for. The operation is part of the key, so one token reused across
     /// two different creates cannot make one replay the other's answer.
@@ -886,6 +876,9 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
             });
         };
         let mut removed: Vec<(String, String)> = Vec::new();
+        // Every record ARN the removed registries carried: the records go with the
+        // registry, so what named them goes too.
+        let mut removed_records: Vec<String> = Vec::new();
         self.registries.retain(|_, registry| {
             if let Some(pending) = registry.pending.clone() {
                 if pending.due_at <= now {
@@ -902,6 +895,9 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                         }
                         RegistryTransition::Removed => {
                             removed.push((registry.name.clone(), registry.registry_arn.clone()));
+                            removed_records.extend(
+                                registry.records.values().map(|record| record.record_arn.clone()),
+                            );
                             return false;
                         }
                     }
@@ -980,6 +976,13 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
             // The registry and its records are gone, so the tokens that named them are
             // of no use to anybody: a replay of that create mints a new resource.
             self.forget_idempotency_under(&registry_arn);
+        }
+        // A publisher association names the registry record it binds, so a record carried
+        // away with its registry releases its association just as a record deleted on its
+        // own does: an association for a record that is no longer there would be a claim
+        // that the record exists.
+        for record_arn in removed_records {
+            self.associations.remove(&record_arn);
         }
         for publisher_arn in removed_publishers {
             self.forget_idempotency_under(&publisher_arn);
@@ -1096,6 +1099,53 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
         self.associations
             .get(record_arn)
             .map(record_publisher_association)
+    }
+
+    /// The public identifier the association of the record `record_arn` names assigns a
+    /// record named `name` whose type is `record_type`, or `None` where that record holds no
+    /// association.
+    ///
+    /// The identity and kind segments of a public identifier are read off the RECORD, so the
+    /// identifier a record holds follows the record's name and type: an operation that
+    /// changes either asks for the identifier they give and stores it back
+    /// ([`Self::store_public_identifier`]), rather than leaving the association naming values
+    /// the record no longer has.
+    pub fn reminted_public_identifier(
+        &self,
+        record_arn: &str,
+        name: &str,
+        record_type: &str,
+    ) -> Option<String> {
+        self.associations
+            .get(record_arn)
+            .map(|association| association.public_identifier_for(name, record_type))
+    }
+
+    /// The association that already holds `public_identifier`, other than the one the record
+    /// `record_arn` names, or `None` where the identifier is free.
+    ///
+    /// "The public identifier is the record's public-facing name, so two records cannot hold
+    /// one": the ONE place that answers whether an identifier is taken, so making an
+    /// association and changing the name a held identifier is derived from are held to the
+    /// same uniqueness. A record's own association never takes the identifier from it.
+    pub fn public_identifier_holder(
+        &self,
+        public_identifier: &str,
+        record_arn: &str,
+    ) -> Option<&StoredAssociation> {
+        self.associations.values().find(|association| {
+            association.public_identifier == public_identifier
+                && association.record_arn != record_arn
+        })
+    }
+
+    /// Store `public_identifier` as the public identifier of the association the record
+    /// `record_arn` names, where it holds one. The writing half of
+    /// [`Self::reminted_public_identifier`].
+    pub fn store_public_identifier(&mut self, record_arn: &str, public_identifier: String) {
+        if let Some(association) = self.associations.get_mut(record_arn) {
+            association.public_identifier = public_identifier;
+        }
     }
 
     /// The tag set of the resource `addressed` names, to read, or `None` when this state
@@ -1489,40 +1539,6 @@ pub fn registry_arn(region: &str, registry_id: &str) -> String {
 /// The ARN of a record, which the model nests under its registry's ARN.
 pub fn record_arn(registry_arn: &str, record_id: &str) -> String {
     format!("{registry_arn}/record/{record_id}")
-}
-
-/// The opaque `nextToken` a paginated list of this service hands out: it carries the SCOPE
-/// it was issued for — the registry whose records are being listed, or the name of the
-/// collection ([`PUBLISHERS_PAGE_SCOPE`], [`ASSOCIATIONS_PAGE_SCOPE`]) — and the last key of
-/// the page, hex-encoded (the `hex` crate this crate already depends on) so a caller reads
-/// it as nothing but a cursor — and hex satisfies `NextToken`'s `^\S*$`, holding no
-/// whitespace.
-///
-/// The scope is the part before the first `/`, so a cursor that itself carries `/` (a
-/// record's ARN) survives the round trip.
-pub fn encode_page_token(scope: &str, cursor: &str) -> String {
-    ::hex::encode(format!("{scope}/{cursor}"))
-}
-
-/// The scope [`encode_page_token`] names a page of `ListPublishers` with. It is no registry
-/// id (`RegistryId` is 12..16 alphanumerics), so one list's token cannot resume another's.
-pub const PUBLISHERS_PAGE_SCOPE: &str = "publishers";
-
-/// The scope [`encode_page_token`] names a page of `ListPublisherAssociations` with, for the
-/// same reason as [`PUBLISHERS_PAGE_SCOPE`].
-pub const ASSOCIATIONS_PAGE_SCOPE: &str = "associations";
-
-/// The scope [`encode_page_token`] names a page of `ListRegistries` with, for the same reason
-/// as [`PUBLISHERS_PAGE_SCOPE`]: it is no registry id, so a token issued for one list cannot
-/// resume another's.
-pub const REGISTRIES_PAGE_SCOPE: &str = "registries";
-
-/// The cursor a page token resumes after, or `None` when the token is not one this
-/// service issued for `scope` — which is a refusal, not an implicit first page.
-pub fn decode_page_token(scope: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let (issued_for, cursor) = decoded.split_once('/')?;
-    (issued_for == scope && !cursor.is_empty()).then(|| cursor.to_string())
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

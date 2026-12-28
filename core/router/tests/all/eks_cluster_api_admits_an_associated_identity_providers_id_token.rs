@@ -128,13 +128,17 @@ fn cognito_ok(
 /// One user pool of this emulator with one app client, one group and one signed-in user:
 /// the issuer it publishes, the client its tokens are issued for, the group the user is in
 /// and the ID TOKEN of that sign-in.
-struct Provider {
-    issuer: String,
-    client_id: String,
-    group: String,
-    email: String,
-    subject: String,
-    id_token: String,
+///
+/// Shared with the sibling suite that drives the SAME provider through a CloudFormation
+/// stack ([`crate::eks_identity_provider_stack_governs_an_issuers_token`]): one pool, built
+/// once here, rather than a second copy of the sign-in compiled into this target.
+pub(crate) struct Provider {
+    pub(crate) issuer: String,
+    pub(crate) client_id: String,
+    pub(crate) group: String,
+    pub(crate) email: String,
+    pub(crate) subject: String,
+    pub(crate) id_token: String,
 }
 
 /// Create that pool and sign its user in.
@@ -143,7 +147,7 @@ struct Provider {
 /// `https://cognito-idp.<region>.amazonaws.com/<UserPoolId>` — which is also the `iss` claim
 /// of the tokens it mints and the base its key set is published under, so the association
 /// below names the pool's own address rather than a value this suite invented.
-fn signed_in_provider(
+pub(crate) fn signed_in_provider(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     name: &str,
@@ -303,7 +307,7 @@ fn associated(
 }
 
 /// One request to the cluster's published Kubernetes API address presenting `bearer`.
-fn dial(
+pub(crate) fn dial(
     client: &reqwest::blocking::Client,
     origin: &str,
     case: &str,

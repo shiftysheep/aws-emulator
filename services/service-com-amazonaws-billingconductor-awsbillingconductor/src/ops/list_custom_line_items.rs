@@ -18,8 +18,9 @@
 //!
 //! Every reported member is derived from the stored record: `AssociationSize` from the
 //! associations of the item that are IN EFFECT in the billing period read, the charge
-//! details from the flat/percentage value the version in effect carries, and
-//! `CurrencyCode` from the partition of its ARN.
+//! details from the flat/percentage value the version in effect carries, `CurrencyCode`
+//! from the partition of its ARN and `ProductCode` from the product its charges are
+//! presented under (`crate::state::custom_line_item_product_code`).
 //!
 //! ## Shape of an operation
 //!
@@ -217,10 +218,12 @@ fn element(
         charge_details: Some(version.charge_details.clone()),
         currency_code: Some(crate::state::custom_line_item_currency_code(&item.arn).to_string()),
         description: Some(version.description.clone()),
-        // Nothing in this service's surface sets a product code — neither
-        // `CreateCustomLineItem` nor `UpdateCustomLineItem` models a `ProductCode`
-        // member — so it is reported absent rather than invented.
-        product_code: None,
+        // "The product code that's associated with the custom line item": the product
+        // the item's charges are presented under, which is the one value every read of
+        // this item's product answers from (`crate::state::custom_line_item_product_code`).
+        product_code: crate::state::custom_line_item_product_code(
+            version.presentation_service.as_deref(),
+        ),
         billing_group_arn: Some(version.billing_group_arn.clone()),
         creation_time: item.creation_time_millis,
         last_modified_time: version.last_modified_time_millis,

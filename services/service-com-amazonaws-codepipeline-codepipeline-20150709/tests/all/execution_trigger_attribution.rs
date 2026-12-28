@@ -12,12 +12,15 @@
 //! `sts:GetCallerIdentity` answers the same request with — and never a value fixed in this
 //! emulator. One rule for every call that starts an execution, so the same reading holds
 //! for a start and for the rollback that starts a run of its own, each reported beside the
-//! `TriggerType` its own call carries.
+//! `TriggerType` its own call carries. WHICH execution a rollback restored is a different
+//! fact with a modelled member of its own (`PipelineExecution$rollbackMetadata`), asserted
+//! here beside the trigger so the two are not confused for one another.
 //!
 //! The rows differ along what the rule generalises over: which call started the execution
-//! (`StartPipelineExecution`, `RollbackStage`) and which principal signed it (the
+//! (`StartPipelineExecution`, `RollbackStage`), which principal signed it (the
 //! account's own published credential, and a credential IAM minted for a user of the
-//! account) — so no single constant satisfies the table.
+//! account) and, for the rollbacks, which earlier execution the stage was restored to —
+//! so no single constant satisfies the table.
 //!
 //! The identity is created through IAM's OWN wire path (`CreateUser`, `CreateAccessKey`),
 //! with IAM, STS and Amazon S3 mounted on the same engine as this service — exactly how
@@ -284,7 +287,8 @@ async fn settled(router: &MultiServiceRouter, case: &str, execution: &str) -> St
 }
 
 /// RULE: every execution a caller's own call starts reports that call's own `TriggerType`
-/// and the ARN of the principal the call was signed for.
+/// and the ARN of the principal the call was signed for, with what a rollback restored
+/// reported beside it.
 #[tokio::test]
 async fn an_execution_is_attributed_to_the_principal_whose_call_started_it() {
     let router = emulator();
@@ -391,6 +395,9 @@ async fn an_execution_is_attributed_to_the_principal_whose_call_started_it() {
         );
 
         // ... and a rollback of this caller's own, which starts an execution of its own.
+        // Each row restores a DIFFERENT earlier execution, so what each rollback reports
+        // about its target cannot be satisfied by one constant either.
+        let target = rollback_target.clone();
         let rolled = cp_ok(
             &router,
             key,
@@ -398,7 +405,7 @@ async fn an_execution_is_attributed_to_the_principal_whose_call_started_it() {
             &json!({
                 "pipelineName": PIPELINE,
                 "stageName": DEPLOY_STAGE,
-                "targetPipelineExecutionId": rollback_target,
+                "targetPipelineExecutionId": target,
             }),
         )
         .await["pipelineExecutionId"]
@@ -414,6 +421,15 @@ async fn an_execution_is_attributed_to_the_principal_whose_call_started_it() {
             (json!("ManualRollback"), json!(expected)),
             "case {case:?}: a rollback-started execution names the rollback and the \
              principal that made it, got {reported}"
+        );
+        // WHICH execution the stage was restored to is the other half of what a reader of a
+        // rollback needs, and it is reported where the model puts it rather than in the
+        // detail of the event: a client can therefore both attribute the rollback and
+        // correlate it with the execution it restored.
+        assert_eq!(
+            reported["rollbackMetadata"],
+            json!({"rollbackTargetPipelineExecutionId": target}),
+            "case {case:?}: the rollback names the execution it restored, got {reported}"
         );
         assert_eq!(
             settled(&router, case, &rolled).await,

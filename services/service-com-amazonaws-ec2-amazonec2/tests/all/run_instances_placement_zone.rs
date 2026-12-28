@@ -86,11 +86,17 @@ async fn published_zone_ids(router: &MultiServiceRouter, case: &str) -> Vec<Stri
 
 /// The launch parameters of one instance from `image_id`, placed in `zone` where the row
 /// names one at all, and a probe where `dry_run`.
+///
+/// The launch names a CURRENT-generation x86 instance type rather than leaving `InstanceType`
+/// unset: the default EC2 documents is a previous-generation type, which a Region's newest
+/// zone does not offer (`DescribeInstanceTypeOfferings` is where that rule is asserted), and
+/// the rows below place instances in that zone.
 fn launch_params(image_id: &str, zone: Option<&str>, dry_run: bool) -> Vec<Param> {
     let mut params = vec![
         p("ImageId", image_id),
         p("MinCount", "1"),
         p("MaxCount", "1"),
+        p("InstanceType", "t3.micro"),
     ];
     if let Some(zone) = zone {
         params.push(p("Placement.AvailabilityZone", zone));

@@ -17,9 +17,9 @@
 //! ([`anomaly_detector_arn_refusal`]), the key association states
 //! [`failed_to_parse_arn_message`], and an identifier read as a log group name is held to the
 //! bound the service states for both log names ([`log_group_identifier_length_refusal`]). Where a
-//! member's own CONSTRAINT is judged here too, because the boundary walk no longer sees it, the
-//! clause it states is the one that walk would have stated
-//! ([`resource_identifier_class_refusal`]).
+//! member's own CONSTRAINTS are judged here too, because the boundary walk no longer sees them,
+//! the clause each states is the one that walk would have stated
+//! ([`resource_identifier_refusal`]).
 
 use super::*;
 
@@ -186,6 +186,30 @@ pub const RESOURCE_IDENTIFIER_MEMBER: &str = "resourceIdentifier";
 /// admits the `#` the snapshot's does not — see `smithy-model/LOCAL-ADDITIONS.md`).
 pub const RESOURCE_IDENTIFIER_PATTERN: &str = r"^[\w#+=/:,.@\-\*]*$";
 
+/// The fewest characters that member's value may be, as the model declares it:
+/// `ResourceIdentifier` is `@length(min: 1, max: 2048)`
+/// (`smithy_query(query="operation",operation="AssociateKmsKey")`).
+pub const RESOURCE_IDENTIFIER_MIN_CHARS: i64 = 1;
+
+/// The refusal for a `resourceIdentifier` shorter than the `@length` minimum the member declares
+/// ([`RESOURCE_IDENTIFIER_MIN_CHARS`]), or `None` for a value that is at least that long.
+///
+/// The member carries `skip_validation`, which drops the member's constraint traits from the
+/// boundary walk — its bounds as well as its character class — so the bound is judged HERE
+/// instead, against the length the model declares and stated as the clause that walk would have
+/// stated for it (`crate::service::declared_minimum_length_refusal`). A blank identifier is what
+/// this answers: it is shorter than the one character the member admits, so it is the member's
+/// own constraint failure rather than an identifier the surface tried to read as an ARN — which
+/// is what a value the member's bounds ADMIT is read as, however long it is
+/// ([`failed_to_parse_arn_message`]).
+pub fn resource_identifier_length_refusal(value: &str) -> Option<String> {
+    crate::service::declared_minimum_length_refusal(
+        RESOURCE_IDENTIFIER_MEMBER,
+        value.chars().count(),
+        RESOURCE_IDENTIFIER_MIN_CHARS,
+    )
+}
+
 /// [`RESOURCE_IDENTIFIER_PATTERN`] compiled once, over the WHOLE value the way the boundary
 /// walk's own check reads an anchored expression.
 static RESOURCE_IDENTIFIER_CLASS: ::std::sync::LazyLock<::regex::Regex> =
@@ -211,6 +235,23 @@ pub fn resource_identifier_class_refusal(value: &str) -> Option<String> {
             &crate::service::published_pattern_requirement(RESOURCE_IDENTIFIER_PATTERN),
         )
     })
+}
+
+/// Why CloudWatch Logs refuses a `resourceIdentifier` on the member's OWN CONSTRAINTS, or `None`
+/// for a value that satisfies them.
+///
+/// `skip_validation` drops every constraint trait of the member from the boundary walk, so the
+/// ones this service states are judged here instead and in the position that walk would have
+/// reported them: before anything is read, resolved or parsed as an ARN. The `@length` floor is
+/// read first ([`resource_identifier_length_refusal`]) and the character class after it
+/// ([`resource_identifier_class_refusal`]), and one violation is stated, which is what that walk
+/// states for one rejected member.
+///
+/// Asked FIRST by both KMS-key handlers, so a value the member's own constraints reject is that
+/// constraint failure — under the operation's modelled parameter error — rather than an
+/// identifier the surface tried and failed to read.
+pub fn resource_identifier_refusal(value: &str) -> Option<String> {
+    resource_identifier_length_refusal(value).or_else(|| resource_identifier_class_refusal(value))
 }
 
 /// The resource type a log group's ARN names, and the suffix such an ARN carries when it names

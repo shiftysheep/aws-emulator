@@ -458,12 +458,16 @@ async fn a_pushed_manifest_is_stored_and_reported_under_its_own_digest() {
     let v2_manifest = format!(
         "{{\"schemaVersion\":2,\
          \"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\
-         \"config\":{{\"size\":7023,\"digest\":\"{config_digest}\"}}}}"
+         \"config\":{{\"size\":7023,\"digest\":\"{config_digest}\"}},\
+         \"layers\":[{{\"size\":7023,\"digest\":\"{config_digest}\"}}]}}"
     );
     let oci_manifest = "{\"schemaVersion\":2,\
          \"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\
-         \"layers\":[]}";
-    let long_manifest = format!("{{\"schemaVersion\":2,\"history\":\"{}\"}}", "x".repeat(4096));
+         \"layers\":[{\"size\":11}]}";
+    let long_manifest = format!(
+        "{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"history\":\"{}\"}}",
+        "x".repeat(4096)
+    );
 
     let cases: Vec<PushCase<'_>> = vec![
         // case, manifest, tag, media type sent, media type expected back, size expected
@@ -473,11 +477,12 @@ async fn a_pushed_manifest_is_stored_and_reported_under_its_own_digest() {
             Some("v1"),
             None,
             Some("application/vnd.docker.distribution.manifest.v2+json"),
-            // The manifest references one blob, its configuration, and names no `layers`,
-            // so that blob is the whole of the image's content. Its size is the byte
-            // count the registry recorded for the blob it holds — the 18 bytes the layer
-            // upload above carried — and not the 7023 bytes the descriptor claims for it,
-            // nor the manifest document's own length.
+            // The manifest names ONE blob, its configuration, as its config descriptor and
+            // as its only layer — what the recorded probe images push — so that blob is the
+            // whole of the image's content, counted once. Its size is the byte count the
+            // registry recorded for the blob it holds — the 18 bytes the layer upload above
+            // carried — and not the 7023 bytes the descriptor claims for it, nor the
+            // manifest document's own length.
             Some(18),
         ),
         (
@@ -486,13 +491,14 @@ async fn a_pushed_manifest_is_stored_and_reported_under_its_own_digest() {
             Some("oci"),
             Some("application/vnd.oci.image.manifest.v1+json"),
             Some("application/vnd.oci.image.manifest.v1+json"),
-            // An EMPTY `layers` array is a statement: no layer content, so zero bytes.
+            // A layer descriptor naming no blob is a statement: the image declares a layer
+            // and references no content, so zero bytes.
             Some(0),
         ),
         (
             // A `config` descriptor naming no digest references no blob.
             "an untagged push",
-            "{\"schemaVersion\":2,\"config\":{\"size\":1}}",
+            "{\"schemaVersion\":2,\"config\":{\"size\":1},\"layers\":[{\"size\":1}]}",
             None,
             None,
             None,
@@ -506,15 +512,9 @@ async fn a_pushed_manifest_is_stored_and_reported_under_its_own_digest() {
             Some("release-2026-01-01-build-00042"),
             None,
             None,
-            None,
-        ),
-        (
-            "a one-byte manifest, which is still addressable",
-            "{",
-            Some("odd"),
-            Some("text/plain"),
-            Some("text/plain"),
-            None,
+            // Its one layer descriptor names no blob, so the image references no content:
+            // zero bytes, however long the document itself is.
+            Some(0),
         ),
     ];
 
@@ -619,7 +619,7 @@ async fn a_pushed_manifest_is_stored_and_reported_under_its_own_digest() {
 /// asserted value looks like.
 #[tokio::test]
 async fn a_digest_that_disagrees_with_the_manifest_is_refused() {
-    let manifest = "{\"schemaVersion\":2,\"config\":{\"size\":42}}";
+    let manifest = "{\"schemaVersion\":2,\"config\":{\"size\":42},\"layers\":[{\"size\":42}]}";
     let other = manifest_digest("{\"schemaVersion\":2}");
     let cases = [
         ("the digest of another manifest", other.as_str()),
@@ -687,7 +687,7 @@ async fn pushing_what_is_already_stored_is_refused() {
 
     for (case, tag) in cases {
         // One manifest per case, so each row starts from a manifest nothing holds.
-        let manifest = format!("{{\"schemaVersion\":2,\"case\":\"{case}\"}}");
+        let manifest = format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"case\":\"{case}\"}}");
         let mut request = json!({"repositoryName": "repush", "imageManifest": manifest});
         if let Some(tag) = tag {
             request["imageTag"] = json!(tag);
@@ -779,8 +779,9 @@ async fn an_existing_tag_moves_only_where_the_repositorys_mutability_allows_it()
         }
         given_repository(&router, &name, create).await;
 
-        let first = format!("{{\"schemaVersion\":2,\"image\":\"first-{index}\"}}");
-        let second = format!("{{\"schemaVersion\":2,\"image\":\"second-{index}\"}}");
+        let first = format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"first-{index}\"}}");
+        let second =
+            format!("{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"image\":\"second-{index}\"}}");
         let first_digest = manifest_digest(&first);
         let second_digest = manifest_digest(&second);
 
@@ -855,9 +856,9 @@ async fn list_images_filters_and_pages_over_the_stored_pairs() {
     given_repository(&router, "listing", json!({})).await;
 
     // Two tags on one manifest, one tag on another, and a third manifest with none.
-    let two_tagged = "{\"schemaVersion\":2,\"image\":\"two-tags\"}";
-    let one_tagged = "{\"schemaVersion\":2,\"image\":\"one-tag\"}";
-    let untagged = "{\"schemaVersion\":2,\"image\":\"untagged\"}";
+    let two_tagged = "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"image\":\"two-tags\"}";
+    let one_tagged = "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"image\":\"one-tag\"}";
+    let untagged = "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"image\":\"untagged\"}";
     for (manifest, tag) in [
         (two_tagged, Some("v1")),
         (two_tagged, Some("latest")),
@@ -1028,7 +1029,7 @@ async fn describe_repositories_pages_in_a_stable_order() {
 async fn describe_images_refuses_an_identifier_that_names_no_stored_image() {
     let router = emulator();
     given_repository(&router, "lookups", json!({})).await;
-    let manifest = "{\"schemaVersion\":2,\"image\":\"only\"}";
+    let manifest = "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"image\":\"only\"}";
     let digest = manifest_digest(manifest);
     ok(
         &router,
@@ -1131,7 +1132,9 @@ async fn delete_repository_honours_force_and_removes_the_images_with_it() {
                 "PutImage",
                 &json!({
                     "repositoryName": name,
-                    "imageManifest": format!("{{\"schemaVersion\":2,\"n\":{index}}}"),
+                    "imageManifest": format!(
+                        "{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"n\":{index}}}"
+                    ),
                     "imageTag": format!("v{index}"),
                 }),
             )
@@ -1323,7 +1326,9 @@ async fn the_store_and_the_page_it_serves_are_bounded() {
             "PutImage",
             &json!({
                 "repositoryName": name,
-                "imageManifest": format!("{{\"schemaVersion\":2,\"n\":{index}}}"),
+                "imageManifest": format!(
+                    "{{\"schemaVersion\":2,\"layers\":[{{\"size\":1}}],\"n\":{index}}}"
+                ),
             }),
         )
         .await;
@@ -1333,7 +1338,8 @@ async fn the_store_and_the_page_it_serves_are_bounded() {
         "PutImage",
         &json!({
             "repositoryName": name,
-            "imageManifest": "{\"schemaVersion\":2,\"n\":\"one too many\"}",
+            "imageManifest":
+                "{\"schemaVersion\":2,\"layers\":[{\"size\":1}],\"n\":\"one too many\"}",
         }),
     )
     .await;
@@ -1372,7 +1378,7 @@ async fn an_unknown_repository_is_refused_by_every_operation_that_names_one() {
             "PutImage",
             json!({
                 "repositoryName": "missing-repo",
-                "imageManifest": "{\"schemaVersion\":2}",
+                "imageManifest": "{\"schemaVersion\":2,\"layers\":[{\"size\":1}]}",
                 "imageTag": "v1",
             }),
         ),

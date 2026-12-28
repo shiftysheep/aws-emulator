@@ -14,8 +14,9 @@
 //! * the same events are queried by each of the three query languages the model declares
 //!   (`CWLI`, `PPL`, `SQL`), and a SQL statement's `FROM` clause names the log groups it
 //!   reads itself;
-//! * the status reported is the one the query has already reached on the clock, and only a
-//!   query that has started has results;
+//! * the status reported is the one the query's RUN reached — a poll made before that run is
+//!   due waits it out and answers from it — and a query that was stopped before it ran has no
+//!   results;
 //! * every aggregate the `stats` command documents is computed over the group's own values,
 //!   and a record carrying NO value for the grouping field joins no group at all;
 //! * `maxItems` pages the results and the `nextToken` of one query's results continues that
@@ -40,7 +41,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     insights::parse_timestamp, query_results_invalid_query_id_message, QUERY_STATUS_CANCELLED,
-    QUERY_STATUS_COMPLETE, QUERY_STATUS_FAILED, QUERY_STATUS_SCHEDULED,
+    QUERY_STATUS_COMPLETE, QUERY_STATUS_FAILED,
 };
 
 use crate::harness::{base_ms, batch, now_ms, Logs, REGION};
@@ -646,7 +647,8 @@ async fn every_query_language_queries_the_same_events() {
     }
 }
 
-/// The status reported is the one the query has reached, and only a started query has rows.
+/// The status reported is the one the query's run reached, and a query stopped before it ran
+/// has no rows.
 #[tokio::test]
 async fn the_status_reported_is_the_one_the_query_has_reached() {
     let logs = Logs::new();
@@ -658,36 +660,39 @@ async fn the_status_reported_is_the_one_the_query_has_reached() {
         "queryString": "fields @message",
     });
 
-    // Straight after the start the query has not run, so it has no results yet.
+    // The FIRST poll answers FROM the run the start armed: it waits out whatever remains of the
+    // span the start fixed and reports that run's status and rows, rather than a transient
+    // status carrying nothing (`query_first_poll_status` is the suite of that rule).
     let id = start(&logs, &request).await;
-    let scheduled = logs.ok(RESULTS, &json!({"queryId": id})).await;
+    let first = logs.ok(RESULTS, &json!({"queryId": id})).await;
     assert_eq!(
-        scheduled["status"].as_str(),
-        Some(QUERY_STATUS_SCHEDULED),
-        "case straight after the start: a query that has not run yet is \
-         {QUERY_STATUS_SCHEDULED}, got {scheduled}"
-    );
-    assert!(
-        rows(&scheduled).is_empty(),
-        "case straight after the start: a query that has not run has no results, got {scheduled}"
+        first["status"].as_str(),
+        Some(QUERY_STATUS_COMPLETE),
+        "case the first poll: it answers from the run the start armed, got {first}"
     );
     assert_eq!(
-        scheduled["statistics"]["recordsScanned"].as_f64(),
-        Some(0.0),
-        "case straight after the start: nothing was scanned, got {scheduled}"
+        rows(&first).len(),
+        EVENTS.len(),
+        "case the first poll: every event of the window is a row, got {first}"
+    );
+    assert_eq!(
+        first["statistics"]["recordsScanned"].as_f64(),
+        Some(EVENTS.len() as f64),
+        "case the first poll: the events that run scanned are counted, got {first}"
     );
 
-    tokio::time::sleep(past_completion()).await;
+    // A later poll answers the same run: nothing of the span the start armed is left to change,
+    // so looking again reports that run rather than waiting for one.
     let complete = logs.ok(RESULTS, &json!({"queryId": id})).await;
     assert_eq!(
         complete["status"].as_str(),
         Some(QUERY_STATUS_COMPLETE),
-        "case past the spans the start armed: expected {QUERY_STATUS_COMPLETE}, got {complete}"
+        "case a later poll: expected {QUERY_STATUS_COMPLETE}, got {complete}"
     );
     assert_eq!(
         rows(&complete).len(),
         EVENTS.len(),
-        "case past the spans the start armed: every event of the window is a row, got {complete}"
+        "case a later poll: every event of the window is a row, got {complete}"
     );
 
     // Reading the results is a READ: calling it twice answers the same thing.

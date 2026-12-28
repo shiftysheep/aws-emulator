@@ -11,7 +11,8 @@
 //!
 //! > **The authorization endpoint a load balancer sends an unauthenticated client to is the
 //! > hosted authorization server of the user pool its action names — and for a pool of this
-//! > emulator, THIS EMULATOR is what answers there. An authorization answer at the load
+//! > emulator that is the ADDRESS THIS EMULATOR SERVES that server at, because the client
+//! > dials the address it is handed. An authorization answer at the load
 //! > balancer's own authentication callback then authenticates a user exactly when the
 //! > authorization CODE it carries is exchanged for tokens at the authorization server that
 //! > issued it — tied to the request the load balancer redirected by the state it sent and
@@ -151,15 +152,15 @@ async fn cognito(router: &MultiServiceRouter, operation: &str, body: &Value) -> 
 }
 
 /// One request to a hosted page of the pool's authorization server, addressed to the HOST
-/// the pool's domain names — the very host the load balancer's challenge sent the client to,
-/// which this emulator answers for.
+/// the challenge sent the client to — the address this emulator SERVES that pool's hosted
+/// pages at, which is the one a client that followed the challenge dials.
 async fn hosted(
     router: &MultiServiceRouter,
     method: &str,
     target: &str,
     body: &str,
 ) -> (u16, Vec<(String, String)>, String) {
-    hosted_on(router, method, &hosted_ui_host(), target, body).await
+    hosted_on(router, method, EMULATOR_HOST, target, body).await
 }
 
 /// The same, addressed to `host`: what a client handed one authorization endpoint dials.
@@ -206,12 +207,23 @@ async fn hosted_on(
     (status, headers, payload)
 }
 
-/// The HOST the pool's hosted authorization server is reached at: "a prefix value of
-/// myprefix for a user pool in the us-east-1 Region results in a domain of
-/// myprefix.auth.us-east-1.amazoncognito.com" (`CreateUserPoolDomain$Domain` in the user
-/// pools model), in the Region the pool lives in.
-fn hosted_ui_host() -> String {
-    format!("{DOMAIN_PREFIX}.auth.{REGION}.amazoncognito.com")
+/// The host Amazon Cognito PUBLISHES the hosted authorization server of a pool whose prefix
+/// domain is `prefix` on: "a prefix value of myprefix for a user pool in the us-east-1 Region
+/// results in a domain of myprefix.auth.us-east-1.amazoncognito.com"
+/// (`CreateUserPoolDomain$Domain` in the user pools model), in the Region the pool lives in.
+///
+/// It is a name of Amazon Cognito's own zone, so nothing here answers at it: it is the address
+/// of a pool OUTSIDE this emulator, and the fully-qualified name a pool of this emulator is
+/// also reached under.
+fn hosted_ui_host(prefix: &str) -> String {
+    format!("{prefix}.auth.{REGION}.amazoncognito.com")
+}
+
+/// The address this emulator SERVES the hosted authorization server of a pool it holds at:
+/// the endpoint the pool was created through, which is where its managed login pages and
+/// OAuth2 endpoints answer.
+fn served_ui_origin() -> String {
+    format!("https://{EMULATOR_HOST}")
 }
 
 /// `pairs` as `application/x-www-form-urlencoded`, which is both a query and a form body.
@@ -445,13 +457,13 @@ async fn challenge(router: &MultiServiceRouter, fronted: &Fronted, case: &str) -
         .header("location")
         .unwrap_or_else(|| panic!("case {case:?}: the challenge carries no Location"))
         .to_string();
-    // The client is sent to the pool's own hosted authorization endpoint, which is the host
-    // Amazon Cognito's domain names — and which THIS emulator answers for, as the sign-in
-    // every case drives on that very host shows.
+    // The client is sent to the pool's own hosted authorization endpoint, which for a pool
+    // THIS emulator holds is the address this emulator serves that pool's hosted pages at —
+    // as the sign-in every case drives on that very address shows.
     assert!(
         location.starts_with(&format!(
-            "https://{host}/oauth2/authorize?",
-            host = hosted_ui_host()
+            "{origin}/oauth2/authorize?",
+            origin = served_ui_origin()
         )),
         "case {case:?}: expected the pool's hosted authorization endpoint, got {location:?}"
     );
@@ -520,44 +532,55 @@ struct PublishedEndpoint {
     /// The path the rule matches, and the domain its action names.
     pattern: &'static str,
     path: &'static str,
-    domain: &'static str,
+    domain: String,
     /// Whether the domain the action names is one a pool of this emulator is reached under,
     /// so this emulator answers the endpoint the client is sent to.
     served_here: bool,
 }
 
 /// RULE: the authorization endpoint a client is sent to is the hosted authorization server of
-/// the user pool the action names — a prefix domain under Amazon Cognito's own regional name
-/// for it in the Region the pool's ARN names, a fully-qualified domain as it stands — and for
-/// a pool of this emulator that endpoint is answered HERE.
+/// the user pool the action names, at an address the client can DIAL: for a pool THIS emulator
+/// holds — by whichever of its names the action states — the address this emulator serves that
+/// pool's hosted pages at, and for a pool outside it the authority Amazon Cognito publishes
+/// the server on (a fully-qualified domain as it stands, a prefix under Amazon Cognito's own
+/// regional name for it in the Region the pool's ARN names).
 #[tokio::test]
 async fn the_client_is_sent_to_the_pools_own_hosted_authorization_endpoint() {
     let (router, engine) = emulator();
     let fronted = fronted(&router, &engine).await;
 
     // The rows differ along what the rule generalises over: the FORM of the domain the action
-    // names — an Amazon Cognito prefix of a pool this emulator holds, a prefix naming no pool
-    // of it, and a fully-qualified domain name, which IS the name.
+    // names — an Amazon Cognito prefix of a pool this emulator holds, the fully-qualified name
+    // that same pool is reached under, a prefix naming no pool of it, and a fully-qualified
+    // domain naming no pool of it.
+    let fully_qualified = hosted_ui_host(DOMAIN_PREFIX);
     let rows: &[PublishedEndpoint] = &[
         PublishedEndpoint {
             case: "the prefix domain of a pool this emulator holds",
             pattern: "/held*",
             path: "/held",
-            domain: DOMAIN_PREFIX,
+            domain: DOMAIN_PREFIX.to_string(),
+            served_here: true,
+        },
+        PublishedEndpoint {
+            case: "the fully-qualified name of that same pool's domain",
+            pattern: "/qualified*",
+            path: "/qualified",
+            domain: fully_qualified,
             served_here: true,
         },
         PublishedEndpoint {
             case: "a prefix domain naming no pool of this emulator",
             pattern: "/unheld*",
             path: "/unheld",
-            domain: "sign-in-elsewhere",
+            domain: "sign-in-elsewhere".to_string(),
             served_here: false,
         },
         PublishedEndpoint {
             case: "a fully-qualified domain naming no pool of this emulator",
             pattern: "/named*",
             path: "/named",
-            domain: "auth.example.com",
+            domain: "auth.example.com".to_string(),
             served_here: false,
         },
     ];
@@ -577,7 +600,7 @@ async fn the_client_is_sent_to_the_pools_own_hosted_authorization_endpoint() {
                 ),
             ),
             p(&format!("{member}.UserPoolClientId"), &fronted.client_id),
-            p(&format!("{member}.UserPoolDomain"), row.domain),
+            p(&format!("{member}.UserPoolDomain"), &row.domain),
             p(&format!("{member}.Scope"), SCOPE),
             p("Actions.member.2.Type", "fixed-response"),
             p("Actions.member.2.Order", "2"),
@@ -613,14 +636,19 @@ async fn the_client_is_sent_to_the_pools_own_hosted_authorization_endpoint() {
         let location = answered
             .header("location")
             .unwrap_or_else(|| panic!("case {:?}: the challenge carries no Location", row.case));
-        // A domain carrying labels of its own IS the name; a single label is a prefix under
-        // Amazon Cognito's own regional name for it, in the Region the pool's ARN names.
-        let expected = if row.domain.contains('.') {
+        // A pool this emulator HOLDS is reached at the address this emulator serves it at,
+        // whichever of its names the action stated; a domain naming no pool of this emulator
+        // names a provider outside it, whose own published authority is all there is — a
+        // domain carrying labels of its own as it stands, and a single label under Amazon
+        // Cognito's own regional name for it, in the Region the pool's ARN names.
+        let expected = if row.served_here {
+            format!("{origin}/oauth2/authorize?", origin = served_ui_origin())
+        } else if row.domain.contains('.') {
             format!("https://{}/oauth2/authorize?", row.domain)
         } else {
             format!(
-                "https://{}.auth.{REGION}.amazoncognito.com/oauth2/authorize?",
-                row.domain
+                "https://{}/oauth2/authorize?",
+                hosted_ui_host(&row.domain)
             )
         };
         assert!(

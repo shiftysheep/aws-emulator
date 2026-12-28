@@ -311,6 +311,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetTokensFromRefr
                         &input.refresh_token,
                         ctx.credential_store(),
                         &overrides,
+                        // The rotation is activity ON the session it continues, so the
+                        // session is reported as last active from what THIS request was
+                        // made from.
+                        &crate::state::SessionActivity::of_request(ctx.parts()),
                     )
                     .ok_or_else(internal_error)?
             }
@@ -322,6 +326,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetTokensFromRefr
                     now,
                     &input.refresh_token,
                     &overrides,
+                    &crate::state::SessionActivity::of_request(ctx.parts()),
                 )
                 .ok_or_else(internal_error)?,
         };

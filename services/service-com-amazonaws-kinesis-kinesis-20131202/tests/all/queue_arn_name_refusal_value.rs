@@ -135,10 +135,11 @@ async fn the_queue_name_clause_reproduces_the_submitted_identifier() {
             queue_arn_of("aws-cn", REGION, "a queue"),
         ),
         (
-            // The name is read before the Region the request reached, which is a requirement on the
-            // REQUEST rather than on the value, so the identifier is still answered for its name.
-            "an identifier of another Region",
-            queue_arn_of("aws", ANOTHER_REGION, "a+queue"),
+            // The name is read only for an identifier of the Region the request reached, so this
+            // row carries a name defect AND this Region: an identifier of ANOTHER Region is
+            // answered for that Region instead, which the structural case below drives.
+            "an identifier of another partition carrying a bad name",
+            queue_arn_of("aws-cn", REGION, "a+queue"),
         ),
     ];
 
@@ -224,6 +225,14 @@ async fn a_structural_clause_withholds_the_submitted_identifier() {
             // names the Region the request reached rather than anything the value carried.
             "a well-formed identifier of another Region",
             queue_arn_of("aws", ANOTHER_REGION, "0123456789abcdef"),
+            format!("region must be '{REGION}'."),
+        ),
+        (
+            // The same clause over an identifier of another Region whose NAME is also no name of
+            // this service: the Region is read first, so the value is answered for it and the name
+            // it carries is never reported (RECORDED).
+            "an identifier of another Region carrying no name of this service",
+            queue_arn_of("aws", ANOTHER_REGION, "a+queue"),
             format!("region must be '{REGION}'."),
         ),
     ];

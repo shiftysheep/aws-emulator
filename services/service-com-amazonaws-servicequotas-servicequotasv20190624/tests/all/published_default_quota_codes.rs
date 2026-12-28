@@ -60,7 +60,7 @@ const SERVICES: &[ServiceRow] = &[
     ServiceRow {
         service_code: "apigateway",
         service_name: "Amazon API Gateway",
-        published_quotas: 51,
+        published_quotas: 53,
         spot_checks: &[
             // A plain countable quota, and a per-key one, neither cited by the issue.
             Published {

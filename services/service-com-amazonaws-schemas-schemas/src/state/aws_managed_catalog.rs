@@ -263,6 +263,14 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "Investigation Pending Triage",
         "InvestigationPendingTriage",
     ),
+    // The contact event `aws.amazon.connect` publishes BESIDE the CloudTrail-delivered
+    // family [`AWS_EVENT_SOURCES`] carries for it: the event the contact centre delivers
+    // as a contact moves through its lifecycle.
+    ManagedEventType::identified(
+        "aws.amazon.connect",
+        "Amazon Connect Contact Event",
+        "AmazonConnectContactEvent",
+    ),
     // The capacity events `aws.aoss` publishes, beside the CloudTrail-delivered family
     // [`AWS_EVENT_SOURCES`] carries for it: the collection's compute capacity approaching
     // and reaching the account's maximum.
@@ -971,10 +979,15 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.acm",
     "aws.acm-pca",
     "aws.act",
+    // `aws.agent-discovery` and `aws.agent-registry` are two sources of their own, both
+    // publishing the CloudTrail-delivered family; `-d` collates ahead of `-r`, so the
+    // discovery source's block comes first.
+    "aws.agent-discovery",
     "aws.agent-registry",
-    // `aws.aidevops` is deliberately NOT here: the catalogue publishes its investigation
-    // lifecycle event types ([`AWS_SERVICE_EVENT_TYPES`]) and no CloudTrail-delivered
-    // schema for it, so its block of the catalogue is those entries alone.
+    // `aws.aidevops` publishes the CloudTrail-delivered family BESIDE the investigation
+    // lifecycle event types held for it in [`AWS_SERVICE_EVENT_TYPES`], so its block of
+    // the catalogue opens with the family and the lifecycle entries follow it.
+    "aws.aidevops",
     "aws.airflow",
     "aws.amazon.connect",
     "aws.amazonmq",

@@ -67,6 +67,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostWasmSetGlobal = globalThis.__hostWasmSetGlobal;
     var hostEphemeralBytes = globalThis.__hostEphemeralBytes;
     var hostHeldBytes = globalThis.__hostHeldBytes;
+    var hostProcessorMicros = globalThis.__hostProcessorMicros;
     var hostDigest = globalThis.__hostDigest;
     var hostHmac = globalThis.__hostHmac;
     var hostCipher = globalThis.__hostCipher;
@@ -104,6 +105,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostWasmSetGlobal;
     delete globalThis.__hostEphemeralBytes;
     delete globalThis.__hostHeldBytes;
+    delete globalThis.__hostProcessorMicros;
     delete globalThis.__hostDigest;
     delete globalThis.__hostHmac;
     delete globalThis.__hostCipher;
@@ -163,6 +165,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // The major version of the managed runtime this invocation names, which is what the
     // layer search path's own `node<major>` directory is keyed by.
     var nodeMajor = '';
+    // The name a KERNEL gives the instruction set this execution environment runs on, which
+    // is what `os.machine()` reports ([`super::super::host_posix::machine_of`] derives it from
+    // the function's own `Architectures`).
+    var machineName = '';
+    // Whether the runtime was asked to DETECT whether a file that declares nothing is an ES
+    // module, which is what `--experimental-detect-module` asks for ([`esModuleFile`]). A
+    // managed runtime does not ask for it by itself: the function's own `NODE_OPTIONS` does.
+    var detectModuleSyntax = false;
     // The ENGINE's own `stack` accessor, kept as this runtime found it on `Error.prototype`
     // before wrapping it ([`installErrorStack`]): it answers the frames of an error, which is
     // what the wrapper reports under the head line a node runtime opens a stack with.
@@ -811,21 +821,43 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 
     // ---------------------------------------------------------------- module loading
 
+    // The text the runtime wraps a CommonJS module's own source in: the function whose
+    // parameters are the five names a module scope has. It is all on the FIRST line, so every
+    // line of the module keeps the number it has in the file the caller wrote — which also
+    // means a column a frame names on that first line is a column of THIS text followed by the
+    // file's own ([`unitLine`]).
+    var MODULE_SCOPE_PREFIX = 'export default function (exports, require, module, __filename, '
+        + '__dirname) {';
+
     // Whether the nearest `package.json` above `path` declares its files to be ES
     // modules, which is what `"type": "module"` says.
     function declaredEsModule(path) {
+        return declaredType(path) === 'module';
+    }
+
+    // Whether it declares them to be CommonJS OUTRIGHT, which is what `"type": "commonjs"`
+    // says: a file of such a package is CommonJS whatever it is written as, so there is
+    // nothing for module detection to decide about it.
+    function declaredCommonJs(path) {
+        return declaredType(path) === 'commonjs';
+    }
+
+    // The `type` the nearest `package.json` above `path` declares, or `null` where no
+    // manifest above it declares one at all — which is the state module detection is about.
+    function declaredType(path) {
         var directory = directoryOf(path);
         for (;;) {
             var manifest = sourceOf(packagePath(directory, 'package.json'));
             if (manifest !== null) {
                 try {
-                    return JSON.parse(manifest).type === 'module';
+                    var declared = JSON.parse(manifest).type;
+                    return typeof declared === 'string' ? declared : null;
                 } catch (error) {
-                    return false;
+                    return null;
                 }
             }
             if (directory === rootOf(directory)) {
-                return false;
+                return null;
             }
             directory = directoryOf(directory);
         }
@@ -835,6 +867,12 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // one (`.mjs` is a module, `.cjs` is not), and otherwise the nearest manifest's `type`
     // does — which is the whole rule: a `.js` file of a package that does not declare
     // itself a module is CommonJS, so module syntax in it is the syntax error it is.
+    //
+    // Unless the runtime was asked to DETECT one. `--experimental-detect-module` is node's
+    // own answer to that syntax error: with it, a file that declares nothing is loaded as
+    // whichever it is written as, decided by whether its source carries module syntax
+    // ([`statesModuleSyntax`]). A managed runtime does not ask for that by itself — a
+    // function's own `NODE_OPTIONS` does ([`applyNodeOptions`]).
     function esModuleFile(id) {
         if (endsWith(id, '.mjs')) {
             return true;
@@ -842,8 +880,35 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         if (endsWith(id, '.cjs') || endsWith(id, '.json')) {
             return false;
         }
-        return declaredEsModule(id);
+        if (declaredEsModule(id)) {
+            return true;
+        }
+        if (!detectModuleSyntax || declaredCommonJs(id)) {
+            return false;
+        }
+        var source = sourceOf(id);
+        return source !== null && statesModuleSyntax(source);
     }
+
+    // Whether source is written as an ES MODULE: it states an import or an export, which is
+    // the syntax no CommonJS file may carry. Read as node's own detection reads it — a file
+    // that would not compile as CommonJS because of one of those statements is a module — by
+    // looking for the statement at the start of a line or after one ends, so the words where
+    // they are not statements (a property, a dynamic `import(…)`) are not read as one.
+    //
+    // One pass over a bounded length, over source the caller wrote.
+    function statesModuleSyntax(source) {
+        if (typeof source !== 'string' || source.length > MAX_DETECTED_SOURCE) {
+            return false;
+        }
+        return MODULE_SYNTAX.test(source);
+    }
+
+    // An `import` or an `export` STATEMENT: the word where a statement may begin, followed by
+    // what each of them may be followed by — a binding list, a namespace, a declaration, a
+    // default, or the specifier of a bare import.
+    var MODULE_SYNTAX =
+        /(?:^|[\n\r;}])\s*(?:import\s*(?:[{*'"]|[A-Za-z_$][A-Za-z0-9_$]*\s*(?:,|from\b))|export\s*(?:[{*]|default\b|class\b|function\b|const\b|let\b|var\b|async\b))/;
 
     // The `require` ONE module scope is given: it resolves from that module's own
     // directory, and a specifier it cannot resolve fails naming that module's own require
@@ -873,8 +938,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 
     // The module scope's function, compiled as a unit the engine knows by `name`. A core
     // module is compiled the same way, under the internal name [`internalUnitOf`] states.
-    function compileModule(name, wrapped) {
-        var compiled = hostCompileScript(name, wrapped);
+    function compileModule(name, wrapped) {        var compiled = hostCompileScript(name, wrapped);
         if (typeof compiled !== 'function') {
             throw new Error("Cannot compile module '" + name + "'");
         }
@@ -960,8 +1024,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 // unit of its own ES wrapper ([`requiredWrapper`]).
                 var compiled = compileModule(
                     core ? internalUnitOf(id.slice(CORE_PREFIX.length)) : filename,
-                    'export default function (exports, require, module, __filename, '
-                        + '__dirname) {' + source + '\n};\n'
+                    MODULE_SCOPE_PREFIX + source + '\n};\n'
                 );
                 compiled.call(
                     module.exports,
@@ -1064,7 +1127,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // url set on its `import.meta` — the identity a module resolves its siblings by, which
     // the engine's own loader does not carry. A file that is CommonJS — and a core module —
     // is declared as a module whose default export is what `require` of it produces, which
-    // is how a CommonJS module is imported.
+    // is how a CommonJS module is imported, with one named export per name that module
+    // STATES ([`statedExports`]), which is what an `import { name } from` of one binds.
     function moduleSource(engineId) {
         var id = idOfEngineName(engineId);
         if (id === null) {
@@ -1088,11 +1152,27 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         if (esModuleFile(id)) {
             // Stated on the FIRST line, so every line of the module keeps the number it
             // has in the file the caller wrote and a stack frame of it names that line.
-            return 'try { import.meta.url = ' + JSON.stringify(moduleUrl(id))
-                + '; } catch (error) { } ' + source;
+            return esModulePrefix(id) + source;
         }
-        return 'const __exports = globalThis.__lambdaRuntime.requireId('
-            + JSON.stringify(id) + ');\nexport default __exports;\n';
+        return requiredModule(id, statedExports(source));
+    }
+
+    // The text the runtime puts in front of an ES MODULE's own source: the module's own url,
+    // set on its `import.meta`. All on the first line, for the same reason the CommonJS
+    // wrapper is ([`MODULE_SCOPE_PREFIX`]) and with the same consequence for a column a frame
+    // names on it.
+    function esModulePrefix(id) {
+        return 'try { import.meta.url = ' + JSON.stringify(moduleUrl(id))
+            + '; } catch (error) { } ';
+    }
+
+    // What the compiled unit of `id` carries in front of the file's own first line — the empty
+    // string for a unit that carries nothing.
+    function compiledPrefix(id) {
+        if (endsWith(id, '.json')) {
+            return '';
+        }
+        return esModuleFile(id) ? esModulePrefix(id) : MODULE_SCOPE_PREFIX;
     }
 
     // The url a module reports as its own: the `file:` URL of its absolute path, which is
@@ -1124,8 +1204,160 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         return null;
     }
 
+    // The words the language RESERVES, which no `export const` may bind: a member whose name
+    // is one of them is no named export of the module, because a module declaring it would not
+    // parse at all. An importer asking for such a name is answered the way one asking for any
+    // other name the module does not export is.
+    var RESERVED_WORDS = [
+        'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+        'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false', 'finally',
+        'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface',
+        'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return',
+        'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var',
+        'void', 'while', 'with', 'yield'
+    ];
+
     function isIdentifier(name) {
-        return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && name !== 'default';
+        return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)
+            && RESERVED_WORDS.indexOf(name) < 0;
+    }
+
+    // How many names one module may state as its exports, and how much of its source is read
+    // looking for them: the source is the caller's, so both are bounded here rather than by
+    // whatever the module happens to be.
+    var MAX_DETECTED_EXPORTS = 2048;
+    var MAX_DETECTED_SOURCE = 4 * 1024 * 1024;
+
+    // The two assignment forms that STATE an export outright, and the property definition
+    // that does: `exports.name =`, `exports['name'] =`, `module.exports.name =` and
+    // `Object.defineProperty(exports, 'name', …)`.
+    var EXPORT_ASSIGNMENT =
+        /(?:^|[^A-Za-z0-9_$.])(?:module\s*\.\s*)?exports\s*(?:\.\s*([A-Za-z_$][A-Za-z0-9_$]*)|\[\s*['"]([A-Za-z_$][A-Za-z0-9_$]*)['"]\s*\])\s*=[^=]/g;
+    var DEFINED_EXPORT =
+        /Object\s*\.\s*defineProperty\s*\(\s*(?:module\s*\.\s*)?exports\s*,\s*['"]([A-Za-z_$][A-Za-z0-9_$]*)['"]/g;
+
+    // The members of the OBJECT LITERAL a module replaces its exports with
+    // (`module.exports = { one, two: … }`), which is the other form that states them outright.
+    //
+    // Read by walking the literal once with a depth count, so a member of a NESTED object is
+    // not read as an export of the module. The walk is bounded by the literal's own length and
+    // takes no recursion.
+    function exportsLiteralMembers(source) {
+        var opened = /module\s*\.\s*exports\s*=\s*\{/.exec(source);
+        if (opened === null) {
+            return [];
+        }
+        var at = opened.index + opened[0].length;
+        var depth = 1;
+        var members = [];
+        var quote = '';
+        var word = '';
+        var named = true;
+        while (at < source.length && depth > 0) {
+            var character = source.charAt(at);
+            at += 1;
+            if (quote !== '') {
+                if (character === '\\') {
+                    at += 1;
+                } else if (character === quote) {
+                    quote = '';
+                }
+                continue;
+            }
+            if (character === '"' || character === "'" || character === '`') {
+                quote = character;
+                continue;
+            }
+            if (character === '{' || character === '[' || character === '(') {
+                depth += 1;
+                continue;
+            }
+            if (character === '}' || character === ']' || character === ')') {
+                depth -= 1;
+                if (depth === 1) {
+                    word = '';
+                    named = false;
+                }
+                continue;
+            }
+            if (depth !== 1) {
+                continue;
+            }
+            if (character === ',') {
+                if (named && word !== '') {
+                    members.push(word);
+                }
+                word = '';
+                named = true;
+                continue;
+            }
+            if (character === ':') {
+                if (named && word !== '') {
+                    members.push(word);
+                }
+                word = '';
+                named = false;
+                continue;
+            }
+            if (/[A-Za-z0-9_$]/.test(character)) {
+                word += character;
+                continue;
+            }
+            if (!/\s/.test(character)) {
+                named = false;
+                word = '';
+            }
+        }
+        if (named && word !== '') {
+            members.push(word);
+        }
+        return members;
+    }
+
+    // The names a COMMONJS module STATES as its exports, read from its source without running
+    // it.
+    //
+    // An `import { name } from` of a CommonJS module is linked BEFORE that module has run, so
+    // the names it binds cannot be read off the object the module will produce: a node runtime
+    // reads the module's source for the forms that state an export outright — the assignments
+    // and the object literal above — and binds exactly those. An export a module makes any
+    // other way (a key computed while it runs, a copy of another object, a name decided by its
+    // own code) is stated nowhere such a reading can find it, so it is NOT a named export of
+    // that module and an import of it fails as an import of a name a module does not export.
+    //
+    // No crate of this registry reads a CommonJS module's stated exports, so the reading is
+    // here; it is one pass with no recursion, over a bounded length, answering a bounded number
+    // of names, because the source it reads is the caller's own.
+    function statedExports(source) {
+        var names = [];
+        var seen = Object.create(null);
+        var add = function (name) {
+            if (name === undefined || name === null || !isIdentifier(name)) {
+                return;
+            }
+            if (seen[name] === true || names.length >= MAX_DETECTED_EXPORTS) {
+                return;
+            }
+            seen[name] = true;
+            names.push(name);
+        };
+        if (typeof source !== 'string' || source.length > MAX_DETECTED_SOURCE) {
+            return names;
+        }
+        var found = null;
+        EXPORT_ASSIGNMENT.lastIndex = 0;
+        while ((found = EXPORT_ASSIGNMENT.exec(source)) !== null) {
+            add(found[1] === undefined ? found[2] : found[1]);
+        }
+        DEFINED_EXPORT.lastIndex = 0;
+        while ((found = DEFINED_EXPORT.exec(source)) !== null) {
+            add(found[1]);
+        }
+        var literal = exportsLiteralMembers(source);
+        for (var index = 0; index < literal.length; index += 1) {
+            add(literal[index]);
+        }
+        return names;
     }
 
     // A module `require` answers with an object for, as an ES MODULE: its own object as the
@@ -1138,16 +1370,22 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // classes a handler imports by name.
     function requiredWrapper(id) {
         var exported = requireId(id);
+        var keys = Object.keys(exported === null || exported === undefined ? {} : exported);
+        return requiredModule(id, keys);
+    }
+
+    // That same ES module, over the names given: the required object as the default export,
+    // and one named export per name.
+    function requiredModule(id, names) {
         var lines = [
             'const __required = globalThis.__lambdaRuntime.requireId('
                 + JSON.stringify(id) + ');',
             'export default __required;'
         ];
-        var keys = Object.keys(exported === null || exported === undefined ? {} : exported);
-        for (var index = 0; index < keys.length; index += 1) {
-            if (isIdentifier(keys[index])) {
+        for (var index = 0; index < names.length; index += 1) {
+            if (isIdentifier(names[index])) {
                 lines.push(
-                    'export const ' + keys[index] + ' = __required.' + keys[index] + ';'
+                    'export const ' + names[index] + ' = __required.' + names[index] + ';'
                 );
             }
         }
@@ -1162,12 +1400,33 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     function resolveModule(base, name) {
         var core = coreName(name);
         if (core !== null) {
-            return engineName(CORE_PREFIX + core);
+            return importedAs(engineName(CORE_PREFIX + core), name);
         }
         var baseId = idOfEngineName(base);
         var directory = baseId === null ? '' : directoryOf(baseId);
         var resolved = resolveRequest(directory, name, IMPORT_CONDITIONS);
-        return resolved === null ? null : engineName(resolved);
+        return resolved === null ? null : importedAs(engineName(resolved), name);
+    }
+
+    // The SPECIFIER a module was imported by, kept against the name the engine knows it under.
+    //
+    // A failure to bind one of a module's names is reported naming the module as the import
+    // WROTE it — a bare package name, a relative path, a `node:` name — and not as the loader
+    // resolved it, so the two are kept side by side here as each import is resolved
+    // ([`missingExport`] reads it). One entry per module of this function's own mounts, which
+    // is what the resolution itself is bounded by.
+    var specifiers = Object.create(null);
+
+    function importedAs(resolved, written) {
+        specifiers[resolved] = written;
+        return resolved;
+    }
+
+    // That specifier, for a module the engine named `resolved`; the engine's own name for one
+    // nothing recorded a specifier for.
+    function specifierOf(resolved) {
+        var written = specifiers[resolved];
+        return typeof written === 'string' ? written : resolved;
     }
 
     // ---------------------------------------------------------------- the console
@@ -1446,6 +1705,37 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 var held = buffer.Buffer.from(text === undefined ? '' : String(text), 'utf8');
                 return new Uint8Array(held);
             };
+            // "Encodes `src` into `dest` and returns an object containing the read Unicode
+            // code units and written UTF-8 bytes": as many whole code POINTS as the
+            // destination has room for, reported as the UTF-16 units they were read from —
+            // which is not the same count, because a code point outside the basic plane is two
+            // units — and the bytes they were written as. Nothing is half-written: a code
+            // point whose encoding does not fit is left unread.
+            globalThis.TextEncoder.prototype.encodeInto = function (text, destination) {
+                var source = text === undefined || text === null ? '' : String(text);
+                var room = destination === undefined || destination === null
+                    ? 0
+                    : destination.length;
+                var read = 0;
+                var written = 0;
+                while (read < source.length) {
+                    var point = source.codePointAt(read);
+                    var units = point > 0xFFFF ? 2 : 1;
+                    var encoded = buffer.Buffer.from(
+                        source.slice(read, read + units),
+                        'utf8'
+                    );
+                    if (written + encoded.length > room) {
+                        break;
+                    }
+                    for (var at = 0; at < encoded.length; at += 1) {
+                        destination[written + at] = encoded[at];
+                    }
+                    written += encoded.length;
+                    read += units;
+                }
+                return { read: read, written: written };
+            };
         }
         if (typeof globalThis.TextDecoder !== 'function') {
             globalThis.TextDecoder = function TextDecoder(encoding) {
@@ -1564,8 +1854,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         return position.head + ':' + position.line + ':' + column + position.closed;
     }
 
-    // Line `at` of the unit a frame names, as the file holding it was written, or `null` for
-    // a unit this function holds no source for — the runtime's own entry module among them.
+    // Line `at` of the unit a frame names, AS THE ENGINE COMPILED IT, or `null` for a unit this
+    // function holds no source for — the runtime's own entry module among them.
+    //
+    // Every line but the first is the file's own, because the runtime's own wrapping of a
+    // module is all on the first line, which is what keeps a frame's line number the one the
+    // caller wrote. That first line therefore carries the wrapping in front of the file's own
+    // text ([`compiledPrefix`]), and a column a frame names on it is a column of the two
+    // together — so it is answered as the two together, which is what lets the expression a
+    // frame names be read off it.
     function unitLine(unit, at) {
         var path = unit.indexOf(FILE_URL_PREFIX) === 0
             ? unit.slice(FILE_URL_PREFIX.length)
@@ -1576,7 +1873,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             return null;
         }
         var lines = source.split('\n');
-        return at >= 1 && at <= lines.length ? lines[at - 1] : null;
+        if (at < 1 || at > lines.length) {
+            return null;
+        }
+        return at === 1 ? compiledPrefix(id) + lines[0] : lines[at - 1];
     }
 
     // The column `property` is written at on `text`, at or after `column`, as the position a
@@ -1695,13 +1995,31 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 
     // The abort pair a cancellable asynchronous call is given: a signal with the one event
     // it fires, and the controller that fires it.
+    //
+    // The signal's own CONSTRUCTORS are part of that pair: a signal already aborted, a
+    // signal that aborts itself once a span has passed, and a signal that follows a set of
+    // them — the three a caller composes a cancellation out of without holding a controller.
     function installAbort() {
         if (typeof globalThis.AbortController === 'function') {
             return;
         }
+        // The error a signal carries as its `reason`: the web platform's own exception class
+        // under the name the abort is reported by, which is what code branching on
+        // `reason.name` reads. The class is installed beside this one ([`super::web_globals`])
+        // and is read when an abort happens rather than when this runs.
+        function abortReason(name, message) {
+            var DOMException = globalThis.DOMException;
+            if (typeof DOMException === 'function') {
+                return new DOMException(message, name);
+            }
+            var error = new Error(message);
+            error.name = name;
+            return error;
+        }
         var AbortSignal = function AbortSignal() {
             this.aborted = false;
             this.reason = undefined;
+            this.onabort = null;
             this._listeners = [];
         };
         AbortSignal.prototype.addEventListener = function (event, listener) {
@@ -1722,25 +2040,70 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 throw this.reason;
             }
         };
+        // Fire the one event the signal has, with the reason the abort carries, exactly once:
+        // every later abort of the same signal is a no-op, which is what makes an abort final.
+        function abortSignal(signal, reason) {
+            if (signal.aborted) {
+                return;
+            }
+            signal.aborted = true;
+            signal.reason = reason;
+            var event = { type: 'abort', target: signal };
+            var listeners = signal._listeners;
+            signal._listeners = [];
+            if (typeof signal.onabort === 'function') {
+                signal.onabort(event);
+            }
+            for (var index = 0; index < listeners.length; index += 1) {
+                listeners[index](event);
+            }
+        }
+        // "Returns an AbortSignal instance that is already set as aborted."
+        AbortSignal.abort = function (reason) {
+            var signal = new AbortSignal();
+            abortSignal(signal, reason === undefined
+                ? abortReason('AbortError', 'This operation was aborted')
+                : reason);
+            return signal;
+        };
+        // "Returns an AbortSignal instance that will automatically abort after `delay`
+        // milliseconds": the abort it fires carries a TimeoutError, which is what tells a
+        // caller the span ran out rather than someone having cancelled the work.
+        AbortSignal.timeout = function (delay) {
+            var signal = new AbortSignal();
+            globalThis.setTimeout(function () {
+                abortSignal(signal, abortReason('TimeoutError', 'The operation was aborted due to timeout'));
+            }, delay);
+            return signal;
+        };
+        // "Returns a new AbortSignal which will be aborted if any of the provided signals are
+        // aborted": one already aborted settles it at once, and otherwise the first of them
+        // to abort does, with that signal's own reason.
+        AbortSignal.any = function (signals) {
+            var composed = new AbortSignal();
+            var held = signals === null || signals === undefined
+                ? []
+                : Array.prototype.slice.call(signals);
+            for (var index = 0; index < held.length; index += 1) {
+                if (held[index].aborted) {
+                    abortSignal(composed, held[index].reason);
+                    return composed;
+                }
+            }
+            held.forEach(function (signal) {
+                signal.addEventListener('abort', function () {
+                    abortSignal(composed, signal.reason);
+                });
+            });
+            return composed;
+        };
         var AbortController = function AbortController() {
             this.signal = new AbortSignal();
         };
         AbortController.prototype.abort = function (reason) {
-            if (this.signal.aborted) {
-                return;
-            }
-            this.signal.aborted = true;
-            if (reason === undefined) {
-                reason = new Error('This operation was aborted');
-                reason.name = 'AbortError';
-                reason.code = 'ABORT_ERR';
-            }
-            this.signal.reason = reason;
-            var listeners = this.signal._listeners;
-            this.signal._listeners = [];
-            for (var index = 0; index < listeners.length; index += 1) {
-                listeners[index]({ type: 'abort', target: this.signal });
-            }
+            abortSignal(this.signal, reason === undefined
+                ? abortReason('AbortError', 'This operation was aborted')
+                : reason);
         };
         globalThis.AbortController = AbortController;
         globalThis.AbortSignal = AbortSignal;
@@ -1761,7 +2124,20 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         process.platform = input.platform;
         process.arch = input.arch;
         process.version = 'v' + input.nodeVersion;
+        // "A ... object listing the version strings of Node.js and its dependencies": the
+        // release this runtime is, and the components the build of that release line is made
+        // of ([`super::release_components`]) — the engine, the event loop, the TLS and
+        // compression libraries, the addon ABI and the locale data. The release is FIRST,
+        // which is the order a node build publishes them in.
         process.versions = { node: input.nodeVersion };
+        var componentNames = Object.keys(
+            input.components === undefined || input.components === null ? {} : input.components
+        );
+        for (var component = 0; component < componentNames.length; component += 1) {
+            process.versions[componentNames[component]] = String(
+                input.components[componentNames[component]]
+            );
+        }
         process.release = { name: 'node' };
         process.exitCode = undefined;
         process.cwd = function () { return TASK_ROOT; };
@@ -1796,6 +2172,48 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             };
         };
         process.memoryUsage.rss = function () { return heldBytes(); };
+        // THE PROCESSOR TIME THIS PROCESS HAS SPENT, as a node program reads it: the host's own
+        // reading of what this run's thread was given ([`super::install_host`]), in the
+        // microseconds both calls report. It is USER time: the run performs no system call of
+        // its own — the sandbox has no host syscall in its reach — so nothing is reported as
+        // kernel time rather than a figure nothing measured.
+        function processorMicros() {
+            var spent = Number(hostProcessorMicros());
+            return isFinite(spent) && spent > 0 ? Math.round(spent) : 0;
+        }
+        process.cpuUsage = function (previous) {
+            var user = processorMicros();
+            if (previous === undefined || previous === null) {
+                return { user: user, system: 0 };
+            }
+            return { user: user - Number(previous.user), system: 0 };
+        };
+        // "Returns the resource usage for the current process": the two readings this
+        // environment measures — the processor time above and the most memory the run was
+        // measured holding, which `getrusage` reports in kibibytes — and, for the counters no
+        // work of this run produces (its own page faults, its own filesystem and its own
+        // signals, none of which leave the engine), nothing rather than a figure nothing
+        // measured.
+        process.resourceUsage = function () {
+            return {
+                userCPUTime: processorMicros(),
+                systemCPUTime: 0,
+                maxRSS: Math.round(heldBytes() / 1024),
+                sharedMemorySize: 0,
+                unsharedDataSize: 0,
+                unsharedStackSize: 0,
+                minorPageFault: 0,
+                majorPageFault: 0,
+                swappedOut: 0,
+                fsRead: 0,
+                fsWrite: 0,
+                ipcSent: 0,
+                ipcReceived: 0,
+                signalsCount: 0,
+                voluntaryContextSwitches: 0,
+                involuntaryContextSwitches: 0
+            };
+        };
         process.constrainedMemory = function () { return heapLimit; };
         process.availableMemory = function () {
             return Math.max(0, heapLimit - heldBytes());
@@ -1855,8 +2273,9 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
 
     // ---------------------------------------------------------------- the runtime options
 
-    // What `NODE_OPTIONS` may carry. Two options this runtime APPLIES — a module to preload
-    // before the handler's own is loaded, and the depth of an error's stack. Everything
+    // What `NODE_OPTIONS` may carry. Three options this runtime APPLIES — a module to preload
+    // before the handler's own is loaded, the depth of an error's stack, and whether a file
+    // that declares nothing is read as the module it is written as. Everything
     // else node accepts there sizes, quiets or instruments the process, which this engine's
     // own ceilings and log already decide, so such an option is accepted and has no effect;
     // those are recognised by the FAMILY their name belongs to rather than one spelling at a
@@ -1864,6 +2283,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // itself refuses an option it does not know: it does not start, so the invocation
     // reports the runtime's exit and no handler runs.
     var NODE_OPTIONS_APPLIED = ['--require', '-r', '--stack-trace-limit'];
+    // The option asking for module DETECTION, which this runtime applies ([`esModuleFile`]).
+    var DETECT_MODULE_OPTION = '--experimental-detect-module';
     var NODE_OPTIONS_FAMILIES = [
         '--experimental-',
         '--trace-',
@@ -1967,6 +2388,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 if (isFinite(depth) && depth >= 0) {
                     Error.stackTraceLimit = depth;
                 }
+            } else if (flag === DETECT_MODULE_OPTION) {
+                detectModuleSyntax = true;
             }
         }
         for (var at = 0; at < preload.length; at += 1) {
@@ -1981,6 +2404,27 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             }
         }
         return null;
+    }
+
+    // ---------------------------------------------------------------- the handler contract
+
+    // From which Node release line the managed runtime no longer carries the NON-ASYNC
+    // handler contract.
+    //
+    // A node handler used to be able to answer three ways: return a promise, call the callback
+    // the runtime passed as its third argument, or call one of the completion methods on the
+    // context. The managed runtime of this line carries only the first: it passes no callback
+    // and puts no completion method on the context, so code written either of the other two
+    // ways fails as calling something that is not a function and has to be rewritten to return
+    // its answer. (Source: the recorded behaviour of `nodejs24.x`, where a callback handler is
+    // refused until rewritten async and `context.succeed`/`fail`/`done` are gone.)
+    var ASYNC_ONLY_FROM_MAJOR = 24;
+
+    // Whether the release line this invocation names is one of them. An identifier that states
+    // no line at all states no such release, so it keeps the contract every earlier one has.
+    function asyncOnlyHandlers() {
+        var major = Number(nodeMajor);
+        return nodeMajor !== '' && isFinite(major) && major >= ASYNC_ONLY_FROM_MAJOR;
     }
 
     // ---------------------------------------------------------------- the invocation
@@ -2082,8 +2526,19 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             var called = calledExpression(error);
             return called === null ? message : called + ' is not a function';
         }
+        var missing = MISSING_EXPORT.exec(message);
+        if (missing !== null) {
+            return "The requested module '" + specifierOf(missing[2])
+                + "' does not provide an export named '" + missing[1] + "'";
+        }
         return message;
     }
+
+    // What the ENGINE words a name an imported module does not export as, naming the module by
+    // the name the loader knows it under. A node runtime words that refusal its own way and
+    // names the module as the IMPORT WROTE it ([`specifierOf`]), which is what tells the author
+    // which of their own import statements is the one that cannot be linked.
+    var MISSING_EXPORT = /^Could not find export '(.*)' in module '(.*)'$/;
 
     // The property ACCESS the engine's own wording states: which direction the access was in,
     // the property it named, and the value — `undefined` or `null` — it was made on. `null`
@@ -2145,12 +2600,26 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     // The callee of the call written at `at` on `text`: from where the expression begins to
     // the argument list the call hands it.
     function calleeWritten(text, at) {
-        var before = lastWordlessBefore(text, at);
+        // The position a frame names may be the call's own ARGUMENT LIST: the callee is then
+        // the chain that ends just in front of it.
+        if (text.charAt(at) === '(') {
+            var ends = lastWordlessBefore(text, at);
+            if (ends < 0 || !WORD.test(text.charAt(ends))) {
+                return null;
+            }
+            var chain = text.slice(calleeStart(text, wordStart(text, ends)), at).trim();
+            return chain === '' ? null : elidedLists(chain);
+        }
+        // Or the member STEP rather than the property it takes: a call of `x.y()` is named at
+        // the `.`, and one of `x?.y()` at the `?`. The property is what follows that step, so
+        // that is where the reading begins.
+        var from = memberProperty(text, at);
+        var before = lastWordlessBefore(text, from);
         var connector = before < 0 ? '' : text.charAt(before);
         var list = null;
         if (connector === '.') {
             // A member call: the position is the property, and the list follows it.
-            list = listAfter(text, wordEnd(text, at));
+            list = listAfter(text, wordEnd(text, from));
         } else if (connector === '[') {
             // A member call through a computed key: the list follows the key's brackets.
             var closed = groupEnd(text, before);
@@ -2158,13 +2627,30 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         } else {
             // Any other call: the position is the start of the callee, whose own chain the
             // list ends.
-            list = lastListOfChain(text, at);
+            list = lastListOfChain(text, from);
         }
         if (list === null) {
             return null;
         }
-        var written = text.slice(calleeStart(text, at), list).trim();
+        var written = text.slice(calleeStart(text, from), list).trim();
         return written === '' ? null : elidedLists(written);
+    }
+
+    // Where the PROPERTY of the member step written at `at` begins, for a position that names
+    // the step itself; `at` for a position that names anything else.
+    function memberProperty(text, at) {
+        var index = at;
+        if (text.charAt(index) === '?' && text.charAt(index + 1) === '.') {
+            index += 2;
+        } else if (text.charAt(index) === '.') {
+            index += 1;
+        } else {
+            return at;
+        }
+        while (index < text.length && /\s/.test(text.charAt(index))) {
+            index += 1;
+        }
+        return index;
     }
 
     // The index of the last character before `at` that is not a space, or `-1` for a position
@@ -2182,6 +2668,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         var index = from;
         while (index < text.length && WORD.test(text.charAt(index))) {
             index += 1;
+        }
+        return index;
+    }
+
+    // The index the identifier, property name or number covering `at` begins at.
+    function wordStart(text, at) {
+        var index = at;
+        while (index > 0 && WORD.test(text.charAt(index - 1))) {
+            index -= 1;
         }
         return index;
     }
@@ -2652,7 +3147,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         // The legacy completion API a node context carries beside the callback:
         // "context.succeed(), context.fail() and context.done() ... are the non-async
         // completion methods". Each ENDS the invocation where it is called, with the value
-        // or the error it was given, rather than waiting for the event loop.
+        // or the error it was given, rather than waiting for the event loop. A release line
+        // that no longer carries the non-async contract carries NONE of them
+        // ([`asyncOnlyHandlers`]), so a handler reaching for one fails as reaching for
+        // something that is not a function.
+        if (asyncOnlyHandlers()) {
+            return context;
+        }
         context.succeed = function (value) {
             settle(serialized(value));
         };
@@ -2684,8 +3185,25 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var HTTP_INTEGRATION_CONTENT_TYPE = 'application/vnd.awslambda.http-integration-response';
     var PRELUDE_TERMINATOR = '\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000';
 
+    // The announcement itself is a CLASS, not a namespace object: `HttpResponseStream.from`
+    // is a static of it, so `typeof awslambda.HttpResponseStream` is a function, and code that
+    // extends it to decorate a stream can.
+    function HttpResponseStream() {}
+    HttpResponseStream.from = function (responseStream, metadata) {
+        responseStream.setContentType(HTTP_INTEGRATION_CONTENT_TYPE);
+        responseStream.write(JSON.stringify(
+            metadata === undefined || metadata === null ? {} : metadata
+        ));
+        responseStream.write(PRELUDE_TERMINATOR);
+        return responseStream;
+    };
+
+    // The global the runtime publishes its own two names on. It is an ORDINARY object: a
+    // managed runtime neither freezes it nor seals it, so a handler — or a framework loaded
+    // beside it — can add to it and replace what it finds, which is what wrappers that
+    // decorate `streamifyResponse` do, and what strict-mode code that extends it needs.
     function installAwsLambda() {
-        globalThis.awslambda = Object.freeze({
+        globalThis.awslambda = {
             streamifyResponse: function (handler) {
                 if (typeof handler !== 'function') {
                     throw new TypeError('The handler must be a function');
@@ -2693,17 +3211,8 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 handler[STREAMING_MARK] = RESPONSE_STREAMING;
                 return handler;
             },
-            HttpResponseStream: Object.freeze({
-                from: function (responseStream, metadata) {
-                    responseStream.setContentType(HTTP_INTEGRATION_CONTENT_TYPE);
-                    responseStream.write(JSON.stringify(
-                        metadata === undefined || metadata === null ? {} : metadata
-                    ));
-                    responseStream.write(PRELUDE_TERMINATOR);
-                    return responseStream;
-                }
-            })
-        });
+            HttpResponseStream: HttpResponseStream
+        };
     }
 
     // The text of one write. A string is written as it is; bytes are written as the text
@@ -2799,6 +3308,15 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         if (entry[STREAMING_MARK] === RESPONSE_STREAMING) {
             var chunks = [];
             return callStreamingHandler(entry, event, context, responseStream(chunks), chunks);
+        }
+        // A release line that no longer carries the non-async contract calls the handler with
+        // the event and the context ALONE and awaits what it returned: there is no third
+        // argument to call, so a handler written against one fails as calling something that
+        // is not a function, which is what a caller reads as an unhandled failure.
+        if (asyncOnlyHandlers()) {
+            state.waiting = 'promise';
+            var answered = entry(event, context);
+            return Promise.resolve(answered).then(serialized, handlerFailure);
         }
         var callback = function (error, value) {
             if (state.callbackCalled) {
@@ -2939,6 +3457,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         };
         if (!stoodUp) {
             nodeMajor = input.nodeMajor;
+            machineName = typeof input.machine === 'string' ? input.machine : '';
             installProcess(input);
             installGlobals();
             installAwsLambda();
@@ -2999,6 +3518,10 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
             return state === null || state.settled ? '' : state.waiting;
         },
         nextTimerDelayMs: nextTimerDelayMs,
+        // The machine the execution environment runs on, as a kernel names it: the one
+        // reading `os.machine()` answers from, and the same one every program of this
+        // sandbox that answers `uname -m` is given.
+        machine: function () { return machineName; },
         runDueTimers: runDueTimers,
         eventLoopEmpty: eventLoopEmpty,
         eventLoopExhausted: eventLoopExhausted,
@@ -3104,8 +3627,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
                 };
                 var compiled = compileModule(
                     named,
-                    'export default function (exports, require, module, __filename, '
-                        + '__dirname) {' + text + '\n};\n'
+                    MODULE_SCOPE_PREFIX + text + '\n};\n'
                 );
                 compiled.call(
                     module.exports,

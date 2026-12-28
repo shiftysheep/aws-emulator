@@ -62,6 +62,14 @@ mod premium_repository_create;
 #[path = "repository_image_lifecycle/premium_repository_delete.rs"]
 mod premium_repository_delete;
 
+/// REPORTING the PREMIUM repositories this registry holds (`DescribePremiumRepositories`):
+/// what the reader answers for the whole catalogue, for the names a request asks for, and for
+/// a page token. A child module of this suite for the reason [`image_status`] is one: it
+/// drives the same front door through the helpers below, and the `#[path]` names its file
+/// because this suite's own module path is set by one (see `tests/all.rs`).
+#[path = "repository_image_lifecycle/premium_repository_describe.rs"]
+mod premium_repository_describe;
+
 /// How this service WORDS the premium-tier business-rule refusals — the tier a request
 /// named, and the member another member's value requires — across BOTH tier-gated
 /// operations. A child module of this suite for the reason [`image_status`] is one: it

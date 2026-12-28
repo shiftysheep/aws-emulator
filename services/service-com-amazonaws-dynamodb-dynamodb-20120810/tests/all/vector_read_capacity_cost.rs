@@ -37,6 +37,12 @@ const BYTES_PER_DIMENSION: i64 = 4;
 /// Guide, "Read/write capacity mode").
 const READ_UNIT_BYTES: i64 = 4 * 1024;
 
+/// How many partitions this on-demand table is spread over: "tables with on-demand capacity
+/// are pre-warmed to serve up to 4,000 write request units and 12,000 read request units"
+/// (the Developer Guide's "On-demand capacity mode"), and one partition serves at most 3,000
+/// read and 1,000 write units (its "Partitions and data distribution").
+const PARTITIONS: f64 = 4.0;
+
 /// The metered size of the item one row writes: its key, and its vector attribute at four
 /// bytes a dimension — the form the store holds it in, whatever text it arrived as.
 fn metered_size(key: &str) -> i64 {
@@ -219,14 +225,18 @@ async fn a_read_of_an_item_carrying_a_vector_is_sized_by_its_dimension_count() {
 #[tokio::test]
 async fn a_scan_of_items_carrying_vectors_is_sized_the_same_way() {
     let router = emulator();
-    // The same two rows, read in ONE page: a scan is charged one rounding over the metered
-    // size of the items it evaluated — and the two items are sized alike however their
-    // coordinates were spelled.
+    // The same two rows, read in ONE page: a scan NAMES no partition, so it reads every
+    // partition of the table and each of those reads is rounded over the metered size of the
+    // items it evaluated there — and the two items are sized alike however their coordinates
+    // were spelled. Each of them is two read units wide, so the pair costs the same six units
+    // whether they share a partition (three units there, one for each of the other three) or
+    // sit in two of them (two units each, one for each of the other two).
     let keys = [("narrow", 1usize), ("wide", 18)];
     table(&router, &keys).await;
-    let page_units = units_of(metered_size("narrow") + metered_size("wide"));
+    let page_units = units_of(metered_size("narrow") + metered_size("wide"))
+        + (PARTITIONS - 1.0);
     assert!(
-        page_units < consistent_units("narrow") + consistent_units("wide"),
+        page_units < consistent_units("narrow") + consistent_units("wide") + (PARTITIONS - 1.0),
         "the two vectors must round to fewer units together than apart for the rule to be \
          read at all, got {page_units}"
     );

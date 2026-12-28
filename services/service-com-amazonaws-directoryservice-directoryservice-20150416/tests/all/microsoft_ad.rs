@@ -141,10 +141,14 @@ async fn a_created_microsoft_ad_directory_is_reported_from_persisted_state() {
                 ("ShortName", json!("SALESNB")),
                 ("Description", json!("Sales directory")),
                 (
+                    // The zones come from the subnets the create resolved against the
+                    // service that owns them, and these resolve to none — reported as the
+                    // empty list the member is, never dropped.
                     "VpcSettings",
                     json!({
                         "VpcId": "vpc-11223344",
-                        "SubnetIds": ["subnet-11223344", "subnet-55667788"]
+                        "SubnetIds": ["subnet-11223344", "subnet-55667788"],
+                        "AvailabilityZones": []
                     }),
                 ),
             ],
@@ -169,7 +173,8 @@ async fn a_created_microsoft_ad_directory_is_reported_from_persisted_state() {
                     "VpcSettings",
                     json!({
                         "VpcId": "vpc-abcdef01",
-                        "SubnetIds": ["subnet-aaaaaaaa", "subnet-bbbbbbbb", "subnet-cccccccc"]
+                        "SubnetIds": ["subnet-aaaaaaaa", "subnet-bbbbbbbb", "subnet-cccccccc"],
+                        "AvailabilityZones": []
                     }),
                 ),
             ],

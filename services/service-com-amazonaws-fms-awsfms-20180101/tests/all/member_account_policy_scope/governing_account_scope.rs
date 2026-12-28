@@ -47,14 +47,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_fms_awsfms_20180101::state;
+use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The wire harness, the store seam, the organisation fixtures and the policy
 // document builder live in one place each for this test target, so no two suites
 // can drift in how a request is signed, the store is read or a policy is scoped.
-use crate::admin_account_scopes::organization_status;
+use crate::admin_account_scopes::{create_unit, organization_status, place_account};
 use crate::administrator_gated_operations::with_store;
 use crate::compliance_status::associate;
+use crate::management_account_only_calls::{record_member_account, with_organization};
 use crate::policy_lifecycle::{call, emulator_with_engine, ACCOUNT};
 use crate::policy_status_derivation::put_admin_scope_without_waiting;
 use crate::protection_status::put_scoped_policy;
@@ -542,4 +544,125 @@ async fn changing_the_account_scope_moves_accounts_in_and_out_of_the_policy_page
         "the narrowing must write nothing to the policy, expected {} got {}",
         stored["Policy"], after["Policy"]
     );
+}
+
+/// An `AdminScope` a delegated administrator can hold carrying `unit_scope` as
+/// its `OrganizationalUnitScope` and no `AccountScope` at all, so a step below
+/// narrows by organizational units and nothing else.
+fn unit_admin_scope(unit_scope: Value) -> Value {
+    let mut scope = admin_scope(None);
+    scope["OrganizationalUnitScope"] = unit_scope;
+    scope
+}
+
+/// One step of the unit-scope sequence: the `OrganizationalUnitScope` the
+/// administrator is moved to, and which accounts it covers once in force.
+struct UnitScopeStep {
+    name: &'static str,
+    unit_scope: Value,
+    covers: Covers,
+}
+
+/// The ORGANIZATIONAL UNIT half of the same narrowing: the accounts a policy
+/// applies to are the accounts of its own scope that the administrative scope in
+/// force may apply policies to, and an `OrganizationalUnitScope` grants those
+/// accounts by the units that hold them —
+/// `AdminScope$OrganizationalUnitScope` "defines the Organizations organizational
+/// units (OUs) that the specified Firewall Manager administrator can apply
+/// policies to", with `AllOrganizationalUnitsEnabled` granting "all OUs within
+/// the organization" and a listed `OrganizationalUnits` granting, or with
+/// `ExcludeSpecifiedOrganizationalUnits` withholding, exactly the OUs in it.
+///
+/// Which unit holds which account is AWS Organizations' own state, so the
+/// hierarchy is seeded in that service's store on the shared engine, through the
+/// same helpers the administrator-scope suite builds a hierarchy with. The steps
+/// move the scope without touching the policy, so the narrowing is read on EVERY
+/// read.
+#[tokio::test]
+async fn the_compliance_page_is_the_policy_scope_the_unit_scope_in_force_covers() {
+    let (router, engine) = emulator_with_engine();
+    // The organization the caller manages, with two organizational units under
+    // its root.
+    with_organization(&engine, |store| {
+        store.clear_membership();
+        store.create_organization(organizations::DEFAULT_FEATURE_SET);
+    });
+    let root = with_organization(&engine, |store| {
+        store
+            .root()
+            .expect("the organization has a root")
+            .id
+            .clone()
+    });
+    let first_unit = create_unit(&engine, &root);
+    let second_unit = create_unit(&engine, &root);
+
+    // Every account the organization holds, recorded where membership lives, and
+    // held where the hierarchy decides: one in each unit, one directly under the
+    // root (so in no unit at all), and the administrators.
+    for account in [DEFAULT_ADMIN, SCOPED_ACCOUNT, OTHER_ACCOUNT, SHORTEST_ACCOUNT] {
+        record_member_account(&engine, account);
+    }
+    place_account(&engine, SCOPED_ACCOUNT, &first_unit);
+    place_account(&engine, OTHER_ACCOUNT, &second_unit);
+    place_account(&engine, SHORTEST_ACCOUNT, &root);
+
+    associate(&router, DEFAULT_ADMIN).await;
+    // No scope maps, so the policy's own scope is the whole organisation and
+    // every page below is the administrative scope's doing.
+    let policy_id =
+        put_scoped_policy(&router, "unit-scope-in-force", SHIELD_ADVANCED, None, None).await;
+
+    // The organisation this policy's own scope resolves to: the accounts AWS
+    // Organizations records as its members, which includes the calling account
+    // (its management account) and both administrators.
+    let mut whole_organisation = [
+        ACCOUNT.to_string(),
+        DEFAULT_ADMIN.to_string(),
+        SCOPED_ACCOUNT.to_string(),
+        OTHER_ACCOUNT.to_string(),
+        SHORTEST_ACCOUNT.to_string(),
+    ];
+    whole_organisation.sort();
+
+    let steps = vec![
+        UnitScopeStep {
+            name: "the unit holding one account listed",
+            unit_scope: json!({ "OrganizationalUnits": [first_unit] }),
+            covers: |account| account == SCOPED_ACCOUNT,
+        },
+        UnitScopeStep {
+            name: "both units listed",
+            unit_scope: json!({ "OrganizationalUnits": [first_unit, second_unit] }),
+            covers: |account| account == SCOPED_ACCOUNT || account == OTHER_ACCOUNT,
+        },
+        UnitScopeStep {
+            name: "one unit excluded",
+            unit_scope: json!({
+                "OrganizationalUnits": [first_unit],
+                "ExcludeSpecifiedOrganizationalUnits": true,
+            }),
+            covers: |account| account != SCOPED_ACCOUNT,
+        },
+        UnitScopeStep {
+            name: "all units enabled",
+            unit_scope: json!({ "AllOrganizationalUnitsEnabled": true }),
+            covers: |_| true,
+        },
+    ];
+
+    for step in steps {
+        onboard_caller(&router, step.name, &unit_admin_scope(step.unit_scope.clone())).await;
+        let want: Vec<String> = whole_organisation
+            .iter()
+            .filter(|account| (step.covers)(account))
+            .cloned()
+            .collect();
+        let served = compliance_page(&router, step.name, &policy_id).await;
+        assert_eq!(
+            served, want,
+            "case {:?}: expected the compliance page to report {want:?}, got {served:?}",
+            step.name
+        );
+    }
 }

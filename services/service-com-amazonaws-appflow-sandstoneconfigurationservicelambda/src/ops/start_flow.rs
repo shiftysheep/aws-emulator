@@ -3,7 +3,9 @@
 //! @op StartFlow
 //! Runs a stored flow: appends a run to that flow's history and answers with the
 //! identifier of the run it recorded — which `DescribeFlowExecutionRecords` then
-//! returns. The stored DEFINITION is untouched; only the run history grows.
+//! returns. The stored DEFINITION is untouched; only the run history grows. The starts of
+//! ONE flow are serialized: a call holds the flow for the span it spends admitting its run,
+//! so another start arriving inside that span is refused as a conflict.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -140,12 +142,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
+        // When this call began admitting the run, so the flow is held for the whole span a
+        // start spends being served (`crate::state::FLOW_START_ADMISSION_SPAN`) however long
+        // the transfer below takes.
+        let admitting_since = ::std::time::Instant::now();
 
         // The DECISION, under the store's guard: whether this call starts a run at all,
         // and the part of the flow's definition a run of it would move. The guard is
         // released before the transfer, so the work below runs on no lock.
-        let (flow_arn, flow_status, execution_id, plan) = {
+        let (flow_arn, flow_status, execution_id, plan, _admitting) = {
             let mut store = state.lock();
+            // Whether another `StartFlow` of this flow is still being served, read before the
+            // flow itself is taken for writing. The whole decision below is made under this
+            // one guard, so what this answers cannot change between here and the moment this
+            // call takes the flow for its own start.
+            let start_in_flight = store.flow_start_in_flight(&input.flow_name);
             let flow = store.flows.get_mut(&input.flow_name).ok_or_else(|| {
                 StartFlowErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: Some(crate::state::no_such_flow(&input.flow_name)),
@@ -169,16 +180,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // An on-demand flow "runs the flow immediately" every time it is asked, so a
             // run already in flight is NOT a reason to refuse: back-to-back starts each
-            // record a run of their own. What does collide is another `StartFlow` of the
-            // same flow being served at this very moment — two calls writing one flow's run
-            // history at once — which is the conflict between the CALLS that AppFlow
-            // answers with its parameter-free conflict sentence.
-            if flow.has_start_in_flight() {
-                return Err(StartFlowErrorModeled::ConflictException(ConflictException {
-                    message: Some(crate::state::CONCURRENT_RUN_CONFLICT.to_string()),
-                })
-                .into());
-            }
+            // record a run of their own.
+            //
             // Starting a schedule- or event-triggered flow ARMS its trigger, so one whose
             // trigger is already armed has nothing left to start.
             if !flow.is_on_demand() && flow.flow_status == crate::state::FlowStatus::Active {
@@ -205,12 +208,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
 
+            // From here this call RUNS the flow. Deciding that and recording the run are ONE
+            // critical section with the taking of the flow below, so of the starts of one
+            // flow in flight together exactly one records a run and every other finds the
+            // flow held — the conflict between two CALLS on one flow that AppFlow answers
+            // with its parameter-free conflict sentence. A run that is merely still going is
+            // NOT such a conflict: an on-demand flow "runs the flow immediately" every time
+            // it is asked, so a start made after the previous one answered records a run of
+            // its own.
+            if start_in_flight {
+                return Err(StartFlowErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::CONCURRENT_RUN_CONFLICT.to_string()),
+                })
+                .into());
+            }
+
             // The run is recorded IN PROGRESS before the work begins, so a caller reading
             // in between sees the run this call started. The clock owes it nothing yet: its
             // terminal status falls due when the work is done
-            // ([`crate::state::Flow::attach_run_outcome`]), which is also what releases the
-            // flow for the next `StartFlow` to be served
-            // ([`crate::state::FlowExecution::is_start_in_flight`]).
+            // ([`crate::state::Flow::attach_run_outcome`]).
             let execution_id = crate::state::new_execution_id();
             flow.record_execution(crate::state::FlowExecution {
                 execution_id: execution_id.clone(),
@@ -223,12 +239,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 outcome: None,
                 data_pull_start_time: None,
                 data_pull_end_time: None,
+                // Nothing is registered in a catalog until the run's work is done.
+                metadata_catalog_details: None,
             });
+            let flow_arn = flow.flow_arn.clone();
+            let flow_status = flow.flow_status.as_str().to_string();
+            let plan = flow.run_plan();
+
+            // The flow is TAKEN for this start, still under the same guard that read it as
+            // free and recorded the run: from here every other start of it is refused until
+            // this request releases it, which it does however it ends ([`StartInFlight`]).
+            store.claim_flow_start(&input.flow_name);
             (
-                flow.flow_arn.clone(),
-                flow.flow_status.as_str().to_string(),
+                flow_arn,
+                flow_status,
                 execution_id,
-                flow.run_plan(),
+                plan,
+                StartInFlight {
+                    state: state.clone(),
+                    flow_name: input.flow_name.clone(),
+                },
             )
         };
 
@@ -245,6 +275,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The rest of the span this call spends admitting the run, spent with the store's
+        // guard released and the flow still held, so the starts of this flow a caller sent
+        // beside this one reach the decision above while this call still holds the flow,
+        // instead of arriving after its write of the run has already landed.
+        if let Some(rest) =
+            crate::state::FLOW_START_ADMISSION_SPAN.checked_sub(admitting_since.elapsed())
+        {
+            ::tokio::time::sleep(rest).await;
+        }
+
         // The OUTCOME, under the guard again: from here the clock owes the run its
         // terminal status, which a later read materialises.
         if let Some(flow) = state.lock().flows.get_mut(&input.flow_name) {
@@ -256,5 +296,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             flow_status: Some(flow_status),
             execution_id: Some(execution_id),
         })
+    }
+}
+
+/// Holds the flow one `StartFlow` took for as long as that request is being served, and
+/// releases it however the request ends — answered, refused, or dropped because its caller
+/// went away.
+///
+/// Without that release a flow one start took would refuse every later start of it, so the
+/// hold is tied to the REQUEST's lifetime rather than to any one exit path — and to the
+/// request rather than to the run it recorded, because the run goes on past the call that
+/// started it while the flow is asked to run again whenever its caller asks.
+struct StartInFlight {
+    state: ::engine::ServiceState<
+        crate::state::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState,
+    >,
+    flow_name: String,
+}
+
+impl Drop for StartInFlight {
+    fn drop(&mut self) {
+        self.state.lock().release_flow_start(&self.flow_name);
     }
 }

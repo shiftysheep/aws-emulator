@@ -30,6 +30,8 @@
 //! depth, which member — so the request any one recording made is one row rather than the
 //! specification.
 
+use service_com_amazonaws_ec2_amazonec2 as ec2;
+
 use super::ec2_query::{call, element, elements, emulator, error_code, error_message, filters};
 
 /// The Region every call of this suite is signed for.
@@ -341,16 +343,20 @@ async fn the_protocol_fields_are_not_parameters_of_the_input() {
 }
 
 /// The reading is of the parameter LIST, so what it costs grows with that list and with nothing
-/// else: a request that writes a long, well-formed list of structures is answered, and so is one
-/// whose key addresses a position deeper than any parameter of this API — the second naming the
-/// first segment that is no member rather than reading on. Both complete by the reading being
-/// linear in the list; neither asserts on the clock.
+/// else: a request that writes a long, well-formed list of structures is read to the end and
+/// answered on its own terms — served, or refused for the SIZE of the list by the operation's
+/// own ceiling, never refused as a parameter the API does not have — and so is one whose key
+/// addresses a position deeper than any parameter of this API, the second naming the first
+/// segment that is no member rather than reading on. Both complete by the reading being linear
+/// in the list; neither asserts on the clock.
 #[tokio::test]
 async fn a_long_parameter_list_is_still_answered() {
     let (router, _engine) = emulator();
 
-    // Rows: how many filter structures the list carries. The last is above the bound the list
-    // is read under, so the elements past it are read without any parameter being placed.
+    // Rows: how many filter structures the list carries. One is inside the ceiling the read
+    // puts on how many filters it evaluates, the rest are above it — the last above the bound
+    // the list is read under too, so the elements past it are read without any parameter being
+    // placed. Either way the answer is about the filters, not about an unknown parameter.
     for count in [1usize, 64, 2_000, 5_000] {
         let case = format!("a report narrowed by {count} filters");
         let mut params = Vec::new();
@@ -359,10 +365,21 @@ async fn a_long_parameter_list_is_still_answered() {
             params.push(p(&format!("Filter.{index}.Value.1"), "available"));
         }
         let (status, body) = call(&router, REGION, "DescribeVpcs", &params).await;
+        let expected = if count <= ec2::state::MAX_FILTERS {
+            200
+        } else {
+            REFUSED_STATUS
+        };
         assert_eq!(
-            status, 200,
-            "case {case:?}: a well-formed list of any length must be served, got {status} with \
-             body {body}"
+            status, expected,
+            "case {case:?}: a well-formed list of any length must be read to the end and \
+             answered on its own terms, got {status} with body {body}"
+        );
+        assert_ne!(
+            error_code(&body),
+            UNKNOWN_PARAMETER,
+            "case {case:?}: a well-formed list must never be refused as a parameter the API \
+             does not have, body {body}"
         );
     }
 

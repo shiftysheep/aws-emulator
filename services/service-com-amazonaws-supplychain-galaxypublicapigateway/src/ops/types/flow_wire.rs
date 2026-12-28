@@ -7,11 +7,12 @@
 //! `Schema`, its serializer and its deserializer from the model's member list, and it admits
 //! EXACTLY that list: a Rust field with no member behind it is a compile error, so a member
 //! the service really reports but the on-disk model omits cannot be declared through the
-//! derive at all. The flow read answers three such members — `managedBy` and
+//! derive at all. The flow read answers four such members — `managedBy` and
 //! `triggerOptions` on the flow itself, and `datasetId`/`datasetType` on each dataset end of
 //! its pipeline — so the schema and the codec for the shapes that carry them are written out
 //! here, exactly as the derive would emit them, from a member list that can be longer than
-//! the model's. The same module as `types/instance_wire.rs` does for `Instance`.
+//! the model's. The same module as `types/instance_wire.rs` and
+//! `types/flow_execution_wire.rs` are for their shapes.
 //!
 //! WHICH read answers which of them is recorded behaviour too, so a member no recorded
 //! response of an operation carries is an `Option` here, left `None` by that operation's

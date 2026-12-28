@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_lightsail_lightsail_20161128::state::{self, normalized_weekly_window};
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use crate::relational_database_engine_endpoint::{published_endpoint, served_socket};
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -53,14 +54,6 @@ const MAINTENANCE_WINDOW_DAYS: &[&str] = &["Mon", "Tue", "Wed", "Thu", "Fri", "S
 
 /// Minutes in a day: the clock a daily backup window is measured on.
 const MINUTES_PER_DAY: i64 = 24 * 60;
-
-/// The address every announced master endpoint must carry: the host this
-/// emulator is REACHED on, because `RelationalDatabaseEndpoint$address` is "the
-/// DNS address of the database" and a client that follows the contract (create,
-/// wait for `available`, connect) has to arrive at the database's engine. The
-/// core binds its listeners on the operator-chosen interface, loopback by
-/// default, which is what this suite runs under.
-const LOOPBACK: &str = "127.0.0.1";
 
 /// An engine identifier of exactly `chars` characters: a letter first, then
 /// letters, as both `masterDatabaseName` and `masterUsername` require.
@@ -516,7 +509,8 @@ async fn a_created_database_is_read_back_exactly() {
         }
 
         // Identity: the ARN carries this service, the database's region and a
-        // minted id, and the support code names the database the service runs.
+        // minted id, and the support code names the DB INSTANCE the service runs
+        // the database as.
         let arn = database["arn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected an arn, got {database:?}"));
@@ -530,9 +524,9 @@ async fn a_created_database_is_read_back_exactly() {
         );
         assert_eq!(
             database["supportCode"].as_str(),
-            Some(state::support_code(row.db_name).as_str()),
-            "case {case}: expected the support code to name this database, got \
-             {database:?}"
+            Some(state::support_code(&state::backing_database_id(id)).as_str()),
+            "case {case}: expected the support code to name the DB instance behind this \
+             database, got {database:?}"
         );
         assert_eq!(
             database["resourceType"].as_str(),
@@ -591,40 +585,21 @@ async fn a_created_database_is_read_back_exactly() {
         }
 
         // The endpoint a client connects to is announced once the database is
-        // serving: an address inside this emulator, and the port its engine is
-        // listening on there.
-        let port = database["masterEndpoint"]["port"]
-            .as_i64()
-            .unwrap_or_else(|| panic!("case {case}: expected a master endpoint port, got {database:?}"));
-        assert!(
-            (1..=65535).contains(&port),
-            "case {case}: expected the port the database is listening on, got {port}"
-        );
-        let address = database["masterEndpoint"]["address"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case}: expected a master endpoint address, got {database:?}"));
-        assert_eq!(
-            address, LOOPBACK,
-            "case {case}: expected an address this emulator answers on, got {address}"
-        );
-        // The announced address must never send the next client out of the
-        // emulator: no AWS (or Lightsail) hostname, ever.
-        assert!(
-            !address.contains("amazonaws.com") && !address.contains("amazonlightsail.com"),
-            "case {case}: the announced address must not name a host off this emulator, got \
-             {address}"
-        );
-        // And it is an endpoint that ANSWERS: the address and port a client
-        // reads out of the control plane are the ones it connects to, so the
-        // announcement is checked by dialling it — the loopback address the
-        // assertion above pinned, on this emulator's own machine.
-        let port = u16::try_from(port)
-            .unwrap_or_else(|_| panic!("case {case}: expected a port a client can dial, got {port}"));
-        let dialled = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+        // serving: the port the blueprint's engine listens on, on a DNS name
+        // this emulator announces the database at
+        // (`published_endpoint` states that rule for every suite that reads a
+        // database back).
+        let (address, port) = published_endpoint(case, &database);
+        // And it is an endpoint that ANSWERS: the published pair is recorded as
+        // one the database's own plane answers at, and the socket the core bound
+        // for it is what a client of this suite dials — the loopback interface
+        // the core binds its listeners on, which `served_socket` asserts.
+        let (served_address, served_port) = served_socket(&emulator, case, row.db_name);
+        let dialled = tokio::net::TcpStream::connect(("127.0.0.1", served_port)).await;
         assert!(
             dialled.is_ok(),
-            "case {case}: expected the announced endpoint {address}:{port} to accept a \
-             connection, got {dialled:?}"
+            "case {case}: expected the endpoint announced as {address}:{port} to accept a \
+             connection at {served_address}:{served_port}, got {dialled:?}"
         );
 
         // The windows: named verbatim, or defaulted to a well-formed window of

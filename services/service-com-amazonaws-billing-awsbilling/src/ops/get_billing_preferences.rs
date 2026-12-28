@@ -510,10 +510,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(feature) = input.features.first() else {
             return Err(invalid_field("features", "specify exactly one feature"));
         };
-        // What the request selects from the feature's entries, refused here if
-        // its filters select nothing the model admits.
-        let selection = requested_selection(&input, feature)?;
-
         // The access decision is per FEATURE, and it is made BEFORE the rest of
         // the request is considered and before anything is read: a feature this
         // caller has no access to is refused with the modeled
@@ -521,7 +517,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under it, so a client can tell "no access to this feature" from "this
         // feature has no preferences". The standing it judges by is AWS
         // Organizations' own record, read at this instant, so the decision is
-        // made without touching this service's store.
+        // made without touching this service's store. The writer beside this
+        // handler takes the same decision in the same place, so a read and a
+        // write of one feature cannot disagree about it.
         if !crate::state::has_feature_access(
             &*self.engine,
             crate::state::caller_account_id(),
@@ -532,6 +530,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // What the request selects from the feature's entries, refused here if
+        // its filters select nothing the model admits — BEHIND the gate above,
+        // since a feature this caller cannot reach is refused 403 whatever else
+        // the request carries.
+        let selection = requested_selection(&input, feature)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetBillingPreferencesErrorModeled::InternalServerException(InternalServerException {

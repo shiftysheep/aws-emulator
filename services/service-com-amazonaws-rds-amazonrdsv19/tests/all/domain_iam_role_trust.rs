@@ -105,7 +105,7 @@ fn trust_pair(first: &str, second: &str, service: &str) -> String {
 /// This service, the holder of IAM roles and the owner of directories over ONE shared engine —
 /// the same engine the assembled router builds, which is what gives a join's role and its
 /// directory an owner to be resolved against.
-fn emulator_with_directory_service() -> MultiServiceRouter {
+pub(crate) fn emulator_with_directory_service() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Verifying signatures is the emulator's concern, not this service's; these tests sign
@@ -156,7 +156,7 @@ async fn ds_call(router: &MultiServiceRouter, operation: &str, body: &Value) -> 
 
 /// Create a Simple AD directory through `ds:CreateDirectory` and answer the id that service
 /// minted — the directory a join can name, created by the plane that owns directories.
-async fn create_directory(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn create_directory(router: &MultiServiceRouter, name: &str) -> String {
     let body = json!({ "Name": name, "Password": DIRECTORY_PASSWORD, "Size": "Small" });
     let (status, parsed) = ds_call(router, "CreateDirectory", &body).await;
     assert_eq!(
@@ -170,7 +170,7 @@ async fn create_directory(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Delete a directory through `ds:DeleteDirectory`.
-async fn delete_directory(router: &MultiServiceRouter, directory_id: &str) {
+pub(crate) async fn delete_directory(router: &MultiServiceRouter, directory_id: &str) {
     let (status, parsed) =
         ds_call(router, "DeleteDirectory", &json!({ "DirectoryId": directory_id })).await;
     assert_eq!(
@@ -328,7 +328,7 @@ async fn cluster_membership(
 
 /// Create an Aurora DB cluster and poll it to `available`, the state a modification is served
 /// in.
-async fn available_cluster(router: &MultiServiceRouter, case: &str, identifier: &str) {
+pub(crate) async fn available_cluster(router: &MultiServiceRouter, case: &str, identifier: &str) {
     expect_ok(
         case,
         call(
@@ -352,7 +352,7 @@ async fn available_cluster(router: &MultiServiceRouter, case: &str, identifier: 
 }
 
 /// Create a DB instance and poll it to `available`.
-async fn available_instance(router: &MultiServiceRouter, case: &str, identifier: &str) {
+pub(crate) async fn available_instance(router: &MultiServiceRouter, case: &str, identifier: &str) {
     expect_ok(
         case,
         call(

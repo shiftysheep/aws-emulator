@@ -273,11 +273,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             assessment_id: Some(record.id.clone()),
             framework_id: Some(record.framework_id.clone()),
             assessment_target_summary: Some(record.target_summary()),
-            framework_summary: record.framework_summary(),
             // "The assessment runs asynchronously": an assessment still running
             // has reached neither of the two results `AssessmentResult`
-            // publishes, so it reports none, and the control results it will
-            // report are not in yet.
+            // publishes, so it reports none, the control results it will
+            // report are not in yet, and the summary of a framework whose
+            // member reports a GRADED verdict carries none either — a reader is
+            // answered no finding the run has not published.
+            framework_summary: record.framework_summary(now),
             assessment_result: record.reported_result(now),
             created_at: Some(record.created_at.clone()),
             expires_at: Some(record.expires_at.clone()),

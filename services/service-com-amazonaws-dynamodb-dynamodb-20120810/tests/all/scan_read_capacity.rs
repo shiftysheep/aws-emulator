@@ -5,19 +5,23 @@
 //! The rule these tests pin:
 //!
 //! > a scan's `ConsumedCapacity.CapacityUnits` — "the total number of capacity units
-//! > consumed by the operation" — is ONE rounding over the items the scan EXAMINED: a read
-//! > unit per 4 KB of their SUMMED size, halved for an eventually consistent read ("one
-//! > read capacity unit represents one strongly consistent read per second ... for an item
-//! > up to 4 KB" and "two eventually consistent reads per second", the Developer Guide's
-//! > "Read/write capacity mode", over the aggregate size a `Scan` is calculated on); a scan
-//! > that examined nothing still spends the one unit a read takes at least, and the figure
-//! > is reported only when the request asks for it.
+//! > consumed by the operation" — is one rounding per PARTITION of the source it swept: a
+//! > scan names no partition, so it reads every partition the source is spread over, and
+//! > each of those reads costs a read unit per 4 KB of the summed size of the items it
+//! > examined there, never fewer than one unit, halved for an eventually consistent read
+//! > ("one read capacity unit represents one strongly consistent read per second ... for an
+//! > item up to 4 KB" and "two eventually consistent reads per second", the Developer
+//! > Guide's "Read/write capacity mode", over the aggregate size a `Scan` is calculated
+//! > on). A partition the scan examined nothing in was still read, so it carries that one
+//! > unit too, and the figure is reported only when the request asks for it.
 //!
 //! The rows span what the rule generalises over: how many items the scan examines, how
 //! large each of them is (inside one read unit, and over it), whether the summed size
 //! crosses a 4 KB boundary the items' own sizes do not, and whether the read is strongly or
-//! eventually consistent. A `FilterExpression` is carried by one row as well, because a
-//! filter runs after the page is read and so cannot reduce what was charged.
+//! eventually consistent. Every item of a table is written under ONE partition key, so the
+//! sweep finds all of them in one partition and nothing in the others and the figure turns
+//! on their summed size alone. A `FilterExpression` is carried by one row as well, because
+//! a filter runs after the page is read and so cannot reduce what was charged.
 //!
 //! Every call is driven over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<OperationName>`) through the same `MultiServiceRouter`
@@ -36,6 +40,16 @@ const OVER_ONE_UNIT: usize = 5_000;
 /// such items cost two units one by one and one unit over their summed size.
 const INSIDE_ONE_UNIT: usize = 2_000;
 
+/// How many partitions a source of these tables is spread over: "tables with on-demand
+/// capacity are pre-warmed to serve up to 4,000 write request units and 12,000 read request
+/// units" (the Developer Guide's "On-demand capacity mode"), and one partition serves at
+/// most 3,000 read and 1,000 write units (its "Partitions and data distribution").
+const PARTITIONS: usize = 4;
+
+/// The partition key every item of a table shares, so a sweep reads them all in ONE
+/// partition of it and finds nothing in the others.
+const PARTITION: &str = "p";
+
 /// One table of `items` items, each carrying `fill` bytes beside its key.
 async fn table_of(router: &MultiServiceRouter, name: &str, items: usize, fill: usize) {
     ok(
@@ -43,15 +57,21 @@ async fn table_of(router: &MultiServiceRouter, name: &str, items: usize, fill: u
         "CreateTable",
         json!({
             "TableName": name,
-            "KeySchema": [{"AttributeName": "Part", "KeyType": "HASH"}],
-            "AttributeDefinitions": [{"AttributeName": "Part", "AttributeType": "S"}],
+            "KeySchema": [
+                {"AttributeName": "Part", "KeyType": "HASH"},
+                {"AttributeName": "Row", "KeyType": "RANGE"},
+            ],
+            "AttributeDefinitions": [
+                {"AttributeName": "Part", "AttributeType": "S"},
+                {"AttributeName": "Row", "AttributeType": "N"},
+            ],
             "BillingMode": "PAY_PER_REQUEST",
         }),
     )
     .await;
     describe_when_active(router, name, name).await;
     for index in 0..items {
-        let mut item = json!({"Part": {"S": format!("item-{index}")}});
+        let mut item = json!({"Part": {"S": PARTITION}, "Row": {"N": index.to_string()}});
         if fill > 0 {
             item["Fill"] = json!({"S": "x".repeat(fill)});
         }
@@ -81,8 +101,10 @@ struct Charged {
 #[tokio::test]
 async fn a_scan_is_charged_once_over_the_items_it_examined() {
     let router = emulator();
-    // Each row names the units its scan must report: one unit per started 4 KB of the
-    // summed size of the items it examined, halved for an eventually consistent read.
+    // Each row names the units its scan must report: the partition the items share, rounded
+    // at one unit per started 4 KB of their summed size, plus the one unit each of the other
+    // three partitions of the source takes — all of it halved for an eventually consistent
+    // read.
     let rows = [
         Charged {
             case: "one small item, eventually consistent",
@@ -91,18 +113,19 @@ async fn a_scan_is_charged_once_over_the_items_it_examined() {
             fill: 0,
             consistent: false,
             filtered: false,
-            units: 0.5,
+            units: 2.0,
         },
         Charged {
-            // Three items of a few dozen bytes sum to far less than one read unit, so the
-            // whole page costs the one unit a read takes at least.
+            // Three items of a few dozen bytes sum to far less than one read unit, so their
+            // partition costs the one unit a read takes at least, as each of the others
+            // does.
             case: "three small items, eventually consistent",
             table: "Charged.three",
             items: 3,
             fill: 0,
             consistent: false,
             filtered: false,
-            units: 0.5,
+            units: 2.0,
         },
         Charged {
             case: "three small items, strongly consistent",
@@ -111,7 +134,7 @@ async fn a_scan_is_charged_once_over_the_items_it_examined() {
             fill: 0,
             consistent: true,
             filtered: false,
-            units: 1.0,
+            units: 4.0,
         },
         Charged {
             case: "three small items, a filter that keeps none",
@@ -120,16 +143,18 @@ async fn a_scan_is_charged_once_over_the_items_it_examined() {
             fill: 0,
             consistent: true,
             filtered: true,
-            units: 1.0,
+            units: 4.0,
         },
         Charged {
+            // 5,014 bytes in their partition, two started read units, beside the three
+            // partitions the sweep found nothing in.
             case: "one item over a read unit, strongly consistent",
             table: "Charged.large",
             items: 1,
             fill: OVER_ONE_UNIT,
             consistent: true,
             filtered: false,
-            units: 2.0,
+            units: 5.0,
         },
         Charged {
             // Two items of 5,014 bytes: 10,028 bytes together, which is three started read
@@ -140,19 +165,19 @@ async fn a_scan_is_charged_once_over_the_items_it_examined() {
             fill: OVER_ONE_UNIT,
             consistent: false,
             filtered: false,
-            units: 1.5,
+            units: 3.0,
         },
         Charged {
             // Two items of 2,014 bytes each are one read unit apiece on their own and one
-            // unit together, which is what tells a rounding over the page from a rounding
-            // per item.
+            // unit together, which is what tells a rounding over the rows of a partition
+            // from a rounding per item.
             case: "two items that fit inside one unit together, strongly consistent",
             table: "Charged.inside",
             items: 2,
             fill: INSIDE_ONE_UNIT,
             consistent: true,
             filtered: false,
-            units: 1.0,
+            units: 4.0,
         },
         Charged {
             // Three of them cross into a second unit.
@@ -162,16 +187,18 @@ async fn a_scan_is_charged_once_over_the_items_it_examined() {
             fill: INSIDE_ONE_UNIT,
             consistent: true,
             filtered: false,
-            units: 2.0,
+            units: 5.0,
         },
         Charged {
+            // Every partition of the source was still read, and a read is never charged
+            // less than the unit it takes at least.
             case: "a table holding nothing",
             table: "Charged.empty",
             items: 0,
             fill: 0,
             consistent: false,
             filtered: false,
-            units: 0.5,
+            units: 2.0,
         },
     ];
 
@@ -221,12 +248,15 @@ async fn the_charge_is_reported_only_when_the_request_asks_for_it() {
     table_of(&router, "Charged.asked", 2, 0).await;
     // Each row is a `ReturnConsumedCapacity` value and whether the response then carries a
     // figure at all: "ConsumedCapacity is only returned if the ReturnConsumedCapacity
-    // parameter was specified" (the `Scan` doc).
+    // parameter was specified" (the `Scan` doc). The two items sit inside one read unit of
+    // their shared partition, so the sweep costs the one unit each of the four partitions
+    // takes, at the eventually consistent rate this scan asked for.
+    let swept = 0.5 * PARTITIONS as f64;
     let rows: [(&str, Option<&str>, Option<f64>); 4] = [
         ("the member left out", None, None),
         ("NONE", Some("NONE"), None),
-        ("TOTAL", Some("TOTAL"), Some(0.5)),
-        ("INDEXES", Some("INDEXES"), Some(0.5)),
+        ("TOTAL", Some("TOTAL"), Some(swept)),
+        ("INDEXES", Some("INDEXES"), Some(swept)),
     ];
     for (case, requested, expected) in rows {
         let mut request = json!({"TableName": "Charged.asked"});
@@ -256,7 +286,7 @@ async fn the_charge_is_reported_only_when_the_request_asks_for_it() {
     .await;
     assert_eq!(
         broken_out["ConsumedCapacity"]["Table"]["CapacityUnits"],
-        json!(0.5),
+        json!(swept),
         "case the INDEXES arm: the table's own line carries the units, got {broken_out}"
     );
 }

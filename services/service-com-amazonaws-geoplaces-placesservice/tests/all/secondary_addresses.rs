@@ -23,6 +23,14 @@
 //!   (`GetPlaceAdditionalFeature`, `GeocodeAdditionalFeature`), so neither can
 //!   satisfy the rule with a projection of its own.
 //!
+//! A feature gates a member only in the operations whose own `*AdditionalFeature`
+//! enum declares the value that asks for it. `ReverseGeocodeResultItem$MainAddress`
+//! is declared on a result whose enum (TimeZone | Access | Intersections) names no
+//! such value, so no request can ask for the relation there and nothing gates the
+//! member: the last table below reverse-geocodes the same places under every
+//! feature set that operation accepts and requires the main address of a secondary
+//! address to be reported in each of them.
+//!
 //! A reported relation is also read BACK: every related `PlaceId` resolves
 //! through GetPlace to the same place, rendered the same way, and the relation
 //! agrees in both directions.
@@ -38,6 +46,8 @@ use crate::places_catalog::{items, position, text, Emulator, Place};
 const PLACE: &str = "/v2/place";
 /// See [`PLACE`].
 const GEOCODE: &str = "/v2/geocode";
+/// See [`PLACE`].
+const REVERSE_GEOCODE: &str = "/v2/reverse-geocode";
 
 /// The `AdditionalFeatures` value that asks for the relation, from
 /// `GetPlaceAdditionalFeature` (TimeZone | Phonemes | Access | Contact |
@@ -499,5 +509,130 @@ async fn every_place_reports_the_relation_its_own_address_names() {
         with_relation >= 3,
         "expected the catalog to hold a relation to report, got {with_relation} places \
          reporting one"
+    );
+}
+
+/// The feature sets a reverse-geocode request can ask for, from
+/// `ReverseGeocodeAdditionalFeature` (TimeZone | Access | Intersections): none at
+/// all, each value alone, and all three. None of them asks for the secondary
+/// address relation, because that enum declares no value that does.
+const REVERSE_GEOCODE_ASKED: [&[&str]; 5] = [
+    &[],
+    &["TimeZone"],
+    &["Access"],
+    &["Intersections"],
+    &["TimeZone", "Access", "Intersections"],
+];
+
+/// `MainAddress` is gated by a feature only where the operation's own
+/// `*AdditionalFeature` enum declares the value that asks for it. `ReverseGeocode`
+/// declares none, so no request to it can ask for the relation and nothing gates
+/// the member: a reverse-geocode result that IS a secondary address names its main
+/// address under every feature set the operation accepts, and a result that is not
+/// one names none.
+///
+/// The other direction has no member on that result shape at all, so no
+/// reverse-geocode result reports `SecondaryAddresses` whatever it asks for.
+#[tokio::test]
+async fn reverse_geocode_reports_a_main_address_no_feature_can_ask_for() {
+    let emulator = Emulator::new();
+    let mut reported_relations = 0_usize;
+    for row in &ROWS {
+        let place = seeded(&emulator, row.name, row.place_type);
+        let expected_main = row
+            .main
+            .map(|name| seeded(&emulator, name, "PointAddress").place_id);
+
+        for asked in REVERSE_GEOCODE_ASKED {
+            let case = format!(
+                "{}/ReverseGeocode/{}",
+                row.name,
+                if asked.is_empty() {
+                    "nothing-asked".to_string()
+                } else {
+                    asked.join("+")
+                }
+            );
+            // A position resolves to the places that cover it, so each row is
+            // reverse-geocoded at its own position and read back by its handle.
+            let mut body = json!({
+                "QueryPosition": [place.position[0], place.position[1]],
+                "MaxResults": 100,
+            });
+            if !asked.is_empty() {
+                body["AdditionalFeatures"] = json!(asked);
+            }
+            let response = emulator.post_ok(&case, REVERSE_GEOCODE, &body).await;
+            let item = items(&response)
+                .into_iter()
+                .find(|item| text(item, "PlaceId") == place.place_id)
+                .unwrap_or_else(|| {
+                    panic!("case {case}: expected the query to report the place under test")
+                });
+
+            let main = item.get(MAIN_ADDRESS);
+            assert_eq!(
+                main.is_some(),
+                expected_main.is_some(),
+                "case {case}: expected MainAddress to be reported: {} (the request asked \
+                 for {asked:?}, the catalog holds {:?}), got {main:?}",
+                expected_main.is_some(),
+                row.main
+            );
+            if let (Some(main), Some(expected)) = (main, expected_main.as_ref()) {
+                assert_eq!(
+                    &text(main, "PlaceId"),
+                    expected,
+                    "case {case}: expected the main address {:?}, got {main:?}",
+                    row.main
+                );
+                assert_eq!(
+                    text(main, "PlaceType"),
+                    "PointAddress",
+                    "case {case}: a main address is reported at its own granularity, got \
+                     {main:?}"
+                );
+                // The related place is a reported PLACE: its handle resolves to the
+                // same place, rendered the same way.
+                let read_back = emulator
+                    .get_ok(&case, &format!("{PLACE}/{}", text(main, "PlaceId")))
+                    .await;
+                for member in ["PlaceId", "PlaceType", "Title"] {
+                    assert_eq!(
+                        text(main, member),
+                        text(&read_back, member),
+                        "case {case}: a main address reports the {member} GetPlace \
+                         resolves its handle to, got {main:?}"
+                    );
+                }
+                assert_eq!(
+                    main.get("Address"),
+                    read_back.get("Address"),
+                    "case {case}: a main address reports the address GetPlace resolves \
+                     its handle to, got {main:?}"
+                );
+                assert_eq!(
+                    position(main),
+                    position(&read_back),
+                    "case {case}: a main address reports the position GetPlace resolves \
+                     its handle to, got {main:?}"
+                );
+                reported_relations += 1;
+            }
+
+            let secondary = item.get(SECONDARY_ADDRESSES_MEMBER);
+            assert!(
+                secondary.is_none(),
+                "case {case}: ReverseGeocodeResultItem declares no SecondaryAddresses \
+                 member, got {secondary:?}"
+            );
+        }
+    }
+    // The table cannot pass by never reporting one: the two seeded suites each
+    // report their main address under every feature set above.
+    assert!(
+        reported_relations >= 2 * REVERSE_GEOCODE_ASKED.len(),
+        "expected every feature set to report the relation for both suites, got \
+         {reported_relations}"
     );
 }

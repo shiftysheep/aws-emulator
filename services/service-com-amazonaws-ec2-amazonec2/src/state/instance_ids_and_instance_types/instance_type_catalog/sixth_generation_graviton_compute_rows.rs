@@ -51,6 +51,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
     // ENA queues the host's adapter carries ([`GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE`],
     // the count the plain family on that host publishes too), whatever the size.
     PublishedInstanceTypeFacts::of("c6gd.medium")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(315, 2_500, 4_750, 20_000)
         .instance_store(1, 59)
         .network_bandwidth(
@@ -64,6 +66,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.large")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(630, 3_600, 4_750, 20_000)
         .instance_store(1, 118)
         .network_bandwidth(
@@ -76,6 +80,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .nitro_enclaves(true)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(1_188, 6_000, 4_750, 20_000)
         .instance_store(1, 237)
         .network_bandwidth(
@@ -87,6 +93,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.2xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(2_375, 12_000, 4_750, 20_000)
         .instance_store(1, 474)
         .network_bandwidth(
@@ -98,6 +106,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.4xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .instance_store(1, 950)
         .network_bandwidth(
@@ -109,6 +119,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.8xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(1, 1_900)
         .network_bandwidth(12.0, 12.0)
@@ -117,6 +129,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.12xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(14_250, 50_000, 14_250, 50_000)
         .instance_store(2, 1_425)
         .network_bandwidth(20.0, 20.0)
@@ -125,6 +139,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.16xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .instance_store(2, 1_900)
         .network_bandwidth(GRAVITON2_HOST_GBPS, GRAVITON2_HOST_GBPS)
@@ -133,6 +149,8 @@ pub(super) static SIXTH_GENERATION_GRAVITON_COMPUTE_INSTANCE_TYPE_FACTS: &[Publi
         .ena_srd(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("c6gd.metal")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(19_000, 80_000, 19_000, 80_000)
         // A bare metal instance's volumes come out of the larger attachment pool the whole host
         // carries — the same 31 the family without local devices publishes, the local devices

@@ -14,7 +14,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::ops::types::ChangeSetSummary;
+use crate::ops::types::{AccessControlConfig, ChangeSetOperation, ChangeSetSummary};
 
 /// The sequence a change-set page cursor names, so a cursor minted for one
 /// collection cannot be replayed against another.
@@ -31,8 +31,40 @@ pub const CHANGE_SET_STATUS_DRAFT: &str = "DRAFT";
 /// `ChangeSetStatus`: "AWS Context applied the change set. This status is final."
 pub const CHANGE_SET_STATUS_PUBLISHED: &str = "PUBLISHED";
 
+/// `ChangeSetStatus`: "Held for review as a curation proposal. It moves to
+/// AUTHORIZED or SUPPRESSED when the proposal is decided … While the change set is
+/// PENDING, you can remove operations from it with UpdateChangeSet."
+pub const CHANGE_SET_STATUS_PENDING: &str = "PENDING";
+
 /// `AccessControl`: "Every caller may read the content."
 pub const ACCESS_CONTROL_NO_ACL: &str = "NO_ACL";
+
+/// `AccessControl`: "Some callers can't read the content."
+pub const ACCESS_CONTROL_ACL_RESTRICTED: &str = "ACL_RESTRICTED";
+
+/// The `principalId` that stands for "every reader authorized on the resource",
+/// from the member's own doc.
+pub const EVERY_READER_PRINCIPAL: &str = "*";
+
+/// `AccessEffect`'s value for the entry that refuses access, which an access control
+/// list resolves before any ALLOW: "Deny wins."
+pub const ACCESS_EFFECT_DENY: &str = "DENY";
+
+/// The `Activity` a change set a `CreateChangeSet` call wrote carries:
+/// `generatedBy`'s own doc — "one that a CreateChangeSet call makes carries
+/// DIRECT_MODIFICATION".
+pub const ACTIVITY_DIRECT_MODIFICATION: &str = "DIRECT_MODIFICATION";
+
+/// How many change sets one agent context holds before `CreateChangeSet` refuses.
+///
+/// The emulator's OWN ceiling rather than a claim about any account's quota, for the
+/// same reason as [`MAX_AGENT_CONTEXTS`]: it is what stops a caller looping on
+/// `CreateChangeSet` from growing the store until the process runs out of memory.
+pub const MAX_CHANGE_SETS_PER_AGENT_CONTEXT: usize = 1_000;
+
+/// The `quotaCode` a change-set-count refusal names, so a caller can look the quota
+/// up.
+pub const CHANGE_SETS_QUOTA_CODE: &str = "ChangeSetsPerAgentContext";
 
 /// The `changeSetVersion` a freshly created change set carries, from the member's own
 /// `@range(min: 1)`.
@@ -60,6 +92,10 @@ pub struct StoredChangeSet {
     pub generated_by: Option<String>,
     /// `changeSetVersion`, which "increases on each edit and each status change".
     pub version: i32,
+    /// The items the change set writes — "the nodes and relationships it adds,
+    /// updates, or deletes" — in the order the write carried them, which is the
+    /// order `ListChangeSetOperations` pages them back in.
+    pub operations: Vec<ChangeSetOperation>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
     /// When the change set's application falls due, or `None` once it has been
@@ -89,11 +125,60 @@ impl StoredChangeSet {
             access_control: ACCESS_CONTROL_NO_ACL.to_string(),
             generated_by: Some(generated_by.to_string()),
             version: FIRST_CHANGE_SET_VERSION,
+            // A task reports the change sets it wrote as its `outputs`; the items
+            // each one carries are not part of what the task's own input records.
+            operations: Vec::new(),
             created_at: now,
             // `updatedAt` is when the change set last changed, which is its creation
             // until its status moves.
             updated_at: now,
             applies_at: Some(now + CHANGE_SET_APPLIES_AFTER),
+            seq,
+        }
+    }
+
+    /// A change set a `CreateChangeSet` call has just proposed: the operations it
+    /// carries, the access control the nodes it writes are readable under, and the
+    /// status its evaluation against the agent context's curation policies reached.
+    ///
+    /// `CreateChangeSet`'s own `status` is "PENDING (held for curator review) or
+    /// PUBLISHED (applied)", which are where the two ends of `ChangeSetStatus`'s
+    /// DRAFT walk come out: DRAFT "moves … to PENDING if a policy holds it for
+    /// review, or to AUTHORIZED if the policies permit it", and an AUTHORIZED change
+    /// set "is approved, and AWS Context is applying it", reaching PUBLISHED. So a
+    /// change set no policy holds is applied by the time the call answers, and one a
+    /// policy holds waits for its curator rather than for the clock — neither has a
+    /// transition left that a span would owe.
+    pub fn proposed(
+        id: &str,
+        agent_context_id: &str,
+        operations: Vec<ChangeSetOperation>,
+        access_control: String,
+        held_for_review: bool,
+        now: SystemTime,
+        seq: u64,
+    ) -> Self {
+        Self {
+            id: id.to_string(),
+            agent_context_id: agent_context_id.to_string(),
+            status: if held_for_review {
+                CHANGE_SET_STATUS_PENDING.to_string()
+            } else {
+                CHANGE_SET_STATUS_PUBLISHED.to_string()
+            },
+            access_control,
+            generated_by: Some(ACTIVITY_DIRECT_MODIFICATION.to_string()),
+            version: FIRST_CHANGE_SET_VERSION,
+            operations,
+            created_at: now,
+            // `updatedAt` is when the change set last changed, which is its creation
+            // until its status moves.
+            updated_at: now,
+            // Nothing is owed: a PUBLISHED change set stands in a status
+            // `ChangeSetStatus` calls final, and a PENDING one moves "when the
+            // proposal is decided", which is a curator's call rather than the
+            // clock's.
+            applies_at: None,
             seq,
         }
     }
@@ -159,6 +244,37 @@ impl ComAmazonawsContextContextState {
         for change_set in self.change_sets.values_mut() {
             change_set.settle(now);
         }
+    }
+
+    /// How many change sets the agent context `agent_context_id` holds, which is
+    /// what a create is held against the per-agent-context ceiling by.
+    pub fn change_set_count_of(&self, agent_context_id: &str) -> usize {
+        self.change_sets
+            .values()
+            .filter(|record| record.agent_context_id == agent_context_id)
+            .count()
+    }
+
+    /// Whether a change to the agent context `agent_context_id` is HELD for a
+    /// curator's review rather than applied.
+    ///
+    /// A curation policy carries "rules that decide whether a change to an agent
+    /// context is held for review as curation proposals instead of applied
+    /// automatically", and `CurationPolicyStatus.ACTIVE` is "The policy has a
+    /// published version, which the agent contexts associated with it enforce" —
+    /// while DRAFT is "The policy has never been published, so no agent context
+    /// enforces it" and DELETED is "Nothing enforces it". So a change is held
+    /// exactly when the agent context it writes to enforces a policy, and applied
+    /// when it enforces none.
+    pub fn change_is_held_for_review(&self, agent_context_id: &str) -> bool {
+        self.agent_contexts
+            .get(agent_context_id)
+            .is_some_and(|context| {
+                context.curation_policy_ids.iter().any(|identifier| {
+                    self.curation_policy(identifier)
+                        .is_some_and(|policy| policy.status == CURATION_POLICY_STATUS_ACTIVE)
+                })
+            })
     }
 
     /// The stored change set `change_set_id` names under the agent context
@@ -255,5 +371,73 @@ pub fn change_set_not_found(change_set_id: &str) -> ResourceNotFoundException {
         message: format!("ChangeSet not found: {change_set_id}"),
         resource_id: Some(change_set_id.to_string()),
         resource_type: None,
+    }
+}
+
+/// The `accessControl` a change set written under `requested` carries.
+///
+/// `AccessControl.ACL_RESTRICTED` is "Some callers can't read the content", and one
+/// of the restrictions it names is "the change set's `accessControlConfig`";
+/// `NO_ACL` is "None of these restrictions applies". Whether the requested list
+/// restricts anybody is read off the list the way `AccessControlConfig` resolves it:
+/// "Deny wins: a reader matched by a DENY entry … is denied even when an ALLOW entry
+/// also matches. Otherwise a reader matched by an ALLOW entry is allowed. Every
+/// other reader is denied." So every reader is allowed only when the list allows
+/// every reader (`*`) and denies none — and "an absent or empty `accessControlList`
+/// lets nobody read them", which restricts every caller.
+///
+/// An absent `accessControlConfig` restricts nobody: "If you omit it, every reader
+/// of the agent context can read a node that the change creates."
+pub fn change_set_access_control(requested: Option<&AccessControlConfig>) -> String {
+    let Some(config) = requested else {
+        return ACCESS_CONTROL_NO_ACL.to_string();
+    };
+    let entries = config.access_control_list.as_deref().unwrap_or_default();
+    let allows_every_reader = entries.iter().any(|entry| {
+        entry.access == ACCESS_EFFECT_ALLOW && entry.principal_id == EVERY_READER_PRINCIPAL
+    });
+    let denies_anybody = entries
+        .iter()
+        .any(|entry| entry.access == ACCESS_EFFECT_DENY);
+    if allows_every_reader && !denies_anybody {
+        ACCESS_CONTROL_NO_ACL.to_string()
+    } else {
+        ACCESS_CONTROL_ACL_RESTRICTED.to_string()
+    }
+}
+
+/// Why a requested `accessControlConfig` cannot be written with these operations,
+/// or `None` when it can.
+///
+/// The member's own doc: "Who can read the nodes that this change set writes. AWS
+/// Context refuses it on a change set that only deletes" — a change that writes no
+/// node has nothing for the access control to apply to.
+pub fn change_set_access_control_rejection(
+    requested: Option<&AccessControlConfig>,
+    operations: &[ChangeSetOperation],
+) -> Option<ValidationException> {
+    let only_deletes = operations
+        .iter()
+        .all(|operation| matches!(operation, ChangeSetOperation::Delete(_)));
+    (requested.is_some() && only_deletes).then(|| {
+        field_validation(
+            "accessControlConfig",
+            "accessControlConfig cannot be specified on a change set that only deletes.",
+        )
+    })
+}
+
+/// The modelled 402 for a `CreateChangeSet` that would grow one agent context's
+/// change sets past the ceiling this emulator holds them at.
+pub fn change_sets_quota_exceeded(agent_context_id: &str) -> ServiceQuotaExceededException {
+    ServiceQuotaExceededException {
+        message: format!(
+            "This agent context already holds the maximum of \
+             {MAX_CHANGE_SETS_PER_AGENT_CONTEXT} change sets."
+        ),
+        quota_code: Some(CHANGE_SETS_QUOTA_CODE.to_string()),
+        service_code: Some(SERVICE_CODE.to_string()),
+        resource_id: Some(agent_context_id.to_string()),
+        resource_type: Some(RESOURCE_TYPE_AGENT_CONTEXT.to_string()),
     }
 }

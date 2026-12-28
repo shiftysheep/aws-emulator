@@ -26,8 +26,10 @@
 //!
 //! The harness below — the services over one engine, and the roles, bucket and session a
 //! pipeline's approval needs — is shared with `audited_approval_attribution`, which pins the
-//! PER-CALLER half of the same rule: that two reviewers' decisions are each attributed to
-//! their own session.
+//! PER-CALLER half of the same rule (that two reviewers' decisions are each attributed to
+//! their own session), and with `audited_approval_regions`, which pins its PER-REGION half
+//! (that the whole chain holds in every Region the emulator serves, each record belonging to
+//! the Region its call was served in) and is why the harness takes the Region it drives.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,8 +43,11 @@ use crate::pipeline_lifecycle::form_encode;
 /// `CodePipeline_20150709`).
 const TARGET_PREFIX: &str = "CodePipeline_20150709";
 
-/// The Region every call of this suite is signed for, and so the Region its records live in.
-const REGION: &str = "us-east-1";
+/// The Region every call of THIS suite is signed for, and so the Region its records live in.
+/// It is also the Region a request that names none is served in ("If you don't specify a
+/// Region, the bucket is created in the US East (N. Virginia) Region (us-east-1)",
+/// `CreateBucket`), which is what makes a bucket of it need no location constraint.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The long-term access key id the SETUP calls carry — the roles, the bucket and the
 /// pipeline — so the reviewer's own calls are the only ones made with a session.
@@ -51,7 +56,7 @@ pub(crate) const SETUP_KEY_ID: &str = "AKIDTEST";
 /// The `eventSource` CloudTrail stamps on a CodePipeline management event
 /// (`smithy_query(query="service_info")` ->
 /// `awsService.cloudTrailEventSource: codepipeline.amazonaws.com`).
-const CODEPIPELINE_EVENT_SOURCE: &str = "codepipeline.amazonaws.com";
+pub(crate) const CODEPIPELINE_EVENT_SOURCE: &str = "codepipeline.amazonaws.com";
 
 /// The `eventCategory` of a control-plane call's record.
 const MANAGEMENT: &str = "Management";
@@ -136,10 +141,21 @@ fn block_of<'a>(body: &'a str, name: &str) -> Option<&'a str> {
 pub(crate) struct Audited {
     router: MultiServiceRouter,
     runtime: tokio::runtime::Runtime,
+    /// The Region every call this harness makes is signed for: the endpoint it is addressed
+    /// at and the Region its credential scope names, which is what a served call's record
+    /// belongs to.
+    region: String,
 }
 
 impl Audited {
     pub(crate) fn new() -> Self {
+        Self::in_region(REGION)
+    }
+
+    /// The same emulator, with every call of it signed for and addressed at `region` — so a
+    /// suite can drive the whole chain in a Region other than the one an unsigned request
+    /// defaults to.
+    pub(crate) fn in_region(region: &str) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.register_service(
@@ -166,6 +182,7 @@ impl Audited {
         router.set_request_authentication(false);
         Self {
             router,
+            region: region.to_string(),
             // A MULTI-thread runtime: the pipeline's actions are performed through
             // in-process calls into other services of this same router.
             runtime: tokio::runtime::Builder::new_multi_thread()
@@ -186,7 +203,8 @@ impl Audited {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> (u16, Vec<u8>) {
-        let host = format!("{signing_name}.{REGION}.amazonaws.com");
+        let region = &self.region;
+        let host = format!("{signing_name}.{region}.amazonaws.com");
         let mut builder = http::Request::builder()
             .method(method)
             .uri(format!("https://{host}{uri}"))
@@ -194,7 +212,7 @@ impl Audited {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/\
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/\
                      {signing_name}/aws4_request, SignedHeaders=host, Signature=not-verified"
                 ),
             );
@@ -307,10 +325,23 @@ impl Audited {
         (element(&body, "AccessKeyId"), element(assumed, "Arn"))
     }
 
-    /// Create a bucket and put the pipeline's source object into it.
+    /// Create a bucket in this harness's Region and put the pipeline's source object into it.
+    ///
+    /// A bucket of a Region other than [`REGION`] has to STATE that Region as its location
+    /// constraint, because a request naming none is served in [`REGION`]; a bucket of
+    /// [`REGION`] itself names none, exactly as it did before.
     pub(crate) fn bucket_with_source(&self, bucket: &str, key: &str, body: &[u8]) {
+        let created = if self.region == REGION {
+            String::new()
+        } else {
+            format!(
+                "<CreateBucketConfiguration><LocationConstraint>{}\
+                 </LocationConstraint></CreateBucketConfiguration>",
+                self.region
+            )
+        };
         for (uri, payload) in [
-            (format!("/{bucket}"), b"".as_slice()),
+            (format!("/{bucket}"), created.as_bytes()),
             (format!("/{bucket}/{key}"), body),
         ] {
             let (status, answer) =
@@ -451,6 +482,7 @@ pub(crate) fn assert_codepipeline_record(
     event: &Value,
     operation: &str,
     read_only: bool,
+    region: &str,
 ) {
     assert_eq!(
         at(event, "/eventName").as_deref(),
@@ -474,7 +506,7 @@ pub(crate) fn assert_codepipeline_record(
     );
     assert_eq!(
         at(event, "/awsRegion").as_deref(),
-        Some(REGION),
+        Some(region),
         "case {case:?}: the record is in the Region the call was served in, got {event}"
     );
 }
@@ -639,7 +671,7 @@ fn a_manual_approval_decision_and_its_refused_replay_are_audited_as_the_reviewer
         ("the decision", served, None, true),
         ("the replay", replay, Some(refused_code.as_str()), false),
     ] {
-        assert_codepipeline_record(case, event, "PutApprovalResult", false);
+        assert_codepipeline_record(case, event, "PutApprovalResult", false, REGION);
         assert_reviewer_attribution(
             case,
             event,
@@ -687,7 +719,7 @@ fn a_manual_approval_decision_and_its_refused_replay_are_audited_as_the_reviewer
     let read = reads
         .first()
         .unwrap_or_else(|| panic!("the pipeline reads are recorded, got {reads:?}"));
-    assert_codepipeline_record("a read", read, "GetPipelineState", true);
+    assert_codepipeline_record("a read", read, "GetPipelineState", true, REGION);
     assert_eq!(
         read.get("responseElements"),
         Some(&Value::Null),

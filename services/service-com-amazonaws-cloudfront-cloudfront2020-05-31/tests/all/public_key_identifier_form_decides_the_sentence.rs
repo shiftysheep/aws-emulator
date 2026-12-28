@@ -10,18 +10,17 @@
 //! all (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,\
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
 //! MESSAGE is what tells them apart. An identifier CloudFront issued is written in the form of
-//! the kind it was issued for AND names exactly one record, so what rules a public key out is
-//! either that the value is written in a FORM a public key is issued none of — a namespace of the
-//! letter mint a public key does not own: another kind's namespace letter, or the key's own letter
-//! over a body of a width no identifier is issued at — or that
-//! this account really HOLDS another kind's record under it, whichever mint that kind's
-//! identifiers are drawn from; each is the identifier the route
+//! the kind it was issued for, so what rules a public key out is that the value is written in a
+//! FORM this service issues no public key an identifier in: a namespace of the
+//! letter mint a public key does not own (another kind's namespace letter, or the key's own letter
+//! over a body of a width no identifier is issued at), or the UUID the kinds keyed OUTSIDE that
+//! letter mint carry their identifier in — a form fully specified enough to say which mint wrote
+//! the value, so whether this account HOLDS a record of such a kind under it changes nothing.
+//! Each is the identifier the route
 //! reports it cannot READ. Every other value is resolved against the STORE, because WHICH
 //! identifier of a form this kind IS issued in was ever issued is a property of the store, and the
 //! key the account holds none
-//! under is the key reported ABSENT — the UUID the kinds keyed OUTSIDE that letter mint carry their
-//! identifier in while this account holds no record under it among them, since it claims no
-//! namespace of this mint for these routes to read.
+//! under is the key reported ABSENT.
 //! Both sentences are
 //! fixed text: neither echoes the submitted value.
 //!
@@ -31,10 +30,8 @@
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
 //!   identifier in: a distribution's entity id and a field-level encryption profile's namespaced
-//!   token, each written as its own kind has an identifier issued, and so the identifier the route
-//!   cannot read — beside a key group's UUID, written in no form this kind's own mint issues and
-//!   naming a record this account really holds, which is the identifier the route cannot read for
-//!   that reason instead;
+//!   token, each written as its own kind has an identifier issued, and a key group's UUID, written
+//!   as the other mint keys its records — so each is the identifier the route cannot read;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted — neither
 //!   a width a key is issued at — that letter at the issued width, a namespace letter no kind of
@@ -127,9 +124,9 @@ async fn assert_key_survives(router: &MultiServiceRouter, id: &str, etag: &str, 
 }
 
 /// RULE: every operation addressed by a public key `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under the UNREADABLE-identifier sentence for a value written exactly as
-/// another KIND of the letter mint issues its identifiers, and the ABSENT-key sentence for every
-/// other value — a record of a kind keyed outside that mint included.
+/// `Id` it cannot resolve, under the UNREADABLE-identifier sentence for a value written as another
+/// KIND of either mint has its identifiers issued, and the ABSENT-key sentence for every
+/// other value.
 #[tokio::test]
 async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
     let router = emulator();
@@ -251,7 +248,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a UUID nobody minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a namespace label over an opaque body no record is held under".to_string(),

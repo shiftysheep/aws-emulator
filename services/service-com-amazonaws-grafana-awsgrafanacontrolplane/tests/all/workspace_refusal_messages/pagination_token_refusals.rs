@@ -21,10 +21,12 @@
 //! class no id is minted in, a dotted number, a signed number, a pair with an unmodelled
 //! prefix, and a token another read of the same service issued).
 
+use std::time::Instant;
+
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::{active_workspace, call, emulator, Answer};
+use super::{active_workspace, call, emulator, Answer, CLOCK_DEADLINE, POLL_INTERVAL};
 
 /// The `ValidationExceptionReason` value this service states for a member whose value it
 /// could not honour, beside that shape's whole value set. Source:
@@ -44,6 +46,34 @@ const VALIDATION_EXCEPTION_REASONS: [&str; 4] = [
 /// (`smithy_query(query="operation", operation="ListWorkspaces")` and its siblings) —
 /// `inputToken: "nextToken"`.
 const NEXT_TOKEN: &str = "nextToken";
+
+/// Tokens no read of this service hands out, as `(the form of the token, the token sent)`:
+/// none is a workspace id, a decimal record id, a supported Grafana version or a
+/// `<userType>-<ssoId>` pair.
+const UNISSUED_TOKENS: [(&str, &str); 5] = [
+    ("a word", "not-a-token"),
+    (
+        "hex digits outside the lower-case range ids are minted in",
+        "g-ABCDEF0123",
+    ),
+    ("a dotted number that is no supported version", "12.0.1"),
+    ("a signed number", "-1"),
+    (
+        "a pair whose prefix is not a modelled userType",
+        "SSO_ADMIN-alice",
+    ),
+];
+
+/// A well-formed `WorkspaceId` nothing ever minted: it satisfies the member's own
+/// `@pattern` (`smithy_query(query="operation", operation="DescribeWorkspace")` —
+/// `^g-[0-9a-f]{10}$`), so the request walk admits it and the handler is the one that
+/// finds it names no workspace.
+const UNMINTED_WORKSPACE_ID: &str = "g-0123456789";
+
+/// A well-formed service-account id nothing ever minted: the ids this service mints for
+/// its sub-records are decimal counter values (`ServiceAccountSummary$id`), so a decimal
+/// outside the ones handed out is resolved by the handler and found missing.
+const UNMINTED_RECORD_ID: &str = "987654321";
 
 /// How long a fixture service-account token lives: long enough that no case in this suite
 /// can see it expire, and well inside `secondsToLive`'s published range.
@@ -316,24 +346,10 @@ async fn fixtures(router: &MultiServiceRouter) -> Fixtures {
 /// `@required` `message` and `reason`, and a `fieldList` naming `nextToken`.
 #[tokio::test]
 async fn every_paginated_read_refuses_an_unissued_token_with_the_modelled_shape() {
-    // (the form of the token, the token sent) — values no read of this service hands out:
-    // none is a workspace id, a decimal record id, a supported Grafana version or a
-    // `<userType>-<ssoId>` pair.
-    let unissued: [(&str, &str); 5] = [
-        ("a word", "not-a-token"),
-        (
-            "hex digits outside the lower-case range ids are minted in",
-            "g-ABCDEF0123",
-        ),
-        ("a dotted number that is no supported version", "12.0.1"),
-        ("a signed number", "-1"),
-        ("a pair whose prefix is not a modelled userType", "SSO_ADMIN-alice"),
-    ];
-
     let router = emulator();
     let fixtures = fixtures(&router).await;
 
-    for (form, token) in unissued {
+    for (form, token) in UNISSUED_TOKENS {
         for read in paginated_reads(&fixtures) {
             let case = format!("{} sent {form}", read.operation);
             let answer = call(&router, "GET", &read.resuming_at(token), None).await;
@@ -424,6 +440,125 @@ async fn a_token_from_another_read_is_refused_with_the_modelled_shape() {
             );
         } else {
             assert_modelled_refusal(&case, read.operation, &workspace_token, &answer);
+        }
+    }
+}
+
+/// The reads of this service taken IN THE SCOPE of a record, pointed at a scope that does
+/// not exist: the same catalogue as [`paginated_reads`], less the two a caller takes
+/// against no record at all (`/workspaces` and the unscoped `/versions`).
+fn scoped_reads(workspace_id: &str, service_account_id: &str) -> Vec<Read> {
+    let fixtures = Fixtures {
+        workspace_id: workspace_id.to_string(),
+        service_account_id: service_account_id.to_string(),
+    };
+    paginated_reads(&fixtures)
+        .into_iter()
+        .filter(|read| read.uri.contains(workspace_id))
+        .collect()
+}
+
+/// A workspace id that names no workspace because the removal the clock owed it has
+/// fallen due: create one, delete it, and look again until the read reports it gone.
+///
+/// The loop waits for the CONDITION a read reports, never for a span of time.
+async fn removed_workspace_id(router: &MultiServiceRouter, version: &str) -> String {
+    let id = create_workspace(router, version).await;
+    let deleted = call(router, "DELETE", &format!("/workspaces/{id}"), None).await;
+    assert_eq!(
+        deleted.status, 202,
+        "the delete of the fixture workspace must be accepted, got {} with {:?}",
+        deleted.status, deleted.body
+    );
+
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.status == 404 {
+            return id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the deleted fixture workspace never left the store, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// THE RULE from the ORDER the refusal is taken in: refusing a `nextToken` the read never
+/// issued is a judgement about the REQUEST alone — it consults nothing the store holds —
+/// so every paginated read takes it BEFORE it resolves the record its scope names. A
+/// request carrying both an unissued token and a scope that does not exist is therefore
+/// the token's 400 `ValidationException`, identically for every read, and not the 404 one
+/// of them would answer for the scope alone.
+///
+/// The table spans what the rule generalises over: the operation (every scoped paginated
+/// read this service has), HOW the scope goes missing (an id nothing ever minted, a
+/// workspace whose accepted deletion has fallen due, and a sub-record of a workspace that
+/// does exist), and the form of the token sent.
+#[tokio::test]
+async fn an_unissued_token_is_refused_before_the_scope_is_resolved() {
+    let router = emulator();
+    let fixtures = fixtures(&router).await;
+    let published = published_versions(&router).await;
+    let oldest = published
+        .first()
+        .expect("ListVersions publishes a non-empty catalogue")
+        .clone();
+    let removed = removed_workspace_id(&router, &oldest).await;
+
+    // (how the scope is missing, the reads taken in it)
+    let scopes: Vec<(&str, Vec<Read>)> = vec![
+        (
+            "a workspace id nothing ever minted",
+            scoped_reads(UNMINTED_WORKSPACE_ID, UNMINTED_RECORD_ID),
+        ),
+        (
+            "a workspace whose accepted deletion has fallen due",
+            scoped_reads(&removed, UNMINTED_RECORD_ID),
+        ),
+        (
+            "a service account id nothing ever minted, on a workspace that exists",
+            vec![Read {
+                operation: "ListWorkspaceServiceAccountTokens",
+                uri: format!(
+                    "/workspaces/{}/serviceaccounts/{UNMINTED_RECORD_ID}/tokens",
+                    fixtures.workspace_id
+                ),
+            }],
+        ),
+    ];
+
+    for (scope, reads) in &scopes {
+        assert!(
+            !reads.is_empty(),
+            "case {scope:?}: the scope must carry at least one paginated read"
+        );
+        for read in reads {
+            // The control: with no token, this very request IS the scope's own 404, so
+            // the cases below are about which refusal wins and not about a read that
+            // would have been served anyway.
+            let case = format!("{} against {scope}", read.operation);
+            let alone = call(&router, "GET", &read.uri, None).await;
+            assert_eq!(
+                alone.status, 404,
+                "case {case:?}: a read of a scope that does not exist is 404, got {} with {:?}",
+                alone.status, alone.body
+            );
+            assert_eq!(
+                alone.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {:?}",
+                alone.body
+            );
+
+            for (form, token) in UNISSUED_TOKENS {
+                let case = format!("{} sent {form} against {scope}", read.operation);
+                let answer = call(&router, "GET", &read.resuming_at(token), None).await;
+                assert_modelled_refusal(&case, read.operation, token, &answer);
+            }
         }
     }
 }

@@ -47,6 +47,7 @@ use super::common::{
     call, campaign_state, create_campaign_with, describe_campaign, drive_lifecycle, error_code,
     instant, last_modified_time, router, tag_path, Harness,
 };
+use super::configuration_gate_membership_is_the_models::{declares_the_state_error, model};
 
 /// One campaign-configuration operation: the request the model binds it to, relative
 /// to `/v2/campaigns/{id}`, and a well-formed body for it.
@@ -876,10 +877,16 @@ fn two_channel_config_on_flow(flow: usize) -> Value {
     config
 }
 
-/// Every operation that writes a campaign's definition or its configuration: the eight
+/// Every operation that writes a campaign's definition or its configuration: the nine
 /// the configuration rule above covers, the rename, and the two channel-subtype-config
 /// operations, whose model declares no `InvalidCampaignStateException` and which are
-/// therefore not in [`configuration_operations`].
+/// therefore not in [`configuration_operations`] — twelve rows, 9 + 1 + 2.
+///
+/// That arithmetic is not left to this sentence:
+/// [`the_writer_census_is_the_configuration_table_and_the_writers_outside_the_gate`]
+/// holds this table to [`configuration_operations`] plus those three and reads WHICH side
+/// of the gate each row is on out of the model, so the two tables of this file and the
+/// count stated here cannot come to disagree.
 ///
 /// The rows differ along what the rule generalises over: which member of the record the
 /// call writes, whether the write is a replacement or a removal, and the method and
@@ -1013,6 +1020,92 @@ fn campaign_writers() -> Vec<Writer> {
             })),
         },
     ]
+}
+
+/// The two tables of this file state one membership twice, and the doc of
+/// [`campaign_writers`] states how they relate: the configuration writers
+/// [`configuration_operations`] covers, plus the writers of a campaign that stand outside
+/// the gate. This holds that relationship to the tables themselves, and the side each row
+/// is on to the service's own model, so neither table — nor a count stated beside them —
+/// can drift from the other.
+///
+/// The rows are every operation the writer census holds, differing along the side of the
+/// gate they are on, whether the write replaces a member or removes one, and the method
+/// the call arrives by.
+#[test]
+fn the_writer_census_is_the_configuration_table_and_the_writers_outside_the_gate() {
+    let model = model();
+    let configured: Vec<&str> = configuration_operations()
+        .iter()
+        .map(|row| row.operation)
+        .collect();
+    let writers: Vec<&str> = campaign_writers().iter().map(|row| row.operation).collect();
+
+    let tables = [
+        ("configuration_operations", &configured),
+        ("campaign_writers", &writers),
+    ];
+    for (table, rows) in tables {
+        let mut once = rows.clone();
+        once.sort_unstable();
+        let censused = once.len();
+        once.dedup();
+        assert_eq!(
+            once.len(),
+            censused,
+            "case {table:?}: expected each operation to be censused once, got {rows:?}"
+        );
+    }
+
+    // Which side of the gate a writer is on is its own model's answer, so the split
+    // between the two tables is read off the model rather than restated here.
+    let mut outside: Vec<&str> = Vec::new();
+    for operation in writers.iter().copied() {
+        let gated = declares_the_state_error(&model, operation);
+        let covered = configured.contains(&operation);
+        assert_eq!(
+            covered, gated,
+            "case {operation:?}: expected the configuration table to cover exactly the writers \
+             whose own model declares the state error ({gated}), got {covered}"
+        );
+        if !gated {
+            outside.push(operation);
+        }
+    }
+
+    for operation in configured.iter() {
+        assert!(
+            writers.contains(operation),
+            "case {operation:?}: expected the writer census to hold every configuration writer, \
+             got {writers:?}"
+        );
+    }
+
+    // The rename and the two channel-subtype-config operations: the writers of a campaign
+    // whose own model declares no state error (source:
+    // `smithy_query(query="operation", operation="UpdateCampaignName,
+    // UpdateCampaignChannelSubtypeConfig,DeleteCampaignChannelSubtypeConfig")`).
+    outside.sort_unstable();
+    assert_eq!(
+        outside,
+        [
+            "DeleteCampaignChannelSubtypeConfig",
+            "UpdateCampaignChannelSubtypeConfig",
+            "UpdateCampaignName",
+        ],
+        "case \"the writers outside the gate\": expected the rename and the two \
+         channel-subtype-config operations, got {outside:?}"
+    );
+
+    assert_eq!(
+        writers.len(),
+        configured.len() + outside.len(),
+        "case \"the census arithmetic\": expected the writer census to hold the {} \
+         configuration writers and the {} outside the gate, got {} rows",
+        configured.len(),
+        outside.len(),
+        writers.len()
+    );
 }
 
 /// A campaign carrying [`created_configuration`] and both channel blocks, so every

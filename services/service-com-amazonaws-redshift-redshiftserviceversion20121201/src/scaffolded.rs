@@ -420,55 +420,79 @@ impl<E> Scaffolded<E> {
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotImplemented(e) => std::fmt::Display::fmt(e, f),
-            Self::Modeled(e) => std::fmt::Display::fmt(e, f),
-            Self::ValidationException(e) => std::fmt::Display::fmt(e, f),
-            Self::InvalidParameterValue(e) => std::fmt::Display::fmt(e, f),
-            Self::InvalidParameterCombination(e) => std::fmt::Display::fmt(e, f),
-            Self::InternalFailure(e) => std::fmt::Display::fmt(e, f),
-            Self::DryRunOperation(e) => std::fmt::Display::fmt(e, f),
+        match self.rendered() {
+            Rendered::Synthetic(synthetic) => std::fmt::Display::fmt(synthetic.as_display(), f),
+            Rendered::Modeled(e) => std::fmt::Display::fmt(e, f),
         }
     }
 }
 
 /// `source()` forwards to the modeled error rather than taking the default `None`, so a
-/// modeled error's own `source()` is preserved through the wrapper.
+/// modeled error's own `source()` is preserved through the wrapper. Every synthetic
+/// payload takes the default, which is `None`.
 impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::NotImplemented(e) => e.source(),
-            Self::Modeled(e) => e.source(),
-            Self::ValidationException(e) => e.source(),
-            Self::InvalidParameterValue(e) => e.source(),
-            Self::InvalidParameterCombination(e) => e.source(),
-            Self::InternalFailure(e) => e.source(),
-            Self::DryRunOperation(e) => e.source(),
+        match self.rendered() {
+            Rendered::Synthetic(_) => None,
+            Rendered::Modeled(e) => e.source(),
         }
     }
 }
 
-/// Every `OperationError` method delegates to the modeled error, so wrapping an
-/// implemented operation's error channel changes NOTHING about how that error is
-/// rendered. Only the synthetic variant behaves differently — and it is the one that
-/// must answer 501.
-impl<E: OperationError> OperationError for Scaffolded<E> {
-    fn as_serializable(&self) -> &dyn SerializableStruct {
+/// The part of a failure that does NOT depend on the operation's own modeled error: the
+/// synthetic variants of [`Scaffolded`], borrowed from one.
+///
+/// Every operation of this service has its own modeled-error type, so `Scaffolded<E>` is a
+/// different type per operation and the methods below are compiled once for EACH —
+/// hundreds of copies of one rendering. The rendering of a synthetic variant is the same
+/// whatever `E` is, so it lives here, on a type that carries no `E`, and each generic
+/// method is left with nothing but the modeled arm and one call into this.
+#[derive(Debug, Clone, Copy)]
+enum Synthetic<'a> {
+    /// [`Scaffolded::NotImplemented`]'s payload.
+    NotImplemented(&'a NotImplemented),
+    /// [`Scaffolded::ValidationException`]'s payload.
+    ValidationException(&'a ValidationException),
+    /// [`Scaffolded::InvalidParameterValue`]'s payload.
+    InvalidParameterValue(&'a ValidationException),
+    /// [`Scaffolded::InvalidParameterCombination`]'s payload.
+    InvalidParameterCombination(&'a ValidationException),
+    /// [`Scaffolded::InternalFailure`]'s payload.
+    InternalFailure(&'a ValidationException),
+    /// [`Scaffolded::DryRunOperation`]'s payload.
+    DryRunOperation(&'a ValidationException),
+}
+
+impl<'a> Synthetic<'a> {
+    /// What [`OperationError::as_serializable`] answers for a synthetic failure.
+    fn as_serializable(self) -> &'a dyn SerializableStruct {
         match self {
             Self::NotImplemented(e) => e,
-            Self::Modeled(e) => e.as_serializable(),
-            Self::ValidationException(e) => e,
-            Self::InvalidParameterValue(e) => e,
-            Self::InvalidParameterCombination(e) => e,
-            Self::InternalFailure(e) => e,
-            Self::DryRunOperation(e) => e,
+            Self::ValidationException(e)
+            | Self::InvalidParameterValue(e)
+            | Self::InvalidParameterCombination(e)
+            | Self::InternalFailure(e)
+            | Self::DryRunOperation(e) => e,
         }
     }
 
-    fn variant_schema(&self) -> &'static Schema {
+    /// How a synthetic failure renders in a log line or a panic message: its payload's
+    /// own `Display`, which is what the channel answered before this split.
+    fn as_display(self) -> &'a dyn std::fmt::Display {
+        match self {
+            Self::NotImplemented(e) => e,
+            Self::ValidationException(e)
+            | Self::InvalidParameterValue(e)
+            | Self::InvalidParameterCombination(e)
+            | Self::InternalFailure(e)
+            | Self::DryRunOperation(e) => e,
+        }
+    }
+
+    /// What [`OperationError::variant_schema`] answers for a synthetic failure.
+    fn variant_schema(self) -> &'static Schema {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
-            Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::InvalidParameterValue(_) => &INVALID_PARAMETER_VALUE_SCHEMA,
             Self::InvalidParameterCombination(_) => &INVALID_PARAMETER_COMBINATION_SCHEMA,
@@ -477,14 +501,14 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         }
     }
 
-    /// The wire error code (`__type` on JSON/CBOR, `<Code>` on XML).
+    /// The wire error code (`__type` on JSON/CBOR, `<Code>` on XML) of a synthetic
+    /// failure.
     ///
-    /// Keep the literal as it is: changing it changes the wire error code clients match
-    /// on. It is intentionally not tied to the Rust variant name.
-    fn shape_name(&self) -> &'static str {
+    /// Keep the literals as they are: changing one changes the wire error code clients
+    /// match on. They are intentionally not tied to the Rust variant names.
+    fn shape_name(self) -> &'static str {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
-            Self::Modeled(e) => e.shape_name(),
             Self::ValidationException(_) => "ValidationException",
             Self::InvalidParameterValue(_) => "InvalidParameterValue",
             Self::InvalidParameterCombination(_) => "InvalidParameterCombination",
@@ -493,49 +517,102 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         }
     }
 
-    /// 501 for the scaffold signal.
+    /// The HTTP status of a synthetic failure — 501 for the scaffold signal.
     ///
     /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
     /// retryable, so a client would retry an operation that can never succeed.
-    fn http_status(&self) -> u16 {
+    fn http_status(self) -> u16 {
         match self {
             Self::NotImplemented(_) => 501,
-            Self::Modeled(e) => e.http_status(),
-            Self::ValidationException(_) => 400,
-            Self::InvalidParameterValue(_) => 400,
-            Self::InvalidParameterCombination(_) => 400,
+            Self::ValidationException(_)
+            | Self::InvalidParameterValue(_)
+            | Self::InvalidParameterCombination(_) => 400,
             // The status the common AWS `InternalFailure` error carries.
             Self::InternalFailure(_) => 500,
-            // The status a dry run that would have succeeded is refused under:
-            // the request was not performed because a condition the CALLER set
-            // on it — the `DryRun` flag — says not to, which is what 412 states,
-            // and it is the status every other Amazon Web Services dry-run
-            // refusal carries.
+            // The status a dry run that would have succeeded is refused under: the
+            // request was not performed because a condition the CALLER set on it — the
+            // `DryRun` flag — says not to, which is what 412 states, and it is the
+            // status every other Amazon Web Services dry-run refusal carries.
             Self::DryRunOperation(_) => 412,
+        }
+    }
+}
+
+/// What [`Scaffolded::rendered`] answers: the failure as its renderer sees it.
+enum Rendered<'a, E> {
+    /// A variant this module defines, rendered by [`Synthetic`] for every operation at
+    /// once.
+    Synthetic(Synthetic<'a>),
+    /// One of the operation's own modeled errors, which renders itself.
+    Modeled(&'a E),
+}
+
+impl<E> Scaffolded<E> {
+    /// This failure split into the two kinds a renderer tells apart: the synthetic part,
+    /// whose rendering does not depend on `E`, and the operation's own modeled error.
+    ///
+    /// The ONE place the channel's variants are sorted, so each method above and below
+    /// carries a two-arm match rather than a copy of that sort per operation.
+    fn rendered(&self) -> Rendered<'_, E> {
+        match self {
+            Self::NotImplemented(e) => Rendered::Synthetic(Synthetic::NotImplemented(e)),
+            Self::Modeled(e) => Rendered::Modeled(e),
+            Self::ValidationException(e) => Rendered::Synthetic(Synthetic::ValidationException(e)),
+            Self::InvalidParameterValue(e) => {
+                Rendered::Synthetic(Synthetic::InvalidParameterValue(e))
+            }
+            Self::InvalidParameterCombination(e) => {
+                Rendered::Synthetic(Synthetic::InvalidParameterCombination(e))
+            }
+            Self::InternalFailure(e) => Rendered::Synthetic(Synthetic::InternalFailure(e)),
+            Self::DryRunOperation(e) => Rendered::Synthetic(Synthetic::DryRunOperation(e)),
+        }
+    }
+}
+
+/// Every `OperationError` method delegates to the modeled error, so wrapping an
+/// implemented operation's error channel changes NOTHING about how that error is
+/// rendered. Only the synthetic variants behave differently — and one of them is the
+/// variant that must answer 501. Their rendering is [`Synthetic`]'s, shared by every
+/// operation of this service rather than compiled once per operation.
+impl<E: OperationError> OperationError for Scaffolded<E> {
+    fn as_serializable(&self) -> &dyn SerializableStruct {
+        match self.rendered() {
+            Rendered::Synthetic(synthetic) => synthetic.as_serializable(),
+            Rendered::Modeled(e) => e.as_serializable(),
+        }
+    }
+
+    fn variant_schema(&self) -> &'static Schema {
+        match self.rendered() {
+            Rendered::Synthetic(synthetic) => synthetic.variant_schema(),
+            Rendered::Modeled(e) => e.variant_schema(),
+        }
+    }
+
+    fn shape_name(&self) -> &'static str {
+        match self.rendered() {
+            Rendered::Synthetic(synthetic) => synthetic.shape_name(),
+            Rendered::Modeled(e) => e.shape_name(),
+        }
+    }
+
+    fn http_status(&self) -> u16 {
+        match self.rendered() {
+            Rendered::Synthetic(synthetic) => synthetic.http_status(),
+            Rendered::Modeled(e) => e.http_status(),
         }
     }
 
     fn query_error_code(&self) -> Option<&'static str> {
-        match self {
-            // No awsQuery code: the synthetic shape is not in the model, so there is
-            // no `awsQueryError` trait to honour. The 501 + `<Code>NotImplemented`
-            // envelope carries the signal on the query protocols too.
-            Self::NotImplemented(_) => None,
-            Self::Modeled(e) => e.query_error_code(),
-            // Same reason: the synthetic shape carries no `awsQueryError` trait.
-            Self::ValidationException(_) => None,
-            // Same reason again; `<Code>InvalidParameterValue</Code>` comes from
-            // `shape_name` above, which is already the code AWS answers with.
-            Self::InvalidParameterValue(_) => None,
-            // Same reason again; `<Code>InvalidParameterCombination</Code>` comes from
-            // `shape_name` above, which is already the code AWS answers with.
-            Self::InvalidParameterCombination(_) => None,
-            // Same reason again; `<Code>InternalFailure</Code>` comes from
-            // `shape_name` above, which is already the code AWS answers with.
-            Self::InternalFailure(_) => None,
-            // Same reason again; `<Code>DryRunOperation</Code>` comes from
-            // `shape_name` above, which is already the code AWS answers with.
-            Self::DryRunOperation(_) => None,
+        match self.rendered() {
+            // No awsQuery code for any synthetic variant: none of those shapes is in the
+            // model, so there is no `awsQueryError` trait to honour, and the `<Code>`
+            // each renders under comes from `shape_name`, which is already the code AWS
+            // answers with.
+            Rendered::Synthetic(_) => None,
+            // The modeled error's own `awsQueryError` trait, where the model declares one.
+            Rendered::Modeled(e) => e.query_error_code(),
         }
     }
 }

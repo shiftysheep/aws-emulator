@@ -392,8 +392,11 @@ pub fn log_group_deliveries<Eng: Send + Sync + 'static>(
 /// where its OWN ARN says: the group and the stream carry a Region, held to the grammar a
 /// Region is written in before it addresses an endpoint ([`::service_common::arn::region_of`]),
 /// so an ARN naming no resource of a Region addresses no endpoint and nothing is written for
-/// it. A BUCKET ARN carries neither account nor Region, so the object is written on the
-/// endpoint of the Region the pipeline itself lives in.
+/// it. A BUCKET ARN carries neither account nor Region, so the object is written wherever that
+/// bucket lives ([`::service_common::vended_logs::delivered_object_wherever_it_lives`]) rather
+/// than at one Region's endpoint; the Region carried beside it is the PIPELINE's, which is what
+/// the object layout of a bucket destination partitions its keys by
+/// ([`delivered_object_key`]).
 fn destination_of(
     destination: &DeliveryDestinationRecord,
     delivery: &DeliveryRecord,
@@ -535,9 +538,8 @@ pub async fn deliver_record(
                 at,
                 record,
             );
-            ::service_common::vended_logs::delivered_object(
+            ::service_common::vended_logs::delivered_object_wherever_it_lives(
                 ctx,
-                &delivery.region,
                 bucket,
                 &key,
                 &records,

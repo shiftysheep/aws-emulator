@@ -526,20 +526,22 @@ async fn consumed_capacity_is_reported_only_when_asked_for() {
     };
     seed(&router, &table).await;
 
-    // The whole page sits far inside one 4 KB read unit, and a scan is charged one
-    // rounding over the items it examined — "one read capacity unit represents one strongly
+    // The whole page sits far inside one 4 KB read unit, and a scan is charged one rounding
+    // per partition of the source it swept — "one read capacity unit represents one strongly
     // consistent read per second ... for an item up to 4 KB" and "two eventually consistent
-    // reads per second" (the Developer Guide's "Read/write capacity mode") — so this
-    // two-item page costs the one unit a read takes at least, halved where it asked for no
-    // consistency. Each row: the `ReturnConsumedCapacity`, the `ConsistentRead`, and the
-    // units the response must report — `None` where it must report no `ConsumedCapacity` at
-    // all.
+    // reads per second" (the Developer Guide's "Read/write capacity mode") — so each of the
+    // four partitions this on-demand table is spread over ("tables with on-demand capacity
+    // are pre-warmed to serve up to 4,000 write request units and 12,000 read request
+    // units", over partitions serving 3,000 read and 1,000 write units each) costs the one
+    // unit a read takes at least, halved where it asked for no consistency. Each row: the
+    // `ReturnConsumedCapacity`, the `ConsistentRead`, and the units the response must report
+    // — `None` where it must report no `ConsumedCapacity` at all.
     let cases: [(&str, Option<&str>, bool, Option<f64>); 5] = [
         ("no ReturnConsumedCapacity", None, false, None),
         ("NONE", Some("NONE"), false, None),
-        ("TOTAL, eventually consistent", Some("TOTAL"), false, Some(0.5)),
-        ("TOTAL, strongly consistent", Some("TOTAL"), true, Some(1.0)),
-        ("INDEXES, strongly consistent", Some("INDEXES"), true, Some(1.0)),
+        ("TOTAL, eventually consistent", Some("TOTAL"), false, Some(2.0)),
+        ("TOTAL, strongly consistent", Some("TOTAL"), true, Some(4.0)),
+        ("INDEXES, strongly consistent", Some("INDEXES"), true, Some(4.0)),
     ];
     for (case, requested, consistent, expected_units) in cases {
         let mut request = json!({"TableName": &table.name, "ConsistentRead": consistent});
@@ -569,7 +571,7 @@ async fn consumed_capacity_is_reported_only_when_asked_for() {
         if requested == Some("INDEXES") {
             assert_eq!(
                 scanned["ConsumedCapacity"]["Table"]["CapacityUnits"],
-                json!(1.0),
+                json!(4.0),
                 "case {case:?}: INDEXES breaks the table's own capacity out, got {scanned}"
             );
         }

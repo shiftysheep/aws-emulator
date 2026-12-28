@@ -294,7 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let resumed_after = crate::state::decode_page_token(token)
                     .and_then(|name| steps.iter().position(|step| step.name == name))
                     .ok_or_else(|| {
-                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                        // The PIPELINE-EXECUTION listings' wording for a token they cannot
+                        // resolve, which is not the template the job and catalog listings
+                        // state ([`crate::state::PIPELINE_STALE_PAGE_TOKEN`]).
+                        crate::scaffolded::Scaffolded::validation(
+                            crate::state::PIPELINE_STALE_PAGE_TOKEN,
+                        )
                     })?;
                 resumed_after + 1
             }

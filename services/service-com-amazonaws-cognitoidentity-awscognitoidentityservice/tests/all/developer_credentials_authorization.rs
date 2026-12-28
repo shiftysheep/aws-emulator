@@ -418,6 +418,15 @@ fn no_policy_allows(principal: &str, action: &str, resource: &str) -> String {
     )
 }
 
+/// The refusal AWS words an identity-based decision with when a policy in force explicitly
+/// DENIES the action: the same sentence as [`no_policy_allows`] up to its reason.
+fn explicit_deny(principal: &str, action: &str, resource: &str) -> String {
+    format!(
+        "User: {principal} is not authorized to perform: {action} on resource: {resource} \
+         with an explicit deny in an identity-based policy"
+    )
+}
+
 /// The error code a response carries (`__type` on the awsJson protocols), and the empty
 /// string for a response that is no error at all.
 ///
@@ -454,10 +463,9 @@ struct OperationRow {
 /// its own, so a row that deletes it does not disturb the next one. The `@optionalAuth`
 /// identity flow is covered by its own test below. `DescribeIdentity` is
 /// left out for a different reason: every row here is driven with a POOL id, and that
-/// operation addresses an IDENTITY, so the resource its decision is made against is the
-/// pool of an identity a row would first have to mint — which is why it has a case of its
-/// own ([`describe_identity_is_authorized_on_the_pool_its_identity_belongs_to`]) rather
-/// than a row here.
+/// operation names an IDENTITY and no pool, so it addresses the pool-less resource of an
+/// identity a row would first have to mint — which is why it has a case of its own
+/// ([`describe_identity_is_authorized_on_the_pool_less_resource`]) rather than a row here.
 fn operation_rows(pool_id: &str) -> Vec<OperationRow> {
     let pool_arn = identity_pool_arn(pool_id);
     let named = |operation: &'static str, request: Value| OperationRow {
@@ -1227,16 +1235,25 @@ async fn an_explicit_deny_refuses_a_principal_carrying_an_unreadable_grant() {
 /// rather than being refused at the boundary.
 const ABSENT_IDENTITY_ID: &str = "us-east-1:44444444-4444-4444-4444-444444444444";
 
-/// `DescribeIdentity` is a developer-credentials call like every row of the table above,
-/// and the resource its decision is made against is the pool of the IDENTITY the request
-/// names — that ARN form with an empty pool-id segment when this service holds no
-/// such identity, so a caller no policy allows is refused BEFORE the identity is read and
-/// learns nothing about whether it exists.
+/// RULE: `DescribeIdentity` is a developer-credentials call like every row of the table
+/// above, and the resource its decision is made against is the one the REQUEST addresses:
+/// the request carries an `IdentityId` and no pool id, so it addresses no single pool and
+/// the decision — and the refusal's resource — is this service's identity-pool ARN with an
+/// empty pool-id segment ([`pool_less_resource`]), whichever pool this service's own state
+/// could resolve the identity to and whether or not the identity exists at all. A caller no
+/// policy allows is therefore refused BEFORE the identity is read and learns nothing about
+/// whether it exists.
 ///
 /// It is its own case rather than a row of [`operation_rows`] because the request has to
 /// name an identity a pool has first minted.
+///
+/// The rows differ along what the rule generalises over: what the principal's policies say
+/// (nothing, a grant scoped to the identity's own pool, a grant scoped to another pool, a
+/// grant for another action, a grant covering the account's pools, a wildcard grant beside
+/// an explicit deny), which identity is named (one this service minted, one nothing minted)
+/// and so which refusal the caller is told.
 #[tokio::test]
-async fn describe_identity_is_authorized_on_the_pool_its_identity_belongs_to() {
+async fn describe_identity_is_authorized_on_the_pool_less_resource() {
     let emulator = Emulator::new();
     let pool_id = emulator.pool("authorization-described-identity").await;
     let elsewhere_pool_id = emulator.pool("authorization-described-elsewhere").await;
@@ -1283,32 +1300,45 @@ async fn describe_identity_is_authorized_on_the_pool_its_identity_belongs_to() {
         )
         .await;
 
-    // One row: the case, the principal the call is signed as, the identity it names, and
-    // the resource the refusal must be made about — `None` for a call that must be served.
+    // A principal every action of this service is allowed to, with this one explicitly
+    // denied: the refusal it is answered with is the explicit-deny one, over the same
+    // pool-less resource.
+    let explicitly_denied = emulator
+        .user(
+            "cognito-authz-describe-denied",
+            Some(&allow_all_but(&action)),
+        )
+        .await;
+
+    let pool_less = pool_less_resource();
+    // One row: the case, the principal the call is signed as, the identity it names, and the
+    // refusal it must be answered with — `None` for a call that must be served.
     let rows: Vec<(&str, &Principal, &str, Option<String>)> = vec![
         (
             "a principal holding no policy at all",
             &bare,
             identity_id.as_str(),
-            Some(pool_arn.clone()),
+            Some(no_policy_allows(&bare.arn, &action, &pool_less)),
         ),
+        // The request names no pool, so a grant scoped to the pool the identity belongs to
+        // does not cover the resource the request addresses.
         (
             "a grant for this action on this identity's pool",
             &granted,
             identity_id.as_str(),
-            None,
+            Some(no_policy_allows(&granted.arn, &action, &pool_less)),
         ),
         (
             "a grant for this action on another pool",
             &other_pool,
             identity_id.as_str(),
-            Some(pool_arn.clone()),
+            Some(no_policy_allows(&other_pool.arn, &action, &pool_less)),
         ),
         (
             "a grant for another action on this identity's pool",
             &other_action,
             identity_id.as_str(),
-            Some(pool_arn.clone()),
+            Some(no_policy_allows(&other_action.arn, &action, &pool_less)),
         ),
         (
             "a grant covering the account's identity pools",
@@ -1316,18 +1346,30 @@ async fn describe_identity_is_authorized_on_the_pool_its_identity_belongs_to() {
             identity_id.as_str(),
             None,
         ),
-        // The identity does not exist, and a caller no policy allows is told only that:
-        // the decision is made against the account's pools, so the refusal reveals no pool
+        (
+            "a wildcard grant with this action explicitly denied",
+            &explicitly_denied,
+            identity_id.as_str(),
+            Some(explicit_deny(&explicitly_denied.arn, &action, &pool_less)),
+        ),
+        // The identity does not exist, and a caller no policy allows is told only that: the
+        // decision names the pool-less resource either way, so the refusal reveals no pool
         // and no identity.
         (
             "a principal holding no policy at all, on an identity nothing minted",
             &bare,
             ABSENT_IDENTITY_ID,
-            Some(pool_less_resource()),
+            Some(no_policy_allows(&bare.arn, &action, &pool_less)),
+        ),
+        (
+            "a wildcard grant with this action explicitly denied, on an identity nothing minted",
+            &explicitly_denied,
+            ABSENT_IDENTITY_ID,
+            Some(explicit_deny(&explicitly_denied.arn, &action, &pool_less)),
         ),
     ];
 
-    for (case, principal, named_identity, refused_about) in rows {
+    for (case, principal, named_identity, refusal) in rows {
         let (status, body) = emulator
             .call(
                 &principal.access_key_id,
@@ -1335,31 +1377,35 @@ async fn describe_identity_is_authorized_on_the_pool_its_identity_belongs_to() {
                 &json!({ "IdentityId": named_identity }),
             )
             .await;
-        match refused_about {
+        match refusal {
             None => assert_eq!(
                 (status, body["IdentityId"].as_str()),
                 (200, Some(named_identity)),
                 "case {case:?}: a principal whose documents allow the action must be served \
                  the identity it named, got {status} with {body}"
             ),
-            Some(resource) => {
+            Some(expected) => {
                 assert_eq!(
                     (status, code_of(&body).as_str()),
                     ACCESS_DENIED,
                     "case {case:?}: a principal whose documents do not allow the action must \
                      be refused, got {status} with {body}"
                 );
+                let message = message_of(&body);
                 assert_eq!(
-                    message_of(&body),
-                    no_policy_allows(&principal.arn, &action, &resource),
+                    message, expected,
                     "case {case:?}: AWS's wording, naming the resource the decision was made \
-                     about, got {body}"
+                     about, got {message:?}"
                 );
                 assert!(
-                    !message_of(&body).contains(named_identity)
-                        || resource.contains(named_identity),
+                    !message.contains(named_identity),
                     "case {case:?}: a refusal must not report the identity it was not \
-                     authorized to read, got {body}"
+                     authorized to read, got {message:?}"
+                );
+                assert!(
+                    !message.contains(&pool_id) && !message.contains(&pool_arn),
+                    "case {case:?}: a refusal must name the resource the request addressed \
+                     rather than the pool this service resolved, got {message:?}"
                 );
             }
         }

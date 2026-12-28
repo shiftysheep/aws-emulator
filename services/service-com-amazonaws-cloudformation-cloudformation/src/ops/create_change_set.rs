@@ -594,6 +594,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stack_parameters,
             stack_notification_arns,
             stack_id_in_force,
+            stack_name_in_force,
         ) = {
             let store = state.lock();
             match store
@@ -609,6 +610,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     stack.parameters.clone(),
                     stack.notification_arns.clone(),
                     stack.stack_id.clone(),
+                    // ...and the stack's OWN name, which is what `AWS::StackName` resolves
+                    // to in it. `StackName` is "the name or the unique ID of the stack", so
+                    // the member this request addressed the stack by is not the name: a
+                    // request that named the stack by id would otherwise resolve every
+                    // declaration built from that pseudo parameter to the id, and a plan
+                    // computed in an identity the execution never has is not this stack's.
+                    stack.stack_name.clone(),
                 ),
                 None => (
                     None,
@@ -618,6 +626,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A stack this call MINTS has no id until it is minted, so a
                     // declaration built from one resolves to nothing here.
                     String::new(),
+                    // ...and its NAME is the one this request states, which is what
+                    // `CreateStack` would be given for it.
+                    input.stack_name.clone(),
                 ),
             }
         };
@@ -667,7 +678,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ctx,
                 crate::state::nested_change_set::PlanningScope {
                     region: &region,
-                    stack_name: &input.stack_name,
+                    stack_name: &stack_name_in_force,
                     // The identity the execution would evaluate this template in: the
                     // targeted stack's own id, and nothing for a stack this call mints,
                     // whose id exists only once the stack does.
@@ -725,7 +736,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 declared,
                 crate::state::template::StackScope {
                     region: &region,
-                    stack_name: &input.stack_name,
+                    stack_name: &stack_name_in_force,
                     // The id of the stack this change set targets, so a name the plan would
                     // create is the name the execution would create: a generated name is
                     // derived from it, so a declaration naming itself from a `Ref` to
@@ -762,7 +773,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         declared,
                         crate::state::template::StackScope {
                             region: &region,
-                            stack_name: &input.stack_name,
+                            stack_name: &stack_name_in_force,
                             stack_id: &stack_id_in_force,
                             notification_arns: topics_in_force,
                         },

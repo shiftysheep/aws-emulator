@@ -379,9 +379,19 @@ pub enum Intercepted {
     /// The answer the interceptor produced is the one the caller reads; at the `REQUEST`
     /// point that short-circuits the call, so the target is never reached.
     TransformedResponse(TransformedResponse),
-    /// The interceptor did not answer under this contract, so what the gateway should do
-    /// is unknown and the call fails. `detail` says what was wrong with the answer.
+    /// The interceptor's FUNCTION did not answer at all — it was not invoked, or it failed
+    /// while running — so what the gateway should do is unknown and the call fails. `detail`
+    /// says what happened.
     Failed { detail: String },
+    /// The interceptor ANSWERED, and what it answered is not an output under this contract:
+    /// the gateway cannot apply it, so the call fails. `detail` says what was wrong with the
+    /// output.
+    ///
+    /// Told apart from [`Intercepted::Failed`] because the two are different failures: one is
+    /// the gateway unable to reach the function it was configured with, the other the
+    /// configured function answering something the contract does not define — and a surface
+    /// that words them differently cannot tell them apart from a sentence.
+    InvalidOutput { detail: String },
 }
 
 /// Invoke `interceptor` with the call in hand and report what its output asks for.
@@ -490,13 +500,13 @@ fn event(
 /// speaks is not an answer under this contract, whatever else it carries.
 fn read_output(flavour: Flavour, payload: &[u8]) -> Intercepted {
     let Ok(answered) = ::serde_json::from_slice::<Value>(payload) else {
-        return Intercepted::Failed {
+        return Intercepted::InvalidOutput {
             detail: "the interceptor's output is not a JSON document".to_string(),
         };
     };
     let stated = answered.get(OUTPUT_VERSION_MEMBER).and_then(Value::as_str);
     if stated != Some(INTERCEPTOR_VERSION) {
-        return Intercepted::Failed {
+        return Intercepted::InvalidOutput {
             detail: format!(
                 "the interceptor's output declares {OUTPUT_VERSION_MEMBER} {}, and this \
                  gateway speaks {INTERCEPTOR_VERSION}",
@@ -523,7 +533,7 @@ fn read_output(flavour: Flavour, payload: &[u8]) -> Intercepted {
             {
                 Some(status) => Some(status),
                 None => {
-                    return Intercepted::Failed {
+                    return Intercepted::InvalidOutput {
                         detail: format!(
                             "the interceptor's answer states {stated} as its status, which is \
                              no HTTP status"

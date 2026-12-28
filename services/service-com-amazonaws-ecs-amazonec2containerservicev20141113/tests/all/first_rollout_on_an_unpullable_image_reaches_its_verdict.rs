@@ -114,7 +114,8 @@ const POLL_BUDGET: Duration = Duration::from_secs(90);
 /// deployment the pull decides, not which blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// Where the breaker leaves a FIRST rollout it failed.

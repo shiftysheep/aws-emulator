@@ -45,6 +45,11 @@ service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # without one is resolved from (src/state/harness_default_model.rs) — read in process
 # out of the catalog that service's own `GetInferenceProfile` answers from.
 service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice = { workspace = true }
+# The account's AWS KMS keys: what the customer managed key a resource names IS (its kind
+# and the state it is in) and WHO may have this service use it — the key policy, the grants
+# on it and the identity-based policies in force are that service's own documents, so the
+# judgement is taken where they live (src/state/customer_managed_key.rs).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # Hashes the id-minting seed into an `agentRuntimeId` suffix (src/state.rs).
 sha2 = { workspace = true }
 # Resolves a gateway target's Lambda function against the emulator's own Lambda,
@@ -52,7 +57,8 @@ sha2 = { workspace = true }
 aws-sdk-lambda = { version = "1", default-features = false }
 # Judges the customer managed key a memory is encrypted under, and takes the grant that
 # memory needs on it, against the emulator's own KMS through the in-process callback
-# (src/state/memory_encryption_key.rs).
+# (src/state/memory_encryption_key.rs); the same client takes and retires the grant a
+# policy engine holds on its own key (src/state/policy_engine_key_grants.rs).
 aws-sdk-kms = { version = "1", default-features = false }
 # Reads the resources and methods of the REST API a gateway target over an API
 # Gateway stage names — the operations it exposes as tools — through the in-process
@@ -130,6 +136,13 @@ yaml-rust2 = { version = "0.10", default-features = false }
 # Only its `state` accessors are used.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
+# Amazon S3 Files, whose store OWNS the file systems and the mount targets a sandbox's
+# `s3FilesConfiguration` names: whether the file system an access point belongs to has a
+# mount target at all — the prerequisite for mounting it — is that service's fact, read
+# in process out of its own store (src/state/sandbox_s3_files_mounts.rs). Only its
+# `state` accessors are used.
+service-com-amazonaws-s3files-s3files = { workspace = true }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 # Writes that compressed copy of the model out of the shipped file.
@@ -150,7 +163,6 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # the external-payment-secret suite, so the secret a payment credential provider
 # references is one it really holds, sealed under a real KMS key.
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
-service-com-amazonaws-kms-trentservice = { workspace = true }
 # Mounted beside this service in the VPC-placement suite, so the subnets and security
 # groups a create resolves are ones the emulator's own EC2 really holds. It is also a
 # normal dependency of this crate (a capacity provider session's managed instance is

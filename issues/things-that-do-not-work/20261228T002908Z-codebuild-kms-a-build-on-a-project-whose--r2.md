@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: codebuild__kms.alias-form-encryption-key-encrypts-the-artifact-under-the-aliased-key
+Issue-Key: codebuild__kms.alias-form-encryption-key-encrypts-the-artifact-under-the-aliased-key|run#34|AssertionError|assert time.monotonic() < deadline, f"build still {build.get('currentPhase')!r}"
+Issue-Finder-Service: com.amazonaws.codebuild#CodeBuild_20161006
+Issue-Trace-Services: com.amazonaws.codebuild#CodeBuild_20161006 com.amazonaws.kms#TrentService
+Issue-Commit: fc70540fe4ec9fd9a97996d3773a2aee40ed9dfb
+
+# codebuild__kms: a build on a project whose encryptionKey is an alias-form KMS key still never leaves currentPhase QUEUED, so the artifact is never encrypted under the aliased key
+
+> _Note: this issue was identified against the code base at commit `fc70540fe4ec9fd9a97996d3773a2aee40ed9dfb`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartBuild
+
+## Description
+Cause 1 of 1 — a build accepted by StartBuild against a project whose artifacts are encrypted with an alias-form KMS encryptionKey rests for ever at currentPhase QUEUED, so the artifact is never uploaded and the SSE-KMS key it should carry is never observable. Failing check id for this cause: codebuild__kms.alias-form-encryption-key-encrypts-the-artifact-under-the-aliased-key.
+
+NOT COVERED by anything open. The issue that carried exactly this replay key, 20261221T171738Z-codebuild-kms-a-build-on-a-project-whose.md ('a build on a project whose encryptionKey is an alias-form KMS key never leaves currentPhase QUEUED, so the artifact is never encrypted'), has moved to the resolved folder, yet the check still stops on the identical never-settling build, so that fix did not hold and a resolved issue covers nothing. The two open codebuild__kms issues cover different keys: 20261225T051012Z-codebuild-kms-a-build-on-a-project-whose-baa38a.md and 20261226T160239Z-codebuild-kms-a-build-whose-report-group-exports.md both concern a REPORT GROUP exporting to S3 under a customer key (the latter now failing in UPLOAD_ARTIFACTS), not a project-level alias-form encryptionKey, and neither carries this replay key. The open 20261226T080039Z-codebuild-builds-started-by-startbuild-never-leave-buildstatus.md reports the same symptom under the bare `codebuild` token with a disjoint key list.
+
+AWS: Smithy com.amazonaws.codebuild#Build.encryptionKey is 'The Key Management Service customer master key (CMK) to be used for encrypting the build output artifacts' and explicitly allows the alias form: 'You can specify either the Amazon Resource Name (ARN) of the CMK or, if available, the CMK's alias (using the format alias/<alias-name>)'. Build.buildStatus targets StatusType, enumerating SUCCEEDED | FAILED | FAULT | TIMED_OUT | IN_PROGRESS | STOPPED; Build.currentPhase is drawn from BuildPhaseType, enumerating SUBMITTED, QUEUED, PROVISIONING, DOWNLOAD_SOURCE, INSTALL, PRE_BUILD, BUILD, POST_BUILD, UPLOAD_ARTIFACTS, FINALIZING, COMPLETED; Build.buildComplete (Boolean, default false) is 'Whether the build is complete. True if complete; otherwise, false'. A build is therefore a terminal-state resource: it leaves QUEUED, walks those phases, uploads its output artifacts in UPLOAD_ARTIFACTS encrypted under the resolved CMK, and settles on a terminal StatusType with buildComplete=true, endTime set and currentPhase COMPLETED. Build.queuedTimeoutInMinutes ('The number of minutes a build is allowed to be queued before it times out') bounds the QUEUED phase, so a build nothing claims must leave QUEUED as TIMED_OUT rather than sit in it. The uploaded object must report SSE-KMS with the key id the alias resolves to (the alias target's key ARN — a per-run value; the requirement is that it is the aliased key, not the account default key).
+
+Emulator: StartBuild is accepted (HTTP 200), but BatchGetBuilds then reports currentPhase 'QUEUED' for the whole poll budget and the check dies with "AssertionError: build still 'QUEUED'". No artifact object is written, so nothing ever carries an SSE-KMS key id to compare against the alias target. buildComplete is never true, endTime is never set, and queuedTimeoutInMinutes is never enforced on the stuck build.
+
+Why: a client that configures a customer-managed CMK for its build output cannot verify its artifacts are protected — the build it is waiting on never completes, so every waiter (aws codebuild wait, BatchGetBuilds poll loops, CodePipeline/Step Functions build stages) times out instead of reporting a pass or a fail, and the compliance property the key exists to provide (artifacts at rest encrypted under the aliased CMK rather than the default key) can never be observed or audited.
+
+Fix: the CodeBuild build-run state machine and its queue — the code that claims a queued build, advances it through BuildPhaseType, resolves the project's alias-form encryptionKey to its target CMK and uses it for the UPLOAD_ARTIFACTS write, settles the build on a terminal StatusType with buildComplete=true and endTime set, and enforces queuedTimeoutInMinutes on a build that is never claimed. Not the CreateProject validator or the BatchGetBuilds serializer: the project is accepted and the reader faithfully reports the record it is given. The suspect path is the one that releases the run claim without updating the record when a step reaching a co-mounted service (KMS for the alias resolution / data key, S3 for the artifact write) never answers — which is why the CodeBuild crate's own single-service suites pass while the assembled emulator hangs.
+
+Traces: codebuild__kms.alias-form-encryption-key-encrypts-the-artifact-under-the-aliased-key, which stops on the never-settling build before any artifact exists to inspect.
+
+## Evidence
+Expected (AWS): after StartBuild on a project whose encryptionKey is 'alias/<name>' and whose artifacts are S3, BatchGetBuilds eventually reports a terminal buildStatus with buildComplete=true, endTime set and currentPhase COMPLETED, having passed through UPLOAD_ARTIFACTS; the uploaded artifact object reports ServerSideEncryption aws:kms with SSEKMSKeyId equal to the key the alias resolves to (per-run key ARN; the requirement is that it is the aliased key and not the account default key). A build nothing claims leaves QUEUED as TIMED_OUT once queuedTimeoutInMinutes elapses.
+
+Actual (emulator): StartBuild returns HTTP 200, then BatchGetBuilds reports currentPhase 'QUEUED' until the deadline and the check fails with "AssertionError: build still 'QUEUED'" (raised at the `assert time.monotonic() < deadline, f"build still {build.get('currentPhase')!r}"` poll guard). buildComplete never becomes true, no terminal StatusType is reached, no artifact object is created, and so no SSE-KMS key id ever exists to compare with the alias target. Project names, key/alias names and build-id UUIDs are per-run values and are not part of the requirement; the fixed requirement is that the build leaves QUEUED, settles, and writes its artifact under the aliased CMK.
+
+## Steps to Reproduce
+1. Boot the ASSEMBLED emulator from this checkout (core/router with KMS, S3 and IAM mounted beside CodeBuild).
+2. KMS CreateKey, then CreateAlias 'alias/<name>' pointing at it. Create an S3 artifact bucket and an IAM role trusting codebuild.amazonaws.com with kms:GenerateDataKey/Decrypt on the key and s3:PutObject on the bucket.
+3. CreateProject with environment {type: LINUX_CONTAINER, computeType: BUILD_GENERAL1_SMALL, image: aws/codebuild/standard:7.0}, source {type: NO_SOURCE, buildspec: a version 0.2 spec whose build phase writes one artifact file}, artifacts {type: S3, location: <bucket>}, serviceRole = the role above, and encryptionKey = 'alias/<name>' (the alias form the model explicitly permits).
+4. StartBuild on that project and poll BatchGetBuilds(ids=[<build id>]) reading currentPhase, buildStatus and buildComplete. Observed: currentPhase stays 'QUEUED', buildComplete stays false, indefinitely — the build neither advances to UPLOAD_ARTIFACTS nor times out of QUEUED past queuedTimeoutInMinutes. Expected: it leaves QUEUED, walks its phases and settles on a terminal StatusType with buildComplete=true and endTime set.
+5. HeadObject the expected artifact key in the bucket. Observed: no object exists. Expected: the object exists with ServerSideEncryption aws:kms and SSEKMSKeyId equal to the key ARN the alias resolves to.

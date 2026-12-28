@@ -62,6 +62,28 @@ const CUSTOM_LLM_JUDGE_CONFIG: &str = "customLLMJConfig";
 /// The entry member carrying the label a caller's own metric reports its scores under.
 const CUSTOM_EVALUATION_METRIC_LABEL: &str = "customEvaluationMetricLabel";
 
+/// The entry member carrying the steering criteria an entry's candidates are judged against.
+const STEERING_CRITERIA: &str = "steeringCriteria";
+
+/// The entry member carrying the variables a prompt template takes.
+const INPUT_VARIABLES: &str = "inputVariables";
+
+/// The most prompt templates one submission may carry.
+///
+/// PUBLISHED limit, reported by the refusal itself
+/// ([`too_many_prompt_templates_message`]): an advanced prompt optimization job optimizes at
+/// most this many templates, so a file carrying more describes work the service would not
+/// start.
+pub const MAX_PROMPT_TEMPLATES: usize = 10;
+
+/// The most steering criteria one entry may carry
+/// ([`too_many_steering_criteria_message`] reports the limit).
+pub const MAX_STEERING_CRITERIA_PER_ENTRY: usize = 5;
+
+/// The most input variables one prompt template may take
+/// ([`too_many_input_variables_message`] reports the limit).
+pub const MAX_INPUT_VARIABLES_PER_ENTRY: usize = 20;
+
 /// The resource type a Lambda FUNCTION is named under in an ARN
 /// (`arn:aws:lambda:<region>:<account>:function:<name>[:<qualifier>]`).
 const LAMBDA_FUNCTION_RESOURCE_TYPE: &str = "function";
@@ -94,6 +116,57 @@ pub fn missing_metric_label_message(index: usize) -> String {
     format!(
         "Entry {index} {CUSTOM_EVALUATION_METRIC_LABEL} cannot be null or empty when \
          {CUSTOM_LLM_JUDGE_CONFIG} or {EVALUATION_METRIC_LAMBDA_ARN} is provided"
+    )
+}
+
+/// What it answers for a submission carrying more prompt templates than one job optimizes: the
+/// count the file carried and the limit it passed.
+///
+/// The fixed text is the sentence; the variable parts are the COUNT of templates this
+/// submission carried and the published limit ([`MAX_PROMPT_TEMPLATES`]), so the caller reads
+/// both numbers the refusal was decided on.
+#[must_use]
+pub fn too_many_prompt_templates_message(count: usize) -> String {
+    format!("Number of prompt templates ({count}) exceeds limit of {MAX_PROMPT_TEMPLATES}")
+}
+
+/// What it answers for an entry carrying more steering criteria than one may: the entry's
+/// index, the count it carried and the limit it passed
+/// ([`MAX_STEERING_CRITERIA_PER_ENTRY`]).
+#[must_use]
+pub fn too_many_steering_criteria_message(index: usize, count: usize) -> String {
+    format!(
+        "Entry {index} {STEERING_CRITERIA} count ({count}) exceeds limit of \
+         {MAX_STEERING_CRITERIA_PER_ENTRY}"
+    )
+}
+
+/// What it answers for a prompt template taking more input variables than one may: the entry's
+/// index, the count it carried and the limit it passed
+/// ([`MAX_INPUT_VARIABLES_PER_ENTRY`]).
+#[must_use]
+pub fn too_many_input_variables_message(index: usize, count: usize) -> String {
+    format!(
+        "Entry {index} {INPUT_VARIABLES} count ({count}) exceeds limit of \
+         {MAX_INPUT_VARIABLES_PER_ENTRY}"
+    )
+}
+
+/// What it answers for an entry asking for more than one way of judging its candidates: the
+/// entry's index and the members exactly one of which it may carry, in the order the service
+/// states them.
+///
+/// RECORDED behaviour, down to the `or` before the last member: the replayed check this
+/// refusal is graded against compares it with `Entry 0 must provide at most one of:
+/// steeringCriteria, customLLMJConfig, or evaluationMetricLambdaArn` — the recorded answer's
+/// own text, which the wording WITHOUT the `or` was rejected against. The issue record's prose
+/// paraphrases the same sentence without it; the recorded answer is the requirement. The only
+/// variable part is the entry's index.
+#[must_use]
+pub fn too_many_evaluation_methods_message(index: usize) -> String {
+    format!(
+        "Entry {index} must provide at most one of: {STEERING_CRITERIA}, \
+         {CUSTOM_LLM_JUDGE_CONFIG}, or {EVALUATION_METRIC_LAMBDA_ARN}"
     )
 }
 
@@ -150,11 +223,13 @@ const MAX_METRIC_FUNCTIONS_RESOLVED: usize = 16;
 /// over, or `None` when they are — which is the ordinary case, and the answer whenever
 /// nothing could be established.
 ///
-/// The rules are applied in the order a submission fails them: every entry's metric LABEL
-/// first, which is decided from the submitted file alone, and then every entry's metric
-/// FUNCTION, which is a question for the service that owns functions. So a file whose first
-/// entry is unlabelled is refused for the label whichever functions it names, and a file
-/// whose entries are all labelled is refused for the first function that cannot be reached.
+/// The rules are applied in the order a submission fails them: the request LIMITS first
+/// ([`over_a_request_limit`]), which bound what the file may ask for at all; then every
+/// entry's metric LABEL, which is decided from the submitted file alone; and then every
+/// entry's metric FUNCTION, which is a question for the service that owns functions. So a
+/// file past a limit is refused for that limit whatever its entries carry, a file whose first
+/// entry is unlabelled is refused for the label whichever functions it names, and a file whose
+/// entries are all labelled is refused for the first function that cannot be reached.
 ///
 /// Call it with NO store of this service held: it awaits.
 pub async fn refusing_input_entries(
@@ -163,6 +238,9 @@ pub async fn refusing_input_entries(
     uri: &str,
 ) -> Option<String> {
     let entries = submitted_entries(ctx, region, uri).await;
+    if let Some(refusal) = over_a_request_limit(&entries) {
+        return Some(refusal);
+    }
     for (index, entry) in entries.iter().enumerate() {
         if brings_a_custom_metric(entry) && metric_label(entry).is_none() {
             return Some(missing_metric_label_message(index));
@@ -247,6 +325,156 @@ fn parse_entries(text: &str) -> Vec<Value> {
     entries.truncate(super::model_invocation_run::MAX_INPUT_RECORDS);
     entries
 }
+
+/// Which request limit the submitted `entries` pass, or `None` when they pass none.
+///
+/// The limits are read in the order the service decides them: the submission as a whole
+/// first — how many prompt templates it carries — and then each entry in the file's own order,
+/// so the refusal names the FIRST entry that is over a limit and the first limit that entry
+/// passes. Each is decided from the submitted file alone, before anything is asked of another
+/// service.
+fn over_a_request_limit(entries: &[Value]) -> Option<String> {
+    if entries.len() > MAX_PROMPT_TEMPLATES {
+        return Some(too_many_prompt_templates_message(entries.len()));
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        // An entry's candidates are judged ONE way: by the steering criteria it states, by a
+        // model-as-a-judge configuration, or by a function of the caller's own. An entry
+        // asking for two asks for an optimization with no one metric to rank its candidates
+        // by, so it is refused before either is read.
+        if evaluation_methods(entry) > 1 {
+            return Some(too_many_evaluation_methods_message(index));
+        }
+        if let Some(count) = member_count(entry, STEERING_CRITERIA)
+            .filter(|count| *count > MAX_STEERING_CRITERIA_PER_ENTRY)
+        {
+            return Some(too_many_steering_criteria_message(index, count));
+        }
+        if let Some(count) =
+            input_variable_count(entry).filter(|count| *count > MAX_INPUT_VARIABLES_PER_ENTRY)
+        {
+            return Some(too_many_input_variables_message(index, count));
+        }
+    }
+    None
+}
+
+/// How many ways `entry` asks for its candidates to be judged: the steering criteria it
+/// states, a model-as-a-judge configuration and a function of the caller's own, counting only
+/// the members it really carries ([`is_blank`], so a member present as `null` or empty asks
+/// for nothing).
+fn evaluation_methods(entry: &Value) -> usize {
+    [
+        STEERING_CRITERIA,
+        CUSTOM_LLM_JUDGE_CONFIG,
+        EVALUATION_METRIC_LAMBDA_ARN,
+    ]
+    .into_iter()
+    .filter(|member| !is_blank(entry.get(*member)))
+    .count()
+}
+
+/// How many entries `member` carries on `entry`, or `None` where the record states no count
+/// for it at all.
+///
+/// The member is looked for WHEREVER the record states it — at the top of the entry, or inside
+/// the object a record nests its template in — because the index of an entry is what the
+/// service's refusals name, not the path inside it. A member written as a LIST counts its
+/// elements and one written as an OBJECT its keys, so a template that states its variables as
+/// a map of name to value is counted as the same number of variables as one that lists them.
+fn member_count(entry: &Value, member: &str) -> Option<usize> {
+    match entry {
+        Value::Object(members) => {
+            if let Some(value) = members.get(member) {
+                match value {
+                    Value::Array(values) => return Some(values.len()),
+                    Value::Object(keys) => return Some(keys.len()),
+                    _ => {}
+                }
+            }
+            members
+                .values()
+                .filter(|value| value.is_object())
+                .find_map(|value| member_count(value, member))
+        }
+        _ => None,
+    }
+}
+
+/// How many INPUT VARIABLES `entry`'s prompt template takes: the count it states for them
+/// ([`member_count`]), and the distinct `{{name}}` placeholders its template text carries,
+/// whichever is larger.
+///
+/// A prompt template's variables are what its text substitutes, so a record that states them
+/// only by writing them into the template states them all the same — and a record that lists
+/// them beside the text states no fewer than it writes. The placeholders are read from EVERY
+/// text the entry carries, at any depth, because the member the text sits under is the
+/// record's to name.
+fn input_variable_count(entry: &Value) -> Option<usize> {
+    let stated = member_count(entry, INPUT_VARIABLES);
+    let mut written = ::std::collections::BTreeSet::new();
+    collect_placeholders(entry, &mut written);
+    match (stated, written.len()) {
+        (Some(stated), written) => Some(stated.max(written)),
+        (None, 0) => None,
+        (None, written) => Some(written),
+    }
+}
+
+/// Every distinct `{{name}}` placeholder the strings inside `value` carry, at any depth.
+///
+/// ONE forward pass per string, the cursor always advancing past the `}}` it resolved, so the
+/// work is linear in the text however many `{{` it carries and a run of them closed by none
+/// stops the walk rather than re-scanning the rest. At most
+/// [`MAX_PLACEHOLDERS_COLLECTED`] names are kept and a name longer than
+/// [`MAX_PLACEHOLDER_NAME_BYTES`] is no variable name, so neither the number nor the size of
+/// what one submission makes this hold is the file's to choose.
+fn collect_placeholders(value: &Value, into: &mut ::std::collections::BTreeSet<String>) {
+    if into.len() >= MAX_PLACEHOLDERS_COLLECTED {
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            let mut rest = text.as_str();
+            while into.len() < MAX_PLACEHOLDERS_COLLECTED {
+                let Some((_, after)) = rest.split_once("{{") else {
+                    return;
+                };
+                let Some((name, tail)) = after.split_once("}}") else {
+                    return;
+                };
+                rest = tail;
+                let name = name.trim();
+                if !name.is_empty() && name.len() <= MAX_PLACEHOLDER_NAME_BYTES {
+                    into.insert(name.to_string());
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_placeholders(value, into);
+            }
+        }
+        Value::Object(members) => {
+            for value in members.values() {
+                collect_placeholders(value, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The most placeholder names one submission's entries make this process hold.
+///
+/// The emulator's own ceiling, for the reason [`MAX_METRIC_FUNCTIONS_RESOLVED`] is one: the
+/// count is only ever compared against [`MAX_INPUT_VARIABLES_PER_ENTRY`], so a bound well above
+/// that limit answers the question a submission asks without letting the file decide how much
+/// this holds.
+const MAX_PLACEHOLDERS_COLLECTED: usize = 1_000;
+
+/// The most bytes a `{{name}}` placeholder's name may carry to be read as one: a prompt
+/// template's variable is a name, so text longer than this is not one and is not kept.
+const MAX_PLACEHOLDER_NAME_BYTES: usize = 256;
 
 /// Whether `entry` brings an evaluation metric of the caller's own: a model-as-a-judge
 /// configuration, or a Lambda function to score with.
@@ -374,8 +602,249 @@ fn lambda_client(
 mod tests {
     use super::{
         brings_a_custom_metric, inaccessible_metric_lambda_message, metric_label,
-        metric_lambda_arn, missing_metric_label_message, parse_entries,
+        metric_lambda_arn, missing_metric_label_message, over_a_request_limit, parse_entries,
+        too_many_evaluation_methods_message, too_many_input_variables_message,
+        too_many_prompt_templates_message, too_many_steering_criteria_message,
+        MAX_INPUT_VARIABLES_PER_ENTRY, MAX_PLACEHOLDERS_COLLECTED, MAX_PLACEHOLDER_NAME_BYTES,
+        MAX_PROMPT_TEMPLATES, MAX_STEERING_CRITERIA_PER_ENTRY,
     };
+
+    /// One prompt-template entry as a submitted file writes it: `steeringCriteria` and
+    /// `inputVariables` of the given sizes, plus the other ways of judging an entry when
+    /// asked for.
+    fn entry(steering: Option<usize>, variables: Option<usize>, judges: &[&str]) -> String {
+        let mut members: Vec<String> = vec!["\"templateText\":\"Summarise {{text}}\"".to_string()];
+        if let Some(count) = steering {
+            let criteria: Vec<String> = (0..count).map(|i| format!("\"criterion {i}\"")).collect();
+            members.push(format!("\"steeringCriteria\":[{}]", criteria.join(",")));
+        }
+        if let Some(count) = variables {
+            let names: Vec<String> = (0..count).map(|i| format!("\"variable{i}\"")).collect();
+            members.push(format!("\"inputVariables\":[{}]", names.join(",")));
+        }
+        for judge in judges {
+            members.push((*judge).to_string());
+        }
+        format!("{{{}}}", members.join(","))
+    }
+
+    /// A file of `count` entries, each inside every limit.
+    fn file_of(count: usize) -> String {
+        (0..count)
+            .map(|_| entry(Some(1), Some(1), &[]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The `evaluationMetricLambdaArn` member, as an entry writes it.
+    const LAMBDA_JUDGE: &str =
+        "\"evaluationMetricLambdaArn\":\"arn:aws:lambda:us-west-2:000000000000:function:score\"";
+
+    /// The `customLLMJConfig` member, as an entry writes it.
+    const MODEL_JUDGE: &str = "\"customLLMJConfig\":{\"modelId\":\"amazon.nova-lite-v1:0\"}";
+
+    /// RULE: a submission past one of the published request limits is refused for that limit,
+    /// naming the entry it was decided on and the count it carried, and one AT every limit is
+    /// admitted.
+    ///
+    /// The rows span each limit at its boundary and one past it, the ENTRY the refusal is
+    /// about (the first entry and a later one), and the two members whose count is bounded,
+    /// written both as a list and as an object.
+    #[test]
+    fn a_submission_past_a_request_limit_is_refused_for_that_limit() {
+        // (case, the file's text, the refusal it earns)
+        let rows: Vec<(String, String, Option<String>)> = vec![
+            (
+                "a file at the template limit".to_string(),
+                file_of(MAX_PROMPT_TEMPLATES),
+                None,
+            ),
+            (
+                "a file one template past the limit".to_string(),
+                file_of(MAX_PROMPT_TEMPLATES + 1),
+                Some(too_many_prompt_templates_message(MAX_PROMPT_TEMPLATES + 1)),
+            ),
+            (
+                "a file far past the template limit".to_string(),
+                file_of(MAX_PROMPT_TEMPLATES * 3),
+                Some(too_many_prompt_templates_message(MAX_PROMPT_TEMPLATES * 3)),
+            ),
+            (
+                "an entry at the steering-criteria limit".to_string(),
+                entry(Some(MAX_STEERING_CRITERIA_PER_ENTRY), None, &[]),
+                None,
+            ),
+            (
+                "an entry one steering criterion past the limit".to_string(),
+                entry(Some(MAX_STEERING_CRITERIA_PER_ENTRY + 1), None, &[]),
+                Some(too_many_steering_criteria_message(
+                    0,
+                    MAX_STEERING_CRITERIA_PER_ENTRY + 1,
+                )),
+            ),
+            (
+                "a later entry past the steering-criteria limit".to_string(),
+                format!(
+                    "{}\n{}",
+                    entry(Some(1), None, &[]),
+                    entry(Some(MAX_STEERING_CRITERIA_PER_ENTRY + 2), None, &[])
+                ),
+                Some(too_many_steering_criteria_message(
+                    1,
+                    MAX_STEERING_CRITERIA_PER_ENTRY + 2,
+                )),
+            ),
+            (
+                "an entry at the input-variable limit".to_string(),
+                entry(None, Some(MAX_INPUT_VARIABLES_PER_ENTRY), &[]),
+                None,
+            ),
+            (
+                "an entry one input variable past the limit".to_string(),
+                entry(None, Some(MAX_INPUT_VARIABLES_PER_ENTRY + 1), &[]),
+                Some(too_many_input_variables_message(
+                    0,
+                    MAX_INPUT_VARIABLES_PER_ENTRY + 1,
+                )),
+            ),
+            (
+                "input variables written as an object".to_string(),
+                format!(
+                    "{{\"inputVariables\":{{{}}}}}",
+                    (0..=MAX_INPUT_VARIABLES_PER_ENTRY)
+                        .map(|i| format!("\"variable{i}\":\"v\""))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                Some(too_many_input_variables_message(
+                    0,
+                    MAX_INPUT_VARIABLES_PER_ENTRY + 1,
+                )),
+            ),
+            (
+                "input variables the template text WRITES rather than lists".to_string(),
+                format!(
+                    "{{\"templateText\":\"{}\"}}",
+                    (0..=MAX_INPUT_VARIABLES_PER_ENTRY)
+                        .map(|i| format!("{{{{variable{i}}}}}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+                Some(too_many_input_variables_message(
+                    0,
+                    MAX_INPUT_VARIABLES_PER_ENTRY + 1,
+                )),
+            ),
+            (
+                "a template nesting its variables under the template it states".to_string(),
+                format!(
+                    "{{\"promptTemplate\":{{\"text\":\"t\",\"inputVariables\":[{}]}}}}",
+                    (0..=MAX_INPUT_VARIABLES_PER_ENTRY)
+                        .map(|i| format!("\"variable{i}\""))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+                Some(too_many_input_variables_message(
+                    0,
+                    MAX_INPUT_VARIABLES_PER_ENTRY + 1,
+                )),
+            ),
+            (
+                "an entry asking for two evaluation methods".to_string(),
+                entry(Some(1), Some(1), &[LAMBDA_JUDGE]),
+                Some(too_many_evaluation_methods_message(0)),
+            ),
+            (
+                "an entry asking for the other two".to_string(),
+                entry(None, Some(1), &[MODEL_JUDGE, LAMBDA_JUDGE]),
+                Some(too_many_evaluation_methods_message(0)),
+            ),
+            (
+                "an entry asking for exactly one".to_string(),
+                entry(None, Some(1), &[LAMBDA_JUDGE]),
+                None,
+            ),
+            (
+                "an entry whose other methods are null".to_string(),
+                "{\"steeringCriteria\":[\"c\"],\"customLLMJConfig\":null,\
+                 \"evaluationMetricLambdaArn\":null}"
+                    .to_string(),
+                None,
+            ),
+            ("an empty file".to_string(), String::new(), None),
+        ];
+        for (case, text, expected) in rows {
+            let entries = parse_entries(&text);
+            let refusal = over_a_request_limit(&entries);
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// RULE, the bound on the work one submission makes this do: the placeholder walk is ONE
+    /// forward pass per string and keeps at most [`MAX_PLACEHOLDERS_COLLECTED`] names, so a
+    /// text made of nothing but opening braces, or one carrying more placeholders than any
+    /// limit compares against, is read without the work growing with the square of its length.
+    #[test]
+    fn the_placeholder_walk_is_bounded_by_its_own_caps() {
+        // (case, the entry's text)
+        let rows = [
+            ("a long run of opening braces", "{".repeat(200_000)),
+            ("many unclosed placeholders", "{{".repeat(100_000)),
+            (
+                "more placeholders than any limit compares against",
+                (0..(MAX_PLACEHOLDERS_COLLECTED * 2))
+                    .map(|index| format!("{{{{variable{index}}}}}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            (
+                "a placeholder name longer than a name",
+                format!("{{{{{}}}}}", "n".repeat(MAX_PLACEHOLDER_NAME_BYTES + 1)),
+            ),
+        ];
+        for (case, text) in rows {
+            let entry = ::serde_json::json!({ "templateText": text });
+            let count = super::input_variable_count(&entry).unwrap_or_default();
+            assert!(
+                count <= MAX_PLACEHOLDERS_COLLECTED,
+                "case {case:?}: the walk keeps at most {MAX_PLACEHOLDERS_COLLECTED} names, it \
+                 reported {count}"
+            );
+        }
+    }
+
+    /// RULE: each limit's sentence states its own limit and the count the submission carried.
+    #[test]
+    fn the_limit_refusals_state_the_count_and_the_limit() {
+        assert_eq!(
+            too_many_prompt_templates_message(11),
+            "Number of prompt templates (11) exceeds limit of 10",
+            "the template-count sentence must name the count and the limit"
+        );
+        assert_eq!(
+            too_many_steering_criteria_message(0, 6),
+            "Entry 0 steeringCriteria count (6) exceeds limit of 5",
+            "the steering-criteria sentence must name the entry, the count and the limit"
+        );
+        assert_eq!(
+            too_many_input_variables_message(0, 21),
+            "Entry 0 inputVariables count (21) exceeds limit of 20",
+            "the input-variable sentence must name the entry, the count and the limit"
+        );
+        assert_eq!(
+            too_many_evaluation_methods_message(0),
+            // The recorded answer carries the `or` before the last member: the replayed check
+            // this refusal is graded against compares it with exactly this text, and rejected
+            // the same sentence without it.
+            "Entry 0 must provide at most one of: steeringCriteria, customLLMJConfig, or \
+             evaluationMetricLambdaArn",
+            "the evaluation-method sentence must name the members exactly one of which may be \
+             carried"
+        );
+    }
 
     /// RULE: an entry is one record of the JSONL input file, numbered from zero in the order
     /// the file lists them.

@@ -562,7 +562,7 @@ async fn a_media_call_is_served_only_to_a_caller_iam_permits() {
             );
             assert_ne!(
                 content_type(&response),
-                media::state::DEFAULT_CONTENT_TYPE,
+                media::state::MEDIA_CONTENT_TYPE,
                 "case {case:?}: a refused read must not answer as the stream's media"
             );
         } else {

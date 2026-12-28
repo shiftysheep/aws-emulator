@@ -14,9 +14,11 @@
 //! 2. that capture records the application operation it was made for and the state in force
 //!    BEFORE the change: the application version the job was running on and the key that state
 //!    was encrypted under, while a snapshot taken AFTER the change reads the new key;
-//! 3. the savepoint an export writes into the destination bucket is encrypted under the key
-//!    the export's destination configuration named, and carries this service's record of the
-//!    snapshot whose data it is.
+//! 3. EVERY object the destination bucket holds under the prefix a completed export reports is
+//!    encrypted with the destination encryption that operation reports — the key the export's
+//!    configuration named, however the request named it and whatever prefix it wrote under —
+//!    and the savepoint metadata among them carries this service's record of the snapshot whose
+//!    data it is.
 
 use std::time::Duration;
 
@@ -24,10 +26,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::super::test_wire::{
-    await_object, bucket_arn, call, create_application, create_body, create_bucket, create_kms_key,
-    object_body, object_encryption, router, router_with_s3_and_kms, snapshot_details,
+    await_objects_under_prefix, bucket_arn, call, create_application, create_body, create_bucket,
+    create_kms_key, object_body, object_encryption, router, router_with_s3_and_kms,
+    snapshot_details,
 };
-use super::super::{exported_savepoint_prefix, savepoint_metadata_key};
+use super::super::savepoint_metadata_key;
 use super::super::{RESERVED_SNAPSHOT_NAME_PREFIX, SNAPSHOT_READY};
 use super::{SNAPSHOT_INITIATOR_SYSTEM, SNAPSHOT_OPERATION_SYSTEM_CREATE};
 
@@ -547,22 +550,48 @@ enum DestinationKey {
     CustomerManaged(usize),
 }
 
-/// RULE 3: the savepoint an export writes is in the destination bucket under the key the
-/// export asked for, and holds this service's record of the snapshot it is of.
+/// RULE 3: EVERY object a completed export left under the prefix it REPORTS is encrypted with
+/// the destination encryption that same operation reports, and the savepoint metadata among them
+/// holds this service's record of the snapshot it is of.
+///
+/// What an auditor of an export reads is the prefix the operation reported and every object under
+/// it, so that is what this suite reads too: the prefix comes off the operation and the objects
+/// are ENUMERATED rather than composed, so an object the export wrote beside the metadata is
+/// judged as well.
 ///
 /// The rows span what the rule generalises over: the destination encryption the request
 /// configured — none at all, the key AWS owns, and each of two keys of the caller's own, so the
-/// key the object is stored under follows the request rather than one value.
+/// key the objects are stored under follows the request rather than one value — and the FORM of
+/// the key prefix the data is written under: a plain one, a nested one, and one that ends in no
+/// delimiter.
 #[tokio::test]
 async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
-    // (case, the key the export's destination configuration names)
-    let rows: [(&str, DestinationKey); 4] = [
-        ("no destination encryption configured", DestinationKey::Unconfigured),
-        ("the key AWS owns", DestinationKey::AwsOwned),
-        ("a key of the caller's own", DestinationKey::CustomerManaged(0)),
+    // (case, the key the export's destination configuration names, the KeyPrefix it names)
+    let rows: [(&str, DestinationKey, &str); 5] = [
         (
-            "another key of the caller's own",
+            "no destination encryption configured",
+            DestinationKey::Unconfigured,
+            "exports/unconfigured/",
+        ),
+        (
+            "the key AWS owns",
+            DestinationKey::AwsOwned,
+            "exports/aws-owned/",
+        ),
+        (
+            "a key of the caller's own",
+            DestinationKey::CustomerManaged(0),
+            "exports/first/",
+        ),
+        (
+            "another key of the caller's own, under a nested prefix",
             DestinationKey::CustomerManaged(1),
+            "exports/second/nested/deeper/",
+        ),
+        (
+            "a key of the caller's own, under a prefix ending in no delimiter",
+            DestinationKey::CustomerManaged(0),
+            "exports-no-delimiter",
         ),
     ];
 
@@ -584,7 +613,10 @@ async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
     .await;
     start_running(&router, setup, name).await;
 
-    for (index, (case, destination_key)) in rows.into_iter().enumerate() {
+    for (index, (case, destination_key, key_prefix)) in rows.into_iter().enumerate() {
+        // What the request configures, and the key of the caller's own it asks the destination
+        // data to be encrypted under — `None` where the data is encrypted under the key AWS owns,
+        // which names no key of the caller's at all.
         let (encryption, expected_key) = match destination_key {
             DestinationKey::Unconfigured => (None, None),
             DestinationKey::AwsOwned => (Some(json!({"KeyType": "AWS_OWNED_KEY"})), None),
@@ -595,6 +627,10 @@ async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
                 })),
                 Some(keys[which].clone()),
             ),
+        };
+        let expected_type = match expected_key {
+            Some(_) => "CUSTOMER_MANAGED_KEY",
+            None => "AWS_OWNED_KEY",
         };
 
         let snapshot = format!("exported-savepoint-{index}");
@@ -614,7 +650,6 @@ async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
             .to_string();
         await_snapshot_operation(&router, case, &snapshot, &create_operation, "SUCCESSFUL").await;
 
-        let key_prefix = format!("exports/{index}/");
         let mut destination = json!({
             "DestinationType": "S3",
             "ExportRoleArn": SNAPSHOT_ROLE,
@@ -640,36 +675,74 @@ async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        await_snapshot_operation(&router, case, &snapshot, &export_operation, "SUCCESSFUL").await;
+        let details =
+            await_snapshot_operation(&router, case, &snapshot, &export_operation, "SUCCESSFUL")
+                .await;
 
-        // The object the completed export reports: under the prefix it reported, in the bucket
-        // it was told to write to.
-        let metadata =
-            savepoint_metadata_key(&exported_savepoint_prefix(&key_prefix, &export_operation));
-        assert!(
-            await_object(&router, BUCKET, &metadata, SETTLE_DEADLINE).await,
-            "case {case:?}: expected the export to have written {metadata} into {BUCKET}"
+        // What the completed operation itself states about the export: the encryption of the data
+        // it wrote, and the prefix it wrote that data under.
+        let encryption_reported = &details["DestinationEncryptionConfigurationDescription"];
+        let reported_type = encryption_reported["KeyType"].as_str();
+        let reported_key = encryption_reported["KeyId"].as_str();
+        assert_eq!(
+            (reported_type, reported_key),
+            (Some(expected_type), expected_key.as_deref()),
+            "case {case:?}: expected the operation to report the encryption the export asked for, \
+             got {details}"
+        );
+        let reported_prefix = details["SnapshotDestinationLocationDescription"]["S3PrefixLocation"]
+            ["ExportedPrefix"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected an ExportedPrefix, got {details}"))
+            .to_string();
+        assert_eq!(
+            reported_prefix,
+            // Spelled out rather than composed by the function the handler composes it with: the
+            // key prefix the request named, then the operation that wrote the data, then the
+            // directory the data sits in.
+            format!("{key_prefix}{export_operation}/data/"),
+            "case {case:?}: expected the key prefix the request named, the operation id and the \
+             data segment, got {details}"
         );
 
-        let (algorithm, key_id) = object_encryption(&router, BUCKET, &metadata).await;
-        match expected_key.as_deref() {
-            Some(key) => assert_eq!(
-                (algorithm.as_deref(), key_id.as_deref()),
-                (Some("aws:kms"), Some(key)),
-                "case {case:?}: expected the object to be stored under the key the export named"
-            ),
-            // Data the service encrypts under the key AWS owns names no key of the caller's,
-            // which leaves the destination's own default in force.
-            None => assert_eq!(
-                (algorithm.as_deref() == Some("aws:kms"), key_id.as_deref()),
-                (false, None),
-                "case {case:?}: expected no key of the caller's on the object, got \
-                 {algorithm:?} {key_id:?}"
-            ),
-        }
+        // Every object the destination bucket holds under THAT prefix, enumerated rather than
+        // composed, so an object the export wrote beside the metadata is judged too.
+        let metadata = savepoint_metadata_key(&reported_prefix);
+        let under_the_prefix =
+            await_objects_under_prefix(&router, BUCKET, &reported_prefix, &metadata, SETTLE_DEADLINE)
+                .await;
+        assert!(
+            under_the_prefix.contains(&metadata),
+            "case {case:?}: expected the export to have written the savepoint metadata under \
+             {reported_prefix} in {BUCKET}, got {under_the_prefix:?}"
+        );
 
-        // And the object really holds the savepoint's record of the snapshot it is of, rather
-        // than being an empty key.
+        let mut outside_the_key = Vec::new();
+        for key in &under_the_prefix {
+            let (algorithm, key_id) = object_encryption(&router, BUCKET, key).await;
+            let as_reported = match expected_key.as_deref() {
+                // A key of the caller's own: the object is stored under SSE-KMS naming that key.
+                Some(named) => {
+                    algorithm.as_deref() == Some("aws:kms") && key_id.as_deref() == Some(named)
+                }
+                // Data the service encrypts under the key AWS owns names no key of the caller's,
+                // which leaves the destination's own default in force.
+                None => algorithm.as_deref() != Some("aws:kms") && key_id.is_none(),
+            };
+            if !as_reported {
+                outside_the_key.push((key.clone(), algorithm, key_id));
+            }
+        }
+        assert!(
+            outside_the_key.is_empty(),
+            "case {case:?}: expected every one of the {} object(s) under {reported_prefix} to be \
+             encrypted as the operation reports ({reported_type:?} {reported_key:?}), got \
+             {outside_the_key:?}",
+            under_the_prefix.len()
+        );
+
+        // And the savepoint metadata really holds the record of the snapshot it is of, read back
+        // through whatever key it is encrypted under, rather than being an empty key.
         let held = object_body(&router, BUCKET, &metadata).await;
         let document: Value = serde_json::from_slice(&held).unwrap_or_else(|error| {
             panic!(
@@ -693,3 +766,4 @@ async fn an_exported_savepoint_is_written_under_the_key_the_export_asked_for() {
         );
     }
 }
+

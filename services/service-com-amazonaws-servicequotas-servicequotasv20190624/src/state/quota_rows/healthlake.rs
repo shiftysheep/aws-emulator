@@ -61,6 +61,17 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
             DATA_STORE_PLANE,
             10.0,
         ),
+        // The C-CDA file one SYNCHRONOUS conversion request may carry, which this service
+        // publishes MEASURED in megabytes rather than counted, at the limit a source
+        // available here states for this code. The sentence AWS publishes under the code is
+        // not among that data, so the row carries the form this service words its SOURCED
+        // size row with (`L-037097B2`, the combined size one job takes in) around the file
+        // this one measures, and it is replaced the moment its own sentence can be sourced
+        // (see the module header).
+        quota("Maximum C-CDA file size for sync conversion", 1.0)
+            .code("L-89013F06")
+            .unit("Megabytes")
+            .describe("The maximum size of a C-CDA file in a single synchronous conversion request."),
         quota("Rate of ValidateResource requests per data store", 1000.0)
             .code("L-A7AC6F3E")
             .describe(&format!(
@@ -68,12 +79,30 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
                  per second.",
                 per_plane_rate_description("ValidateResource", DATA_STORE_PLANE)
             )),
-        // The per-ACCOUNT rates: the transformation-profile listing path and the
-        // synchronous conversion path. The limit AWS publishes for the listing path is not
-        // among the data available here, so that row carries the per-second allowance this
-        // service publishes an account-wide rate at — the figure its recorded account-wide
-        // row states — rather than a number chosen here, and it is replaced the moment its
-        // own figure can be sourced.
+        // The per-ACCOUNT planes: the transformation PROFILES an account may hold, and the
+        // rates of the transformation-profile listing path and the synchronous conversion
+        // path. The profile count is published at the limit a source available here states
+        // for its code; the sentence AWS publishes under that code is not among that data,
+        // and this service has no SOURCED counted row whose wording the class could be taken
+        // from — every sentence it states is a rate's or a size's — so the row publishes
+        // none rather than one worded here, and it carries one the moment its own sentence
+        // can be sourced (see the module header).
+        quota("Number of transformation profiles per account", 20.0).code("L-BDA4CDD8"),
+        // The per-data-store rate of the bulk-delete READ path, one more row of the rate
+        // class above, published under the code, for the operation and at the limit a source
+        // available here states for it.
+        healthlake_rate(
+            "L-D16BCD46",
+            "Rate of DescribeFHIRBulkDeleteJob requests per data store",
+            "DescribeFHIRBulkDeleteJob",
+            DATA_STORE_PLANE,
+            10.0,
+        ),
+        // The remaining per-ACCOUNT rates. The limit AWS publishes for the listing path and
+        // for the synchronous conversion path is not among the data available here, so each
+        // carries the per-second allowance this service publishes an account-wide rate at —
+        // the figure its recorded account-wide row states — rather than a number chosen
+        // here, and each is replaced the moment its own figure can be sourced.
         healthlake_rate(
             "L-D236652C",
             "Rate of ListDataTransformationProfiles requests per account",

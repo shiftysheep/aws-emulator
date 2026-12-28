@@ -230,6 +230,32 @@ pub fn excludes_warm_pool(policy: Option<&MixedInstancesPolicy>) -> bool {
     })
 }
 
+/// Whether the group `group` is one a warm pool CANNOT be added to, weighing EVERY way its
+/// launch source can ask for Spot capacity.
+///
+/// A warm pool is maintained only for a group whose capacity is counted in instances and
+/// bought as On-Demand Instances (see [`excludes_warm_pool`], the rule over the mixed
+/// instances policy a group carries). A group buys Spot capacity in one further way: the
+/// launch-template version it launches from may name the Spot market itself
+/// ([`super::ec2_instances::launch_source_requests_spot`]), which buys every instance of the
+/// group on that market whatever policy the group carries — so such a group requests Spot
+/// Instances and holds no pool either.
+///
+/// Read against the configuration the group HOLDS, so a group moved onto an On-Demand launch
+/// source may hold a pool from then on.
+#[must_use]
+pub fn group_excludes_warm_pool<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    group: &StoredGroup,
+) -> bool {
+    excludes_warm_pool(group.mixed_instances_policy.as_ref())
+        || super::ec2_instances::launch_source_requests_spot(
+            engine,
+            group.launch_template.as_ref(),
+            group.mixed_instances_policy.as_ref(),
+        )
+}
+
 /// The sentence a warm-pool put against such a group is refused with.
 ///
 /// Wholly fixed text — the rule is about the configuration the group already holds, so

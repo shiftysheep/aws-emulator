@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal a request earns for the REGION its SigV4 credential scope names, when that is
-//! not the Region of the bucket it addressed.
+//! not the Region whose endpoint the request reached.
 //!
 //! A SigV4 credential scope is `<access key id>/<date>/<region>/<service>/aws4_request`, and
 //! the Region in it is part of the signing key the signature was derived under — so it says
-//! which Region's endpoint the request was built for. Amazon S3 serves a bucket's requests at
-//! its OWN Region's endpoint, and a request that arrives there signed for another Region is
-//! refused for the authorization header rather than served: the scope it names is not the
-//! scope that endpoint signs under, so the signature could not have been computed for this
-//! endpoint at all. The answer is HTTP 400 with the code
-//! [`MALFORMED_AUTHORIZATION_HEADER_CODE`], a statement about the request's HEAD rather than
-//! an authorization decision — a client reads it as "re-sign for the right Region", where a
-//! `403` would send it looking for a missing grant.
+//! which Region's endpoint the request was built for. A request that arrives at an endpoint
+//! signed for another Region than that endpoint's own is refused for the authorization header
+//! rather than served: the scope it names is not the scope that endpoint signs under, so the
+//! signature could not have been computed for this endpoint at all. The answer is HTTP 400
+//! with the code [`MALFORMED_AUTHORIZATION_HEADER_CODE`], a statement about the request's HEAD
+//! rather than an authorization decision — a client reads it as "re-sign for the right
+//! Region", where a `403` would send it looking for a missing grant.
 //!
-//! The Region the request ought to have named is the Region of the bucket it addressed, which
-//! is the Region whose endpoint serves that bucket: a bucket is created in one Region
-//! (`CreateBucketConfiguration$LocationConstraint`) and "the AWS Region where the bucket
-//! resides" is what `GetBucketLocation` reports, so that is the Region whose endpoint a client
-//! of that bucket signs for. A request addressing no bucket this emulator holds names no such
-//! Region, and one carrying no readable credential scope at all — an anonymous caller — names
-//! no Region either, so neither is judged here. Neither is a request whose credential travels
-//! in its QUERY: a presigned URL is handed to its holder already built, so the Region in it is
-//! the Region of the call that minted the URL rather than a choice its fetcher made.
+//! This is NOT the answer a request for a bucket of another Region earns: a bucket is served
+//! only at the endpoint of the Region it was created in, so a request that reaches any other
+//! Region's endpoint is REDIRECTED to the bucket's own Region
+//! ([`super::bucket_region_redirect`]) whatever it signed for — nothing about its
+//! authorization header is wrong. What is judged here is the scope against the endpoint the
+//! request reached, which is the only thing the scope can disagree with.
+//!
+//! A request addressing no bucket this emulator holds is not judged here, and one carrying no
+//! readable credential scope at all — an anonymous caller — names no Region either, so neither
+//! is judged. Neither is a request whose credential travels in its QUERY: a presigned URL is
+//! handed to its holder already built, so the Region in it is the Region of the call that
+//! minted the URL rather than a choice its fetcher made.
 //!
 //! The message states both Regions, because neither alone tells the caller what to change:
 //! the one the request signed for and the one the endpoint expects
@@ -63,10 +65,14 @@ pub const MALFORMED_AUTHORIZATION_HEADER_STATUS: u16 = 400;
 /// `HeadBucketOutput$BucketRegion` (`smithy_query(query="operation",operation="HeadBucket")`
 /// reports `BucketRegion: {httpHeader: "x-amz-bucket-region"}`), which is what tells a client
 /// which Region to address the bucket at when the answer carries no body of its own.
-const BUCKET_REGION_HEADER: &str = "x-amz-bucket-region";
+///
+/// Read by the redirect beside this refusal too ([`super::bucket_region_redirect`]), which
+/// reports the same thing about the same bucket, so the field is named ONCE.
+pub(super) const BUCKET_REGION_HEADER: &str = "x-amz-bucket-region";
 
 /// The sentence that refusal carries: the fixed text of the class, with the Region the request
-/// signed for and the Region the endpoint expects taken from the request and from the store.
+/// signed for and the Region the endpoint it reached expects, both read from the request
+/// itself.
 #[must_use]
 pub fn wrong_region_message(signed_for: &str, expected: &str) -> String {
     format!(

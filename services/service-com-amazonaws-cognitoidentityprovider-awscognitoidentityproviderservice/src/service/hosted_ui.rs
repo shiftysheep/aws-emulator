@@ -308,9 +308,31 @@ pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Opti
         domain,
         super::oauth2::field(&parameters, CLIENT_ID_PARAMETER),
     )?;
+    // What this request was made from, which a session it establishes or mints tokens for
+    // is reported as last active from ([`crate::state::SessionActivity`]).
+    let activity = crate::state::SessionActivity::of(
+        req.headers().get(crate::state::USER_AGENT_HEADER),
+        req.headers().get(crate::state::FORWARDED_FOR_HEADER),
+    );
     Some(match page {
-        Page::Authorize => authorize(&mut guard, &base, &user_pool_id, &parameters, req, now),
-        Page::Login => login(&mut guard, &base, &user_pool_id, &parameters, &fields, now),
+        Page::Authorize => authorize(
+            &mut guard,
+            &base,
+            &user_pool_id,
+            &parameters,
+            req,
+            now,
+            &activity,
+        ),
+        Page::Login => login(
+            &mut guard,
+            &base,
+            &user_pool_id,
+            &parameters,
+            &fields,
+            now,
+            &activity,
+        ),
         Page::Logout => logout(&mut guard, &base, &user_pool_id, &parameters, req),
         // The error page states what the request sent here was refused for and reads nothing
         // of the pool it resolved.
@@ -394,6 +416,7 @@ fn authorize(
     parameters: &Stated,
     req: &RtRequest,
     now: ::std::time::SystemTime,
+    activity: &crate::state::SessionActivity,
 ) -> RtResponse {
     let requested = match judged(state, base, user_pool_id, parameters) {
         Ok(requested) => requested,
@@ -407,7 +430,7 @@ fn authorize(
         .filter(|session| session.user_pool_id == user_pool_id)
         .map(|session| session.username.clone());
     match signed_in {
-        Some(username) => granted(state, user_pool_id, &requested, &username, now),
+        Some(username) => granted(state, user_pool_id, &requested, &username, now, activity),
         // Nobody is signed in here yet: the browser goes to this pool's own sign-in page,
         // carrying the request's parameters so the page completes the request the client made.
         None => redirect(&format!(
@@ -425,6 +448,7 @@ fn login(
     parameters: &Stated,
     fields: &Stated,
     now: ::std::time::SystemTime,
+    activity: &crate::state::SessionActivity,
 ) -> RtResponse {
     let requested = match judged(state, base, user_pool_id, parameters) {
         Ok(requested) => requested,
@@ -471,8 +495,18 @@ fn login(
                 username: stored_username.clone(),
                 started_at: now,
                 expires_at: now + crate::state::HOSTED_SESSION_LIFETIME,
+                // What the sign-in that established this browser session was made from,
+                // which its listing reports it as last active from.
+                activity: activity.clone(),
             });
-            let mut answered = granted(state, user_pool_id, &requested, &stored_username, now);
+            let mut answered = granted(
+                state,
+                user_pool_id,
+                &requested,
+                &stored_username,
+                now,
+                activity,
+            );
             set_session_cookie(&mut answered, &session);
             answered
         }
@@ -504,6 +538,7 @@ fn granted(
     requested: &Requested,
     username: &str,
     now: ::std::time::SystemTime,
+    activity: &crate::state::SessionActivity,
 ) -> RtResponse {
     if requested.response_type == TOKEN_RESPONSE_TYPE {
         let Some(result) = state.issue_implicit_grant_tokens(
@@ -512,6 +547,7 @@ fn granted(
             username,
             &requested.scopes,
             now,
+            activity,
         ) else {
             return to_callback(requested, &[(ERROR_PARAMETER, INVALID_REQUEST_ERROR)]);
         };

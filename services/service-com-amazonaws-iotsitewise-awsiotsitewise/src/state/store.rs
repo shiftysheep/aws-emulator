@@ -2767,6 +2767,37 @@ impl ComAmazonawsIotsitewiseAwsiotsitewiseState {
             .map(|((parent, hierarchy), _)| (parent.as_str(), hierarchy.as_str()))
     }
 
+    /// The ASSET HIERARCHY PATH of `asset_id`: `/` followed by the ids from the root
+    /// asset down to this asset, one per level
+    /// (`/<rootAssetId>/<childAssetId>/…/<assetId>`).
+    ///
+    /// What a policy scopes a grant to a branch of the hierarchy by — the path is the
+    /// value the `iotsitewise:assetHierarchyPath` condition key carries, which is how a
+    /// statement covering a root asset and everything under it is written. An asset
+    /// nobody is the parent of IS its own root, so its path is the single segment it
+    /// names.
+    ///
+    /// The walk upwards is [`Self::hierarchy_parent`], the one step every upward walk
+    /// of that tree takes, and the visited set keeps it finite whatever the store holds.
+    /// A pure READ: it materialises nothing.
+    pub fn asset_hierarchy_path(&self, asset_id: &str) -> String {
+        let mut ancestry: Vec<&str> = Vec::new();
+        let mut walked: HashSet<&str> = HashSet::new();
+        let mut cursor = asset_id;
+        loop {
+            if !walked.insert(cursor) {
+                break;
+            }
+            ancestry.push(cursor);
+            let Some((parent, _hierarchy)) = self.hierarchy_parent(cursor) else {
+                break;
+            };
+            cursor = parent;
+        }
+        ancestry.reverse();
+        format!("/{}", ancestry.join("/"))
+    }
+
     /// Record `child_id` as a child of `asset_id` under `hierarchy_id`, after the
     /// children already associated there.
     ///

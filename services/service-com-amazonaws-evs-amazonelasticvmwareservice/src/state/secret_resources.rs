@@ -50,6 +50,13 @@
 //! of the same case; so is a secret whose value is sealed under a customer managed key,
 //! which no store read opens.
 //!
+//! The KEY those secrets are encrypted under is the third thing this module answers
+//! ([`resolved_kms_key_id`]). It is a server-applied default of the same kind as the one
+//! [`super::ec2_resources`] resolves for the groups that guard service access: the member
+//! documents both the key a caller may name and the key the service uses when the caller
+//! names none, so the key is resolved ONCE where the environment is stored and every
+//! projection of it reports the key the secrets are really encrypted under.
+//!
 //! LOCKING. The Secrets Manager store's lock is taken for the shortest span that answers
 //! the question, nothing is awaited under it, and the caller holds this service's own
 //! guard across the call, so the order is always EVS-then-Secrets Manager; Secrets Manager
@@ -154,6 +161,38 @@ pub fn required_credential_fields(connector_type: &str) -> &'static [&'static st
             &[FIELD_USERNAME, FIELD_PASSWORD]
         }
         _ => &[],
+    }
+}
+
+/// The `kmsKeyId` an environment HOLDS, given the key `named` by the request that created
+/// it.
+///
+/// A SERVER-APPLIED DEFAULT of the member: "By default, Amazon EVS use the Amazon Web
+/// Services Secrets Manager managed key `aws/secretsmanager`. You can also specify a
+/// customer managed key." (`Environment$kmsKeyId`). So a request that names no key — no
+/// member at all, or a member naming nothing — leaves the VCF credential secrets encrypted
+/// under that managed key, and the member reports it: a caller reading it learns which key
+/// the service used instead of being told nothing at all. A request that DOES name a key
+/// keeps naming exactly it, in the form the caller wrote, because that is the key the
+/// secrets are encrypted under — including a request naming the managed key itself, which
+/// Secrets Manager answers for in either of that alias's two forms
+/// ([`secrets::names_default_kms_key`]).
+///
+/// The managed key is named by the alias Amazon Web Services Secrets Manager itself reports
+/// it under ([`secrets::DEFAULT_KMS_KEY_ALIAS`]), so the one managed key has one name across
+/// this emulator and the value is an identifier a caller can hand to Amazon Web Services KMS
+/// ("An alias is always prefixed by `alias/`").
+///
+/// A pure function of the request, like [`resolve_secret_arn`]: there is one managed key per
+/// account and no store states whether it exists yet ("If that key doesn't yet exist, then
+/// Secrets Manager creates it", `CreateSecretRequest$KmsKeyId`), so nothing is read and
+/// nothing is locked.
+pub fn resolved_kms_key_id(named: Option<String>) -> String {
+    match named {
+        // A member carrying no characters names no key, the reading the sibling default
+        // gives a list with no entry.
+        Some(key) if !key.trim().is_empty() => key,
+        _ => secrets::DEFAULT_KMS_KEY_ALIAS.to_string(),
     }
 }
 

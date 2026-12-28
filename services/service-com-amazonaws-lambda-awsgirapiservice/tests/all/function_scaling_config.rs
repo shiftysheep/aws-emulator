@@ -9,9 +9,9 @@
 //! of the unpublished configuration (`$LATEST.PUBLISHED`) — the service-managed one, in
 //! effect from the moment the function exists, until a `PutFunctionScalingConfig` call sets
 //! one on THAT qualifier, from then on exactly the bounds of the most recent such call on
-//! it (replacing rather than merging), reported as the REQUESTED configuration while that
-//! request is still outstanding and as the APPLIED one ("the actual scaling settings in
-//! effect") — and as that one alone — once the clock
+//! it (replacing rather than merging), reported as the REQUESTED configuration from the
+//! moment that call lands and as the APPLIED one ("the actual scaling settings in
+//! effect") — as both at once — once the clock
 //! has made the request due. A qualifier that names no
 //! published version, and a name that names no function, are refused
 //! `ResourceNotFoundException` (HTTP 404); a configuration whose minimum exceeds its
@@ -491,9 +491,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             before.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "case {:?}: an unconfigured qualifier has nothing outstanding, so it must report \
-             no requested configuration, got {}",
+            json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
+            "case {:?}: an unconfigured qualifier reports the service-managed configuration as \
+             the requested one too, got {}",
             case.name,
             before.text()
         );
@@ -565,9 +565,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "case {:?}: bounds the clock has applied are outstanding no longer, so nothing is \
-             reported as requested, got {}",
+            reported(last),
+            "case {:?}: bounds the clock has applied were still asked for, so they stay the \
+             reported requested configuration, got {}",
             case.name,
             applied.text()
         );

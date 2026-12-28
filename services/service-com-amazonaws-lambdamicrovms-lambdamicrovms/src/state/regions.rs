@@ -240,8 +240,8 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
     /// recording a constant: the version that base image publishes WHEN the build is
     /// accepted, in the `major.minor` label form a base-image version is published in.
     /// Which record publishes it follows from the namespace the reference is in — an
-    /// image of this account publishes the version it is serving
-    /// ([`MicrovmImage::latest_active_image_version`]), and an AWS-managed base image
+    /// image of this account publishes the NEWEST version it is serving
+    /// ([`MicrovmImage::serving_version`]), and an AWS-managed base image
     /// publishes its releases through the catalogue, whose newest generation published by
     /// then ships the label a build on it is placed on
     /// ([`crate::state::managed_base_image_release_as_of`]). The catalogue's own
@@ -264,11 +264,11 @@ impl ComAmazonawsLambdamicrovmsLambdamicrovmsState {
         base_image_arn: &str,
         at: DateTime,
     ) -> String {
-        if let Some(active) = self
+        if let Some(serving) = self
             .image(region, base_image_arn)
-            .and_then(|image| image.latest_active_image_version.clone())
+            .and_then(|image| image.serving_version().map(str::to_string))
         {
-            return active;
+            return serving;
         }
         if let Some(published) = managed_microvm_image_id(base_image_arn)
             .and_then(|image_id| managed_base_image_release_as_of(image_id, at))

@@ -3653,11 +3653,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Elastic Load Balancing (ELB)",
             elasticloadbalancing_quotas(),
         ),
-        service(
-            "elasticmapreduce",
-            "Amazon EMR",
-            vec![quota("Active clusters", 100.0)],
-        ),
+        service("elasticmapreduce", "Amazon EMR", elasticmapreduce_quotas()),
         service(
             "elemental-inference",
             "AWS Elemental Inference",

@@ -7,6 +7,8 @@
 //! CALLER reached this emulator at where this process answers on the host it names — the
 //! authority its call carried, port and all — and otherwise the socket the core published when
 //! it bound, so the address an ICE agent is handed is one its holder can open a connection to.
+//! A call that stated no PORT of its own is answered the port BOUND here, never the one `https`
+//! merely implies.
 //!
 //! What this suite adds to the in-process cover of the same rule (`turn_relay_address.rs`, over
 //! the addressings a call can carry and the bases a process can be served at) is the one thing
@@ -23,11 +25,12 @@
 //! The rows differ along how the asking client reaches this process: its own address, the same
 //! socket by the loopback NAME a resolver answers with that interface, the IPv6 loopback
 //! literal, a port of this host that nothing here binds, one of AWS's own endpoint hosts with
-//! no port and with the front-door port this caller dialled, and a front end re-addressing the
-//! call while stating another address as the one its client dialled. A row whose caller stated
-//! an address of this emulator is announced that address — this process cannot see past a port
-//! mapping or a forwarding front end, so the address the caller is already talking to is the
-//! one it can dial — and every other row is announced the bound socket, which must answer.
+//! no port and with the front-door port this caller dialled, a front end re-addressing the call
+//! while stating another address as the one its client dialled, and a front end stating a host
+//! of this process with no port at all. A row whose caller stated an address of this emulator
+//! is announced that address — this process cannot see past a port mapping or a forwarding
+//! front end, so the address the caller is already talking to is the one it can dial — and
+//! every other row is announced the bound socket, which must answer.
 //!
 //! The socket this suite binds terminates no TLS, while a served emulator's data port does, so
 //! what a row asserts about an announced URI is its AUTHORITY; the URI form itself is pinned by
@@ -221,83 +224,82 @@ struct Row {
     host: Option<&'static str>,
     /// What a front end states about the address its client dialled it at, if anything.
     stated: &'static [(&'static str, &'static str)],
-    /// The authority every relay URI of the answer must name.
-    announced: Announced,
+    /// The authority every relay URI of the answer must name, with `{port}` standing for the
+    /// port bound here: the address the CALLER stated it reached this emulator at where this
+    /// process answers on its host, else the bound socket's own address.
+    announced: &'static str,
     /// The channel the call asks about: its name and region are part of no answer, so they
     /// differ with the rows.
     arn: &'static str,
 }
 
-/// What a row's answer must announce.
-enum Announced {
-    /// The socket this process is bound on — what a caller that stated no address of this
-    /// emulator is handed.
-    TheBoundSocket,
-    /// The address the CALLER itself stated it reached this emulator at, with `{port}` standing
-    /// for the port bound here: this process cannot see past a port mapping or a forwarding
-    /// front end, so the address a caller says it is talking to is the one address it is known
-    /// to be able to dial.
-    TheAddressTheCallerStated(&'static str),
-}
-
-/// The port a front-end row states is below the range the operating system assigns a loopback
-/// listener (Linux's `ip_local_port_range`, 32768 upwards), so it can never name the socket
-/// bound here.
+/// The port the two mapped rows state is below the range the operating system assigns a
+/// loopback listener (Linux's `ip_local_port_range`, 32768 upwards), so it can never name the
+/// socket bound here.
 const ROWS: &[Row] = &[
     Row {
         case: "a client that dialled this socket by address",
         host: None,
         stated: &[],
-        announced: Announced::TheBoundSocket,
+        announced: "127.0.0.1:{port}",
         arn: "arn:aws:kinesisvideo:us-west-2:123456789012:channel/bound-socket-address/1700000000",
     },
     Row {
         case: "a client that dialled this socket by its loopback name",
         host: Some("localhost:{port}"),
         stated: &[],
-        announced: Announced::TheAddressTheCallerStated("localhost:{port}"),
+        announced: "localhost:{port}",
         arn: "arn:aws:kinesisvideo:eu-west-1:000000000001:channel/bound-socket-name/1700000001",
     },
     Row {
         case: "a client stating the IPv6 loopback literal",
         host: Some("[::1]:{port}"),
         stated: &[],
-        announced: Announced::TheAddressTheCallerStated("[::1]:{port}"),
+        announced: "[::1]:{port}",
         arn: "arn:aws:kinesisvideo:eu-north-1:123456789012:channel/bound-socket-ipv6/1700000004",
     },
     Row {
         case: "a client stating a port of this host that nothing here binds",
         host: Some("127.0.0.1:9463"),
         stated: &[],
-        announced: Announced::TheAddressTheCallerStated("127.0.0.1:9463"),
+        announced: "127.0.0.1:9463",
         arn: "arn:aws:kinesisvideo:ap-southeast-2:999999999999:channel/bound-socket-port/17",
     },
     Row {
         case: "a caller that resolves AWS's own endpoint hosts",
         host: Some("kinesisvideo.eu-central-1.amazonaws.com"),
         stated: &[],
-        announced: Announced::TheBoundSocket,
+        announced: "127.0.0.1:{port}",
         arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/bound-socket-aws/1700000002",
     },
     Row {
         case: "one of AWS's own endpoint hosts carrying the front-door port this caller dialled",
         host: Some("kinesisvideo.eu-central-1.amazonaws.com:{port}"),
         stated: &[],
-        announced: Announced::TheBoundSocket,
+        announced: "127.0.0.1:{port}",
         arn: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/bound-socket-dialled/17",
     },
     Row {
         case: "a front end re-addressing the call, stating another address as its client's",
         host: None,
         stated: &[("x-forwarded-host", "127.0.0.1:9463")],
-        announced: Announced::TheAddressTheCallerStated("127.0.0.1:9463"),
+        announced: "127.0.0.1:9463",
         arn: "arn:aws:kinesisvideo:sa-east-1:123456789012:channel/bound-socket-front/1700000003",
+    },
+    Row {
+        case: "a front end stating a host of this process and no port at all",
+        host: None,
+        stated: &[("x-forwarded-host", "localhost")],
+        announced: "localhost:{port}",
+        arn: "arn:aws:kinesisvideo:eu-west-3:123456789012:channel/bound-socket-portless/1700005",
     },
 ];
 
 /// RULE, end to end over a bound socket: every relay URI the answer carries names the address
 /// this caller reached this process at, else the socket this process is bound on — and an
-/// announced address that names the bound port ACCEPTS the connection its holder opens.
+/// announced address that names the bound port ACCEPTS the connection its holder opens. An
+/// address the caller stated no port in carries the port BOUND here, never the one `https`
+/// merely implies.
 #[tokio::test(flavor = "multi_thread")]
 async fn every_announced_relay_authority_answers_at_the_socket_this_process_is_bound_on() {
     let (port, engine, _router) = served_on_a_socket().await;
@@ -316,27 +318,10 @@ async fn every_announced_relay_authority_answers_at_the_socket_this_process_is_b
                 false => host.to_string(),
             },
         );
-        let expected = match row.announced {
-            Announced::TheBoundSocket => bound.clone(),
-            Announced::TheAddressTheCallerStated(stated) => {
-                stated.replace("{port}", &port.to_string())
-            }
-        };
+        let expected = row.announced.replace("{port}", &port.to_string());
 
         let answer = get_ice_server_config(port, case, &host, row.stated, row.arn).await;
         let authorities = announced_authorities(case, &answer);
-        // The port this CALLER stated it reached this emulator at: a front end's statement,
-        // else the `Host` it wrote. One of the two ports below is the only thing an
-        // announcement may carry.
-        let stated_port = service_common::data_plane_addressing::addressed_port(Some(
-            row.stated
-                .iter()
-                .find(|(name, _)| {
-                    *name == service_common::data_plane_addressing::FORWARDED_HOST_HEADER
-                })
-                .map_or(host.as_str(), |(_, value)| value),
-        ))
-        .and_then(|stated| u16::try_from(stated).ok());
         for authority in &authorities {
             assert_eq!(
                 authority, &expected,
@@ -351,8 +336,18 @@ async fn every_announced_relay_authority_answers_at_the_socket_this_process_is_b
             .unwrap_or_else(|| panic!("case {case:?}: {authority:?} names no port to dial"));
             // Falsifiable without a dial, which is what the mapped rows need: the announced
             // port is either the one BOUND here or the one the CALLER stated it reached this
-            // emulator at. A port that is neither came from nowhere — the symptom this suite
-            // exists to catch — and no reading of the request can produce it.
+            // emulator at. A port that is neither — the port `https` merely implies for a
+            // caller that stated none, or a port from nowhere, the symptom this suite exists
+            // to catch — is no port of this process at all.
+            let stated_port = service_common::data_plane_addressing::addressed_port(Some(
+                row.stated
+                    .iter()
+                    .find(|(name, _)| {
+                        *name == service_common::data_plane_addressing::FORWARDED_HOST_HEADER
+                    })
+                    .map_or(host.as_str(), |(_, value)| value),
+            ))
+            .and_then(|stated| u16::try_from(stated).ok());
             assert!(
                 announced_port == port || Some(announced_port) == stated_port,
                 "case {case:?}: the announced relay authority must name the port bound here \

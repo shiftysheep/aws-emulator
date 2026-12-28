@@ -415,9 +415,36 @@ pub(super) const EXPRESS_PRIVATE_OFFER_CONFIGURATION_SUMMARY_MEMBERS: &[(&str, D
 /// The same for `SubsidiaryAuthorizationSummary`
 /// (`smithy_query(query="shape", shape="SubsidiaryAuthorizationSummary")`).
 ///
-/// Three of its members target a string shape the model bounds by LENGTH alone,
-/// so [`bounded`] is their whole contract: the model declares no `@pattern` for
-/// them, and this service adds none of its own.
+/// FOUR of its members target a string shape the model bounds by LENGTH alone,
+/// declaring no `@pattern` beside it — `Name` (`@length(1, 255)`), `Status`
+/// (`@length(1, 64)`), `ResourceId` and `ResourceName` (`@length(1, 255)`) — and
+/// a member's contract is everything the model says about the value it reports,
+/// not its own target's constraints alone, so the four are contracted three
+/// ways:
+///
+/// - `ResourceId` and `ResourceName` are reported by no other member and their
+///   doc publishes no value set, so nothing bounds them beyond their target's
+///   `@length` and [`bounded`] is their whole contract: any characters, up to
+///   that many of them.
+/// - `Status`'s own doc publishes its values ("Valid values are: `Draft` …
+///   `Active` … `Restricted`"), the set the enum a
+///   `SubsidiaryAuthorizationFilters$Status` selects through publishes as well
+///   ([`SUBSIDIARY_AUTHORIZATION_STATUS_STRING_VALUES`], off
+///   `SubsidiaryAuthorizationStatusString`), so that set is its contract
+///   ([`choice`], which judges the value against the set and not against the
+///   `@length` its plain-string target also carries).
+/// - `Name` is not in this table at all, because every type reports that value
+///   through `EntitySummary$Name` too: it is bounded by
+///   [`entity_name_contract`], which for a type outside both
+///   [`NAMED_ENTITY_TYPES`] and [`PRODUCT_ENTITY_TYPES`] — the types whose own
+///   summary names the entity's name — is `EntityNameString`'s own `@length`
+///   ([`ENTITY_NAME_MAX`]) and its
+///   [`DetailSyntax::NonBlankStart`] — the one `@pattern` a value reported here
+///   satisfies without its own target declaring it.
+///
+/// The two members whose target DOES declare a `@pattern` carry it:
+/// `SubsidiaryAccountId` (`^[0-9]{12}$`) and `CreatedDate` (`DateTimeISO8601`'s
+/// instant).
 pub(super) const SUBSIDIARY_AUTHORIZATION_SUMMARY_MEMBERS: &[(&str, DetailContract)] = &[
     (
         "Status",

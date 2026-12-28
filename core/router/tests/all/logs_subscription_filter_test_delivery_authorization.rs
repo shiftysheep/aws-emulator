@@ -11,14 +11,12 @@
 //! the permissions in force on that role AND by the policy the destination resource itself
 //! carries, an allow from either granting it and a deny from either refusing it. A configuration
 //! nothing allows that write to could never deliver the test message: it is refused HTTP 400
-//! `InvalidParameterException` and NO filter is stored. What that refusal SAYS is the delivery this
-//! service could not make, followed by the AUTHORIZATION ANSWER the write was refused with — the
-//! session the write is made as, the action the destination's
-//! service authorizes it under, the destination resource and the rule that withheld it; a role
-//! whose identity-based policies cover the write nowhere earns the answer of an implicit deny,
-//! which a role carrying NO such policy at all earns too, there being no policy of its allowing the
-//! write. This service's own fixed text for the class answers the refusals NO write was attempted
-//! for instead — a stream that takes no record, a role that cannot be assumed
+//! `InvalidParameterException` and NO filter is stored. What that refusal SAYS is this service's own
+//! FIXED TEXT for the class — the delivery it could not make, closed by the state of that kind of
+//! stream to check — whichever document withheld the write and whatever the role's permissions
+//! state, because the service reports nothing of the decision: no session, no action, no destination
+//! resource and no account. It is the same sentence a refusal NO write was attempted for carries, a
+//! stream that takes no record or a role that cannot be assumed
 //! (`logs_subscription_probe_stream_state_sentence.rs` is that half of the
 //! rule's own suite). A
 //! configuration the write is allowed for is stored and reported back.
@@ -57,49 +55,6 @@ const REGION: &str = "us-west-2";
 
 /// The class a put refuses a configuration it could not deliver the test message under with.
 pub(crate) const INVALID_PARAMETER: &str = "InvalidParameterException";
-
-/// The name of the session a write to a subscription destination is made as: a role is acted as
-/// through a session, which is the identity an authorization refusal of the write is about.
-const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
-
-/// The ARN of that session for the role NAMED `role`, the form `sts:AssumeRole` reports a session
-/// of this account's role under.
-fn session_arn(role: &str) -> String {
-    format!(
-        "arn:aws:sts::{}:assumed-role/{role}/{DELIVERY_SESSION}",
-        engine::emulator_account_id()
-    )
-}
-
-/// The whole sentence that refusal states for a destination of kind `label` whose test delivery a
-/// document in force withheld: the delivery this service could not make, followed by the
-/// authorization answer of the service that owns the destination — the session the write was to be
-/// made as, the action that service authorizes it under, the destination resource, and `reason`,
-/// the rule that withheld it. Stated here independently of the crate under test.
-pub(crate) fn undeliverable(
-    label: &str,
-    role: &str,
-    action: &str,
-    resource: &str,
-    reason: &str,
-) -> String {
-    format!(
-        "Could not deliver test message to specified {label} stream. User: {} is not authorized \
-         to perform: {action} on resource: {resource} {reason}",
-        session_arn(role)
-    )
-}
-
-/// The reason clause of a write no readable document of the role grants and no policy of the
-/// destination grants either: IAM's default deny, which names the action nothing granted.
-pub(crate) fn no_identity_policy_allows(action: &str) -> String {
-    format!("because no identity-based policy allows the {action} action")
-}
-
-/// The reason clause of a write an explicit `Deny` in one of the role's own documents refuses: a
-/// fact about that document, so the sentence names it rather than the action.
-pub(crate) const IDENTITY_POLICY_EXPLICIT_DENY: &str =
-    "with an explicit deny in an identity-based policy";
 
 /// The action the destination's own service authorizes one delivered record under, per vendor, and
 /// the Kinesis sibling that does not cover it: `PutRecord` writes one record, `PutRecords` is the
@@ -731,39 +686,20 @@ fn resolved(
     identity_policy(&written)
 }
 
-/// The whole sentence a refused row must answer: the authorization answer of the service that owns
-/// the destination for the write it was handed and refused — a row whose role carries an explicit
-/// `Deny` is refused BY that deny, whatever else any document states, and every other refused row by
-/// IAM's default deny, which names the action nothing granted. A row carrying NO permissions
-/// document at all is answered by that same default deny: a role with no identity-based policy has
-/// none allowing the write. This service's own fixed text
-/// ([`not_deliverable_stream_state`]) belongs to the refusals NO write was attempted for — a stream
-/// that takes no record, a role that cannot be assumed — which
-/// [`crate::logs_subscription_probe_stream_state_sentence`] is the suite of.
-fn refusal_message(row: &Row, target: &str) -> String {
-    let documents: Vec<&(&str, &str, Resource)> = row
-        .inline
-        .iter()
-        .flatten()
-        .chain(row.attached.iter().flatten())
-        .collect();
-    let reason = if documents.iter().any(|(effect, _, _)| *effect == "Deny") {
-        IDENTITY_POLICY_EXPLICIT_DENY.to_string()
-    } else {
-        no_identity_policy_allows(row.vendor.write_action())
-    };
-    undeliverable(
-        row.vendor.kind(),
-        row.name,
-        row.vendor.write_action(),
-        target,
-        &reason,
-    )
+/// The whole sentence a refused row must answer: this service's own fixed text for the class
+/// ([`not_deliverable_stream_state`]), the test message it could not deliver closed by the state of
+/// that kind of stream to check. Every refused row answers it, whichever document withheld the
+/// write and however the role's permissions are spelled — an explicit `Deny` of its own, documents
+/// covering the write nowhere, no permissions document at all — because the service reports nothing
+/// of the decision behind the refusal.
+fn refusal_message(row: &Row) -> String {
+    not_deliverable_stream_state(row.vendor.kind())
 }
 
-/// The sentence a refusal states where NO write was attempted at all: the delivery that
-/// did not go through, closed by the state of the named kind of stream to check — all of it fixed
-/// text for the class. Stated here independently of the crate under test.
+/// The sentence a refusal states for every test delivery this service could not make: the delivery
+/// that did not go through, closed by the state of the named kind of stream to check — all of it
+/// fixed text for the class, naming nothing of the request and nothing of state. Stated here
+/// independently of the crate under test.
 pub(crate) fn not_deliverable_stream_state(label: &str) -> String {
     format!(
         "Could not deliver test message to specified {label} stream. Check if the given {label} \
@@ -942,7 +878,7 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
             continue;
         }
 
-        let expected = refusal_message(&row, &target);
+        let expected = refusal_message(&row);
         assert_eq!(
             status, 400,
             "case {case:?}: expected the put to be refused, got {status} {body}"
@@ -952,6 +888,21 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
             (INVALID_PARAMETER, Some(expected.as_str())),
             "case {case:?}: expected {INVALID_PARAMETER} {expected:?}, got {body}"
         );
+        // The refusal reports nothing of the decision that withheld the write: not the role, not
+        // the action a grant would have to cover, not the destination resource and not the account.
+        let message = body["message"].as_str().unwrap_or_default();
+        for value in [
+            row.name,
+            row.vendor.write_action(),
+            destination.as_str(),
+            engine::emulator_account_id(),
+        ] {
+            assert!(
+                !message.contains(value),
+                "case {case:?}: the refusal names nothing of the request or of state, but carries \
+                 {value:?}: {message:?}"
+            );
+        }
         let held = aws.held_filters(case, &group).await;
         assert!(
             held.is_empty(),
@@ -994,15 +945,9 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
     });
 
     // Nothing in force allows the write — the role carries no permissions document at all — so the
-    // write the put attempts is refused by IAM's default deny, which names the action nothing
-    // granted, and the group holds no filter.
-    let expected = undeliverable(
-        Vendor::Kinesis.kind(),
-        role,
-        PUT_RECORD,
-        &arn,
-        &no_identity_policy_allows(PUT_RECORD),
-    );
+    // write the put attempts is refused, with the service's own fixed text for the class, and the
+    // group holds no filter.
+    let expected = not_deliverable_stream_state(Vendor::Kinesis.kind());
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

@@ -231,6 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // And with no evidence: a document exists only once `PutEvidence` added
                     // one.
                     evidence: ::std::collections::BTreeMap::new(),
+                    // And with no decision declared on any control: one exists only once
+                    // `PutControlStatusOverride` declared it.
+                    control_decisions: ::std::collections::BTreeMap::new(),
                 });
                 let scope = stored.resource_filters.clone();
                 (name, scope)

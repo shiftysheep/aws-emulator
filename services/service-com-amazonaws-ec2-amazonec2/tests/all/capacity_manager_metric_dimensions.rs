@@ -1043,7 +1043,7 @@ async fn requests_outside_a_documented_rule_are_refused() {
             params.push(p("FilterBy.1.DimensionCondition.Comparison", "equals"));
             params.push(p("FilterBy.1.DimensionCondition.Value.1", "green"));
             params
-        }, "ValidationError", 400),
+        }, "InvalidParameterValue", 400),
         ("a comparison outside the catalog", {
             let mut params = query(&["instance-type"], &[RESERVATION_METRIC], &now);
             params.push(p("FilterBy.1.DimensionCondition.Dimension", "instance-type"));

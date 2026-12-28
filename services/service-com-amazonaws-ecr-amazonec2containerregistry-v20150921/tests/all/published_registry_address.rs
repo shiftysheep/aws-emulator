@@ -792,7 +792,10 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                     "digest": config,
                     "size": config_bytes.len(),
                 },
-                "layers": [],
+                // An image has to have at least one layer, and this one's is that same
+                // blob: a manifest naming one blob as its configuration and as its only
+                // layer is what the recorded probe images push.
+                "layers": [{"digest": config, "size": config_bytes.len()}],
             })
             .to_string();
             ok_in_region(

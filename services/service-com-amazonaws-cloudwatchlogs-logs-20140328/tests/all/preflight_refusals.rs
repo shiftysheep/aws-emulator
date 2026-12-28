@@ -509,10 +509,10 @@ async fn a_key_target_identifier_that_is_no_arn_is_refused_as_one_that_would_not
 
     // (case, a resourceIdentifier that parses as no ARN). The rows span what the rule
     // generalises over: a value that is no ARN at all, one that opens as an ARN and stops short
-    // of its fields, a padded log-group ARN AT the member's bound and one character PAST it —
-    // where the modelled walk reports the value before the handler reads it — and a name-shaped
-    // value past that bound, so neither the length nor the shape of the value changes the
-    // sentence.
+    // of its fields, a padded log-group ARN AT the member's bound and one character PAST it, and
+    // a name-shaped value far past that bound, so neither the length nor the shape of the value
+    // changes the sentence. A value shorter than the member's own floor is the one length that
+    // does ([`crate::kms_key_resource_identifier_length_bounds`]).
     let no_arn: Vec<(String, String)> = vec![
         ("a bare word".to_string(), "a".to_string()),
         (

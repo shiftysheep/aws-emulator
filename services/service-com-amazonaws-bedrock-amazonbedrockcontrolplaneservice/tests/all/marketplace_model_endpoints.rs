@@ -774,8 +774,9 @@ async fn a_non_terminal_endpoint_status_settles_to_in_service() {
 async fn a_replayed_client_request_token_mints_and_applies_nothing() {
     let emu = emulator();
 
-    // A create replayed under the same token answers with what the first one minted, even
-    // when the replay names another endpoint — and nothing is minted for that other name.
+    // A create replayed under the same token answers with what the first one minted where it
+    // carries THAT request; a replay carrying another request is told its token is already
+    // bound, and nothing is minted for the name it named.
     let first = endpoint_of(
         "first create",
         &create(
@@ -791,41 +792,51 @@ async fn a_replayed_client_request_token_mints_and_applies_nothing() {
     );
     let arn = text("first create", &first, "endpointArn");
 
-    let rows: Vec<(&str, Value)> = vec![
-        (
-            "the same create replayed",
+    let replay = endpoint_of(
+        "the same create replayed",
+        &create(
+            &emu,
             json!({
                 "endpointName": "token-minted",
                 "modelSourceIdentifier": MODEL_SOURCES[0],
                 "endpointConfig": sage_maker_config(1, "ml.g5.2xlarge", EXECUTION_ROLES[0]),
                 "clientRequestToken": "create-token-1",
             }),
-        ),
-        (
-            "the same token on another endpoint name",
-            json!({
-                "endpointName": "token-replay-other",
-                "modelSourceIdentifier": MODEL_SOURCES[1],
-                "endpointConfig": sage_maker_config(4, "ml.p4d.24xlarge", EXECUTION_ROLES[1]),
-                "clientRequestToken": "create-token-1",
-            }),
-        ),
-    ];
-    for (case, body) in rows {
-        let replay = endpoint_of(case, &create(&emu, body).await);
-        assert_eq!(
-            text(case, &replay, "endpointArn"),
-            arn,
-            "case {case}: a replayed token mints nothing new, got {replay:?}"
-        );
-        assert!(
-            (instant(case, &replay, "createdAt") - instant("first create", &first, "createdAt"))
-                .abs()
-                < f64::EPSILON,
-            "case {case}: a replayed token answers with the endpoint the first call minted, \
-             got {replay:?}"
-        );
-    }
+        )
+        .await,
+    );
+    assert_eq!(
+        text("the same create replayed", &replay, "endpointArn"),
+        arn,
+        "case the same create replayed: a replayed token mints nothing new, got {replay:?}"
+    );
+    assert!(
+        (instant("the same create replayed", &replay, "createdAt")
+            - instant("first create", &first, "createdAt"))
+        .abs()
+            < f64::EPSILON,
+        "case the same create replayed: a replayed token answers with the endpoint the first \
+         call minted, got {replay:?}"
+    );
+
+    let refused = create(
+        &emu,
+        json!({
+            "endpointName": "token-replay-other",
+            "modelSourceIdentifier": MODEL_SOURCES[1],
+            "endpointConfig": sage_maker_config(4, "ml.p4d.24xlarge", EXECUTION_ROLES[1]),
+            "clientRequestToken": "create-token-1",
+        }),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ConflictException")),
+        "case the same token on another endpoint: a token bound to another request must be \
+         refused, got {} {:?}",
+        refused.status,
+        refused.body
+    );
     let other = get(&emu, &expected_arn(REGION, "token-replay-other")).await;
     assert_eq!(
         other.status, 400,

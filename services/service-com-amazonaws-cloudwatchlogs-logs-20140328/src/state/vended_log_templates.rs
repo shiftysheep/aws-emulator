@@ -227,26 +227,25 @@ const OBJECT_OUTPUT_FORMATS: [&str; 4] = [
 const TRACE_OUTPUT_FORMATS: [&str; 0] = [];
 
 /// The record schema of a delivery to the X-Ray trace destination: the TRACE itself, which such
-/// a delivery may not drop, around the two fields a trace record is attributed by — the record's
-/// own ingestion timestamp and the ARN of the resource the trace came from.
+/// a delivery may not drop, beside the ONE field the trace is attributed by — the ARN of the
+/// resource it came from, named as every sender's envelope names it
+/// ([`VENDED_LOG_ENVELOPE_FIELDS`]).
 ///
 /// A template states "the valid and default values that are used when creating [...] deliveries"
 /// of one log type to one kind of destination, and what a delivery to the trace destination
 /// carries is decided by THAT destination rather than by the sender's own record: whichever
 /// service sends them, the traces are what is delivered. So this one schema is published for
 /// every sender's trace templates, instead of the row of named fields the same sender's records
-/// are delivered as to a destination that receives records.
-const TRACE_RECORD_FIELDS: &[TemplateField] = &[
-    ("timestamp", false),
-    ("resourceArn", false),
-    ("trace", true),
-];
+/// are delivered as to a destination that receives records — and it carries no record-ingestion
+/// timestamp, because what that destination receives is a trace rather than a record this
+/// service stamps.
+const TRACE_RECORD_FIELDS: &[TemplateField] = &[("resource_arn", false), ("trace", true)];
 
 /// The allowed fields of a trace delivery that one created WITHOUT a record field list does not
-/// carry: the two the trace is attributed by, so a delivery that names none carries the trace
+/// carry: the one the trace is attributed by, so a delivery that names none carries the trace
 /// alone ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`] is the same statement for a record of named
 /// fields).
-const TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["timestamp", "resourceArn"];
+const TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["resource_arn"];
 
 /// One record field of a log type's schema: the name a caller names it by in `recordFields`,
 /// and whether a delivery MUST carry it (`RecordField$mandatory` — "the record field must be
@@ -400,6 +399,33 @@ const AUTOLOOP_FIELDS: &[TemplateField] = &[
     ("log_message", false),
 ];
 
+/// The record schema of the AutoLoop DATA SYNC ENGINE's informational logs: the record every
+/// other kind of resource this sender vends from carries ([`AUTOLOOP_FIELDS`]) plus the three
+/// dimensions of the SYNC itself — the edge subscription being synced, the revision it synced to
+/// and the edge sync configuration it ran under — which the subscription and the data connector
+/// have nothing to report for.
+///
+/// A sender publishes its record PER LOG TYPE, so a kind of resource whose records carry fields
+/// the sender's other resources do not publishes its own schema rather than sharing theirs: a
+/// caller enumerating this log type must be able to select those fields in `recordFields`, which
+/// it can only do for fields this template allows. The three sit where this sender's record
+/// carries them — the identifiers of the sync after the identifiers of the event, and the
+/// configuration the sync ran under after the logged line.
+const AUTOLOOP_DATA_SYNC_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resource_arn", false),
+    ("event_timestamp", false),
+    ("log_timestamp", false),
+    ("transformer_arn", false),
+    ("object_identifier", false),
+    ("event_identifier", false),
+    ("trace_identifier", false),
+    ("edge_subscription_identifier", false),
+    ("revision", false),
+    ("log_message", false),
+    ("edge_sync_configuration_identifier", false),
+];
+
 /// The record schema of an AWS Elemental inference FEED's application logs: the vended-log
 /// envelope this sender attributes its records with — the record's own ingestion timestamp, the
 /// ARN and the bare id of the feed the record came from and the instant of the event, with the
@@ -531,15 +557,17 @@ const AGENTCORE_FIELDS: &[TemplateField] = &[
     ("resource_arn", true),
     ("resource_id", false),
     ("event_timestamp", true),
-    ("account_id", false),
     ("request_id", false),
-    ("session_id", false),
-    ("span_id", false),
     ("trace_id", false),
-    ("service_name", false),
-    ("operation", false),
-    ("request_payload", false),
-    ("response_payload", false),
+    ("span_id", false),
+    ("operation_name", false),
+    ("operation_type", false),
+    ("start_time", false),
+    ("end_time", false),
+    ("duration_ms", false),
+    ("account_id", false),
+    ("request", false),
+    ("response", false),
     ("resource", false),
     ("attributes", false),
     ("timeUnixNano", false),
@@ -619,6 +647,43 @@ const ROUTE_SERVER_EVENT_FIELDS: &[TemplateField] = &[
     ("message", false),
 ];
 
+/// The record schema of an EC2 INSTANCE's console logs: the vended-log envelope this sender
+/// attributes its records with — the record's own ingestion timestamp, the ARN and the bare id of
+/// the instance and the instant of the event, with the ARN and the instant MANDATORY
+/// ([`VENDED_LOG_ENVELOPE_FIELDS`]) — and the console line itself, which a delivery of these logs
+/// may not drop: a record that drops it is not delivering a console log.
+const EC2_CONSOLE_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("resource_id", false),
+    ("event_timestamp", true),
+    ("message", true),
+];
+
+/// The record schema of a Config CONFIGURATION RECORDER's configuration-item logs: the envelope
+/// this sender attributes its records with — the record's own ingestion timestamp, the ARN (named
+/// as this sender's record names it) and the bare id of the recorder, and the instant of the
+/// event — and the configuration item itself, carried as the one field a delivery of these logs
+/// may not drop.
+const CONFIG_CONFIGURATION_ITEM_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resourceArn", false),
+    ("resource_id", false),
+    ("event_timestamp", false),
+    ("message", true),
+];
+
+/// The allowed fields of a Config configuration-item delivery that one created WITHOUT a record
+/// field list does not carry: every part of the envelope, so a delivery that names none carries
+/// the configuration item alone — the same statement a trace delivery's defaults make
+/// ([`TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT`]).
+const CONFIG_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &[
+    "timestamp",
+    "resourceArn",
+    "resource_id",
+    "event_timestamp",
+];
+
 /// The record schema of an EventBridge SUBSCRIBER's logs: the vended-log
 /// envelope, whose instant is the millisecond the message was handled, plus the subscriber, the
 /// request, the event and the invocation the line belongs to, and the line — its detail and the
@@ -660,6 +725,44 @@ const EVENTS_EVENT_BUS_FIELDS: &[TemplateField] = &[
     ("log_level", false),
     ("details", false),
     ("error", false),
+];
+
+/// The record schema of an EventBridge EVENT SOURCE's logs: the instant the message was handled,
+/// the source it came from and the event itself — its id, the kind of message, the severity, the
+/// detail it carries and the error it reports.
+///
+/// This kind of resource reports no request or invocation of its own: a source PUBLISHES events
+/// rather than delivering them to a target, so the request and invocation dimensions a subscriber
+/// logs under ([`EVENTS_FIELDS`]) say nothing about it, and neither does a name of the resource
+/// beside the ARN that already names it.
+const EVENTS_EVENT_SOURCE_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("message_timestamp_ms", false),
+    ("resource_arn", false),
+    ("event_id", false),
+    ("message_type", false),
+    ("log_level", false),
+    ("details", false),
+    ("error", false),
+];
+
+/// The record schema of a GameLift Servers GAME SESSION QUEUE's queue-placement logs: the
+/// vended-log envelope this sender attributes its records with — the record's own ingestion
+/// timestamp, the ARN of the queue and the instant of the event, with the ARN and the instant
+/// MANDATORY ([`VENDED_LOG_ENVELOPE_FIELDS`]) — and the placement the line is about: the
+/// placement itself, the kind of event, the summary it reported and the data it carries.
+///
+/// This sender names the queue by its ARN alone and publishes no bare `resource_id` beside it,
+/// the way every sender that attributes its records by the ARN does
+/// ([`ACCOUNT_SUFFIX_PATH_FIELDS`]).
+const GAMELIFT_QUEUE_PLACEMENT_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resource_arn", true),
+    ("event_timestamp", true),
+    ("placement_id", false),
+    ("event_type", false),
+    ("summary", false),
+    ("data", false),
 ];
 
 /// The record schema of an ECS cluster's action logs: the record's own ingestion timestamp, the
@@ -730,22 +833,41 @@ const ALB_ACCESS_FIELDS: &[TemplateField] = &[
 /// these logs restates in `recordFields` — so the instant of the handshake is named `time`, the
 /// name that format gives it, rather than the `timestamp` of a record-ingestion envelope this
 /// sender does not write.
+///
+/// The columns the entry ALWAYS carries are mandatory, and the four that describe a CLIENT
+/// CERTIFICATE are not: a connection whose client presented none has nothing to report in them,
+/// so a delivery that drops them is still delivering this log type. Neither of the four is held
+/// back from a default record field list all the same — a field the sender writes when it has it
+/// is one a delivery carries when the request names no fields
+/// ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`] names only the envelope fields a record is attributed
+/// by), so `recordFields` restates every column of the entry.
 const ALB_CONNECTION_FIELDS: &[TemplateField] = &[
+    ("type", true),
+    ("version", true),
     ("time", true),
-    ("client_ip", true),
-    ("client_port", true),
-    ("listener_port", true),
-    ("tls_protocol", true),
-    ("tls_cipher", true),
-    ("tls_handshake_latency", true),
-    ("leaf_client_cert_subject", true),
-    ("leaf_client_cert_validity", true),
-    ("leaf_client_cert_serial_number", true),
-    ("tls_verify_status", true),
-    ("conn_trace_id", true),
-    ("tls_keyexchange", true),
     ("elb", true),
-    ("ip_address", true),
+    ("listener", true),
+    ("client_port", true),
+    ("destination_port", true),
+    ("connection_time", true),
+    ("tls_handshake_time", true),
+    ("received_bytes", true),
+    ("sent_bytes", true),
+    ("incoming_tls_alert", true),
+    ("chosen_cert_arn", true),
+    ("chosen_cert_serial", true),
+    ("tls_cipher", true),
+    ("tls_protocol_version", true),
+    ("tls_keyexchange", true),
+    ("domain_name", true),
+    ("alpn_fe_protocol", true),
+    ("alpn_be_protocol", true),
+    ("alpn_client_preference_list", true),
+    ("tls_connection_creation_time", true),
+    ("tls_verify_status", false),
+    ("leaf_client_cert_subject", false),
+    ("leaf_client_cert_validity", false),
+    ("leaf_client_cert_serial_number", false),
 ];
 
 /// The record schema of an Application Load Balancer's health-check logs: one health check of
@@ -1612,22 +1734,23 @@ const fn trace_only_log_type() -> ConfigurationTemplateLogType {
 ///
 /// See this module's own documentation for where the rows come from.
 pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
-    // DevOps Agent sends the logs of a log-source SUBSCRIPTION and of the AGENT SPACE the
-    // subscription belongs to, and the `logType` member's own catalogue names the one type it
+    // DevOps Agent sends the logs of the AGENT SPACE a log source belongs to and of the log-source
+    // SUBSCRIPTION itself, and the `logType` member's own catalogue names the one type it
     // sends ("For DevOps Agent, the valid value is APPLICATION_LOGS",
-    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). The
-    // subscription is published FIRST, as this sender publishes it; both kinds of resource send
-    // the one record this sender writes ([`AIDEVOPS_FIELDS`]).
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). The agent
+    // space is published FIRST, as this sender publishes it — its record is the one this sender
+    // writes from either kind of resource ([`AIDEVOPS_FIELDS`]), whose own fields are the agent
+    // space's dimensions.
     ConfigurationTemplateSource {
         service: "aidevops",
-        resource_type: "subscription",
+        resource_type: "agent-space",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("APPLICATION_LOGS", AIDEVOPS_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "aidevops",
-        resource_type: "agent-space",
+        resource_type: "subscription",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("APPLICATION_LOGS", AIDEVOPS_FIELDS)],
@@ -1670,14 +1793,15 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     },
     // AutoLoop's DATA SYNC ENGINE vends the INFORMATIONAL logs of a sync: a third kind of
     // resource of this sender, published after the two that vend its error logs, and carrying the
-    // same record every kind of resource this sender vends from does ([`AUTOLOOP_FIELDS`]),
-    // because the record is the SENDER's rather than one kind of resource's.
+    // record of a SYNC ([`AUTOLOOP_DATA_SYNC_FIELDS`]) — the sender's record with the edge
+    // subscription, revision and edge sync configuration of the sync it reports, which the two
+    // kinds of resource that vend error logs have nothing to report for.
     ConfigurationTemplateSource {
         service: "autoloop",
         resource_type: "datasyncengine",
         suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("INFO_LOGS", AUTOLOOP_FIELDS)],
+        log_types: &[log_type("INFO_LOGS", AUTOLOOP_DATA_SYNC_FIELDS)],
     },
     // Amazon Bedrock Agents sends the logs of an AGENT ALIAS, and the `logType` member's own
     // catalogue names the types it sends ("For Amazon Bedrock Agents, the valid values are
@@ -1701,6 +1825,20 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
                 BEDROCK_AGENT_ALIAS_FIELDS_NOT_DELIVERED_BY_DEFAULT,
             ),
         ],
+    },
+    // Amazon Bedrock vends the TRACES of a managed-agent PROJECT to the X-Ray trace destination
+    // ALONE ([`trace_only_log_type`]), and the `logType` member's own catalogue names that one
+    // type for it ("For Claude Managed Agents for Amazon Bedrock, the valid value is TRACES",
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`): what such a
+    // delivery carries is the trace ([`TRACE_RECORD_FIELDS`]) rather than this sender's own
+    // record, so a caller enumerating this service discovers that the trace destination is
+    // permitted for that kind of resource.
+    ConfigurationTemplateSource {
+        service: "bedrock",
+        resource_type: "project",
+        suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[trace_only_log_type()],
     },
     // Amazon Bedrock also vends the RUNTIME logs of its agentic streaming resources, delivered to
     // the destinations that receive records like every other log type this sender vends: Bedrock
@@ -1876,6 +2014,34 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             delivery_destination_types: &DELIVERY_DESTINATION_TYPE_ORDER,
         }],
     },
+    // Config vends the CONFIGURATION ITEMS its configuration recorder writes, and the `logType`
+    // member's own catalogue names the one type it sends ("For Config, the valid value is
+    // AWS_CONFIG_CONFIGURATION_ITEM_LOGS",
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). It delivers
+    // them to a LOG GROUP and to neither of the destinations that write objects or forward a
+    // stream ([`LOG_GROUP_DELIVERY_ONLY`]), so the one template published for it is that
+    // destination's, and the configuration item it carries is bound to the S3 Tables datasource
+    // this sender publishes for it: a caller that holds a recorder reads the datasource off this
+    // template.
+    ConfigurationTemplateSource {
+        service: "config",
+        resource_type: "configuration-recorder",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        // Config publishes no object prefix of its own: it writes no objects at all.
+        s3_suffix_path: NO_SUFFIX_PATH,
+        log_types: &[log_type_delivered_to(
+            log_type_keeping_back(
+                log_type_with_s3_tables(
+                    "AWS_CONFIG_CONFIGURATION_ITEM_LOGS",
+                    CONFIG_CONFIGURATION_ITEM_FIELDS,
+                    "aws_config",
+                    "configuration_item",
+                ),
+                CONFIG_FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            ),
+            &LOG_GROUP_DELIVERY_ONLY,
+        )],
+    },
     // Amazon VPC Route Server sends the event logs of a route server PEER, and the `logType`
     // member's own catalogue names the one type it sends ("For Amazon VPC Route Server, the
     // valid value is EVENT_LOGS",
@@ -1888,6 +2054,19 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("EVENT_LOGS", ROUTE_SERVER_EVENT_FIELDS)],
+    },
+    // Amazon EC2 also vends the CONSOLE output of an INSTANCE — a second kind of resource of this
+    // service, published after the route server peer — whose record is the console line beside the
+    // envelope it is attributed by ([`EC2_CONSOLE_FIELDS`]). The instance partitions its delivered
+    // objects by time alone under the Region the delivery was made in, and publishes no suffix
+    // path variable naming itself ([`ACCOUNT_SUFFIX_PATH_FIELDS`]), because its record names it by
+    // its ARN.
+    ConfigurationTemplateSource {
+        service: "ec2",
+        resource_type: "instance",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("CONSOLE_LOGS", EC2_CONSOLE_FIELDS)],
     },
     // Amazon ECS sends the action logs of a CLUSTER, and the `logType` member's own catalogue
     // names the one type it sends ("For Amazon ECS, the valid value is ACTION_LOGS",
@@ -1905,11 +2084,11 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     },
     // The EKS CAPABILITY logs are sent by the capability that writes them rather than by the
     // cluster itself, so each of them belongs to a kind of resource of its own — the capability.
-    // This sender publishes its templates ACROSS its kinds of resource: one log type of every
-    // kind of resource that sends one, then the next of each (see this module's own documentation
-    // on ordering), so the cluster's load-balancing log type is followed by the Argo CD capability's
-    // commit-server log type rather than by the cluster's second Auto Mode type. Each position is
-    // stated as a row of its own, as the EventBridge rows below state theirs.
+    // This sender publishes the CAPABILITY log types FIRST, capability by capability, and the
+    // cluster's own Auto Mode log types after them, so a caller enumerating this service meets the
+    // capability a delivery source can be created for before the cluster-wide types (see this
+    // module's own documentation on ordering). Each position is stated as a row of its own, as the
+    // EventBridge rows below state theirs.
     //
     // An EKS cluster partitions its delivered objects by time alone, under the Region the delivery
     // was made in: the cluster the logs came from is a variable a caller MAY write into a suffix
@@ -1918,20 +2097,28 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // the cluster's own suffix path variables ([`EKS_SUFFIX_PATH_FIELDS`]).
     ConfigurationTemplateSource {
         service: "eks",
-        resource_type: "cluster",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS)],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
         resource_type: "argocd",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type(
-            "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
-            EKS_CAPABILITY_FIELDS,
-        )],
+        log_types: &[
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_CAPABILITY_FIELDS),
+        ],
     },
     ConfigurationTemplateSource {
         service: "eks",
@@ -1952,53 +2139,11 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         resource_type: "cluster",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS)],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "argocd",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type(
-            "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
-            EKS_CAPABILITY_FIELDS,
-        )],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "cluster",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS)],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "argocd",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type(
-            "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
-            EKS_CAPABILITY_FIELDS,
-        )],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "cluster",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS)],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "argocd",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type(
-                "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
-                EKS_CAPABILITY_FIELDS,
-            ),
-            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_CAPABILITY_FIELDS),
+            log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -2052,6 +2197,18 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             log_type("APPLICATION_LOGS", ELEMENTAL_INFERENCE_FIELDS),
             ELEMENTAL_INFERENCE_FIELDS_NOT_DELIVERED_BY_DEFAULT,
         )],
+    },
+    // EventBridge publishes the log types of its EVENT SOURCE first: a source is the resource a
+    // caller creates a delivery source over when it vends the logs of the events PUT on a bus,
+    // and its record is the event itself beside the instant the message was handled
+    // ([`EVENTS_EVENT_SOURCE_FIELDS`]). It names the source by its ARN alone, so it publishes no
+    // suffix path variable naming the resource either ([`ACCOUNT_SUFFIX_PATH_FIELDS`]).
+    ConfigurationTemplateSource {
+        service: "events",
+        resource_type: "event-sourcev2",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("INFO_LOGS", EVENTS_EVENT_SOURCE_FIELDS)],
     },
     // EventBridge sends these logs from either of two kinds of resource, and partitions its
     // delivered objects by TIME ALONE for both: the subscriber or the event bus the logs came
@@ -2124,6 +2281,22 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         suffix_path_fields: EVENTS_EVENT_BUS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("INFO_LOGS", EVENTS_EVENT_BUS_FIELDS)],
+    },
+    // Amazon GameLift Servers vends the QUEUE PLACEMENT logs of a GAME SESSION QUEUE, and the
+    // `logType` member's own catalogue names the one type it sends ("For Amazon GameLift Servers,
+    // the valid value is QUEUE_PLACEMENT_LOGS",
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). Its record is
+    // the placement the line is about ([`GAMELIFT_QUEUE_PLACEMENT_FIELDS`]), and it partitions its
+    // delivered objects by time alone under the Region the delivery was made in.
+    ConfigurationTemplateSource {
+        service: "gamelift",
+        resource_type: "gamesessionqueue",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type(
+            "QUEUE_PLACEMENT_LOGS",
+            GAMELIFT_QUEUE_PLACEMENT_FIELDS,
+        )],
     },
     ConfigurationTemplateSource {
         service: "logs",

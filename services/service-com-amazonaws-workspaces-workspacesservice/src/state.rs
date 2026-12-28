@@ -1819,13 +1819,17 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
     /// configuration — then the directory slot it would occupy, then the store's
     /// own bound.
     ///
-    /// The CONTAINER the element would live in is resolved before anything the
-    /// element would be built from or configured with: an element whose
+    /// The CONTAINER the element would be created in is resolved before anything
+    /// the WorkSpace would be built from or placed into it: an element whose
     /// `DirectoryId` names no directory registered with WorkSpaces is reported as
     /// [`ERROR_CODE_DIRECTORY_NOT_FOUND`] whatever its other members resolve to,
     /// and [`ERROR_CODE_BUNDLE_NOT_FOUND`] is reported only for an element whose
-    /// directory resolved and whose bundle did not. That is what AWS answers for
-    /// an element where neither resolves.
+    /// directory resolved and whose bundle did not. Everything else this element
+    /// names is scoped to that directory — the bundle is resolved in the
+    /// directory's region, the user slot is a slot IN the directory — so until
+    /// the directory resolves there is nothing to resolve the rest against, which
+    /// is the attribution a recorded AWS response carries for an element
+    /// submitted against a directory that is not registered.
     ///
     /// The bundles a `BundleId` can resolve to are the ones this store HOLDS: the
     /// Amazon-provided catalog this store seeds, whose ids this emulator mints
@@ -1851,9 +1855,11 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
         // points `WorkspaceRequest$DirectoryId` at "the Directory Service
         // directory for the WorkSpace. You can use DescribeWorkspaceDirectories
         // to list the available directories", so an id naming nothing registered
-        // names no directory this account can create in. The CONTAINER is
-        // resolved FIRST, so an element naming an unregistered directory is
-        // reported against the DIRECTORY whatever its other members resolve to.
+        // names no directory this account can create in. The directory is the
+        // CONTAINER every other reference on the element is scoped to, so it is
+        // resolved FIRST and an element naming a directory this store does not
+        // hold is reported against the DIRECTORY whatever its other members
+        // resolve to.
         if !self.directories.contains_key(&request.directory_id) {
             return Err((
                 ERROR_CODE_DIRECTORY_NOT_FOUND,

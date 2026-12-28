@@ -2075,7 +2075,9 @@ pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
 /// record holds it, each `Spend$Amount` still the numeric string that was stored for it.
 ///
 /// What the performance history reports its figures from ([`amounts_in_period`]), which
-/// reproduces a stored amount character for character.
+/// states the value a stored amount names in its own decimal form
+/// ([`shortest_numeric_value`]) rather than in the one a read of the budget itself states it
+/// in.
 fn budget_projected_at_epoch(budget: &Budget, at: i64) -> Budget {
     let mut budget = budget.clone();
     if budget.budget_limit.is_none() {
@@ -2101,7 +2103,7 @@ fn budget_projected_at_epoch(budget: &Budget, at: i64) -> Budget {
 /// Applied once, on the projection every READ of the budget goes through, so one amount has
 /// one spelling in every such answer — the budget's own read, the account-wide listing and
 /// the spend reads that state the same limit. The performance history is NOT one of them: it
-/// reports the amount recorded for a period character for character
+/// states the value the amount names with no fractional part where the value has none
 /// ([`amounts_in_period`]).
 fn report_amounts(budget: &mut Budget) {
     if let Some(limit) = budget.budget_limit.take() {

@@ -371,15 +371,18 @@ pub const SORT_ORDER_DESCENDING: &str = "DESCENDING";
 /// documents "The default value is `DESCENDING`".
 pub const DEFAULT_SORT_ORDER: &str = SORT_ORDER_DESCENDING;
 
-/// Whether `sort_order` reads a page from the greatest sort key down.
+/// Whether a `Sort$SortOrder` reads a page from the greatest sort key down.
 ///
 /// `Sort$SortOrder` documents "The sorting order. Can be `ASCENDING` or
-/// `DESCENDING`" — so exactly the descending member reverses the ordering and
-/// every other value leaves it ascending. This is the one place that decision
-/// is made, so each list operation turns a `SortOrder` into a direction the
-/// same way, whatever order the default happens to be.
-pub fn sorts_descending(sort_order: &str) -> bool {
-    sort_order == SORT_ORDER_DESCENDING
+/// `DESCENDING`. The default value is `DESCENDING`" — so a request naming no
+/// order reads its page the way the documented default reads it, exactly the
+/// descending member reverses the ordering, and every other value leaves it
+/// ascending. This is the one place that decision is made, whole: `asked` is
+/// the member as the request carried it, so each list operation — and each of
+/// the sort members one call carries — defaults and turns a `SortOrder` into a
+/// direction the same way, whatever order the default happens to be.
+pub fn sorts_descending(asked: Option<&str>) -> bool {
+    asked.unwrap_or(DEFAULT_SORT_ORDER) == SORT_ORDER_DESCENDING
 }
 
 /// The attribute one `Filter` selects on and the values it matches, or the
@@ -2170,20 +2173,26 @@ impl AssessmentRecord {
     /// frameworks name the delivery option they evaluated, and the two listing
     /// frameworks the tier the listing reached and the revision it was read at.
     /// A record of a framework the union declares no member for reports none.
-    pub fn framework_summary(&self) -> Option<FrameworkSummary> {
+    ///
+    /// The tier is a FINDING of the run rather than a name for what the run is
+    /// over, so it is reported as of `now` exactly as the other findings are
+    /// ([`Self::reported_tier`]); the delivery option a security summary names
+    /// is what was assessed, which a report carries while the run is still in
+    /// flight.
+    pub fn framework_summary(&self, now: SystemTime) -> Option<FrameworkSummary> {
         match self.framework.as_str() {
             FRAMEWORK_LISTING_QUALITY => Some(FrameworkSummary::ListingQualitySummary(
                 ListingQualitySummary {
-                    // `@required`: a record holding no tier reports no summary
+                    // `@required`: a record reporting no tier reports no summary
                     // rather than a tier this catalog never reached.
-                    tier: self.tier.clone()?,
+                    tier: self.reported_tier(now)?,
                     entity_revision: self.entity_revision.clone(),
                 },
             )),
             FRAMEWORK_LISTING_RECOMMENDATIONS => {
                 Some(FrameworkSummary::ListingRecommendationsSummary(
                     ListingRecommendationsSummary {
-                        tier: self.tier.clone()?,
+                        tier: self.reported_tier(now)?,
                         entity_revision: self.entity_revision.clone(),
                     },
                 ))
@@ -2222,9 +2231,10 @@ impl AssessmentRecord {
 
     /// Whether this assessment has PUBLISHED what it found as of `now`.
     ///
-    /// A run that has finished reports its overall result and its control
-    /// results ([`Self::reported_result`], [`Self::reported_controls`]); one
-    /// still running reports neither, so it has published no finding a reader
+    /// A run that has finished reports its overall result, its control results
+    /// and the tier it graded ([`Self::reported_result`],
+    /// [`Self::reported_controls`], [`Self::reported_tier`]); one still running
+    /// reports none of them, so it has published no finding a reader
     /// can be answered with — which is what a projection selecting an
     /// entity's published assessments asks.
     pub fn is_published(&self, now: SystemTime) -> bool {
@@ -2248,6 +2258,19 @@ impl AssessmentRecord {
         self.controls.clone()
     }
 
+    /// The `ListingQualityTier` a report carries: the tier the run graded once
+    /// it has finished, and nothing while it is still running.
+    ///
+    /// The tier is graded from the very listing criteria the framework's
+    /// controls report ([`listing_field_control`]), so it is one of the
+    /// findings the run produced and not a name for what the run is over: a
+    /// reader that is answered no result and no control result
+    /// ([`Self::reported_result`], [`Self::reported_controls`]) is answered no
+    /// verdict those controls were graded from either.
+    fn reported_tier(&self, now: SystemTime) -> Option<String> {
+        self.is_published(now).then(|| self.tier.clone()).flatten()
+    }
+
     /// The `AssessmentSummary` projection `ListAssessments` reports, as of
     /// `now`.
     pub fn to_summary(&self, now: SystemTime) -> AssessmentSummary {
@@ -2256,7 +2279,7 @@ impl AssessmentRecord {
             assessment_id: Some(self.id.clone()),
             framework_id: Some(self.framework_id.clone()),
             assessment_target_summary: Some(self.target_summary()),
-            framework_summary: self.framework_summary(),
+            framework_summary: self.framework_summary(now),
             assessment_result: self.reported_result(now),
             created_at: Some(self.created_at.clone()),
             expires_at: Some(self.expires_at.clone()),

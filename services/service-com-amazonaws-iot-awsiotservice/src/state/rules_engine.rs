@@ -26,6 +26,17 @@
 //! permission is withheld is an action NOT performed, which is the only observable the
 //! permission boundary has.
 //!
+//! WHERE that third gate is decided differs for ONE action, and deliberately. Every action whose
+//! target this engine calls with the emulator's own credential is decided HERE, by asking the
+//! role about the call ([`super::rule_action_role::role_bars_action`], whose refusal every such
+//! action words alike, [`role_refusal`]). An `iotSiteWise` action is not: its write is SIGNED as
+//! a session of the role it names ([`sitewise_action`]) and the target decides it, because IoT
+//! SiteWise authorizes each entry of such a write individually and over condition keys only that
+//! service can answer — the asset hierarchy path a grant may be scoped to among them, which a
+//! decision taken here would have no value for. An action author adding a target that authorizes
+//! per element, or over its own condition keys, follows that one; every other action follows the
+//! role gate above.
+//!
 //! An action that FAILS is what `TopicRulePayload$errorAction` ("the action to take when an
 //! error occurs") is for: every action of the rule is attempted, and if any of them was
 //! refused the rule's error action is performed instead with the rule-failure report
@@ -85,7 +96,14 @@
 //! selected message on the series the action names, carrying the value it renders
 //! ([`cloudwatch_metric_action`]), and `cloudwatchAlarm`, "an action that updates a CloudWatch
 //! alarm", which sets the alarm the action names to the state value and reason it renders, so
-//! the alarm's own history records that update ([`cloudwatch_alarm_action`]). Every other member
+//! the alarm's own history records that update ([`cloudwatch_alarm_action`]). `iotSiteWise`,
+//! "an action to send data from an MQTT message that triggered the rule to IoT SiteWise asset
+//! properties", is performed over that transport too: one `BatchPutAssetPropertyValue` of the
+//! entries the action renders for the message, so the value, the timestamp and the quality the
+//! payload carried are what a later read of that asset property reports
+//! ([`sitewise_action`]) — and it is the one action SIGNED as a session of its own `roleArn`,
+//! because IoT SiteWise authorizes each entry of such a write individually against the policies
+//! in force on that role. Every other member
 //! of `Action` is a target service with its own semantics (an
 //! OpenSearch document, a Timestream record) and
 //! its own open issue; an action this engine does not perform is left alone rather than
@@ -104,8 +122,8 @@ use super::rule_sql::{selected_message, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
     Action, CloudwatchAlarmAction, CloudwatchMetricAction, DynamoDBAction, DynamoDBv2Action,
-    FirehoseAction, HttpAction, KinesisAction, LambdaAction, RepublishAction, S3Action, SnsAction,
-    SqsAction,
+    FirehoseAction, HttpAction, IotSiteWiseAction, KinesisAction, LambdaAction, RepublishAction,
+    S3Action, SnsAction, SqsAction,
 };
 use substitution_template::Parameters;
 
@@ -144,6 +162,10 @@ pub mod lambda_action;
 
 /// `Action$s3`: the object a rule's `s3` action stores for one selected message.
 pub mod s3_action;
+
+/// `Action$iotSiteWise`: the asset property values a rule's `iotSiteWise` action ingests for one
+/// selected message, and the role session the ingestion is made as.
+pub mod sitewise_action;
 
 /// `Action$sns`: the notification a rule's `sns` action publishes for one selected message.
 pub mod sns_action;
@@ -509,6 +531,7 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 };
                 let outcome = performable
                     .perform(
+                        engine,
                         ctx,
                         &state,
                         region,
@@ -574,6 +597,7 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let report = failure_report(&rule, &published, &failures);
             let outcome = performable
                 .perform(
+                    engine,
                     ctx,
                     &state,
                     region,
@@ -704,6 +728,10 @@ enum Performed<'a> {
     /// `Action$cloudwatchAlarm`: one [`cloudwatch_alarm_action::SET_ALARM_STATE_ACTION`] setting
     /// the alarm the action names to the state value and reason it renders.
     CloudwatchAlarm(&'a CloudwatchAlarmAction),
+    /// `Action$iotSiteWise`: one
+    /// [`sitewise_action::BATCH_PUT_ASSET_PROPERTY_VALUE_ACTION`] of the asset property values
+    /// the action renders for the message, performed as a session of the role it names.
+    IotSiteWise(&'a IotSiteWiseAction),
 }
 
 impl<'a> Performed<'a> {
@@ -737,6 +765,7 @@ impl<'a> Performed<'a> {
                     .as_ref()
                     .map(Performed::CloudwatchAlarm)
             })
+            .or_else(|| action.iot_site_wise.as_ref().map(Performed::IotSiteWise))
     }
 
     /// Whether this action is performed by DELIVERING to an endpoint over this emulator's own
@@ -756,8 +785,9 @@ impl<'a> Performed<'a> {
     /// `budget` is the share of the message's action budget this action may hand on, which only
     /// an action that delivers to an endpoint has one of.
     #[allow(clippy::too_many_arguments)]
-    async fn perform(
+    async fn perform<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         self,
+        engine: &Eng,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         state: &::engine::ServiceState<super::ComAmazonawsIotAwsiotserviceState>,
         region: &str,
@@ -808,6 +838,18 @@ impl<'a> Performed<'a> {
             }
             Self::CloudwatchAlarm(action) => {
                 update_alarm(ctx, region, iam, &rule.rule_name, parameters, action).await
+            }
+            Self::IotSiteWise(action) => {
+                put_asset_property_values(
+                    engine,
+                    ctx,
+                    region,
+                    iam,
+                    &rule.rule_name,
+                    parameters,
+                    action,
+                )
+                .await
             }
         }
     }
@@ -1195,6 +1237,99 @@ async fn store_object(
             failed_resource: bucket,
             error_message,
         })?;
+    Ok(Attempt::Carried)
+}
+
+/// Ingest the asset property values an `iotSiteWise` action renders for the selected message,
+/// AS the role the action names: one `BatchPutAssetPropertyValue` of the entries it carries, so
+/// the value, the timestamp and the quality the message supplied are what a later read of that
+/// property reports ([`sitewise_action`]).
+///
+/// The message's own bytes are no part of the write — what the action ingests is the values it
+/// names, each rendered for this message — so this is performed from the PARAMETERS alone, as
+/// the CloudWatch actions are.
+///
+/// The role is not asked about here: the call is SIGNED as a session of it
+/// ([`sitewise_action::open`]), so IoT SiteWise takes the decision over that role's own policies
+/// and refuses each entry it does not cover, which is the per-entry authorization that service
+/// documents. An entry it refuses is the action FAILING, which is what the rule's `errorAction`
+/// reports and which AWS does not surface to the publisher either — and so is its refusal of the
+/// write itself (a property the account does not hold, a timestamp outside the window it
+/// accepts, a value of another data type).
+#[allow(clippy::too_many_arguments)]
+async fn put_asset_property_values<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &IotSiteWiseAction,
+) -> Result<Attempt, Failure> {
+    use sitewise_action::NoEntries;
+
+    // Past this emulator's own ceiling on the entries one message ingests, NOTHING is ingested:
+    // an action reported as performed while part of the write it was asked to make was dropped
+    // would be a success hiding that drop, and the ceiling is this emulator's limit rather than
+    // the service's answer — so the action is left unperformed, counted on neither series.
+    if sitewise_action::exceeds_the_entry_ceiling(action) {
+        ::tracing::warn!(
+            rule = %rule_name,
+            ceiling = sitewise_action::MAX_ENTRIES_PER_MESSAGE,
+            "an iotSiteWise rule action names more entries than this emulator ingests for one \
+             message, so none of them was ingested"
+        );
+        return Ok(Attempt::NotAttempted);
+    }
+    let entries = match sitewise_action::ingested_entries(action, parameters) {
+        Ok(entries) => entries,
+        Err(NoEntries::Unrenderable(member)) => {
+            unrenderable(rule_name, "iotSiteWise", member);
+            return Ok(Attempt::NotAttempted);
+        }
+        Err(NoEntries::NotTheStatedType(member, rendered)) => {
+            ::tracing::debug!(
+                rule = %rule_name,
+                member,
+                value = %rendered,
+                "an iotSiteWise rule action's member is no value of the type it states for this \
+                 message, so nothing was ingested"
+            );
+            return Ok(Attempt::NotAttempted);
+        }
+        Err(NoEntries::AddressesNoProperty) => {
+            ::tracing::debug!(
+                rule = %rule_name,
+                "an iotSiteWise rule action's entry addresses neither an asset property pair nor \
+                 a property alias for this message, so nothing was ingested"
+            );
+            return Ok(Attempt::NotAttempted);
+        }
+    };
+    // An action carrying no entry at all asks for no write, so there is nothing to attempt: the
+    // model bounds the list at one element, so such an action is one no `CreateTopicRule` of this
+    // service stores, and it is reported as performed by neither series.
+    if entries.is_empty() {
+        ::tracing::debug!(
+            rule = %rule_name,
+            "an iotSiteWise rule action carries no entry, so nothing was ingested"
+        );
+        return Ok(Attempt::NotAttempted);
+    }
+    // "The ARN of the role that grants IoT permission to send an asset property value to IoT
+    // SiteWise": the write is made AS that role, through a session of it that lives for this one
+    // ingestion and is forgotten on every path out of it. A role this account's IAM holds no
+    // record of opens no session ([`sitewise_action::open`]) and the write is then signed with
+    // the credential the framework hands every handler, which bars nothing — the reading this
+    // crate takes of every role it cannot be shown anything about.
+    let session = sitewise_action::open(engine, ctx, iam, &action.role_arn);
+    let ingested = sitewise_action::batch_put(ctx, region, session.as_ref(), &entries).await;
+    sitewise_action::forget(engine, ctx, session);
+    ingested.map_err(|refused| Failure {
+        failed_action: sitewise_action::FAILED_ACTION,
+        failed_resource: refused.addressed,
+        error_message: refused.message,
+    })?;
     Ok(Attempt::Carried)
 }
 

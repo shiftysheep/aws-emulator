@@ -155,7 +155,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ASSOCIATION_TYPE_ENUM_INSTANCE_ID, ASSOCIATION_TYPE_ENUM_TAG, MAX_FILTERS,
             MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, decode_page_token,
             encode_page_token, invalid_pagination_token_for,
-            require_known_application_status_check, require_service_state, unknown_filter_name,
+            require_service_state, require_well_formed_application_status_check_id,
+            unknown_filter_name,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — what a check
@@ -233,14 +234,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sees.
         let store = state.lock();
 
-        // An id that names no application status check of the account is an error, not an
-        // absent row — the same answer every other EC2 describe of this crate gives for one.
+        // "The IDs of the application status checks for which to describe associations"
+        // (`$ApplicationStatusCheckIds`) narrow the report to the checks named: this read
+        // reports the associations the account HOLDS under them, so it reads the FORM of each
+        // id and does not resolve it as a resource — a value EC2 cannot read as an id of this
+        // kind at all is refused, and an id it can read that the account holds no check under
+        // contributes no association, which is the empty `associationSet` AWS was recorded
+        // answering such a request with.
         for application_status_check_id in requested_ids {
-            require_known_application_status_check(&store, application_status_check_id)?;
+            require_well_formed_application_status_check_id(application_status_check_id)?;
         }
 
-        // DryRun sits AFTER every parameter has been validated and every named check
-        // resolved: the flag asks whether the request WOULD have succeeded.
+        // DryRun sits AFTER every parameter has been read: the flag asks whether the request
+        // WOULD have succeeded.
         if input.dry_run == Some(true) {
             return Err(Scaffolded::dry_run_operation());
         }

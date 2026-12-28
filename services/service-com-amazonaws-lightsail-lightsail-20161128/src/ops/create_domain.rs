@@ -211,11 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             let id = store.mint_uuid();
             let arn = crate::state::domain_arn(&id);
-            let support_code = crate::state::support_code(&name);
+            // The ZONE this recordset lives in, as the DNS service that holds it
+            // addresses it: what the domain's support code names.
+            let support_code =
+                crate::state::support_code(&crate::state::backing_dns_zone_id(&id));
             // The zone is created WITH the records that make it a zone: its
-            // four name server records and its start of authority, minted from
-            // the store's own allocator exactly as a later `CreateDomainEntry`
-            // mints the id of the entry it appends.
+            // four name server records and its start of authority, each carrying
+            // the service's own handle on the recordset it is, exactly as a later
+            // `CreateDomainEntry` identifies the entry it appends.
             let entries =
                 crate::state::provisioned_domain_entries(&name, || store.mint_uuid());
             store.insert_domain(crate::state::StoredDomain {

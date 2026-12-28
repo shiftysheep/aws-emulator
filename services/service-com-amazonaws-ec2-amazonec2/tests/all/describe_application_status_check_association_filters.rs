@@ -276,3 +276,97 @@ async fn the_documented_filter_is_served_and_a_value_fault_keeps_its_own_class()
         }
     }
 }
+
+/// THE RULE: this read NARROWS by the application status check ids it is given rather than
+/// resolving them as resources — it reports the associations the account HOLDS under them, so an
+/// id EC2 can read as one of that kind that the account holds no check under selects nothing and
+/// the answer is `associationSet` present and empty. Only a value that is no id of that kind at
+/// all is refused.
+///
+/// The rows span what the rule generalises over: which readable id form names no check, how many
+/// such ids one request names, an unknown id beside the check the account DOES hold — where that
+/// check's associations are still reported — and the values that are no id at all.
+#[tokio::test]
+async fn an_id_the_account_holds_no_check_under_selects_nothing() {
+    let (router, _engine) = ec2_query::emulator();
+    let check_id = create_check(&router).await;
+    associate_tags(&router, &check_id, &[("Env", "prod"), ("Tier", "web")]).await;
+
+    /// The associations one answer reports, by the check each belongs to.
+    fn reported(case: &str, body: &str) -> Vec<String> {
+        let parsed = document(case, body);
+        set_items(parsed.root_element(), "associationSet")
+            .into_iter()
+            .filter_map(|item| child_text(item, "applicationStatusCheckId"))
+            .collect()
+    }
+
+    // Ids of the form EC2 issues for this resource kind that this account holds no check under.
+    let unknown: [&str; 3] = [
+        "asc-0123456789abcdef0",
+        "asc-00000000000000000",
+        "asc-0fedcba987654321f",
+    ];
+
+    for id in unknown {
+        let params = vec![p("ApplicationStatusCheckId.1", id)];
+        let (status, body) = ec2_query::call(&router, REGION, ACTION, &params).await;
+        assert_eq!(
+            status, 200,
+            "case {id:?}: an id naming no check selects nothing, got {status} with body {body}"
+        );
+        assert!(
+            reported(id, &body).is_empty(),
+            "case {id:?}: expected no associations, got body {body}"
+        );
+    }
+
+    // Every such id at once, and one of them beside the check the account holds.
+    let mut params: Vec<(String, String)> = unknown
+        .iter()
+        .enumerate()
+        .map(|(nth, id)| p(&format!("ApplicationStatusCheckId.{}", nth + 1), *id))
+        .collect();
+    let (status, body) = ec2_query::call(&router, REGION, ACTION, &params).await;
+    assert_eq!(
+        status, 200,
+        "case \"every unknown id at once\": got {status} with body {body}"
+    );
+    assert!(
+        reported("every unknown id at once", &body).is_empty(),
+        "case \"every unknown id at once\": expected no associations, got body {body}"
+    );
+
+    params.push(p(
+        &format!("ApplicationStatusCheckId.{}", unknown.len() + 1),
+        check_id.clone(),
+    ));
+    let (status, body) = ec2_query::call(&router, REGION, ACTION, &params).await;
+    assert_eq!(
+        status, 200,
+        "case \"an unknown id beside a known one\": got {status} with body {body}"
+    );
+    assert_eq!(
+        reported("an unknown id beside a known one", &body),
+        vec![check_id.clone(), check_id.clone()],
+        "case \"an unknown id beside a known one\": expected the known check's two tag \
+         associations, got body {body}"
+    );
+
+    // A value that is no id of this kind at all is still refused, so the rows above are about
+    // existence rather than about reading the id.
+    for value in ["not-a-check", "asc-nothex", "i-0123456789abcdef0", ""] {
+        let params = vec![p("ApplicationStatusCheckId.1", value)];
+        let (status, body) = ec2_query::call(&router, REGION, ACTION, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {value:?}: a value that is no check id must be refused, got {status} with \
+             body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidApplicationStatusCheckId.Malformed",
+            "case {value:?}: expected the malformed-id class, got body {body}"
+        );
+    }
+}

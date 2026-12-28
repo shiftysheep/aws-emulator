@@ -8,8 +8,9 @@
 //! stored identity and writes nothing: what a later caller sees is what the calls that
 //! minted or linked the identity left. "You must use Amazon Web Services developer
 //! credentials to call this operation", so the call is authorized against the calling
-//! principal's identity-based policies, on the pool the identity belongs to, BEFORE the
-//! identity is read.
+//! principal's identity-based policies BEFORE the identity is read, over the resource the
+//! request addresses — which, since the request names an identity and no pool, is this
+//! service's pool-less identity-pool resource.
 //!
 //! ## Shape of an operation
 //!
@@ -192,17 +193,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DescribeIdentity<
     ) -> Result<DescribeIdentityOutput, DescribeIdentityError> {
         // Authorization comes first, before the identity is read: this is a
         // developer-credentials operation, so it is served only to a caller whose
-        // identity-based IAM policies allow its own action on the pool the identity named
-        // belongs to. A request naming an identity this service does not hold addresses no
-        // one pool, so it is decided against the account's pools — which is what keeps an
-        // unauthorized caller from learning whether the identity exists.
-        let resource = crate::state::identity_pool_of(&*self.engine, &input.identity_id)
-            .map(|identity_pool_id| crate::state::identity_pool_arn(&identity_pool_id));
+        // identity-based IAM policies allow its own action on the resource the REQUEST
+        // addresses. This request carries an `IdentityId` and no pool id, so it addresses no
+        // one identity pool at all: the decision is taken — and the refusal worded — over the
+        // pool-less identity-pool resource of the request's Region
+        // (`crate::state::authorization::empty_identity_pool_arn`), exactly as this service's
+        // other calls that name no pool are. Which pool the identity happens to belong to is
+        // this service's own state rather than anything the request named, so it enters
+        // neither the decision nor the refusal — which is also what keeps an unauthorized
+        // caller from learning whether the identity exists.
         if let Some(denied) = crate::state::authorization::denied(
             &*self.engine,
             ctx,
             <Self as smithy_server_runtime::Operation>::NAME,
-            resource.as_deref(),
+            None,
         ) {
             return Err(denied);
         }

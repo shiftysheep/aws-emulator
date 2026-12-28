@@ -282,7 +282,8 @@ impl Forwarding {
         directory_id
     }
 
-    /// The `DomainControllerId`s this directory reports, in the order it reports them.
+    /// The `DomainControllerId`s this directory reports as in service, in PLACEMENT order —
+    /// the reverse of the order the listing reports them in, which is newest-placed first.
     async fn domain_controllers(&self, directory_id: &str, case: &str) -> Vec<String> {
         let answer = self
             .ds(
@@ -295,6 +296,7 @@ impl Forwarding {
             .as_array()
             .unwrap_or_else(|| panic!("case {case:?}: expected DomainControllers, got {answer}"))
             .iter()
+            .rev()
             .filter(|controller| controller["Status"].as_str() == Some("Active"))
             .filter_map(|controller| controller["DomainControllerId"].as_str())
             .map(str::to_string)

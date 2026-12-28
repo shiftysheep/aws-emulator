@@ -809,6 +809,8 @@ async fn an_access_token_that_names_no_signed_in_user_is_refused() {
                 // Planted for a sign-in that names no device.
                 device_key: None,
                 rotated_out_at: None,
+                // Planted by no served request, so it observed no device or address.
+                activity: state::SessionActivity::unobserved(),
             }
         };
         let live = now + Duration::from_secs(3_600);

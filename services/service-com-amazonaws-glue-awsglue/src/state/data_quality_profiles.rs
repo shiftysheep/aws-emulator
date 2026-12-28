@@ -55,8 +55,9 @@ pub fn is_data_quality_profile_id(profile_id: &str) -> bool {
 /// recorded.
 ///
 /// [`DATA_QUALITY_PROFILE_ID_PREFIX`] followed by lowercase hexadecimal, which is the FORM
-/// the service spells this id in; the width is this store's own — 128 bits, as every other id
-/// it mints ([`new_data_quality_result_id`]) — because no width is published for it, and the
+/// the service spells this id in; the width is this store's own — 128 bits
+/// ([`DATA_QUALITY_ID_TOKEN_WORDS`]) — because no issued width is recorded for it, unlike the
+/// run and result ids of the same surface ([`new_data_quality_result_id`]), and the
 /// whole id is inside `HashString`'s `length 1..255`. The bits come from [`mint_hex_id`], so
 /// two runs settling in the same nanosecond cannot be given one id, and the id is stored on
 /// the profile, so every later read of it answers the same way.
@@ -66,7 +67,7 @@ pub fn is_data_quality_profile_id(profile_id: &str) -> bool {
 pub fn new_data_quality_profile_id() -> String {
     format!(
         "{DATA_QUALITY_PROFILE_ID_PREFIX}{}",
-        mint_hex_id(&MINTED_DATA_QUALITY_PROFILE_IDS, DATA_QUALITY_RUN_ID_WORDS)
+        mint_hex_id(&MINTED_DATA_QUALITY_PROFILE_IDS, DATA_QUALITY_ID_TOKEN_WORDS)
     )
 }
 
@@ -105,7 +106,7 @@ pub fn new_data_quality_statistic_id() -> String {
         "{DATA_QUALITY_STATISTIC_ID_PREFIX}{}",
         mint_hex_id(
             &MINTED_DATA_QUALITY_STATISTIC_IDS,
-            DATA_QUALITY_RUN_ID_WORDS
+            DATA_QUALITY_ID_TOKEN_WORDS
         )
     )
 }

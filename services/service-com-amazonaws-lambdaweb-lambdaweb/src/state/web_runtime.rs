@@ -382,6 +382,14 @@ pub struct RunReport {
     /// nothing here runs) and for one whose package held no module to start: nothing was
     /// initialized, so there is no initialization for the run to report the outcome of.
     pub started: bool,
+    /// Where in [`Self::output`] the lines the code wrote WHILE SERVING the request begin:
+    /// everything before it the code wrote while it was being loaded and initialized, and
+    /// everything from it on it wrote with the request in hand.
+    ///
+    /// It is the count of lines standing when the request was dispatched to the server the
+    /// code registered, so a run the request never reached — one whose code raised while
+    /// loading among them — has every line of its output before it.
+    pub serving_from: usize,
 }
 
 impl RunReport {
@@ -392,6 +400,7 @@ impl RunReport {
             outcome,
             output: Vec::new(),
             started: false,
+            serving_from: 0,
         }
     }
 }
@@ -621,6 +630,9 @@ fn run_bounded(
     }
     RunReport {
         outcome,
+        // The lines the run wrote while SERVING begin where its initialization's end, and a
+        // run the request never reached wrote none of them.
+        serving_from: seams.serving_from().min(output.len()),
         output,
         started: seams.started(),
     }
@@ -660,6 +672,10 @@ fn answer_in(
         return HandlerOutcome::Stopped(breach);
     }
 
+    // Everything the code has written up to here it wrote while it was being LOADED and
+    // initialized; from here on it writes with the request in hand, which is what the records
+    // of those lines report them as ([`super::function_logs`]).
+    seams.serving_the_request();
     let dispatched = context.with(|ctx| {
         let runtime_object: Object<'_> = match ctx.globals().get(node_runtime::RUNTIME_GLOBAL) {
             Ok(object) => object,
@@ -1141,6 +1157,14 @@ struct Seams {
     /// revision's own code was started at all, which is what decides whether this run has an
     /// initialization to report ([`RunReport::started`]).
     started: Arc<AtomicBool>,
+    /// How many lines the guest had written when the request was handed to it — the
+    /// boundary between the lines its INITIALIZATION wrote and the ones it wrote while
+    /// SERVING ([`RunReport::serving_from`]).
+    ///
+    /// It starts past every line a run can write, because a run the request was never handed
+    /// to — one whose code raised while it was being loaded among them — wrote every line of
+    /// its output while initializing.
+    serving_from: Arc<::std::sync::atomic::AtomicUsize>,
     /// The budget the run is held to.
     bounds: Arc<Bounds>,
 }
@@ -1153,6 +1177,7 @@ impl Seams {
             refused: Arc::new(Mutex::new(None)),
             collected: Arc::new(Mutex::new(Collected::default())),
             started: Arc::new(AtomicBool::new(false)),
+            serving_from: Arc::new(::std::sync::atomic::AtomicUsize::new(usize::MAX)),
             bounds,
         }
     }
@@ -1191,6 +1216,25 @@ impl Seams {
     /// Whether any of the revision's own code was started in this run.
     fn started(&self) -> bool {
         self.started.load(Ordering::Relaxed)
+    }
+
+    /// Note that the request is about to be handed to the server the guest registered: every
+    /// line it has written so far is its INITIALIZATION's, and every line from here on it
+    /// wrote while serving that request.
+    fn serving_the_request(&self) {
+        let written = self
+            .collected
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .logs
+            .len();
+        self.serving_from.store(written, Ordering::Relaxed);
+    }
+
+    /// How many of this run's lines its initialization wrote, which is where the lines it
+    /// wrote while serving the request begin ([`RunReport::serving_from`]).
+    fn serving_from(&self) -> usize {
+        self.serving_from.load(Ordering::Relaxed)
     }
 }
 

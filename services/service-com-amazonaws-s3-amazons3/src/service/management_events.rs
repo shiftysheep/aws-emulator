@@ -453,7 +453,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         put_bucket_acl::PutBucketAcl,
         put_bucket_analytics_configuration::PutBucketAnalyticsConfiguration,
         put_bucket_cors::PutBucketCors,
-        put_bucket_default_storage_class::PutBucketDefaultStorageClass,
         put_bucket_encryption::PutBucketEncryption,
         put_bucket_intelligent_tiering_configuration::PutBucketIntelligentTieringConfiguration,
         put_bucket_lifecycle_configuration::PutBucketLifecycleConfiguration,
@@ -471,6 +470,42 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_bucket_metadata_inventory_table_configuration::UpdateBucketMetadataInventoryTableConfiguration,
         update_bucket_metadata_journal_table_configuration::UpdateBucketMetadataJournalTableConfiguration,
     );
+
+    // The write of a bucket's DEFAULT STORAGE CLASS, served behind a door for the reason the
+    // create below is: the one member of its document the model confines to a published set is
+    // the class itself, so a class outside the pair that configuration accepts is refused by the
+    // BOUNDARY, and S3's document for that refusal names the member and echoes the class in the
+    // `<ArgumentName>` / `<ArgumentValue>` pair ([`super::refused_argument`]) — which this
+    // service's own renderer is the only place that can write
+    // ([`super::EmulatedService::detailed_refusal`]). It keeps every wrapper the rest of the
+    // bucket plane carries, in the same order.
+    let default_storage_class =
+        <crate::ops::put_bucket_default_storage_class::PutBucketDefaultStorageClass<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(default_storage_class) {
+        table.serve_behind(
+            crate::ops::put_bucket_default_storage_class::PutBucketDefaultStorageClass::new(
+                Arc::clone(engine),
+            ),
+            kind,
+            |audited, _| {
+                super::unsigned_request::ServedUnsigned::new(
+                    default_storage_class,
+                    Box::new(super::readable_document::ReadableDocument::in_front_of::<
+                        crate::ops::put_bucket_default_storage_class::PutBucketDefaultStorageClass<Eng>,
+                        _,
+                        _,
+                    >(
+                        ::service_common::front_door::FrontDoor::worded(
+                            audited,
+                            super::submitted_value_wording,
+                        ),
+                        default_storage_class,
+                        engine,
+                    )),
+                )
+            },
+        );
+    }
 
     // The CREATE of a bucket, served behind a door for the same reason the tag-set write below
     // is: a tag whose key states nothing inside its `CreateBucketConfiguration` is refused by

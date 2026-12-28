@@ -5,42 +5,33 @@
 //! to, where connecthealth and the object store it writes through are mounted on one
 //! engine.
 //!
-//! Rule 1: the WIRE FORM of a timestamp is the one its own member declares. A member the
-//! model marks `@timestampFormat("date-time")` — `creationTime` on
-//! `StartPatientInsightsJob`, `creationTime` and `updatedTime` on `GetPatientInsightsJob`
-//! — travels on this restJson1 service as an RFC 3339 / ISO-8601 date-time STRING, which
-//! the SDK date-time reader parses; a member the same model leaves format-less — a
-//! `Domain`'s `createdAt`, a `Subscription`'s `createdAt` and `lastUpdatedAt` — keeps the
-//! protocol default of an epoch-seconds NUMBER
-//! (`smithy_query(query="operation",operation="StartPatientInsightsJob,GetPatientInsightsJob,CreateDomain,CreateSubscription",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`
-//! reports `"timestampFormat": "date-time"` on the first three and nothing on the rest).
-//!
-//! Rule 2: a minted `jobId` is the UUID form — 36 characters in hyphenated 8-4-4-4-12
-//! groups of hexadecimal digits, inside the modelled `JobId` bound of 1..36 — fresh for
-//! every accepted start, and the `jobArn` the same response reports carries it.
-//!
-//! Rule 3: a job that ran to completion reports the per-patient summary OBJECT it wrote as
-//! its `insightsOutput.uri`, and the document-processing report of that run in
+//! The RULE under test: a job that ran to completion reports the per-patient summary OBJECT
+//! it wrote as its `insightsOutput.uri`, and the document-processing report of that run in
 //! `statusDetails` — the one patient record it summarised, counted whatever number of input
 //! SOURCES the start configured for reading it — naming the processing-metadata object
 //! beside the summary. BOTH objects are in the configured bucket, read back through Amazon
 //! S3's own `GetObject` — the service that OWNS them — which is why this suite lives here
 //! rather than in either service's crate.
 //!
-//! Each rule is asserted over a TABLE whose rows differ along what it generalises over: the
-//! shape of the configured output path, the identifier the patient is named by, how many
-//! input sources the start configures, and where in its lifecycle the job is read.
+//! Everything about the pair that connecthealth alone answers — the UUID form and freshness
+//! of a minted `jobId`, the `@timestampFormat("date-time")` form of a job's instants and the
+//! format-less epoch form of the members that declare none — is asserted in the owning
+//! crate's own suite
+//! (`services/service-com-amazonaws-connecthealth-connecthealth/tests/all/patient_insights_job_lifecycle.rs`),
+//! because this crate's one integration-test target links every service crate and its
+//! compiled code has to stay inside the link budget.
+//!
+//! The rule is asserted over a TABLE whose rows differ along what it generalises over: the
+//! shape of the configured output path, the identifier the patient is named by, and how many
+//! input sources the start configures.
 //!
 //! Assembling the whole router costs stack (see `boot_serve.rs`), so each test builds it —
 //! and drives its requests — on a sized thread.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aws_emulator_router::{build_router, InMemoryEngine};
-use aws_smithy_types::date_time::Format;
-use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -214,41 +205,6 @@ pub(crate) fn job_body(patient_id: &str, sources: usize, s3_output_path: &str) -
     })
 }
 
-/// The instant an RFC 3339 date-time string names, read the way an SDK deserializer
-/// generated for a `@timestampFormat("date-time")` member reads it.
-///
-/// A member that went out in the protocol's own epoch-seconds form is a JSON number, which
-/// is not a string at all, so this is also what tells the two forms apart.
-fn date_time_at(case: &str, body: &Value, member: &str) -> DateTime {
-    let value = body
-        .get(member)
-        .unwrap_or_else(|| panic!("case {case:?}: member {member} must be present in {body}"));
-    let text = value.as_str().unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: {member} is modelled @timestampFormat(\"date-time\"), so it must \
-             be an RFC 3339 STRING rather than the protocol's epoch number, got {value}"
-        )
-    });
-    DateTime::from_str(text, Format::DateTime).unwrap_or_else(|error| {
-        panic!("case {case:?}: {member} = {text:?} must parse as an RFC 3339 date-time: {error}")
-    })
-}
-
-/// Whether `job_id` is the UUID form: 36 characters, hexadecimal digits in 8-4-4-4-12
-/// groups separated by `-`. Matched field by field rather than with a regex engine, as the
-/// sibling suites of this workspace match a modelled pattern.
-fn is_uuid_form(job_id: &str) -> bool {
-    let groups: Vec<&str> = job_id.split('-').collect();
-    groups.len() == 5
-        && groups
-            .iter()
-            .map(|group| group.len())
-            .eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
 /// Look at a job through its own reader until it reports a terminal `JobStatus`, and answer
 /// that reading — or fail once [`POLL_DEADLINE`] has passed.
 ///
@@ -293,161 +249,6 @@ pub(crate) fn poll_until_terminal(
 }
 
 #[test]
-fn the_job_pairs_date_time_members_travel_as_strings_and_its_ids_are_uuids() {
-    std::thread::Builder::new()
-        .name("connecthealth-insights-wire-form".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
-            let (router, runtime) = assembled();
-            let (domain_id, created) = domain(&router, &runtime, "clinic-insights-wire");
-
-            // The same model's format-less timestamps, for contrast: a `Domain`'s
-            // `createdAt` and a `Subscription`'s instants declare no `@timestampFormat`, so
-            // they keep the protocol's epoch-seconds NUMBER. The rule is per MEMBER, not
-            // per service.
-            assert!(
-                created["createdAt"].is_number(),
-                "a Domain's createdAt declares no @timestampFormat, so it stays the \
-                 protocol's epoch number, got {created}"
-            );
-            let subscription = connecthealth(
-                &router,
-                &runtime,
-                "POST",
-                &format!("/domains/{domain_id}/subscriptions"),
-                Some(json!({})),
-            );
-            assert_eq!(
-                subscription.status, 201,
-                "CreateSubscription must answer 201, got {} with {:?}",
-                subscription.status, subscription.body
-            );
-            // A freshly created subscription reports no `lastUpdatedAt` at all (no
-            // transition has stamped one), so the member under test here is the one it does
-            // carry.
-            assert!(
-                subscription.body["createdAt"].is_number(),
-                "a Subscription's createdAt declares no @timestampFormat, so it stays the \
-                 protocol's epoch number, got {:?}",
-                subscription.body
-            );
-
-            // The rows differ along what the rule generalises over: the patient the job
-            // names, how many input sources it is configured with, and the shape of the
-            // configured output path.
-            let rows: Vec<(&str, &str, usize, &str)> = vec![
-                (
-                    "one source, into a bucket root",
-                    "patient-0001",
-                    1,
-                    "s3://clinic-insights-wire",
-                ),
-                (
-                    "two sources, into a prefix",
-                    "mrn-77810",
-                    2,
-                    "s3://clinic-insights-wire/output/",
-                ),
-                (
-                    "three sources, into a deep prefix, patient named with the characters an \
-                     identifier may carry",
-                    "patient.beta_2",
-                    3,
-                    "s3://clinic-insights-wire/2026/01/insights",
-                ),
-            ];
-
-            let mut minted: BTreeSet<String> = BTreeSet::new();
-            for (case, patient_id, sources, path) in &rows {
-                let started = connecthealth(
-                    &router,
-                    &runtime,
-                    "POST",
-                    &format!("/domain/{domain_id}/patient-insights-job"),
-                    Some(job_body(patient_id, *sources, path)),
-                );
-                assert_eq!(
-                    started.status, 200,
-                    "case {case:?}: StartPatientInsightsJob must answer 200, got {} with {:?}",
-                    started.status, started.body
-                );
-
-                // Rule 2: the id this service minted is the UUID form, it is fresh, and the
-                // ARN the same response reports carries it.
-                let job_id = started.string_at("jobId");
-                assert!(
-                    is_uuid_form(&job_id),
-                    "case {case:?}: a minted jobId must be the 36-character 8-4-4-4-12 UUID \
-                     form, got {job_id:?} ({} characters)",
-                    job_id.chars().count()
-                );
-                assert!(
-                    minted.insert(job_id.clone()),
-                    "case {case:?}: every accepted start must mint a fresh jobId, got the \
-                     reused {job_id:?}"
-                );
-                let job_arn = started.string_at("jobArn");
-                assert!(
-                    job_arn.ends_with(&format!(
-                        "domain/{domain_id}/patient-insights-job/{job_id}"
-                    )),
-                    "case {case:?}: the jobArn must carry the id this start minted, got \
-                     {job_arn:?}"
-                );
-
-                // Rule 1 on the start's own response, and then on the reader's: the
-                // creation instant is an RFC 3339 string in both, and it names the same
-                // instant.
-                let created_at = date_time_at(case, &started.body, "creationTime");
-                let fetched = connecthealth(
-                    &router,
-                    &runtime,
-                    "GET",
-                    &format!("/domain/{domain_id}/patient-insights-job/{job_id}"),
-                    None,
-                );
-                assert_eq!(
-                    fetched.status, 200,
-                    "case {case:?}: GetPatientInsightsJob must answer 200, got {} with {:?}",
-                    fetched.status, fetched.body
-                );
-                assert_eq!(
-                    date_time_at(case, &fetched.body, "creationTime"),
-                    created_at,
-                    "case {case:?}: the reader must report the instant the start recorded, \
-                     got {:?}",
-                    fetched.body
-                );
-                let updated_at = date_time_at(case, &fetched.body, "updatedTime");
-                assert_eq!(
-                    updated_at, created_at,
-                    "case {case:?}: a job that has not transitioned was last updated when it \
-                     was created, got {:?}",
-                    fetched.body
-                );
-
-                // And once the clock has moved it, the instants are still date-time strings
-                // and the last change is not before the creation.
-                let done = poll_until_terminal(&router, &runtime, case, &domain_id, &job_id);
-                let created_again = date_time_at(case, &done, "creationTime");
-                let moved = date_time_at(case, &done, "updatedTime");
-                assert_eq!(
-                    created_again, created_at,
-                    "case {case:?}: the creation instant must not move, got {done}"
-                );
-                assert!(
-                    moved.as_nanos() >= created_at.as_nanos(),
-                    "case {case:?}: a transitioned job's last change must not precede its \
-                     creation, got {done}"
-                );
-            }
-        })
-        .expect("spawn the insights wire-form thread")
-        .join()
-        .expect("the job pair's date-time members must travel as strings");
-}
-
-#[test]
 fn a_completed_job_stores_the_objects_its_response_reports() {
     std::thread::Builder::new()
         .name("connecthealth-insights-objects".to_string())
@@ -470,7 +271,7 @@ fn a_completed_job_stores_the_objects_its_response_reports() {
             );
             let (domain_id, _) = domain(&router, &runtime, "clinic-insights-objects");
 
-            // The rows differ along what rule 3 generalises over: the shape of the
+            // The rows differ along what the rule generalises over: the shape of the
             // configured output path, the identifier the patient is named by, and how many
             // input sources the start configures for reading that patient's record.
             let rows: Vec<(&str, &str, usize, &str)> = vec![

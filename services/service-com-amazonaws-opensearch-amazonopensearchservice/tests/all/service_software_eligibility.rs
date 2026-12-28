@@ -13,24 +13,26 @@
 //! [`super::domain_lifecycle`], [`super::service_software_update`] and
 //! [`super::service_software_rollback`]; this suite adds no second copy of them.
 //!
-//! The rule under test: the service goes on publishing service software builds for the
-//! engine versions it supports, so a domain provisioned with the build current for its own
-//! release reports the newest published build as the release it can be MOVED ONTO from the
-//! moment it comes up, and one already running that build has none. Which is why the whole
-//! deployment surface is reachable through the API alone: `StartServiceSoftwareUpdate`
-//! deploys that release on a domain created through `CreateDomain`, and the rollback window
-//! the landed deployment opens is what `RollbackServiceSoftwareUpdate` returns the domain
+//! The rule under test: a release of the service software is built FOR one engine version,
+//! so the only release a domain can be moved onto is a build published for the line its nodes
+//! run — a build published under another version's row is not one it can take. The service
+//! provisions a domain with the build it publishes for that line, so a domain it has just
+//! created is already running it and has NO release to be moved onto: it rests `COMPLETED`
+//! with `UpdateAvailable` false and no `NewVersion`, and a `StartServiceSoftwareUpdate` on it
+//! cannot be served as asked. A domain whose running build is BEHIND the build published for
+//! its own line is the other side of the same rule: that build is offered to it, a start
+//! deploys it, and the window the landed deployment opens is what a rollback returns it
 //! inside.
 //!
 //! Every expectation is READ OUT of the service's own published release catalog
 //! (`crate::state::SERVICE_SOFTWARE_RELEASES`, the way [`super::service_software_release_catalog`]
 //! reads it) rather than restated as a literal that goes stale the next time a release row is
 //! published; what this suite states for itself is the FORM of a label and the relation
-//! between the provisioned and the published build. The rows span what the rule generalises
-//! over: both engine lines (where the label differs), two ages of release inside the
-//! OpenSearch line, and the one release that has nothing later published for it. The
-//! clock-owed waits poll the CONDITION (a settled domain, a landed deployment) rather than
-//! sleeping for a span, so every case passes on a fast host and on a loaded one.
+//! between the build a line is published at and the one a domain runs. The rows span what the
+//! rule generalises over: both engine lines (where the label differs), two ages of release
+//! inside the OpenSearch line, and the newest release the service publishes. The clock-owed
+//! waits poll the CONDITION (a settled domain, a landed deployment) rather than sleeping for a
+//! span, so every case passes on a fast host and on a loaded one.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
@@ -40,7 +42,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
 
 use super::domain_lifecycle::{error_code, poll_until, settled_domain, string_member, Emulator};
 use super::service_software_rollback::rollback;
-use super::service_software_update::start;
+use super::service_software_update::{seed, start, with_update_available};
 
 /// The two releases inside the OpenSearch line the rows below pin by name: a current one —
 /// also the release the deployment sequence runs on — and an older one, neither of which the
@@ -52,7 +54,8 @@ const OLDER_RELEASE: &str = "OpenSearch_1.3";
 const LEGACY_RELEASE: &str = "Elasticsearch_7.10";
 
 /// The build the service PROVISIONS a domain created on `engine_version` with, read out of
-/// the published catalog rather than restated here.
+/// the published catalog rather than restated here. It is also the build the service
+/// currently publishes FOR that line, which is the whole offer rule.
 fn provisioned_build(engine_version: &str) -> &'static str {
     SERVICE_SOFTWARE_RELEASES
         .iter()
@@ -63,18 +66,24 @@ fn provisioned_build(engine_version: &str) -> &'static str {
         })
 }
 
-/// The newest build that catalog carries: every label is `R` followed by the eight digits of
-/// a calendar date, so the newest publication is the greatest label.
-fn published_build() -> &'static str {
+/// A build the service published BEFORE the one `engine_version`'s line carries — what a
+/// domain provisioned before that publication is still running. Every label is `R` followed
+/// by the eight digits of a calendar date, so "earlier" is the label order the catalog's own
+/// relation is stated in.
+fn build_before(engine_version: &str) -> &'static str {
+    let published = provisioned_build(engine_version);
     SERVICE_SOFTWARE_RELEASES
         .iter()
         .map(|(_, build)| *build)
+        .filter(|build| *build < published)
         .max()
-        .expect("the published catalog is not empty")
+        .unwrap_or_else(|| {
+            panic!("case {engine_version}: the catalog must publish a build earlier than {published}")
+        })
 }
 
-/// The engine version whose row carries that newest build — the newest release the service
-/// publishes, which therefore has nothing later to be offered.
+/// The engine version whose row carries the newest build in the catalog — the newest release
+/// the service publishes.
 fn newest_release() -> &'static str {
     SERVICE_SOFTWARE_RELEASES
         .iter()
@@ -96,12 +105,10 @@ fn label(engine_version: &str, build: &str) -> String {
     build.to_string()
 }
 
-/// What `engine_version` must be offered: the published build under its own label, or
-/// nothing at all once it IS the published build.
-fn offered(engine_version: &str) -> Option<String> {
-    let published = published_build();
-    (published > provisioned_build(engine_version)).then(|| label(engine_version, published))
-}
+/// `ServiceSoftwareOptions$NewVersion` for a domain with no release to move onto: "the new
+/// service software version, if one is available" is the empty version rather than no member
+/// at all, so a caller reading it always has a version string to compare.
+const NO_NEW_VERSION: &str = "";
 
 /// The domain name the row at `index` is created under: `DomainName` is
 /// `^[a-z][a-z0-9\-]+$`, 3..28 characters.
@@ -160,11 +167,11 @@ fn offer(options: &Value) -> (Option<&str>, Option<bool>, Option<&str>) {
     )
 }
 
-/// RULE: a domain reports the newest published build as the release it can be moved onto
-/// whenever that build is later than the one the service provisioned it with, and reports
-/// none when it is already running it.
+/// RULE: a domain the service has just created runs the build published for the line it is
+/// on, so it has no release to be moved onto whatever that line is — the offer is empty
+/// across both engine lines, both ages of OpenSearch release and the newest release there is.
 #[tokio::test]
-async fn a_domain_is_offered_the_newest_published_build_for_the_release_it_runs() {
+async fn a_created_domain_runs_the_build_published_for_its_line_and_is_offered_nothing_later() {
     let emulator = Emulator::new();
     let rows = eligibility_rows();
 
@@ -174,36 +181,19 @@ async fn a_domain_is_offered_the_newest_published_build_for_the_release_it_runs(
         create_on(&emulator, &domain_name(index), engine_version, case).await;
     }
 
-    // The table is only a table of the rule while it holds rows of BOTH kinds: a release
-    // with a later build published for it, and the one that is itself the newest.
-    assert!(
-        rows.iter().any(|(_, version)| offered(version).is_some())
-            && rows.iter().any(|(_, version)| offered(version).is_none()),
-        "expected the rows to span both sides of the rule, got {:?}",
-        rows.iter()
-            .map(|(_, version)| (*version, offered(version)))
-            .collect::<Vec<_>>()
-    );
-
     for (index, (case, engine_version)) in rows.iter().enumerate() {
         let name = domain_name(index);
         settled_domain(&emulator, &name).await;
         let options = software(&emulator, &name, case).await;
-        let waiting = offered(engine_version);
-        let expected = match waiting {
-            // "The new service software version, if one is available" is the empty version
-            // for a domain with none, rather than no member at all.
-            None => (Some(DEPLOYMENT_STATUS_COMPLETED), Some(false), Some("")),
-            Some(ref label) => (
-                Some(DEPLOYMENT_STATUS_ELIGIBLE),
-                Some(true),
-                Some(label.as_str()),
-            ),
-        };
         assert_eq!(
             offer(&options),
-            expected,
-            "case {case} ({engine_version}): expected {expected:?}, got {options:?}"
+            (
+                Some(DEPLOYMENT_STATUS_COMPLETED),
+                Some(false),
+                Some(NO_NEW_VERSION)
+            ),
+            "case {case} ({engine_version}): expected a domain settled on the build published \
+             for its line to have nothing to move onto, got {options:?}"
         );
         assert_eq!(
             string_member(&options, "CurrentVersion", case),
@@ -219,22 +209,73 @@ async fn a_domain_is_offered_the_newest_published_build_for_the_release_it_runs(
     }
 }
 
-/// RULE, through the operation the offer gates: a domain created through `CreateDomain` can
-/// be moved onto the release it was offered, that deployment lands on the service's own
-/// clock, and the rollback window it opens returns the domain to the build it came off —
-/// the whole sequence over the wire, with nothing written into the store.
+/// RULE, through the operation the offer gates: a domain with no release to be moved onto
+/// cannot take a service software update, so the start is refused with the operation's
+/// modelled `ValidationException` in the service's one wording for that condition, and the
+/// record is left exactly as it was — for every line a domain can be created on.
 #[tokio::test]
-async fn the_offered_release_deploys_and_the_landed_deployment_can_be_rolled_back() {
+async fn a_created_domain_is_refused_a_service_software_update() {
+    let emulator = Emulator::new();
+    let rows = eligibility_rows();
+    let names: Vec<String> = (0..rows.len())
+        .map(|index| format!("software-settled-{index}"))
+        .collect();
+
+    for ((case, engine_version), name) in rows.iter().zip(&names) {
+        create_on(&emulator, name, engine_version, case).await;
+    }
+
+    for ((case, engine_version), name) in rows.iter().zip(&names) {
+        settled_domain(&emulator, name).await;
+        let before = software(&emulator, name, case).await;
+
+        let refused = start(&emulator, name, json!({})).await;
+        assert_eq!(
+            (refused.status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case} ({engine_version}): expected the modelled validation refusal, got {} \
+             with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.body["message"]
+                .as_str()
+                .or(refused.body["Message"].as_str()),
+            Some(DOMAIN_NOT_AVAILABLE_FOR_UPDATE),
+            "case {case} ({engine_version}): expected the service's one wording for a domain \
+             that cannot take an update, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            software(&emulator, name, case).await,
+            before,
+            "case {case} ({engine_version}): a refused start must leave the record alone"
+        );
+    }
+}
+
+/// RULE, on the side where the offer is filled: a domain whose nodes run a build EARLIER than
+/// the one published for its line is offered that build, a start deploys it, the deployment
+/// lands on the service's own clock, and the window it opens returns the domain to the build
+/// it came off — the whole sequence over the wire.
+#[tokio::test]
+async fn a_domain_behind_the_build_published_for_its_line_deploys_it_and_rolls_back() {
     let emulator = Emulator::new();
     let case = "the deployment sequence";
     let name = "software-deployed";
-    let running = label(CURRENT_RELEASE, provisioned_build(CURRENT_RELEASE));
-    let offered = offered(CURRENT_RELEASE).unwrap_or_else(|| {
-        panic!("case {case}: the catalog must publish a later build than {CURRENT_RELEASE}'s")
-    });
+    // The record a domain provisioned before its line's current build was published still
+    // carries: it runs the earlier build, and the published one is what it can move onto.
+    let running = label(CURRENT_RELEASE, build_before(CURRENT_RELEASE));
+    let offered = label(CURRENT_RELEASE, provisioned_build(CURRENT_RELEASE));
+    assert!(
+        running < offered,
+        "case {case}: expected {running} to be the earlier build of the two, beside {offered}"
+    );
 
     create_on(&emulator, name, CURRENT_RELEASE, case).await;
     settled_domain(&emulator, name).await;
+    seed(&emulator, name, with_update_available(&running, &offered));
     assert_eq!(
         offer(&software(&emulator, name, case).await),
         (
@@ -242,12 +283,11 @@ async fn the_offered_release_deploys_and_the_landed_deployment_can_be_rolled_bac
             Some(true),
             Some(offered.as_str())
         ),
-        "case {case}: expected the created domain to be offered the published build"
+        "case {case}: expected the domain to be offered the build published for its line"
     );
 
-    // The update is accepted on the read that first reported the domain quiet, and the
-    // instant the call returns it is scheduled onto the offered release rather than
-    // already applied.
+    // The update is accepted, and the instant the call returns it is scheduled onto the
+    // offered release rather than already applied.
     let started = start(&emulator, name, json!({})).await;
     assert_eq!(
         started.status, 200,
@@ -331,47 +371,5 @@ async fn the_offered_release_deploys_and_the_landed_deployment_can_be_rolled_bac
         ),
         "case {case}: expected the domain back on the build it came off with the release it \
          left available again, got {returned:?}"
-    );
-}
-
-/// RULE, on the side where the offer is empty: a domain already running the newest published
-/// build has no release to deploy, so the start is refused with the operation's modelled
-/// `ValidationException` and the record is left exactly as it was.
-#[tokio::test]
-async fn a_domain_on_the_newest_published_build_is_refused_a_deployment() {
-    let emulator = Emulator::new();
-    let case = "a domain with nothing later published for it";
-    let name = "software-up-to-date";
-    let release = newest_release();
-    assert!(
-        offered(release).is_none(),
-        "case {case}: expected {release} to carry the newest published build"
-    );
-
-    create_on(&emulator, name, release, case).await;
-    settled_domain(&emulator, name).await;
-    let before = software(&emulator, name, case).await;
-
-    let refused = start(&emulator, name, json!({})).await;
-    assert_eq!(
-        (refused.status, error_code(&refused).as_str()),
-        (400, "ValidationException"),
-        "case {case}: expected the modelled validation refusal, got {} with {:?}",
-        refused.status,
-        refused.body
-    );
-    assert_eq!(
-        refused.body["message"]
-            .as_str()
-            .or(refused.body["Message"].as_str()),
-        Some(DOMAIN_NOT_AVAILABLE_FOR_UPDATE),
-        "case {case}: expected the service's one wording for a domain that cannot take an \
-         update, got {:?}",
-        refused.body
-    );
-    assert_eq!(
-        software(&emulator, name, case).await,
-        before,
-        "case {case}: a refused start must leave the record alone"
     );
 }

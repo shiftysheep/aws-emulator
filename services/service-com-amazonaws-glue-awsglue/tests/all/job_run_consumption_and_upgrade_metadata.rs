@@ -486,30 +486,41 @@ async fn a_synchronization_records_the_instant_it_ran() {
 
     // (case, the synchronization that runs)
     let synchronizations = ["UpdateSourceControlFromJob", "UpdateJobFromSourceControl"];
-    let mut recorded: Vec<f64> = Vec::new();
+    let mut recorded: Vec<i64> = Vec::new();
     for operation in synchronizations {
         ok(&router, operation, &coordinates).await;
         let read = get_job(&router, job).await;
-        let at = read["SourceControlDetails"]["LastSyncTimestamp"]
-            .as_f64()
+        // The member is one the published wire model does not declare, and the service reports
+        // it as a STRING of whole milliseconds since the epoch —
+        // `tests/all/source_control_sync_instant_form.rs` pins that form over every
+        // synchronization; here it is read back as the moment it states.
+        let stated = read["SourceControlDetails"]["LastSyncTimestamp"]
+            .as_str()
             .unwrap_or_else(|| {
                 panic!("case {operation}: expected the synchronization instant, got {read}")
-            });
+            })
+            .to_string();
+        let at = stated.parse::<i64>().unwrap_or_else(|error| {
+            panic!("case {operation}: expected whole milliseconds, got {stated:?}: {error}")
+        });
         // The instant is the service's own clock reading, so what is asserted is that it IS one
         // — a whole instant of this era, not a figure derived from the request.
-        let epoch_seconds = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("the host clock is past the epoch")
-            .as_secs_f64();
+        let epoch_millis = i64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("the host clock is past the epoch")
+                .as_millis(),
+        )
+        .expect("this era fits in a 64-bit millisecond count");
         assert!(
-            at > 0.0 && at <= epoch_seconds + 1.0,
+            at > 0 && at <= epoch_millis + 1_000,
             "case {operation}: expected an instant no later than now, got {at}"
         );
         // Every later read reports the same instant: a read records no synchronization.
         let again = get_job(&router, job).await;
         assert_eq!(
-            again["SourceControlDetails"]["LastSyncTimestamp"].as_f64(),
-            Some(at),
+            again["SourceControlDetails"]["LastSyncTimestamp"].as_str(),
+            Some(stated.as_str()),
             "case {operation}: a read must not move the synchronization instant, got {again}"
         );
         recorded.push(at);

@@ -30,7 +30,6 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_route53_awsdnsv20130401::state::page_marker::INVALID_MARKER_MESSAGE;
 
 use crate::hosted_zone_records::{call, router, Reply};
 use crate::reusable_delegation_sets::{bare_set_id, create_set, get_set, set_count};
@@ -421,28 +420,29 @@ async fn a_marker_resumes_the_listing_after_the_set_it_names() {
         }
     }
 
-    // A marker this listing never issued identifies no page of it, so it is refused rather
-    // than answered with the empty page that tells a caller its walk is over.
+    // A marker this listing never issued still names the POSITION its value sorts at in the
+    // listing's own id order, so the page holds the sets past that position rather than a
+    // refusal. The rows differ in the FORM the marker departs from an issued one by.
     for (case, marker) in [
         ("a marker no set id resembles", "not-a-marker"),
-        ("an id past every set of the account", "NZZZZZZZZZZZZZZ"),
+        ("an id-shaped value no set of the account holds", "NZZZZZZZZZZZZZZ"),
     ] {
-        let refused = list_sets(&router, &format!("?marker={marker}")).await;
+        let page = list_sets(&router, &format!("?marker={marker}")).await;
         assert_eq!(
-            refused.status, 400,
-            "case {case:?}: expected 400, got {} with body {}",
-            refused.status, refused.body
+            page.status, 200,
+            "case {case:?}: expected 200, got {} with body {}",
+            page.status, page.body
         );
+        let past_the_marker: Vec<String> = all
+            .iter()
+            .filter(|id| bare_set_id(id) > marker)
+            .cloned()
+            .collect();
         assert_eq!(
-            (refused.error_code(), refused.first("Error/Message")),
-            ("InvalidInput", Some(INVALID_MARKER_MESSAGE)),
-            "case {case:?}: expected the invalid-marker refusal; body {}",
-            refused.body
-        );
-        assert!(
-            listed_ids(&refused).is_empty(),
-            "case {case:?}: a refused listing reports no delegation set; body {}",
-            refused.body
+            listed_ids(&page),
+            past_the_marker,
+            "case {case:?}: the listing must hold the sets past the marker; body {}",
+            page.body
         );
     }
 }

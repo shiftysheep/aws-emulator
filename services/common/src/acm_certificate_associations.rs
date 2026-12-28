@@ -75,27 +75,51 @@ pub const MAX_CERTIFICATES_PER_RESOURCE: usize = 64;
 /// far above any teardown or migration span a service states.
 pub const MAX_RELEASE_DELAY: Duration = Duration::from_secs(300);
 
+/// A reference the owner has GIVEN UP: when the release falls due, and when the resource
+/// was last recorded as referencing the certificate.
+///
+/// The observation is carried over from the reference the resource held, because giving a
+/// reference up does not take the resource back to before it ever held one: until the
+/// release falls due the resource is still presenting the certificate, and the last
+/// instant it was recorded presenting it is the one it was last recorded at.
+#[derive(Debug, Clone, Copy)]
+struct GivenUp {
+    due_at: SystemTime,
+    observed_at: SystemTime,
+}
+
 /// What one referencing resource is using: the certificates it references now, and the
 /// ones it has given up but is still presenting until the release falls due.
 #[derive(Debug, Default)]
 struct ResourceAssociations {
-    /// The certificate ARNs the resource references now.
-    held: BTreeSet<String>,
+    /// The certificate ARNs the resource references now, each with the instant the owning
+    /// service last recorded the resource as referencing it.
+    held: BTreeMap<String, SystemTime>,
     /// The certificate ARNs it has given up, each with the instant its release falls
     /// due. Until that instant the resource is still using the certificate.
-    releasing: BTreeMap<String, SystemTime>,
+    releasing: BTreeMap<String, GivenUp>,
 }
 
 impl ResourceAssociations {
     /// Whether this resource is using `certificate_arn`: it references it now, or it has
     /// given it up and the release is not due yet.
     fn uses(&self, certificate_arn: &str) -> bool {
-        self.held.contains(certificate_arn) || self.releasing.contains_key(certificate_arn)
+        self.held.contains_key(certificate_arn) || self.releasing.contains_key(certificate_arn)
     }
 
     /// Every certificate this resource is using.
     fn in_use(&self) -> impl Iterator<Item = &String> {
-        self.held.iter().chain(self.releasing.keys())
+        self.held.keys().chain(self.releasing.keys())
+    }
+
+    /// When this resource was last recorded as referencing `certificate_arn`, or `None`
+    /// when it is not using that certificate at all.
+    fn observed_at(&self, certificate_arn: &str) -> Option<SystemTime> {
+        self.held.get(certificate_arn).copied().or_else(|| {
+            self.releasing
+                .get(certificate_arn)
+                .map(|given_up| given_up.observed_at)
+        })
     }
 
     /// Whether the resource is using nothing at all, so its entry carries no fact.
@@ -112,7 +136,7 @@ impl ResourceAssociations {
             let earliest = self
                 .releasing
                 .iter()
-                .min_by_key(|(_, due_at)| **due_at)
+                .min_by_key(|(_, given_up)| given_up.due_at)
                 .map(|(certificate_arn, _)| certificate_arn.clone());
             match earliest {
                 Some(certificate_arn) => {
@@ -153,7 +177,9 @@ impl CertificateAssociationDirectory {
     pub fn materialize_due(&mut self, now: SystemTime) {
         let by_resource = &mut self.by_resource;
         by_resource.retain(|_, associations| {
-            associations.releasing.retain(|_, due_at| *due_at > now);
+            associations
+                .releasing
+                .retain(|_, given_up| given_up.due_at > now);
             !associations.is_idle()
         });
         // The eviction order holds the same resources the records do.
@@ -184,11 +210,12 @@ impl CertificateAssociationDirectory {
         let release_due_at = now + settles_in.min(MAX_RELEASE_DELAY);
         // Taken from the iterator under the ceiling, so one call cannot collect an
         // unbounded number of ARNs into memory on its way to being bounded.
-        let held: BTreeSet<String> = certificate_arns
+        let held: BTreeMap<String, SystemTime> = certificate_arns
             .into_iter()
             .map(|arn| arn.as_ref().trim().to_string())
             .filter(|arn| !arn.is_empty())
             .take(MAX_CERTIFICATES_PER_RESOURCE)
+            .map(|certificate_arn| (certificate_arn, now))
             .collect();
         let resource_arn = resource_arn.trim();
         let fresh = !self.by_resource.contains_key(resource_arn);
@@ -196,16 +223,25 @@ impl CertificateAssociationDirectory {
         // What this entry already owed: applied here, so a resource written over and
         // over cannot accumulate releases that have long since fallen due. The sweep
         // over every entry is [`Self::materialize_due`], which every reader calls.
-        associations.releasing.retain(|_, due_at| *due_at > now);
-        for given_up in associations.held.difference(&held) {
-            associations
-                .releasing
-                .insert(given_up.clone(), release_due_at);
+        associations
+            .releasing
+            .retain(|_, given_up| given_up.due_at > now);
+        for (certificate_arn, observed_at) in &associations.held {
+            if held.contains_key(certificate_arn) {
+                continue;
+            }
+            associations.releasing.insert(
+                certificate_arn.clone(),
+                GivenUp {
+                    due_at: release_due_at,
+                    observed_at: *observed_at,
+                },
+            );
         }
         // A certificate the resource references again is not being given up.
         associations
             .releasing
-            .retain(|certificate_arn, _| !held.contains(certificate_arn));
+            .retain(|certificate_arn, _| !held.contains_key(certificate_arn));
         associations.held = held;
         associations.enforce_ceiling();
         if associations.is_idle() {
@@ -240,6 +276,24 @@ impl CertificateAssociationDirectory {
             .iter()
             .filter(|(_, associations)| associations.uses(certificate_arn))
             .map(|(resource_arn, _)| resource_arn.clone())
+            .collect()
+    }
+
+    /// The resources using `certificate_arn`, each with the instant it was last recorded
+    /// as referencing the certificate, in ARN order — what the certificate was OBSERVED in
+    /// use by, for a reader that reports each USE rather than only which resources hold
+    /// one.
+    ///
+    /// The instant is the one the owning service recorded the reference at, so two reads
+    /// of one use report the same instant and a reference recorded again moves it forward.
+    pub fn usages_of(&self, certificate_arn: &str) -> Vec<(String, SystemTime)> {
+        self.by_resource
+            .iter()
+            .filter_map(|(resource_arn, associations)| {
+                associations
+                    .observed_at(certificate_arn)
+                    .map(|observed_at| (resource_arn.clone(), observed_at))
+            })
             .collect()
     }
 
@@ -333,6 +387,63 @@ mod tests {
             BTreeSet::from([certificate(1), certificate(2)]),
             "case the whole set: expected every referenced certificate once, got {:?}",
             directory.certificates_in_use()
+        );
+    }
+
+    /// Each USE carries when the owning service last recorded it, so a reader that reports
+    /// the uses themselves — not only which resources hold one — has an instant per use: the
+    /// one the reference was recorded at, moved forward by a reference recorded again and
+    /// carried over while the reference is being given up.
+    #[test]
+    fn each_use_carries_the_instant_it_was_last_recorded_at() {
+        let mut directory = CertificateAssociationDirectory::default();
+        let first = at();
+        directory.record_resource(&resource(1), [certificate(0)], first, SETTLES_IN);
+        let later = first + Duration::from_secs(30);
+        directory.record_resource(&resource(0), [certificate(0)], later, SETTLES_IN);
+
+        assert_eq!(
+            directory.usages_of(&certificate(0)),
+            vec![(resource(0), later), (resource(1), first)],
+            "case two resources recorded at different instants: expected each use with its \
+             own instant in ARN order, got {:?}",
+            directory.usages_of(&certificate(0))
+        );
+        assert!(
+            directory.usages_of(&certificate(9)).is_empty(),
+            "case a certificate nothing references: expected no use, got {:?}",
+            directory.usages_of(&certificate(9))
+        );
+
+        // Recorded again: the use is the same one, last observed later.
+        let again = later + Duration::from_secs(30);
+        directory.record_resource(&resource(1), [certificate(0)], again, SETTLES_IN);
+        assert_eq!(
+            directory.usages_of(&certificate(0)),
+            vec![(resource(0), later), (resource(1), again)],
+            "case a reference recorded again: expected the later instant, got {:?}",
+            directory.usages_of(&certificate(0))
+        );
+
+        // Given up, and still presenting it until the release falls due: the instant stays
+        // the last one it was recorded at rather than moving to the release.
+        let given_up_at = again + Duration::from_secs(30);
+        directory.record_resource(&resource(1), [certificate(1)], given_up_at, SETTLES_IN);
+        assert_eq!(
+            directory.usages_of(&certificate(0)),
+            vec![(resource(0), later), (resource(1), again)],
+            "case a reference being given up: expected the instant it was last recorded at, \
+             got {:?}",
+            directory.usages_of(&certificate(0))
+        );
+
+        // Once the release falls due the use is gone.
+        directory.materialize_due(given_up_at + SETTLES_IN + Duration::from_secs(1));
+        assert_eq!(
+            directory.usages_of(&certificate(0)),
+            vec![(resource(0), later)],
+            "case a release that fell due: expected only the reference still held, got {:?}",
+            directory.usages_of(&certificate(0))
         );
     }
 

@@ -726,13 +726,12 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
         );
     }
 
-    // The VALUE half: a list EMPTY at the floor the map's value shape declares
+    // The VALUE half: a list outside the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
     // gives a value of `WriteRequests`, `@length` 1..25) states the same rendering of the same
-    // map — one rendering for every clause about that member. A list PAST the ceiling is
-    // reported at the path down to that list instead, naming the end it broke and echoing
-    // nothing (`tests/all/refusal_violation_sets_and_classes.rs` spans that form).
-    for (case, count) in [("an empty list", 0_usize)] {
+    // map — one rendering for every clause about that member — at either end of the bound: a
+    // list carrying no write at all and a list past the most it may carry alike.
+    for (case, count) in [("an empty list", 0_usize), ("a list past the bound", 26_usize)] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
@@ -755,28 +754,6 @@ async fn a_batched_write_quotes_its_request_map_in_one_rendering() {
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
-
-    // A list PAST that ceiling is reported at the path down to THAT LIST, stating the `@length`
-    // maximum its own shape declares and echoing nothing: one end of the bound, one clause.
-    let past: Vec<Value> = (0..26)
-        .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
-        .collect();
-    let stated = refusal(
-        &router,
-        "a list past the bound",
-        "BatchWriteItem",
-        json!({"RequestItems": {"RefusalTextBatched": past}}),
-    )
-    .await;
-    let expected = validation_envelope(&[
-        "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: Member \
-         must have length less than or equal to 25"
-            .to_string(),
-    ]);
-    assert_eq!(
-        stated, expected,
-        "case \"a list past the bound\": expected {expected:?}, got {stated:?}"
-    );
 
     // The control: a map whose key names the table and whose list is inside the bound is
     // served, so the rows above are about the member's own constraints.

@@ -12,10 +12,13 @@
 //!
 //! RULE under test: a task run is addressed by its parent `TransformId` and the `TaskRunId`
 //! the start minted, so an address this account cannot resolve — either half of it — is the
-//! operation's modelled `EntityNotFoundException`; a run the service is still working through
-//! is asked to stop, which is observable as the `STOPPING` status the cancel reports and a
-//! later read reports with it, and the clock then owes that run `STOPPED`; and a run with no
-//! task left to stop is the modelled `InvalidInputException`.
+//! operation's modelled `EntityNotFoundException`; and "you can cancel a machine learning task
+//! run at any time", so an address that DOES resolve is served whatever status the run stands
+//! in: a run the service is still working through — one that has only just started and one
+//! whose task is under way alike — is asked to stop, which is observable as the `STOPPING`
+//! status the cancel reports and a later read reports with it, and the clock then owes that
+//! run `STOPPED`, while a run with no task left to stop is reported in the status it really is
+//! in and left exactly as it was.
 //!
 //! The recorded case — one absent transform id and one absent run id — is TWO rows of the
 //! miss table below; the rows differ along the form of the id that resolves to nothing, which
@@ -29,13 +32,14 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    messages, ComAmazonawsGlueAwsglueState, ML_TASK_RUN_STATUS_STARTING,
-    ML_TASK_RUN_STATUS_STOPPED, ML_TASK_RUN_STATUS_STOPPING, ML_TASK_RUN_STATUS_TIMEOUT,
+    messages, ComAmazonawsGlueAwsglueState, ML_TASK_RUN_STATUS_RUNNING,
+    ML_TASK_RUN_STATUS_STARTING, ML_TASK_RUN_STATUS_STOPPED, ML_TASK_RUN_STATUS_STOPPING,
+    ML_TASK_RUN_STATUS_TIMEOUT,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::job_runs::{already_past, emulator_with_engine, far_future};
-use crate::ml_task_runs::start_labeling_run;
+use crate::job_runs::{emulator_with_engine, far_future};
+use crate::ml_task_runs::{start_labeling_run, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, error_code, error_message, ok};
 
@@ -79,7 +83,7 @@ fn status_of(case: &str, run: &Value) -> String {
 /// waiting on the wall clock. The transition is owed by the clock, so moving its due instant
 /// is the same thing as the instant arriving.
 fn make_owed_status_due(engine: &Arc<engine::InMemoryEngine>) {
-    move_owed_status_to(engine, already_past());
+    move_owed_status_to(engine, walk_already_past());
 }
 
 /// The other direction: hold every unsettled task run in the status it stands in, by pushing
@@ -295,11 +299,12 @@ async fn a_cancel_of_an_address_that_resolves_to_nothing_is_the_modelled_miss() 
     }
 }
 
-/// A run with no task left to stop is the modelled refusal, and it is still the run it was:
-/// the rows span a run this operation already cancelled, one the clock has already stopped,
-/// and one the clock ended on its own.
+/// A cancel is served whatever status the run stands in: a run with no task left to stop is
+/// reported in the status it is really in and is left exactly as it was — the rows span a run
+/// this operation already cancelled, one the clock has already stopped, and one the clock
+/// ended on its own.
 #[tokio::test]
-async fn a_cancel_of_a_run_with_no_task_left_is_the_modelled_refusal() {
+async fn a_cancel_of_a_run_with_no_task_left_reports_the_status_it_stands_in() {
     let (router, engine) = emulator_with_engine();
     let transform = given_transform(&router, "cancel-finished", json!({})).await;
 
@@ -321,13 +326,23 @@ async fn a_cancel_of_a_run_with_no_task_left_is_the_modelled_refusal() {
     );
     let (status, body) = cancel(&router, &transform, &stopping).await;
     assert_eq!(
-        status, 400,
-        "case already stopping: expected 400, got {status} with {body}"
+        status, 200,
+        "case already stopping: a cancel is served at any time, got {status} with {body}"
     );
     assert_eq!(
-        error_message(&body),
-        messages::ML_TASK_RUN_CANNOT_BE_CANCELLED,
-        "case already stopping: expected the not-cancellable refusal, got {body}"
+        body,
+        json!({
+            "TransformId": transform,
+            "TaskRunId": stopping,
+            "Status": ML_TASK_RUN_STATUS_STOPPING,
+        }),
+        "case already stopping: the cancel reports the status the run stands in, got {body}"
+    );
+    let after = get_run(&router, &transform, &stopping).await;
+    assert_eq!(
+        after, before,
+        "case already stopping: a cancel with no task to stop must change nothing, expected \
+         {before}, got {after}"
     );
 
     // A run that has STOPPED, and a run the clock terminated without any cancel.
@@ -350,28 +365,92 @@ async fn a_cancel_of_a_run_with_no_task_left_is_the_modelled_refusal() {
         let before = get_run(&router, &transform, run_id).await;
         let (status, body) = cancel(&router, &transform, run_id).await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected 400, got {status} with {body}"
-        );
-        assert!(
-            error_code(&body).contains("InvalidInputException"),
-            "case {case}: expected InvalidInputException, got {body}"
+            status, 200,
+            "case {case}: a cancel is served at any time, got {status} with {body}"
         );
         assert_eq!(
-            error_message(&body),
-            messages::ML_TASK_RUN_CANNOT_BE_CANCELLED,
-            "case {case}: expected the not-cancellable refusal, got {body}"
+            body,
+            json!({
+                "TransformId": transform,
+                "TaskRunId": run_id,
+                "Status": expected_status,
+            }),
+            "case {case}: the cancel reports the status the run stands in, got {body}"
         );
 
         let after = get_run(&router, &transform, run_id).await;
         assert_eq!(
             after, before,
-            "case {case}: a refused cancel must change nothing, expected {before}, got {after}"
+            "case {case}: a cancel with no task to stop must change nothing, expected {before}, \
+             got {after}"
         );
         assert_eq!(
             status_of(case, &after),
             expected_status,
             "case {case}: the run stands where it stood, got {after}"
         );
+    }
+}
+
+/// A run whose task is UNDER WAY is one a cancel still has a task to stop: the status a
+/// started run moves on to is not an end, so the cancel reaches it exactly as it reaches a run
+/// that has only just started, and the clock then owes that run `STOPPED`.
+#[tokio::test]
+async fn a_cancel_stops_a_run_whose_task_is_under_way() {
+    let (router, engine) = emulator_with_engine();
+    let transform = given_transform(&router, "cancel-under-way", json!({})).await;
+    let run_id = start_labeling_run(&router, &transform, OUTPUT_PATH).await;
+    // The walk from the status a start records to the status of a task under way is the
+    // clock's ([`crate::ml_task_runs`] pins it); this row is about the CANCEL, so the run is
+    // put under way through the store and held there.
+    hold_runs_in_flight(&engine);
+    put_under_way(&engine, &run_id);
+
+    let read = get_run(&router, &transform, &run_id).await;
+    assert_eq!(
+        status_of("under way", &read),
+        ML_TASK_RUN_STATUS_RUNNING,
+        "the run is under way before the cancel, got {read}"
+    );
+
+    let (status, body) = cancel(&router, &transform, &run_id).await;
+    assert_eq!(
+        status, 200,
+        "a run under way is cancellable, got {status} with {body}"
+    );
+    assert_eq!(
+        body,
+        json!({
+            "TransformId": transform,
+            "TaskRunId": run_id,
+            "Status": ML_TASK_RUN_STATUS_STOPPING,
+        }),
+        "the cancel reports the run it asked to stop, got {body}"
+    );
+
+    make_owed_status_due(&engine);
+    let ended = get_run(&router, &transform, &run_id).await;
+    assert_eq!(
+        status_of("under way", &ended),
+        ML_TASK_RUN_STATUS_STOPPED,
+        "the clock owes a cancelled run STOPPED, got {ended}"
+    );
+    assert_eq!(
+        ended.get("ErrorString"),
+        None,
+        "a cancelled run failed on nothing, got {ended}"
+    );
+}
+
+/// Put the run `run_id` in the status a task under way stands in, the way the clock would.
+fn put_under_way(engine: &Arc<engine::InMemoryEngine>, run_id: &str) {
+    let state = engine.state::<ComAmazonawsGlueAwsglueState>();
+    let mut store = state.lock();
+    for transform in store.ml_transforms.values_mut() {
+        for run in &mut transform.task_runs {
+            if run.id == run_id {
+                run.status = ML_TASK_RUN_STATUS_RUNNING.to_string();
+            }
+        }
     }
 }

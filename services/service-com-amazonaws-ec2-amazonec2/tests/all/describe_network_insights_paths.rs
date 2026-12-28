@@ -1169,53 +1169,60 @@ async fn a_dry_run_reports_the_permitted_outcome_and_no_path() {
     );
 }
 
-/// RULE 6: a dry run asks whether the request WOULD have worked, so one that would have been
-/// refused is refused with THAT reason rather than reported as permitted. The rows are an id
-/// naming no path of the account, an undocumented filter name, a page size past the published
-/// bound and a token this service did not issue.
+/// RULE 6: a dry run asks whether the request WOULD have worked, so one the describe's own
+/// reading of the request would have refused is refused with THAT reason rather than reported
+/// as permitted. A value held to a rule the MODEL declares is a different matter: the request
+/// is not made, so that value is never read at all and the probe's own verdict is what such a
+/// request is answered (`dry_run_precedes_modelled_value_rules.rs` owns that rule). The rows
+/// are an id naming no path of the account, an undocumented filter name, a token this service
+/// did not issue — each read by the describe — and a page size outside the `@range` its member
+/// publishes, which it never reaches.
 #[tokio::test]
 async fn a_dry_run_that_would_have_been_refused_gets_that_reason() {
     let (router, engine) = super::ec2_query::emulator();
     seed(&engine);
 
-    let cases: Vec<(&str, Vec<Param>, &str)> = vec![
+    let cases: Vec<(&str, Vec<Param>, u16, &str)> = vec![
         (
             "an unknown path id",
             indexed("NetworkInsightsPathId", &[UNKNOWN_PATH_ID]),
+            400,
             INVALID_NETWORK_INSIGHTS_PATH_ID_NOT_FOUND,
         ),
         (
             "an undocumented filter",
             filters(&[("tag:Name", &["east-west"])]),
+            400,
             INVALID_FILTER,
         ),
         (
             "a page size past the published bound",
             vec![param("MaxResults", "101")],
-            // `NetworkInsightsMaxResults` is a modelled `range 1..100`, so the BOUNDARY
-            // validator refuses this before the handler runs — with EC2's own code for a
-            // page size the operation will not page with.
-            "InvalidMaxResults",
+            // `NetworkInsightsMaxResults` is a modelled `range 1..100`, so the page size is one
+            // of the values a dry run never has read: the probe is answered first.
+            DRY_RUN_STATUS,
+            DRY_RUN_OPERATION,
         ),
         (
             "a token this service did not issue",
             vec![param("NextToken", "not-a-token")],
+            400,
             INVALID_PAGINATION_TOKEN,
         ),
     ];
 
-    for (case, params, expected_code) in cases {
+    for (case, params, expected_status, expected_code) in cases {
         let mut dry = params.clone();
         dry.push(param("DryRun", "true"));
         let (status, body) = describe(&router, &dry).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
         assert_eq!(
             error_code(&body),
             expected_code,
-            "case {case:?}: expected {expected_code} rather than a permitted dry run, got {body}"
+            "case {case:?}: expected {expected_code}, got {body}"
         );
     }
 }

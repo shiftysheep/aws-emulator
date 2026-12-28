@@ -386,8 +386,8 @@ async fn both_rollout_paths_resolve_one_pair_the_same_way() {
                 // A trajectory `CompleteRollout` has not sealed admits no reward
                 // transition.
                 _ => (
-                    409,
-                    "ConflictException",
+                    400,
+                    "ValidationException",
                     format!(
                         "Cannot transition trajectory {} to reward_received from current status: \
                          in_progress",

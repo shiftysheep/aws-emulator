@@ -18,6 +18,11 @@
 //!   association exists and refused again once it is removed. The ARNs are named in the order
 //!   SES states the resources: the configuration set the message is sent through, the identity
 //!   it is sent from, then the stored template its content names.
+//! * The refusal aggregates EVERY referenced resource the tenant holds no association to in
+//!   one sentence, and only the resources the request actually references: a send naming no
+//!   configuration set is refused for the identity it is sent from alone. The list shrinks as
+//!   the associations are created, a refused send creates none of them, and the identical
+//!   request naming no tenant is served with a `MessageId` of its own.
 //! * A send names a MAILBOX and SES answers it with an IDENTITY: the identity whose
 //!   verification proves the mailbox, which for an address a verified domain identity of the
 //!   account covers is THAT DOMAIN. So the domain is the resource the tenant has to hold, a
@@ -212,6 +217,39 @@ impl Ses {
             Some(json!({"TenantName": tenant_name, "ResourceArn": resource_arn})),
         )
         .await
+    }
+
+    /// The `ResourceArn` of every resource `ListTenantResources` reports for `tenant_name`,
+    /// in the order reported: what the tenant actually holds, which a refused send must leave
+    /// exactly as it found it.
+    async fn listed_resources(&self, tenant_name: &str) -> Vec<String> {
+        let listed = self
+            .call(
+                "POST",
+                "/v2/email/tenants/resources/list",
+                Some(json!({"TenantName": tenant_name})),
+            )
+            .await;
+        assert_eq!(
+            listed.status, 200,
+            "expected HTTP 200 from ListTenantResources, got {} {:?}",
+            listed.status, listed.body
+        );
+        listed
+            .body
+            .get("TenantResources")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| {
+                        row.get("ResourceArn")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// `UpdateReputationEntityCustomerManagedStatus` over the tenant's own entity, which is
@@ -844,6 +882,192 @@ async fn a_send_through_a_tenant_whose_sending_is_disabled_is_rejected_until_it_
             "case {case:?}: expected the reinstated tenant to admit the send, got {} {:?}",
             served_again.status,
             served_again.body
+        );
+    }
+}
+
+/// Which of the OPTIONAL resources a send may reference its request names — the one thing
+/// that decides which ARNs a tenant refusal aggregates, since the identity a send is sent
+/// from is referenced by every send.
+#[derive(Debug, Clone, Copy)]
+enum Referenced {
+    /// Neither: a simple message naming no configuration set, so the identity it is sent
+    /// from is the only resource it references.
+    IdentityAlone,
+    /// A simple message sent through the configuration set.
+    ConfigurationSet,
+    /// A templated message naming no configuration set.
+    Template,
+    /// Both: sent through the configuration set, rendered from the stored template.
+    ConfigurationSetAndTemplate,
+}
+
+impl Referenced {
+    fn names_configuration_set(self) -> bool {
+        matches!(
+            self,
+            Referenced::ConfigurationSet | Referenced::ConfigurationSetAndTemplate
+        )
+    }
+
+    fn names_template(self) -> bool {
+        matches!(
+            self,
+            Referenced::Template | Referenced::ConfigurationSetAndTemplate
+        )
+    }
+
+    /// This row's `SendEmail` request, through `tenant` when one is named.
+    fn body(self, tenant: Option<&str>) -> Value {
+        let content = if self.names_template() {
+            json!({"Template": {
+                "TemplateName": TEMPLATE,
+                "TemplateData": "{\"name\":\"Ada\"}",
+            }})
+        } else {
+            json!({"Simple": {
+                "Subject": {"Data": "hi"},
+                "Body": {"Text": {"Data": "hello"}},
+            }})
+        };
+        let mut body = json!({
+            "FromEmailAddress": SENDER,
+            "Destination": {"ToAddresses": [RECIPIENT]},
+            "Content": content,
+        });
+        if self.names_configuration_set() {
+            body["ConfigurationSetName"] = json!(CONFIGURATION_SET);
+        }
+        if let Some(tenant) = tenant {
+            body["TenantName"] = json!(tenant);
+        }
+        body
+    }
+
+    /// The ARNs this row's request references, in the order SES states the resources: the
+    /// configuration set it is sent through, the identity it is sent from, then the stored
+    /// template its content names.
+    fn referenced_arns(self) -> Vec<String> {
+        let mut arns = Vec::new();
+        if self.names_configuration_set() {
+            arns.push(resource_arn("configuration-set", CONFIGURATION_SET));
+        }
+        arns.push(resource_arn("identity", SENDER_DOMAIN));
+        if self.names_template() {
+            arns.push(resource_arn("template", TEMPLATE));
+        }
+        arns
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_refusal_aggregates_exactly_the_resources_the_request_references() {
+    for referenced in [
+        Referenced::IdentityAlone,
+        Referenced::ConfigurationSet,
+        Referenced::Template,
+        Referenced::ConfigurationSetAndTemplate,
+    ] {
+        let case = format!("{referenced:?}");
+        let (ses, _tenant_arn) = seeded().await;
+
+        // Nothing is associated, so the refusal names every resource this request
+        // references and nothing it does not: a row naming no configuration set is refused
+        // for the identity alone, never for a set it never sent through.
+        let mut missing = referenced.referenced_arns();
+        let logged_before = ses.logged_messages();
+        let refused = ses.send(referenced.body(Some(TENANT))).await;
+        let expected: Vec<&str> = missing.iter().map(String::as_str).collect();
+        assert_eq!(
+            (
+                refused.status,
+                refused.error_code(),
+                refused.message()
+            ),
+            (
+                400,
+                "AccessDeniedException".to_string(),
+                not_associated(&expected)
+            ),
+            "case {case:?}: expected the refusal to name exactly the referenced resources, \
+             got {} {:?}",
+            refused.status,
+            refused.body
+        );
+
+        // A refused send is not a send: nothing is minted, nothing is logged, and the
+        // associations the caller still has to make are exactly the ones it had before.
+        assert!(
+            refused.text("/MessageId").is_empty(),
+            "case {case:?}: a refused send mints no MessageId, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            ses.logged_messages(),
+            logged_before,
+            "case {case:?}: a refused send appends no message to the log, got {}",
+            ses.logged_messages()
+        );
+        assert!(
+            ses.listed_resources(TENANT).await.is_empty(),
+            "case {case:?}: a refused send creates no association, got {:?}",
+            ses.listed_resources(TENANT).await
+        );
+
+        // The identical request naming no tenant is a send of the account itself, so it is
+        // served whatever the tenant holds.
+        let untenanted = ses.send(referenced.body(None)).await;
+        let first_message_id = untenanted.text("/MessageId");
+        assert!(
+            !first_message_id.is_empty(),
+            "case {case:?}: the same request naming no tenant must be served, got {} {:?}",
+            untenanted.status,
+            untenanted.body
+        );
+
+        // The list SHRINKS as the associations are created, one at a time and in request
+        // order, so the caller can act on the refusal until nothing is left to grant.
+        while let Some(granted_arn) = (missing.len() > 1).then(|| missing.remove(0)) {
+            let granted = ses.associate(TENANT, &granted_arn).await;
+            assert_eq!(
+                granted.status, 200,
+                "case {case:?}: expected {granted_arn} to be associated, got {} {:?}",
+                granted.status, granted.body
+            );
+            let still_missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+            let still_refused = ses.send(referenced.body(Some(TENANT))).await;
+            assert_eq!(
+                (still_refused.status, still_refused.message()),
+                (400, not_associated(&still_missing)),
+                "case {case:?}: expected the refusal to name only {still_missing:?} once \
+                 {granted_arn} is associated, got {} {:?}",
+                still_refused.status,
+                still_refused.body
+            );
+        }
+
+        // Granted the last one, the tenant admits the send — and each accepted send is its
+        // own message.
+        let last_arn = missing.remove(0);
+        let granted = ses.associate(TENANT, &last_arn).await;
+        assert_eq!(
+            granted.status, 200,
+            "case {case:?}: expected {last_arn} to be associated, got {} {:?}",
+            granted.status, granted.body
+        );
+        let served = ses.send(referenced.body(Some(TENANT))).await;
+        let second_message_id = served.text("/MessageId");
+        assert!(
+            !second_message_id.is_empty(),
+            "case {case:?}: expected the send to be served once {last_arn} is associated, got \
+             {} {:?}",
+            served.status,
+            served.body
+        );
+        assert_ne!(
+            second_message_id, first_message_id,
+            "case {case:?}: each accepted send reports its own MessageId, got \
+             {second_message_id:?} twice"
         );
     }
 }

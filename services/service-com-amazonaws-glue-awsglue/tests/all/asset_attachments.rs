@@ -351,9 +351,10 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
     }
 
     // "A unique, case-sensitive identifier that you provide to ensure the idempotency of the
-    // request": the retry of a tokened write is answered with the record that write stored,
-    // so a retry carrying another document does NOT replace it — while the same write under
-    // another token does.
+    // request": the token names ONE request, so a write carrying it and ANOTHER document is no
+    // retry of that write — it is refused and the stored attachment is left as it was — while
+    // the same write under another token is a write of its own and does replace it
+    // (`tests/all/catalog_client_tokens.rs` pins the whole rule).
     let tokened = json!({
         "AssetIdentifier": &asset,
         "AttachmentName": "tokened",
@@ -364,7 +365,16 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
     ok(&router, "PutAttachment", &crate::wire::written_as_reported(&tokened)).await;
     let mut retried = tokened.clone();
     retried["Content"] = json!(r#"{"token":"retried"}"#);
-    ok(&router, "PutAttachment", &crate::wire::written_as_reported(&retried)).await;
+    let (status, body) = call(
+        &router,
+        "PutAttachment",
+        &crate::wire::written_as_reported(&retried),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case a reused token carrying another document: expected 400, got {status} with {body}"
+    );
     let read = get_asset(&router, &asset).await;
     assert_eq!(
         attachments("a retried tokened write", &read)

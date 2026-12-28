@@ -67,11 +67,15 @@ use std::time::{Duration, SystemTime};
 
 use ::indexmap::{IndexMap, IndexSet};
 
+use super::glue_catalog::{
+    catalog_columns, path_separates_runs, register_run_output, schema_version_folder,
+    CatalogRegistration, CatalogedOutput,
+};
 use super::profiles_destination::{deliver_profile_objects, ProfilesDelivery};
 use super::{nothing_transferred, ExecutionOutcome, ExecutionStatus, Flow};
 use crate::ops::types::{
-    CustomerProfilesDestinationProperties, ErrorInfo, ExecutionResult, S3DestinationProperties,
-    S3SourceProperties, Task,
+    CustomerProfilesDestinationProperties, ErrorInfo, ExecutionResult, GlueDataCatalogConfig,
+    S3DestinationProperties, S3SourceProperties, Task,
 };
 
 /// One field NAME, shared by every record that carries it.
@@ -490,6 +494,15 @@ pub struct RunPlan {
     /// Whether a run of this flow PULLS a window of new or updated records from its
     /// source — see [`Flow::pulls_incrementally`].
     incremental_pull: bool,
+    /// The version of the flow's DATA SCHEMA a run of it transfers under, which is one of the
+    /// folders its output stands in and the table the run registers in a Data Catalog.
+    schema_version: i64,
+    /// When the flow was created, which the table standing for its newest schema version is
+    /// named after ([`super::glue_catalog`]).
+    created_at: SystemTime,
+    /// The Data Catalog the flow's definition asks its output to be registered in, or `None`
+    /// for a flow that asks for no registration at all.
+    catalog: Option<GlueDataCatalogConfig>,
 }
 
 /// The `dataPullMode` of a scheduled flow whose every run transfers only what changed
@@ -545,6 +558,12 @@ impl Flow {
             tasks: self.tasks.clone(),
             encryption_key_arn: self.kms_arn.clone(),
             incremental_pull: self.pulls_incrementally(),
+            schema_version: self.schema_version,
+            created_at: self.created_at,
+            catalog: self
+                .metadata_catalog_config
+                .as_ref()
+                .and_then(|config| config.glue_data_catalog.clone()),
         })
     }
 
@@ -589,6 +608,13 @@ struct Written {
     bucket: String,
     key: String,
     file_type: String,
+    /// The folder, below the bucket, the files of the flow's CURRENT schema version stand in —
+    /// the key above the run's own segment. What a Data Catalog table of that version stands at
+    /// ([`super::glue_catalog`]).
+    folder: String,
+    /// Whether this destination's path separates the RUNS, which is what gives one run a table of
+    /// its own in a Data Catalog.
+    separates_runs: bool,
 }
 
 /// What the READ phase of a run took out of the object store: the source bodies, the
@@ -607,6 +633,9 @@ struct ReadSource {
 struct Prepared {
     files: Vec<Vec<u8>>,
     records: i64,
+    /// Every field the records this run transferred carry, in the order the output files write
+    /// them — the columns of a table registered over that output.
+    columns: Vec<String>,
     /// One rendered object per record, for a run with a destination that INGESTS records
     /// ([`RunPlan::profile_destinations`]); empty for a run that writes only files, which
     /// needs no second rendering of what it already encoded.
@@ -692,6 +721,38 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
         Err(reason) => return failed(reason),
     };
 
+    // What the run wrote, REGISTERED in the Data Catalog the flow's definition names — after the
+    // files, on no lock, because the catalog is another service's store and the tables it holds
+    // describe data that is already standing at its location. A flow naming no catalog registers
+    // nothing.
+    let metadata_catalog_details = match &plan.catalog {
+        Some(catalog) => {
+            let registration = CatalogRegistration {
+                catalog,
+                flow_name: &plan.flow_name,
+                created_at: plan.created_at,
+                schema_version: plan.schema_version,
+                execution_id,
+                columns: catalog_columns(&plan.tasks, &prepared.columns),
+                outputs: read
+                    .written
+                    .iter()
+                    .map(|written| CatalogedOutput {
+                        bucket: written.bucket.clone(),
+                        schema_version_prefix: written.folder.clone(),
+                        execution_prefix: written.key.clone(),
+                        file_type: written.file_type.clone(),
+                        separates_runs: written.separates_runs,
+                    })
+                    .collect(),
+            };
+            Some(
+                register_run_output(ctx, &super::request_region(ctx.parts()), &registration).await,
+            )
+        }
+        None => None,
+    };
+
     // The records a Customer Profiles destination takes, handed to the service that owns the
     // domain — after the files, and on no lock, because that service writes its own store and
     // reports what it could not key on its domain's dead-letter queue.
@@ -743,6 +804,7 @@ pub async fn perform_run<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
         // reports neither bound rather than describing a data pull as having happened.
         data_pull_start_time: plan.incremental_pull.then_some(started_at),
         data_pull_end_time: plan.incremental_pull.then_some(data_pull_end_time),
+        metadata_catalog_details,
     }
 }
 
@@ -809,15 +871,19 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             let Some(bucket) = store.bucket(&destination.bucket_name) else {
                 return Err(NO_DESTINATION_BUCKET);
             };
+            let folder = destination_folder(
+                destination.bucket_prefix.as_deref(),
+                &plan.flow_name,
+                destination,
+                plan.schema_version,
+            );
             written.push((
                 Written {
                     bucket: destination.bucket_name.clone(),
-                    key: destination_key(
-                        destination.bucket_prefix.as_deref(),
-                        &plan.flow_name,
-                        execution_id,
-                    ),
+                    key: destination_key(&folder, execution_id),
                     file_type: output_file_type(destination).to_string(),
+                    folder,
+                    separates_runs: path_separates_runs(destination),
                 },
                 bucket.policy.clone(),
             ));
@@ -904,6 +970,7 @@ fn prepare(
     Ok(Prepared {
         files,
         records: records.len() as i64,
+        columns: columns.iter().map(|column| column.to_string()).collect(),
         ingested: ingested_objects(&records, ingests_records, budget)?,
     })
 }
@@ -1124,6 +1191,8 @@ fn failed(message: &str) -> ExecutionOutcome {
         // No data-pull window: nothing was pulled.
         data_pull_start_time: None,
         data_pull_end_time: None,
+        // Nothing was transferred, so nothing was registered in a catalog either.
+        metadata_catalog_details: None,
     }
 }
 
@@ -1311,23 +1380,45 @@ fn object_encryption(
     )
 }
 
-/// The key a run writes its file at: the destination prefix, then the flow, then the run
-/// that produced the file — three segments, with no further path element and no file-name
-/// extension.
+/// The FOLDER a run writes its file in: the destination prefix, then the flow, then the path
+/// elements the destination's own `pathPrefixHierarchy` declares.
 ///
-/// The run's own identifier is the LAST segment, so two runs of one flow never overwrite
-/// each other's output and a reader can tell which run wrote what; the flow name is above
-/// it, so two flows writing under one prefix stay apart. A destination naming no prefix
-/// writes at the top of the bucket.
-fn destination_key(prefix: Option<&str>, flow_name: &str, execution_id: &str) -> String {
-    let within_flow = format!("{flow_name}/{execution_id}");
-    match prefix
+/// The flow name is above the rest, so two flows writing under one prefix stay apart. Below it
+/// stand the folders the definition asked for: `SCHEMA_VERSION` "[t]he version number of your
+/// data schema" is written in the Hive-compatible `name=value` form, so a reader of the output
+/// resolves the version from the path — and a Data Catalog table of that version has a location
+/// to stand at ([`super::glue_catalog`]). `EXECUTION_ID` needs no folder of its own: the run's
+/// identifier is already the last segment of every key a run writes ([`destination_key`]).
+/// A destination naming no prefix writes at the top of the bucket.
+fn destination_folder(
+    prefix: Option<&str>,
+    flow_name: &str,
+    destination: &S3DestinationProperties,
+    schema_version: i64,
+) -> String {
+    let mut folder = match prefix
         .map(|prefix| prefix.trim_end_matches('/'))
         .filter(|prefix| !prefix.is_empty())
     {
-        Some(prefix) => format!("{prefix}/{within_flow}"),
-        None => within_flow,
+        Some(prefix) => format!("{prefix}/{flow_name}"),
+        None => flow_name.to_string(),
+    };
+    if super::glue_catalog::path_prefix_hierarchy(destination)
+        .iter()
+        .any(|element| element == super::glue_catalog::PATH_PREFIX_SCHEMA_VERSION)
+    {
+        folder.push('/');
+        folder.push_str(&schema_version_folder(schema_version));
     }
+    folder
+}
+
+/// The key a run writes its file at: the folder that run writes in, then the run itself.
+///
+/// The run's own identifier is the LAST segment, so two runs of one flow never overwrite each
+/// other's output and a reader can tell which run wrote what.
+fn destination_key(folder: &str, execution_id: &str) -> String {
+    format!("{folder}/{execution_id}")
 }
 
 /// The file type a source location's files are read as: the one its input format declares,

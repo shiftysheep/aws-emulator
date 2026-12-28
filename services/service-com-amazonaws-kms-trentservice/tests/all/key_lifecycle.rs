@@ -914,8 +914,10 @@ async fn schedule_key_deletion_honours_the_documented_waiting_period() {
     }
 
     // Rows outside the documented window, each refused before anything changes. The
-    // refusal carries NO message: the member's own documentation is the whole of what is
-    // wrong with the value, and KMS does not restate it on the wire (recorded behavior).
+    // refusal names the member and the two bounds it enforces — the same sentence on
+    // either side of the window, since what is wrong with the value is that it is not in
+    // the window.
+    let out_of_window = "PendingWindowInDays must be between 7 and 30";
     let metadata = create_key(&router, &json!({"Description": "untouched"})).await;
     let key_id = metadata["KeyId"].as_str().expect("a key id").to_string();
     for days in [1, 6, 31, 365] {
@@ -934,9 +936,9 @@ async fn schedule_key_deletion_honours_the_documented_waiting_period() {
             code, "ValidationException",
             "case {days} days: expected ValidationException, got {code}"
         );
-        assert!(
-            message.is_empty(),
-            "case {days} days: AWS words this refusal with no message, got {message:?}"
+        assert_eq!(
+            message, out_of_window,
+            "case {days} days: expected {out_of_window:?}, got {message:?}"
         );
     }
     // And rows outside the modelled range, which the boundary refuses.
@@ -1212,9 +1214,12 @@ async fn cryptographic_operations_refuse_what_they_cannot_honour() {
             "InvalidKeyUsageException",
         ),
         (
+            // The key is named, so the request is well formed and the refusal is about
+            // the key's own spec: naming an algorithm and NO key is a malformed request
+            // instead (`super::decrypt_algorithm_key_identifier`).
             "decrypt with an asymmetric algorithm",
             "Decrypt",
-            json!({"CiphertextBlob": blob, "EncryptionAlgorithm": "SM2PKE"}),
+            json!({"KeyId": arn, "CiphertextBlob": blob, "EncryptionAlgorithm": "SM2PKE"}),
             400,
             "InvalidKeyUsageException",
         ),

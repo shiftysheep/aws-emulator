@@ -664,7 +664,8 @@ async fn a_report_group_the_owning_service_refuses_fails_the_stack() {
 /// The rows differ along what the rule generalises over: which CodeBuild resource type the
 /// declaration is of, which of its calls is refused and which rule of that service refuses it
 /// (a nested structure left incomplete, a value outside an enumerated type at the top level of
-/// the request, and one nested two structures deep) — and, with the type, which PROVIDER
+/// the request, one nested two structures deep, and a nested structure of a PROJECT that names
+/// no location for the cache it configures) — and, with the type, which PROVIDER
 /// relayed the refusal, since the shape of the diagnostic is the provider's: the report group's
 /// SDK counts the attempts it made at the call after the envelope and the project's words no
 /// count at all. Neither the message nor the status is written out here: each row makes the
@@ -736,6 +737,36 @@ async fn a_refused_codebuild_resource_reports_its_services_own_refusal() {
                     "image": "aws/codebuild/standard:7.0",
                     "computeType": "BUILD_GENERAL1_NONEXISTENT",
                 },
+            }),
+            false,
+        ),
+        (
+            "a cache held in the object store that names no bucket",
+            "AWS::CodeBuild::Project",
+            json!({
+                "Name": "cache-nowhere",
+                "ServiceRole": format!("arn:aws:iam::{ACCOUNT}:role/codebuild-suite"),
+                "Artifacts": {"Type": "NO_ARTIFACTS"},
+                "Source": {"Type": "NO_SOURCE", "BuildSpec": "version: 0.2"},
+                "Environment": {
+                    "Type": "LINUX_CONTAINER",
+                    "Image": "aws/codebuild/standard:7.0",
+                    "ComputeType": "BUILD_GENERAL1_SMALL",
+                },
+                "Cache": {"Type": "S3"},
+            }),
+            "CreateProject",
+            json!({
+                "name": "cache-nowhere",
+                "serviceRole": format!("arn:aws:iam::{ACCOUNT}:role/codebuild-suite"),
+                "artifacts": {"type": "NO_ARTIFACTS"},
+                "source": {"type": "NO_SOURCE", "buildspec": "version: 0.2"},
+                "environment": {
+                    "type": "LINUX_CONTAINER",
+                    "image": "aws/codebuild/standard:7.0",
+                    "computeType": "BUILD_GENERAL1_SMALL",
+                },
+                "cache": {"type": "S3"},
             }),
             false,
         ),

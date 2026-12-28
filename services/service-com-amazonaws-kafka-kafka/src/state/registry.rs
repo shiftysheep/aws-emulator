@@ -496,6 +496,14 @@ impl ComAmazonawsKafkaKafkaState {
         self.clusters
             .values_mut()
             .filter(|cluster| cluster.region == region)
+            // A cluster whose removal the clock already owes is no cluster of this
+            // endpoint any more ([`Cluster::is_live`], the ONE reading of which
+            // clusters it holds), so it holds nothing down — whether or not
+            // anything has pruned the record yet. Read with the same instant every
+            // other resolver reads it with, so a delete that is accepted the moment
+            // the cluster is gone cannot be refused by a record only the registry
+            // still has.
+            .filter(|cluster| cluster.is_live(now))
             .filter_map(|cluster| {
                 cluster.settle(now);
                 cluster

@@ -2215,11 +2215,11 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
     docdb_row("4.0.0"),
     docdb_row("4.0.1"),
     docdb_row("4.0.2"),
-    docdb_row("4.0.3"),
     docdb_row("5.0.0"),
     docdb_row("5.0.1"),
     docdb_row("5.0.2"),
     docdb_row("8.0.0"),
+    docdb_row("8.0.1"),
     // --- MariaDB ----------------------------------------------------------
     row(
         "mariadb",

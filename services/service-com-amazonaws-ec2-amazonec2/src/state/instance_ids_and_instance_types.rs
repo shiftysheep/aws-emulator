@@ -1350,9 +1350,12 @@ pub const PUBLIC_DNS_ZONE: &str = ::service_common::data_plane_addressing::LOOPB
 /// The ONE place that choice is made, so every report of such a name — an instance's own
 /// `dnsName`, an interface's `publicDnsName`, the public-hostname options naming it and the
 /// association on the interface and on the private address the public one is bound to — carries
-/// the same name for one address. [`held_public_hostname`] is this beside the other kind of
-/// address, and [`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`] is that
-/// applied to one VPC's own attribute, which is how a caller asks for it.
+/// the same name for one address. WHOSE address it is makes no difference to it: "this name is
+/// only available if you've enabled DNS hostnames for your VPC" (`Instance$PublicDnsName`) states
+/// the one condition, and states no exception for an Elastic IP the account allocated, so every
+/// public IPv4 address a resource holds is named — or left unnamed — by the VPC holding it.
+/// [`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`] is this applied to one
+/// VPC's own attribute, which is how a caller asks for it.
 ///
 /// WHAT the name is, is `announced_host`: the host THIS EMULATOR IS REACHED AT
 /// ([`ComAmazonawsEc2Amazonec2State::announced_public_host`], the one reading of it).
@@ -1375,32 +1378,6 @@ pub fn public_hostname(hands_out: bool, announced_host: &str) -> String {
     } else {
         String::new()
     }
-}
-
-/// The public DNS name the resource HOLDING a public IPv4 address reports for it: `elastic`
-/// says the address is an Elastic IP the ACCOUNT allocated, and `hands_out` whether the VPC the
-/// resource is in hands out public hostnames.
-///
-/// The ONE place the two kinds of address are told apart, read by every writer and every
-/// report of such a name:
-///
-/// * an address AWS itself ASSIGNED the resource is given its hostname by the VPC —
-///   `enableDnsHostnames` "indicates whether the instances launched in the VPC get public DNS
-///   hostnames" — so a VPC that hands none out gives it the EMPTY name ([`public_hostname`]);
-/// * an ELASTIC IP is not a hostname the VPC gives a resource in it: the name belongs to the
-///   ADDRESS, which the account holds whichever resource it is associated with and wherever
-///   that resource runs, so it is named whatever that attribute says.
-///
-/// The name itself is the host this emulator is reached at, for the reason
-/// [`public_hostname`] states.
-///
-/// [`ComAmazonawsEc2Amazonec2State::public_dns_name_of_held_address`] is this applied to one
-/// address of one VPC, which is how a reader that holds the store asks for it.
-pub fn held_public_hostname(elastic: bool, hands_out: bool, announced_host: &str) -> String {
-    if elastic {
-        return announced_host.to_string();
-    }
-    public_hostname(hands_out, announced_host)
 }
 
 /// `PublicIpDnsOption`'s `public-ipv4-dns-name` member — the public hostname type of an
@@ -2168,11 +2145,13 @@ pub const LOCATION_TYPE_AVAILABILITY_ZONE_ID: &str = "availability-zone-id";
 /// with when one is — no row recorded so far carries a Region, so that half of
 /// [`region_offers_instance_type`] has no case of its own to read yet, and a row whose
 /// published offering set DOES name Regions carries them there rather than staying empty.
+///
+/// The NARROW size of the newest machine learning training family (`trn2.3xlarge`) is restricted
+/// for the same reason read the other way round: a published offering set names that family's
+/// whole-host size alone, the narrow one being modelled without being offered anywhere.
 static REGION_RESTRICTED_INSTANCE_TYPES: &[(&str, &[&str])] = &[
     ("c8gb.metal-24xl", &[]),
     ("c8gb.metal-48xl", &[]),
-    ("c8gn.metal-24xl", &[]),
-    ("c8gn.metal-48xl", &[]),
     ("c8ib.metal-48xl", &[]),
     ("c8ib.metal-96xl", &[]),
     ("i3.metal", &[]),
@@ -2200,6 +2179,7 @@ static REGION_RESTRICTED_INSTANCE_TYPES: &[(&str, &[&str])] = &[
     ("r8idn.metal-96xl", &[]),
     ("r8in.metal-48xl", &[]),
     ("r8in.metal-96xl", &[]),
+    ("trn2.3xlarge", &[]),
     ("u-6tb1.metal", &[]),
     ("u-9tb1.metal", &[]),
     ("u-12tb1.metal", &[]),
@@ -2230,15 +2210,14 @@ pub fn region_offers_instance_type(region: &str, instance_type: &str) -> bool {
 /// A type the REGION is not offered at all ([`region_offers_instance_type`]) is offered in
 /// none of its locations, whichever kind the request named.
 ///
-/// WHICH zone of an offered Region lacks which type is per-account, per-Region data neither
-/// the model nor a
-/// request carries, so where the boundary falls is CHOSEN and derived, not invented per
-/// call: a Region's LAST Availability Zone in zone order does not offer the
-/// CURRENT-generation instance types ([`InstanceTypeName::current_generation`], which reads
-/// AWS's own "Previous generation instances" list), while every other zone of the Region
-/// offers the whole catalog. So the offerings of a Region are a strict subset relation
-/// between its zones, the newest families being the ones a zone can lack, and the previous
-/// generations — the ones every zone has had since it was built — are offered everywhere.
+/// WHICH zone of an offered Region lacks which type follows from WHEN that zone was built: a
+/// family AWS has retired — the ones its "Previous generation instances" page lists, which
+/// [`InstanceTypeName::current_generation`] reads — was never installed in a zone AWS added
+/// after retiring it, so a Region's NEWEST Availability Zone (its last published one) offers
+/// only the current generations, while every zone built before them offers the whole catalog
+/// the Region has. So the offerings of a Region are a strict subset relation between its
+/// zones, the retired families being the ones its newest zone lacks, and the current
+/// generations — the ones AWS installs wherever it has capacity — are offered in every zone.
 ///
 /// A whole REGION offers a type whenever any of its zones does, which every type it is
 /// offered satisfies, so a `region` location offers the whole catalog it is offered; a
@@ -2253,18 +2232,18 @@ pub fn location_offers_instance_type(
     if !region_offers_instance_type(region, instance_type) {
         return false;
     }
-    if unoffering_location(region, location_type).as_deref() != Some(location) {
+    if newest_zone_location(region, location_type).as_deref() != Some(location) {
         return true;
     }
-    InstanceTypeName::parse(instance_type).is_none_or(|name| !name.current_generation())
+    InstanceTypeName::parse(instance_type).is_none_or(|name| name.current_generation())
 }
 
-/// The location of `region`'s LAST Availability Zone as `location_type` names it, or `None`
-/// when that kind of location names no single zone.
+/// The location of `region`'s NEWEST Availability Zone — the last one it publishes — as
+/// `location_type` names it, or `None` when that kind of location names no single zone.
 ///
 /// The ONE place the Region's offering boundary is placed, so [`location_offers_instance_type`]
 /// answers the same for a zone whether the request named it by name or by AZ ID.
-fn unoffering_location(region: &str, location_type: &str) -> Option<String> {
+fn newest_zone_location(region: &str, location_type: &str) -> Option<String> {
     let zones = availability_zones_in_region(region);
     let last = zones.last()?;
     match location_type {

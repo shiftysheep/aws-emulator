@@ -313,6 +313,16 @@ pub fn validated_location(
     })
 }
 
+/// The `BadRequestException` message for a `properties` value that is not the content map
+/// the member documents.
+///
+/// From `DocumentationPart$properties`: "A content map of API-specific key-value pairs
+/// describing the targeted API entity. The map must be encoded as a JSON string" — so text
+/// that is no JSON object at all is no content map. API Gateway states it as ENTIRELY FIXED
+/// TEXT about the member: neither the submitted text nor the reason the read failed is echoed.
+/// One copy, so the create and the patch of the member say the same thing about it.
+pub const INVALID_PROPERTIES: &str = "Documentation part properties must be a valid JSON.";
+
 /// The content map as it is STORED: the request's own text, once it has been read as the
 /// JSON object the member documents.
 ///
@@ -324,9 +334,9 @@ pub fn validated_location(
 pub fn validated_properties(properties: &str) -> Result<String, String> {
     crate::state::bound_chars("properties", properties, MAX_PROPERTIES_CHARS)?;
     let read = ::serde_json::from_str::<::serde_json::Value>(properties)
-        .map_err(|_| "properties must be a content map encoded as a JSON string".to_string())?;
+        .map_err(|_| INVALID_PROPERTIES.to_string())?;
     if !read.is_object() {
-        return Err("properties must be a content map encoded as a JSON string".to_string());
+        return Err(INVALID_PROPERTIES.to_string());
     }
     Ok(properties.to_string())
 }

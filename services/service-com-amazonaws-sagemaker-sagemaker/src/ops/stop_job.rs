@@ -142,11 +142,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // under another category names no job to stop.
         let Some(job) = store.job_mut(&input.job_category, &input.job_name) else {
             return Err(StopJobErrorModeled::ResourceNotFound(ResourceNotFound {
-                // Worded by the crate's one helper, so the reader and the stop of a job
-                // state the same fact the same way, quoting the identifier as sent.
-                message: Some(crate::state::could_not_find(
-                    crate::state::JOB_KIND_LABEL,
+                // Worded by the job slice's one helper, so the reader, the stop and the
+                // delete of a job state the same fact the same way, quoting the name as sent.
+                message: Some(crate::state::job_not_found(
                     &input.job_name,
+                    &input.job_category,
                 )),
             })
             .into());

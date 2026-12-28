@@ -7,9 +7,9 @@
 //! **a truncated page issues as `NextMarker` the id of the LAST record it served, and the page
 //! fetched with that marker resumes STRICTLY AFTER that record — so a caller can reconcile the
 //! cursor it is handed against the page it just read, and a cursor it builds from the last row
-//! it was shown is not re-served. A marker the listing never issued names no page of it, so it
-//! is refused (`InvalidInput`, HTTP 400, "The specified marker is not valid.") instead of being
-//! answered with the empty page that tells a caller its walk finished.**
+//! it was shown is not re-served. A marker is that POSITION in the listing's own id order and
+//! not a claim that the listing holds a record under it, so a value the listing never issued is
+//! answered with the records past where it sorts.**
 //!
 //! And for the listings paged by an opaque `NextToken`: **a token the listing never minted is
 //! refused with the error CODE alone — the `InvalidInput` SHAPE's documentation sentence is not
@@ -27,8 +27,6 @@
 //! listing suites use, so what is asserted is the HTTP/restXml behaviour a Route 53 client sees.
 
 use smithy_server_runtime::MultiServiceRouter;
-
-use service_com_amazonaws_route53_awsdnsv20130401::state::page_marker::INVALID_MARKER_MESSAGE;
 
 use crate::cidr_collections::create_collection;
 use crate::health_checks::create_health_check;
@@ -270,11 +268,12 @@ async fn a_truncated_page_issues_the_id_of_the_record_it_last_served() {
 }
 
 #[tokio::test]
-async fn a_marker_a_listing_never_issued_is_refused() {
+async fn a_marker_a_listing_never_issued_resumes_where_its_value_sorts() {
     let router = router();
     let listings = markered_listings(&router, "unissued").await;
     // The id of a zone the delegation-set-scoped listing leaves out: a marker of ANOTHER
-    // listing of the same resource, which names no position in this one.
+    // listing of the same resource, which still names the position that id sorts at in this
+    // one.
     let outside = create_zone(
         &router,
         "unissued-other-listing.example.com",
@@ -304,31 +303,32 @@ async fn a_marker_a_listing_never_issued_is_refused() {
             ));
         }
         for (case, marker) in markers {
-            let refused = listing.page(&router, &format!("marker={marker}")).await;
+            let page = listing.page(&router, &format!("marker={marker}")).await;
             assert_eq!(
-                refused.status, 400,
-                "case {:?} ({case}): expected 400, got {} with body {}",
-                listing.case, refused.status, refused.body
+                page.status, 200,
+                "case {:?} ({case}): expected 200, got {} with body {}",
+                listing.case, page.status, page.body
             );
+            // The rule, read off the listing itself: the page holds exactly the records of
+            // this listing whose id sorts past the marker, in the listing's own order.
+            let past_the_marker: Vec<String> = before
+                .iter()
+                .filter(|id| id.as_str() > marker.as_str())
+                .cloned()
+                .collect();
             assert_eq!(
-                (refused.error_code(), refused.first("Error/Message")),
-                (INVALID_INPUT, Some(INVALID_MARKER_MESSAGE)),
-                "case {:?} ({case}): expected the invalid-marker refusal; body {}",
+                listing.ids(&page),
+                past_the_marker,
+                "case {:?} ({case}): the page must hold the records past the marker; body {}",
                 listing.case,
-                refused.body
-            );
-            assert!(
-                listing.ids(&refused).is_empty(),
-                "case {:?} ({case}): a refused listing reports no record; body {}",
-                listing.case,
-                refused.body
+                page.body
             );
         }
-        // The refusals changed nothing: the listing still reports exactly what it did.
+        // The reads changed nothing: the listing still reports exactly what it did.
         let after = listing.ids(&listing.page(&router, "").await);
         assert_eq!(
             after, before,
-            "case {:?}: the refusals must leave the listing untouched",
+            "case {:?}: reading a page must leave the listing untouched",
             listing.case
         );
     }

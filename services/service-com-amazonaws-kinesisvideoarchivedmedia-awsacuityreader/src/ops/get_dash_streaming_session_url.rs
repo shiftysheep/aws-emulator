@@ -26,14 +26,14 @@
 //!   an `EndTimestamp` must be later than the `StartTimestamp`, within 24
 //!   hours of it, and — when the selector reads SERVER timestamps — inside the
 //!   stream's retention period, which starts its `DataRetentionInHours` before
-//!   the present instant — and no earlier than the stream's own creation — and
+//!   the present instant and
 //!   reaches back over the media the archive still
 //!   holds: a server-stamped end BEFORE that period is
 //!   `InvalidArgumentException` (400) naming that end.
 //! * Those clauses are the only bounds a range carries: the period is bounded at
 //!   its START alone, and only on the axis this service stamps, so a window they
 //!   admit that the archive holds no fragment in — in a gap, past the stream
-//!   head or ahead of the clock — is the
+//!   head, behind the stream record's own creation or ahead of the clock — is the
 //!   no-fragments `ResourceNotFoundException` (404) below rather than an
 //!   argument error.
 //! * The session is RECORDED in state with the selection it plays and the

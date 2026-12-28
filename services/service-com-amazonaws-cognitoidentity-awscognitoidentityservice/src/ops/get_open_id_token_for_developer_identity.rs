@@ -998,8 +998,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             .collect();
         let principal_tags: Vec<(String, String)> = principal_tags.into_iter().collect();
         // A token is either SIGNED or not issued: a claim set nothing could sign is a server
-        // failure of this service, not a token. The issuer it names is this service's own,
-        // whatever endpoint the call reached it at ([`crate::state::OIDC_TOKEN_ISSUER`]).
+        // failure of this service, not a token. The issuer it ANNOUNCES is the fixed identity of
+        // the federated provider this service is, which is the name every consumer MATCHES the
+        // token by ([`crate::state::OIDC_TOKEN_ISSUER`]), so no part of it comes from this
+        // request or from the address it reached.
         let Some(token) = crate::state::open_id_token(
             &input.identity_pool_id,
             &identity_id,

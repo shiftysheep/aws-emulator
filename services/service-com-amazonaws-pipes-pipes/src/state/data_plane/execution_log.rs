@@ -90,10 +90,6 @@ const ALL_EXECUTION_DATA: &str = "ALL";
 /// (`arn:<partition>:logs:<region>:<account>:log-group:<name>`).
 const LOG_GROUP_RESOURCE_TYPE: &str = "log-group";
 
-/// What follows a GROUP's ARN in the ARN of one STREAM of that group
-/// (`…:log-group:<name>:log-stream:<stream>`). See [`Destination::stream_resource`].
-const STREAM_RESOURCE_QUALIFIER: &str = "log-stream:";
-
 /// The fields every record of an execution carries: the pipe that ran, the instant the
 /// record was written, the execution every record of it shares, the record's own level and
 /// what kind of record it is.
@@ -297,8 +293,12 @@ impl Destination {
     /// than whichever of the group ARN's two published forms the destination happened to
     /// carry. It is what makes a grant written over the group's streams the grant that lets a
     /// pipe write its execution log either way round.
+    ///
+    /// Built through the ONE reading of that resource in this service
+    /// ([`super::log_group_target::stream_resource`]), which the TARGET stage's own put into a
+    /// log group is authorized through as well.
     fn stream_resource(&self, stream: &str) -> String {
-        format!("{}:{STREAM_RESOURCE_QUALIFIER}{stream}", self.group_arn)
+        super::log_group_target::stream_resource(&self.group_arn, stream)
     }
 }
 

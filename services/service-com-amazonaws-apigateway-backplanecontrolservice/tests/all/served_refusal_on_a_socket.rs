@@ -314,8 +314,8 @@ async fn a_served_refusal_carries_its_document_and_its_class_on_the_wire() {
             api: ApiUnderTest::Open,
             path: format!("/{STAGE}/nowhere"),
             status: 403,
-            // The one default body this plane TERMINATES: its document and a single line feed.
-            body: format!("{}\n", gateway_body("Missing Authentication Token")),
+            // This default body ends at its document, as every other row's does.
+            body: gateway_body("Missing Authentication Token"),
             class: MISSING_TOKEN_EXCEPTION,
         },
         Row {

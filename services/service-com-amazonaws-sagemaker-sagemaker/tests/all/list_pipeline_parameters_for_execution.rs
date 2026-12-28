@@ -472,9 +472,10 @@ async fn a_listing_the_store_cannot_resolve_is_refused() {
     }
 }
 
-/// RULE: every paginated listing of this service refuses a `NextToken` it cannot resolve
-/// against the current result set the same way — 400 `ValidationException` in the words
-/// SageMaker refuses an unusable token with — whatever the listing is of.
+/// RULE: a `NextToken` a listing cannot resolve against the current result set is refused
+/// 400 `ValidationException` in the words that listing refuses an unusable token with — the
+/// listings of a pipeline's RUNS and of a run's contents state `Invalid or expired next
+/// token`, the directory of the account's pipelines states the service's own template.
 #[tokio::test]
 async fn every_listing_refuses_an_unusable_next_token_alike() {
     let emulator = Emulator::new();
@@ -506,11 +507,17 @@ async fn every_listing_refuses_an_unusable_next_token_alike() {
 
     for (target, mut body) in cases {
         body["NextToken"] = json!("not-a-page-token");
+        let expected = if target == "ListPipelines" {
+            "Invalid pagination token because \"{0}\"."
+        } else {
+            "Invalid or expired next token"
+        };
         let (status, parsed) = emulator.call(target, &body).await;
         assert_eq!(
             (status, error_code(&parsed).as_str(), message(&parsed).as_str()),
-            (400, "ValidationException", "Invalid or expired next token"),
-            "case {target}: expected the unusable-token refusal, got {status} {parsed:?}"
+            (400, "ValidationException", expected),
+            "case {target}: expected the unusable-token refusal {expected:?}, got {status} \
+             {parsed:?}"
         );
     }
 }

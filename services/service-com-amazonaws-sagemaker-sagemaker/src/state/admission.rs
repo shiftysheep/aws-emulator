@@ -441,6 +441,38 @@ pub async fn held_execution_role_is_unassumable(
 /// placement itself is, so the pair is this service's own rule.
 pub const SECURITY_GROUPS_NOT_SPECIFIED: &str = "Check if the security groups are specified";
 
+/// The two halves of a VPC placement, each as whether the request really stated it: the
+/// subnet the resource sits in, and the security groups its network interface is attached
+/// with.
+///
+/// Read once here, so the strict question ([`vpc_placement_is_incomplete`]) and the weak one
+/// ([`vpc_placement_refusal`]) cannot come to disagree about what counts as stating a half.
+fn vpc_placement_halves(
+    subnet_id: Option<&str>,
+    security_group_ids: Option<&[String]>,
+) -> (bool, bool) {
+    (
+        subnet_id.is_some_and(|subnet| !subnet.is_empty()),
+        security_group_ids.is_some_and(|groups| !groups.is_empty()),
+    )
+}
+
+/// Whether the network placement `subnet_id` / `security_group_ids` asks for is MISSING
+/// either of its two halves.
+///
+/// The question a request that gives up direct internet access is held to, where the VPC
+/// placement is how the resource reaches the network at all, so neither half may be absent.
+/// [`vpc_placement_refusal`] asks the weaker question of a request whose placement is
+/// OPTIONAL: one that names no subnet asks for no placement and needs no group.
+#[must_use]
+pub fn vpc_placement_is_incomplete(
+    subnet_id: Option<&str>,
+    security_group_ids: Option<&[String]>,
+) -> bool {
+    let (placed_in_a_subnet, named_a_group) = vpc_placement_halves(subnet_id, security_group_ids);
+    !placed_in_a_subnet || !named_a_group
+}
+
 /// Why the network placement `subnet_id` / `security_group_ids` asks for is one SageMaker
 /// will not accept, or `None` when it is complete.
 ///
@@ -451,8 +483,7 @@ pub fn vpc_placement_refusal(
     subnet_id: Option<&str>,
     security_group_ids: Option<&[String]>,
 ) -> Option<&'static str> {
-    let placed_in_a_subnet = subnet_id.is_some_and(|subnet| !subnet.is_empty());
-    let named_a_group = security_group_ids.is_some_and(|groups| !groups.is_empty());
+    let (placed_in_a_subnet, named_a_group) = vpc_placement_halves(subnet_id, security_group_ids);
     (placed_in_a_subnet && !named_a_group).then_some(SECURITY_GROUPS_NOT_SPECIFIED)
 }
 

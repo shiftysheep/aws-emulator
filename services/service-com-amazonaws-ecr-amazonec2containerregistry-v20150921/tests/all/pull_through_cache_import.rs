@@ -945,9 +945,10 @@ struct Unscannable<'a> {
 /// take, whichever identifier it addressed the image by.
 ///
 /// The rows differ along what declares no filesystem layer — a manifest list and an OCI
-/// image index (both reference other images), a manifest whose layer list is empty, and a
-/// document that is no image manifest at all, which declares no media type either — crossed
-/// with how the request addresses the image, which the sentence does not depend on.
+/// image index, both of which reference other images — crossed with how the request addresses
+/// the image, which the sentence does not depend on. A document declaring neither a layer nor
+/// a child manifest is not in the repository at all, `PutImage` refusing such a push (see
+/// `crate::pushed_manifest_declares_an_image`), so no such image can be addressed.
 #[tokio::test]
 async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words() {
     let child = format!("sha256:{}", "b".repeat(64));
@@ -986,28 +987,6 @@ async fn an_image_no_basic_scan_can_examine_is_refused_in_the_documented_words()
             by_digest: true,
             by_tag: false,
             media_type: Some("application/vnd.oci.image.index.v1+json"),
-        },
-        Unscannable {
-            case: "an image manifest whose layer list is empty, addressed by both",
-            repository: "unscannable/no-layers",
-            manifest: json!({
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "layers": [],
-            }),
-            tag: "3.1",
-            by_digest: true,
-            by_tag: true,
-            media_type: Some("application/vnd.oci.image.manifest.v1+json"),
-        },
-        Unscannable {
-            case: "a document that is no image manifest at all, addressed by its tag",
-            repository: "unscannable/not-a-manifest",
-            manifest: json!({"schemaVersion": 2, "image": "neither one thing nor the other"}),
-            tag: "latest",
-            by_digest: false,
-            by_tag: true,
-            media_type: None,
         },
     ];
 

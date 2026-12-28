@@ -198,6 +198,75 @@ fn scope_covers_injection_type(scope: &str, resource_type: &str) -> bool {
     scope == SCOPE_CLOUDFRONT && resource_type == RESOURCE_TYPE_CLOUDFRONT
 }
 
+/// The `AssociationConfig` member naming the distributions WAF inserts the challenge SDK
+/// into, spelled as a request writes it on the wire.
+pub const FIELD_CHALLENGE_JAVASCRIPT_SDK_INJECTION: &str = "ChallengeJavascriptSdkInjection";
+
+/// Whether a web ACL in `scope` may carry the challenge-SDK injection map AT ALL.
+///
+/// "The setting is not available for regional resources. To configure it, use the CloudFront
+/// scope"
+/// (`smithy_query(query="doc",shape="AssociationConfig",member="ChallengeJavascriptSdkInjection")`)
+/// — the member itself belongs to the global namespace, whatever resource type it is keyed
+/// for, so a regional web ACL cannot carry it at all. That is a different fault from keying
+/// an AVAILABLE setting for a resource type the scope does not cover
+/// ([`scope_covers_injection_type`]): there the field exists and its key is wrong, here the
+/// field is not offered in the namespace the request named.
+fn scope_offers_injection(scope: &str) -> bool {
+    scope == SCOPE_CLOUDFRONT
+}
+
+/// The `AssociationConfig` members a save SUPPLIED that the namespace it names does not
+/// offer, named as the request wrote them.
+///
+/// One list rather than one judgement per member, because the refusal states which fields it
+/// is about ([`unavailable_fields_exception`]) and one request can supply more than one.
+fn unavailable_fields(scope: &str, association_config: &AssociationConfig) -> Vec<&'static str> {
+    let mut unavailable: Vec<&'static str> = Vec::new();
+    if association_config
+        .challenge_javascript_sdk_injection
+        .is_some()
+        && !scope_offers_injection(scope)
+    {
+        unavailable.push(FIELD_CHALLENGE_JAVASCRIPT_SDK_INJECTION);
+    }
+    unavailable
+}
+
+/// `WAFInvalidOperationException` as WAF returns it for a request that supplied fields the
+/// namespace it saves into does not offer: the sentence states that the request carries such
+/// fields and names them.
+///
+/// It is the modelled `WAFInvalidOperationException` ("the operation isn't valid") rather
+/// than a bad-parameter one, the refusal for a call the configuration cannot support: every
+/// member the request carries is well formed on its own, and the scope it named is a value
+/// the enum declares — what cannot be done is supplying that field under that namespace.
+/// The fields are the only variable part of the sentence, taken from the request.
+pub fn unavailable_fields_exception(fields: &[&str]) -> WAFInvalidOperationException {
+    WAFInvalidOperationException {
+        message: Some(format!(
+            "Your request contains fields {} that are not allowed to use.",
+            fields.join(", ")
+        )),
+    }
+}
+
+/// The refusal a save earns for supplying an `AssociationConfig` member its own namespace
+/// does not offer, or `None` when every member it supplied is available there.
+///
+/// Run by every operation that SAVES a web ACL, BEFORE the entries of the settings the scope
+/// does offer are judged ([`association_config_refusal`]) and before what the saved document
+/// RUNS is ([`challenge_sdk_injection_refusal`]): a field that is not available in the
+/// namespace at all cannot earn a verdict on its key or on the rules beside it. Judged before
+/// anything is written, so a refused save stores nothing and rotates no lock token.
+pub fn unavailable_field_refusal(
+    scope: &str,
+    association_config: Option<&AssociationConfig>,
+) -> Option<WAFInvalidOperationException> {
+    let fields = unavailable_fields(scope, association_config?);
+    (!fields.is_empty()).then(|| unavailable_fields_exception(&fields))
+}
+
 /// The refusal a save earns from the `AssociationConfig` it carries, or `None` when every
 /// entry of it names a resource type `scope` covers for the map that holds it.
 ///
@@ -206,7 +275,9 @@ fn scope_covers_injection_type(scope: &str, resource_type: &str) -> bool {
 /// in front of the types its own namespace covers ([`scope_covers_resource_type`]) — so an
 /// entry outside it names a limit or an injection that could never apply, and a client
 /// reading the web ACL back would be told of one the edge never honours. The injection map
-/// is narrower still ([`scope_covers_injection_type`]).
+/// is narrower still ([`scope_covers_injection_type`]), and it is only offered in the global
+/// namespace at all: a save supplying it under the regional one is answered for the field it
+/// asked for before its key is judged here ([`unavailable_field_refusal`]).
 ///
 /// The refusal is the modelled `WAFInvalidParameterException` naming `Field`
 /// [`FIELD_SCOPE_VALUE`] and, as its `Parameter`, the `Scope` the request wrote: the
@@ -430,13 +501,14 @@ mod tests {
         }
     }
 
-    /// RULE: the challenge-SDK injection setting may be keyed ONLY for the global resource
-    /// type, and so only in the namespace that covers it — "you can configure this setting
-    /// only for CloudFront distributions, using the `CLOUDFRONT` map key. WAF rejects any
-    /// other resource type, and the setting is not available for regional resources" —
-    /// while a configuration carrying no entry at all is refused in neither namespace. It
-    /// is the same coverage refusal every `AssociationConfig` entry outside its scope earns,
-    /// narrowed for this map.
+    /// RULE: the challenge-SDK injection setting is offered only in the namespace that covers
+    /// the global resource type, and within it may be keyed only for that type — "you can
+    /// configure this setting only for CloudFront distributions, using the `CLOUDFRONT` map
+    /// key. WAF rejects any other resource type, and the setting is not available for regional
+    /// resources" — while a configuration carrying no entry at all is refused in neither
+    /// namespace. A namespace that does not offer the field at all answers for the FIELD
+    /// ([`unavailable_field_refusal`]); within the one that does, the key earns the same
+    /// coverage refusal every `AssociationConfig` entry outside its scope earns.
     ///
     /// The rows span both namespaces against the global key and a regional one, each beside
     /// a qualifying managed rule group so the only thing a row can be refused for is where
@@ -461,6 +533,28 @@ mod tests {
                     )])
                 }),
             };
+            // The namespace decides WHETHER the setting may be supplied at all, and that is
+            // answered first: the regional namespace does not offer it, whichever resource
+            // type the request keyed it for.
+            let unavailable = unavailable_field_refusal(scope, Some(&config));
+            assert_eq!(
+                unavailable.is_some(),
+                injected.is_some() && *scope != SCOPE_CLOUDFRONT,
+                "case {case:?}: expected the field to be refused as unavailable only under \
+                 the namespace that does not offer it, got {unavailable:?}"
+            );
+            if let Some(unavailable) = unavailable {
+                let message = unavailable.message.unwrap_or_default();
+                assert!(
+                    message.starts_with("Your request contains fields")
+                        && message.ends_with("not allowed to use.")
+                        && message.contains(FIELD_CHALLENGE_JAVASCRIPT_SDK_INJECTION),
+                    "case {case:?}: expected the sentence naming the supplied field, got \
+                     {message:?}"
+                );
+            }
+            // Within the namespace that does offer it, the key is judged by the same
+            // coverage every `AssociationConfig` entry is judged by.
             let refusal = association_config_refusal(scope, Some(&config));
             assert_eq!(
                 refusal.is_some(),

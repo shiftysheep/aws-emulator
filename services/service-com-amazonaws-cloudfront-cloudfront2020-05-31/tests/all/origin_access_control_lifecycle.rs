@@ -318,6 +318,117 @@ pub(crate) fn table() -> Vec<Control> {
 }
 
 // ---------------------------------------------------------------------------
+// Writing an identifier in another form
+// ---------------------------------------------------------------------------
+
+/// Whether `value` is written in the characters CloudFront writes an entity identifier in:
+/// decimal digits and uppercase ASCII letters, and nothing else.
+///
+/// `pub(crate)` and defined ONCE: every suite that splits the two sentences a route owes an
+/// `Id` it cannot resolve reads the same alphabet rather than carrying its own copy of it.
+pub(crate) fn in_the_identifier_alphabet(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+}
+
+/// `value` with every other ASCII LETTER lower-cased — an alphabet no identifier of this mint
+/// is written in ([`in_the_identifier_alphabet`]), built from one this account really issued.
+///
+/// The count runs over the LETTERS rather than over every character, which is what makes the
+/// result a value of another alphabet for every identifier the mint can draw: an identifier
+/// whose letters all happened to sit at even positions would come back unchanged from a
+/// per-character count, and a row built from it would then submit the identifier the account
+/// really holds and assert a refusal the service rightly does not give — a case that passes or
+/// fails by what the mint drew. Every identifier of this mint carries a namespace letter, so
+/// lower-casing the first of them always leaves the alphabet, whatever the draw.
+///
+/// `pub(crate)` for the same reason [`in_the_identifier_alphabet`] is: one re-casing for every
+/// suite that submits a minted identifier in a case it was never minted in.
+pub(crate) fn mixed_case(value: &str) -> String {
+    let mut letters = 0_usize;
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphabetic() {
+                letters += 1;
+                if letters % 2 == 1 {
+                    return character.to_ascii_lowercase();
+                }
+            }
+            character
+        })
+        .collect()
+}
+
+/// RULE: re-casing a minted identifier ([`mixed_case`]) leaves the identifier alphabet for
+/// EVERY identifier of this mint, wherever its letters sit — so a row built from one is never
+/// the identifier the account really holds.
+///
+/// The rows span what the rule generalises over: where in the value the letters sit (at every
+/// single position of an issued-width identifier in turn, at the even positions only, at the
+/// odd positions only, at the first position alone as every id this service mints has them,
+/// and at every position), and the width (one character, the issued width, far wider).
+#[test]
+fn re_casing_a_minted_identifier_leaves_the_identifier_alphabet() {
+    // The width this service mints an entity identifier at: a namespace letter and a body of
+    // `ID_BODY_LEN` characters (`crate::distribution_lifecycle::is_distribution_id`).
+    const ISSUED_LEN: usize = 14;
+
+    let mut rows: Vec<(String, String)> = vec![
+        (
+            "a letter at the first position alone, as every id this service mints".to_string(),
+            format!("E{}", "0".repeat(ISSUED_LEN - 1)),
+        ),
+        (
+            "letters at the even positions only".to_string(),
+            "E1A2B3C4D5E6F7".to_string(),
+        ),
+        (
+            "letters at the odd positions only".to_string(),
+            "1E2A3B4C5D6E7F".to_string(),
+        ),
+        ("letters at every position".to_string(), "E".repeat(ISSUED_LEN)),
+        ("a single letter".to_string(), "E".to_string()),
+        (
+            "a letter and a body far wider than any identifier this service issues".to_string(),
+            format!("E{}", "A".repeat(200)),
+        ),
+    ];
+    // Exhaustively, for an identifier of the issued width whose ONLY letter sits at each
+    // position in turn — the draws a per-character re-casing would hand back unchanged.
+    for position in 0..ISSUED_LEN {
+        let value: String = (0..ISSUED_LEN)
+            .map(|index| if index == position { 'E' } else { '7' })
+            .collect();
+        rows.push((format!("the only letter at position {position}"), value));
+    }
+
+    for (case, value) in &rows {
+        assert!(
+            in_the_identifier_alphabet(value),
+            "case {case}: the row must start inside the identifier alphabet, got {value:?}"
+        );
+        let recased = mixed_case(value);
+        assert_ne!(
+            &recased, value,
+            "case {case}: expected a value written differently, got {recased:?}"
+        );
+        assert!(
+            !in_the_identifier_alphabet(&recased),
+            "case {case}: expected a value outside the identifier alphabet, got {recased:?}"
+        );
+        assert_eq!(
+            recased.len(),
+            value.len(),
+            "case {case}: expected the width of {value:?} to survive the re-casing, got \
+             {recased:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Reading an answer
 // ---------------------------------------------------------------------------
 

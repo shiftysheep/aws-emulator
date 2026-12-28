@@ -26,6 +26,11 @@
 //! `ConfirmProductInstance` is the one operation of the class no row can probe: it resolves
 //! the product code's OWNER before the instance, so a caller that owns no product code is
 //! refused `AuthFailure` whichever Region it asks in, and the instance is never reached.
+//!
+//! `DescribeApplicationStatus` is outside the class rather than a row of it: it NARROWS by the
+//! ids it is given rather than resolving them, so an instance of another Region selects no row
+//! there instead of earning a refusal — which `tests/all/application_status.rs` pins, over the
+//! ids an account holds no instance under.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -84,7 +89,6 @@ fn rows() -> Vec<Row> {
         row("DescribeInstanceCreditSpecifications", NOT_FOUND, true),
         row("DescribeInstanceImageMetadata", NOT_FOUND, true),
         row("DescribeInstanceAttribute", NOT_FOUND, true),
-        row("DescribeApplicationStatus", NOT_FOUND, true),
         row("DescribeClassicLinkInstances", NOT_FOUND, true),
         row("GetPasswordData", NOT_FOUND, true),
         row("GetLaunchTemplateData", NOT_FOUND, true),
@@ -133,7 +137,6 @@ fn params(action: &str, instance_id: &str, volume_id: &str) -> Vec<(String, Stri
         | "DescribeInstanceStatus"
         | "DescribeInstanceCreditSpecifications"
         | "DescribeInstanceImageMetadata"
-        | "DescribeApplicationStatus"
         | "DescribeClassicLinkInstances"
         | "DescribeInstanceSqlHaStates"
         | "MonitorInstances"

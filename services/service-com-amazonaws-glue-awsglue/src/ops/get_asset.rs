@@ -196,17 +196,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The asset type this asset is an instance of, by NAME — the asset type's own record
-        // resolved through the store, so the name this reports is the name that asset type's
-        // own read reports and cannot drift from it, whichever of the forms the put addressed
-        // the asset type by
-        // (`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`). An asset
-        // type deleted since the put that stored this asset leaves the identifier that put
-        // supplied, which is all the catalog still holds for it — as does one of the
-        // catalog's OWN definitions, which this surface binds no operation to register.
+        // The asset type this asset is an instance of, as the CATALOG holds it — the asset
+        // type's own record resolved through the store, so what this reports cannot drift from
+        // the asset type's own read, whichever of the forms the put addressed it by
+        // (`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`). A type the
+        // SERVICE defines is reported by the namespace-qualified id the catalog publishes it
+        // under (`crate::state::qualified_type_namespace`), and one this account registered by
+        // its own name, which is the identity each is addressable by. An asset type deleted
+        // since the put that stored this asset leaves the identifier that put supplied, which
+        // is all the catalog still holds for it.
         let reported_type = store.asset_type_by_reference(&entry.asset_type_id).map_or_else(
             || entry.asset_type_id.clone(),
-            |asset_type| asset_type.name.clone(),
+            |asset_type| match crate::state::qualified_type_namespace(&asset_type.id) {
+                Some(_) => asset_type.id.clone(),
+                None => asset_type.name.clone(),
+            },
         );
         // The namespace the asset's type lives in: the namespace half of the type reported
         // above, where that type is namespace-qualified

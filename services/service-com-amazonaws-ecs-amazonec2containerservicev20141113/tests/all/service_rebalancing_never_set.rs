@@ -3,7 +3,7 @@
 //! What an UPDATE that names no `availabilityZoneRebalancing` leaves a service with, whatever
 //! else that update carries.
 //!
-//! RULE: `availabilityZoneRebalancing` is resolved from the value a REQUEST set on the service —
+//! RULE: `availabilityZoneRebalancing` is the value the service's own record carries —
 //! as the member's own documentation says
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
@@ -13,11 +13,11 @@
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
 //! Every service REPORTS a value: a create that named none is answered with the create's own
-//! default ("when no value is specified ... Amazon ECS defaults the value to ENABLED"). That
-//! default is not a value anybody SET, though — so such a service "never had an
-//! AvailabilityZoneRebalancing value set", and the closing sentence applies to it: the first
-//! update that names none settles the member at DISABLED, and every later read reports that. A
-//! service whose create NAMED a value keeps it however many updates name none.
+//! default ("when no value is specified ... Amazon ECS defaults the value to ENABLED"), and
+//! that resolved value is the record's own from then on — "the existing service's
+//! AvailabilityZoneRebalancing value" an update that names none defaults to. So such an update
+//! moves the member nowhere, whatever else it carries, and the closing sentence reaches no
+//! service a create of this service minted.
 //!
 //! The rows span what the rule generalises over: whether the create named a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
@@ -59,8 +59,8 @@ struct Row {
     update_carries: fn() -> Value,
     /// What the create, and a read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, and every read after it, must report: the value a request set on the
-    /// service, or the off position when none ever did.
+    /// What the update, and every read after it, must report: the value the service's record
+    /// already carries.
     expect_updated: &'static str,
 }
 
@@ -92,28 +92,28 @@ const ROWS: &[Row] = &[
         created_with: None,
         update_carries: desired_count,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, re-rolled by the update",
         created_with: None,
         update_carries: force_new_deployment,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, given a grace period by the update",
         created_with: None,
         update_carries: grace_period,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, re-configured by the update",
         created_with: None,
         update_carries: deployment_configuration,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that SET the on position, scaled by the update",
@@ -183,10 +183,11 @@ fn reported_for(records: &[(String, String)], name: &str, case: &str) -> String 
         .unwrap_or_else(|| panic!("case {case:?}: no record for {name:?} in {records:?}"))
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` resolves the member from what a
-/// request SET — whatever else that update carries, and for every service independently.
+/// RULE: an update that names no `availabilityZoneRebalancing` defaults the member to the value
+/// the service's record already carries — whatever else that update carries, and for every
+/// service independently.
 #[tokio::test]
-async fn an_update_that_names_none_resolves_the_member_from_what_was_set() {
+async fn an_update_that_names_none_keeps_the_value_the_record_carries() {
     let router = service();
     let setup = "setup";
     create_cluster(&router, CLUSTER, setup).await;

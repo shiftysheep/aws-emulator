@@ -8,10 +8,17 @@
 //! with the `Records` envelope so the handler's downstream write really happens, and polling no
 //! more from the instant `DeleteEventSourceMapping` is accepted.
 //!
-//! Who holds that chain now:
-//! [`crate::lambda_sqs_mapping_enabled_gate_on_a_started_emulator`], which drives the `Enabled`
-//! gate on the started binary with the handler writing to Amazon S3, and the AWS Lambda crate's
-//! own `tests/all/sqs_event_source_delete_stops_polling.rs`, which tables what a delete stops.
+//! Who holds that chain now: the AWS Lambda crate's own
+//! `tests/all/event_source_mapping_pause_and_resume_delivery.rs`, which states the `Enabled`
+//! gate and spans the pause, the withholding and the resumed delivery,
+//! `tests/all/queue_mapping_relay_under_its_written_role.rs`, which drives the whole
+//! queue -> function -> queue relay under a role written through IAM, and
+//! `tests/all/sqs_event_source_delete_stops_polling.rs`, which tables what a delete stops —
+//! all three on a router assembled in the test process, where that crate's own target mounts
+//! Amazon SQS, IAM and Lambda together. (The sibling husk
+//! `lambda_sqs_mapping_enabled_gate_on_a_started_emulator` this note used to point at was
+//! retired for the same reason as this one, so the chain of ownership is named at its live
+//! holders instead.)
 //!
 //! What is knowingly given up: the second downstream shape (a queue rather than a bucket) of the
 //! same relay on the started binary. The emulator is still built, booted and served on every

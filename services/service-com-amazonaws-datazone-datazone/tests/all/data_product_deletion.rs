@@ -30,7 +30,7 @@ const IDENTIFIER_MAX: usize = 36;
 /// The `ResourceNotFoundException` message DataZone answers for a data product it cannot
 /// find: fixed text naming the KIND rather than the caller's identifier
 /// (`crate::state::ResourceKind::DataProduct`).
-const DATA_PRODUCT_NOT_FOUND: &str = "Data product not found";
+const DATA_PRODUCT_NOT_FOUND: &str = "Requested dataProduct cannot be found in domain";
 
 /// The same, for a domain the service cannot find (`crate::state::ResourceKind::Domain`).
 const DOMAIN_NOT_FOUND: &str = "Domain not found";

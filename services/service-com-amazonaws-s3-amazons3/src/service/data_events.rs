@@ -748,10 +748,35 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
         get_object_tagging::GetObjectTagging,
         get_object_torrent::GetObjectTorrent,
         list_parts::ListParts,
-        put_object_acl::PutObjectAcl,
         put_object_legal_hold::PutObjectLegalHold,
         put_object_retention::PutObjectRetention,
     );
+
+    // The write of one object's ACL, served behind the wrapper that answers a request DOCUMENT
+    // the published schema cannot READ ([`super::readable_document::ReadableDocument`]): what S3
+    // answers an `AccessControlPolicy` it cannot hold is that the ACL did not validate
+    // ([`super::readable_document::ACL_REFUSAL`]), whichever layer finds it, and a document the
+    // codec could build nothing from reaches no handler at all — so only a seam in front of the
+    // operation can word it. The wrapper is INSIDE the recorder, exactly as the restore above,
+    // so one operation is still served once.
+    let object_acl = <crate::ops::put_object_acl::PutObjectAcl<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(object_acl) {
+        table.add_operation(
+            object_acl,
+            served_as_data_event(
+                recorder,
+                crate::ops::put_object_acl::PutObjectAcl::new(Arc::clone(engine)),
+                kind,
+                |audited| {
+                    super::readable_document::ReadableDocument::in_front_of::<
+                        crate::ops::put_object_acl::PutObjectAcl<Eng>,
+                        _,
+                        _,
+                    >(audited, object_acl, engine)
+                },
+            ),
+        );
+    }
 
     // The RESTORE of an archived object, served behind the wrapper that puts the refusals S3
     // answers ahead of a request's document in front of it

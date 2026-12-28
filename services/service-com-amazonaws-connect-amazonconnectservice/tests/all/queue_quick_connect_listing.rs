@@ -489,8 +489,9 @@ async fn an_identifier_no_record_answers_to_is_reported_by_nothing() {
 
 /// RULE: the instance and the queue a listing names are resolved before anything is reported —
 /// a label the service could never have minted is the bad parameter it is (HTTP 400, naming the
-/// member), and one of the minted form that names nothing is this service's one not-found
-/// sentence (HTTP 404), never an empty page.
+/// member), and one of the minted form that names nothing is the not-found sentence of the
+/// resource it addressed (HTTP 404) — the queue plane naming the queue, the container instance
+/// stating the fixed sentence — never an empty page.
 #[tokio::test]
 async fn the_queue_a_listing_names_is_resolved_first() {
     let (connect, instance_id, ids) = instance_with_quick_connects("qcscope").await;
@@ -502,14 +503,14 @@ async fn the_queue_a_listing_names_is_resolved_first() {
         id
     };
 
-    let cases: [(&str, String, String, u16, &str, &str); 7] = [
+    let cases: [(&str, String, String, u16, &str, String); 7] = [
         (
             "the instance and queue this account holds",
             instance_id.clone(),
             queue_id.clone(),
             200,
             "",
-            "",
+            String::new(),
         ),
         (
             "an instance of the minted form that names nothing",
@@ -517,7 +518,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             queue_id.clone(),
             404,
             "ResourceNotFoundException",
-            RESOURCE_NOT_FOUND,
+            RESOURCE_NOT_FOUND.to_string(),
         ),
         (
             "a queue of the minted form that names nothing",
@@ -525,7 +526,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             ABSENT_ID.to_string(),
             404,
             "ResourceNotFoundException",
-            RESOURCE_NOT_FOUND,
+            format!("Queue not found: {ABSENT_ID}"),
         ),
         (
             "a queue of another instance of this account",
@@ -533,7 +534,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             queue_id.clone(),
             404,
             "ResourceNotFoundException",
-            RESOURCE_NOT_FOUND,
+            format!("Queue not found: {queue_id}"),
         ),
         (
             "an instance label of no form this service mints",
@@ -541,7 +542,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             queue_id.clone(),
             400,
             "InvalidParameterException",
-            "Invalid parameter: InstanceId",
+            "Invalid parameter: InstanceId".to_string(),
         ),
         (
             "an instance label past the modelled length bound",
@@ -549,7 +550,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             queue_id.clone(),
             400,
             "InvalidParameterException",
-            "Invalid parameter: InstanceId",
+            "Invalid parameter: InstanceId".to_string(),
         ),
         (
             "a queue label one group short of the minted form",
@@ -557,7 +558,7 @@ async fn the_queue_a_listing_names_is_resolved_first() {
             "11111111-2222-3333-4444".to_string(),
             400,
             "InvalidParameterException",
-            "Invalid parameter: QueueId",
+            "Invalid parameter: QueueId".to_string(),
         ),
     ];
 

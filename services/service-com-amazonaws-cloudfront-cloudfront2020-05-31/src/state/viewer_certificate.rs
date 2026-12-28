@@ -21,7 +21,10 @@
 //!   configuration claims, which is Certificate Manager's own answer about its own record
 //!   ([`acm_store::Certificate::covers`]).
 //! * `IAMCertificateId` is the id of a certificate "stored in Identity and Access
-//!   Management". One the account uploaded that SIGNED ITSELF has no authority above it, so
+//!   Management". That service holds the account's server certificates in full, so an id it
+//!   holds nothing under names no certificate at all — the first of the conditions the refusal
+//!   enumerates — and is resolved whether or not the configuration claims an alternate domain
+//!   name. One the account uploaded that SIGNED ITSELF has no authority above it, so
 //!   no viewer's trust store can verify it and it travels with no chain that could
 //!   ([`iam_store::ServerCertificateRecord::is_self_signed`]) — and it too has to cover the
 //!   names claimed ([`iam_store::ServerCertificateRecord::covers`], the same TLS name match
@@ -44,9 +47,11 @@
 //! certificate, and a certificate that service no longer holds stops serving new
 //! configurations at once.
 //!
-//! Nothing is refused on evidence that is not there: a value NEITHER certificate-holding
-//! service resolves anything for says nothing about the certificate behind it, and leaves the
-//! configuration to be stored.
+//! Nothing is refused on evidence that is not there: a value CERTIFICATE MANAGER resolves
+//! nothing for says nothing about the certificate behind it — an ARN of no resource of that
+//! service, and one it holds nothing under — and leaves the configuration to be stored. The
+//! account's own server-certificate directory is different: it holds every certificate the
+//! account has uploaded, so an id missing from it is the answer rather than the absence of one.
 //!
 //! LOCKING: this takes the other services' guards one at a time and holds none of them while
 //! taking another. Every path that calls it does so BEFORE it locks this service's own store,
@@ -85,8 +90,7 @@ const ACM_VENDOR: &str = "acm";
 
 /// `Some(message)` when the certificate `config` names cannot serve the alternate domain
 /// names `config` claims, and `None` when it can — or when the configuration claims no
-/// alternate domain name, or names a certificate neither certificate-holding service
-/// resolves anything for.
+/// alternate domain name, or names a certificate Certificate Manager resolves nothing for.
 ///
 /// The rule is stated in this module's own documentation; `engine` is the shared engine the
 /// calling handler holds, which is how the holding services' records are read, and `now` is
@@ -96,24 +100,37 @@ pub fn unusable_viewer_certificate<Eng: ::std::marker::Send + ::std::marker::Syn
     config: &DistributionConfig,
     now: SystemTime,
 ) -> Option<&'static str> {
+    // A configuration that names no single custom certificate is refused by the PAIR rule,
+    // whose sentence is the one for that class ([`INVALID_VIEWER_CERTIFICATE_MESSAGE`]), so
+    // nothing is asked here about the certificates such a configuration named: there is no one
+    // certificate to resolve.
+    if alias_certificate_mismatch(config).is_some() {
+        return None;
+    }
+    let certificate = config.viewer_certificate.as_ref()?;
     let aliases: &[String] = config
         .aliases
         .as_ref()
         .and_then(|aliases| aliases.items.as_deref())
         .unwrap_or_default();
+    // The id names a certificate of the ACCOUNT's own directory, which is a collection that
+    // service holds in full: an id it holds nothing under names no certificate at all, whether
+    // or not the configuration claims an alternate domain name. So this half is asked of every
+    // configuration naming one — a multi-tenant distribution claims its domains through its
+    // tenants and names none of its own, and the certificate it would present is resolved all
+    // the same.
+    if let Some(id) = named_member(certificate.iam_certificate_id.as_ref()) {
+        if server_certificate_unusable(engine, aliases, id) {
+            return Some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
+        }
+    }
     if aliases.is_empty() {
         return None;
     }
-    let certificate = config.viewer_certificate.as_ref()?;
     if let Some(arn) = named_member(certificate.acm_certificate_arn.as_ref()) {
         if presented_managed_certificate(engine, aliases, arn, now)
             == PresentedCertificate::Unpresentable
         {
-            return Some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
-        }
-    }
-    if let Some(id) = named_member(certificate.iam_certificate_id.as_ref()) {
-        if server_certificate_unusable(engine, aliases, id) {
             return Some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
         }
     }
@@ -214,6 +231,54 @@ pub fn unusable_customization_certificate<
         .then_some(UNUSABLE_VIEWER_CERTIFICATE_MESSAGE)
 }
 
+/// Whether `customizations` NAME a certificate at all — the member carrying a value, whatever
+/// the service that would hold it knows about the certificate behind it.
+///
+/// The question is about the REQUEST rather than about the certificate: a write that names one
+/// has brought a certificate for CloudFront to judge, and a write that names none has brought
+/// nothing for the names it claims ([`unproven_domain_refusal`]). Read the same way the
+/// resolution above reads the member, so a value that names no certificate there names none
+/// here either.
+pub fn customizations_name_a_certificate(customizations: Option<&Customizations>) -> bool {
+    customizations
+        .and_then(|customizations| customizations.certificate.as_ref())
+        .and_then(|certificate| named_member(Some(&certificate.arn)))
+        .is_some()
+}
+
+/// WHICH refusal a distribution tenant write that claims a domain nothing it brings proves the
+/// account's control of is answered with — one `InvalidArgument` (HTTP 400) in three wordings,
+/// each stating what the call did bring for the name.
+///
+/// * nothing at all — neither a certificate on the tenant nor one on its distribution, and no
+///   `ManagedCertificateRequest` to mint one: what the refusal states is the REQUIREMENT the
+///   caller has to satisfy, which is the sentence the domain-conflict listing states for the
+///   same want ([`MISSING_CERTIFICATE_FOR_DOMAIN_MESSAGE`]);
+/// * a certificate CloudFront CAN present for the name, which leaves the certificate usable and
+///   the DOMAIN unproven: the sentence about a domain "that was previously validated"
+///   ([`UNVALIDATED_DOMAIN_MESSAGE`]);
+/// * otherwise — something was named, and nothing it named can serve the name: the refusal
+///   states that the request's domain name is not one ([`INVALID_DOMAIN_NAME_MESSAGE`]).
+///
+/// `brings_a_certificate` is whether the write brings a certificate for the names it claims at
+/// all ([`customizations_name_a_certificate`], [`names_custom_certificate`] for the
+/// distribution's own), and `presented` what the holding service said about the one it named.
+///
+/// One copy, shared by the create and the update of a tenant, so the two cannot word the one
+/// condition differently.
+pub fn unproven_domain_refusal(
+    presented: PresentedCertificate,
+    brings_a_certificate: bool,
+) -> crate::ops::types::InvalidArgument {
+    if !brings_a_certificate {
+        return missing_certificate_for_domain();
+    }
+    if presented.is_presentable() {
+        return unvalidated_domain();
+    }
+    invalid_domain_name()
+}
+
 /// The value a certificate member NAMES, or `None` for one left empty — the same reading
 /// [`super::custom_certificate_members`] makes of the pair, so a member that counts as naming
 /// no certificate there is not resolved here either.
@@ -274,13 +339,22 @@ fn presented_managed_certificate<Eng: ::std::marker::Send + ::std::marker::Sync 
 }
 
 /// Whether the certificate the account holds in Identity and Access Management under the id
-/// `certificate_id` cannot serve every one of `aliases`: it signed itself, so nothing stands
-/// above it to verify it, or it does not cover a name claimed.
+/// `certificate_id` cannot serve every one of `aliases`: the account holds NO certificate under
+/// that id, or the one it holds signed itself, so nothing stands above it to verify it, or it
+/// does not cover a name claimed.
 ///
 /// The record is found by the id that service minted for it
 /// (`ServerCertificateMetadata$ServerCertificateId`), which is the value
-/// `ViewerCertificate$IAMCertificateId` names a certificate by. An id that service holds
-/// nothing under is evidence of nothing and reports `false`.
+/// `ViewerCertificate$IAMCertificateId` names a certificate by. That service holds the
+/// account's server certificates in FULL — `UploadServerCertificate` is the only way one
+/// enters it and `ListServerCertificates` reports every one — so an id it holds nothing under
+/// is not evidence missing but the answer itself: the certificate does not exist, which is the
+/// first of the conditions [`UNUSABLE_VIEWER_CERTIFICATE_MESSAGE`] enumerates. An engine this
+/// store cannot be reached through says nothing either way, and reports `false`.
+///
+/// `aliases` may be empty, for a configuration that claims no alternate domain name of its own:
+/// the EXISTENCE of the certificate is asked of it all the same, and a certificate covers every
+/// one of no names.
 fn server_certificate_unusable<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     aliases: &[String],
@@ -295,7 +369,7 @@ fn server_certificate_unusable<Eng: ::std::marker::Send + ::std::marker::Sync + 
         .values()
         .find(|certificate| certificate.metadata.server_certificate_id == certificate_id)
     else {
-        return false;
+        return true;
     };
     held.is_self_signed() || !aliases.iter().all(|alias| held.covers(alias))
 }

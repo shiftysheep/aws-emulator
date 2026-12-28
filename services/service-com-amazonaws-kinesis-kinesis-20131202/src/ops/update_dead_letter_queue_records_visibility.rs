@@ -256,15 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     // The sentences the record surface states an unusable handle in, one place
                     // for the whole surface
-                    // ([`crate::state::record_entry_failure_message`]): a value this queue never
-                    // issued a handle under, and a handle whose record this queue is still
-                    // delivering on its receive path. The entry reports the handle it carried
-                    // beside the sentence.
+                    // ([`crate::state::record_entry_failure_message`]): the sentence a value this
+                    // queue never issued a handle under earns for the form it is written in, and
+                    // a handle whose record
+                    // this queue is still delivering on its receive path. The entry reports the
+                    // handle it carried beside the sentence.
                     crate::state::VisibilityChange::HandleNotValid => {
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::HandleNotValid,
                             &handle,
-                            crate::state::QueueRecordPath::DeadLetter,
                         );
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,
@@ -292,7 +292,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         let message = crate::state::record_entry_failure_message(
                             crate::state::RecordEntry::OnTheOtherPath(on),
                             &handle,
-                            crate::state::QueueRecordPath::DeadLetter,
                         );
                         failed.push(UpdateDeadLetterQueueRecordsVisibilityErrorEntry {
                             receipt_handle: handle,

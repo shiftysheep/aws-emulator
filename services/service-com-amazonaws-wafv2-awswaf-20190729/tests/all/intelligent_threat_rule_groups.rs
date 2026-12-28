@@ -154,6 +154,12 @@ fn atp_rule(login_path: &str, payload_type: &str, username: &str, password: &str
 /// request with that category and with the signals it read off the user agent, blocks a
 /// client that is no browser, and leaves a browser alone.
 ///
+/// A request one of the group's rules matches also carries the label named after that rule,
+/// which is one of the labels this group's vendor publishes for it
+/// (`DescribeManagedRuleGroupResponse$AvailableLabels`, "the labels that one or more rules
+/// in this rule group add to matching web requests", pinned over the wire in
+/// [`crate::managed_group_published_labels`]).
+///
 /// The rows span the classes of client the group's published rules act on — an HTTP
 /// library, a command-line HTTP client, a scraping framework, a self-identifying search
 /// engine, a driven browser, an ordinary browser and a client that sends no user agent at
@@ -165,7 +171,9 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
         case: &'static str,
         /// The `User-Agent` the client sends, or none at all.
         user_agent: Option<&'static str>,
-        /// The labels the request must carry, each unqualified.
+        /// The labels the request must carry, each unqualified: the ones the group's
+        /// detection added for the client it recognised, and the one named after each rule
+        /// of the group that matched.
         labels: &'static [&'static str],
         /// Whether a rule of the group must block the request.
         blocked: bool,
@@ -182,6 +190,7 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
             labels: &[
                 "bot:category:http_library",
                 "signal:non_browser_user_agent",
+                "CategoryHttpLibrary",
             ],
             blocked: true,
             blocked_by: Some("AWS#AWSManagedRulesBotControlRuleSet#CategoryHttpLibrary"),
@@ -192,6 +201,7 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
             labels: &[
                 "bot:category:http_library",
                 "signal:non_browser_user_agent",
+                "CategoryHttpLibrary",
             ],
             blocked: true,
             blocked_by: Some("AWS#AWSManagedRulesBotControlRuleSet#CategoryHttpLibrary"),
@@ -202,6 +212,7 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
             labels: &[
                 "bot:category:scraping_framework",
                 "signal:non_browser_user_agent",
+                "CategoryScrapingFramework",
             ],
             blocked: true,
             blocked_by: Some("AWS#AWSManagedRulesBotControlRuleSet#CategoryScrapingFramework"),
@@ -211,7 +222,7 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
             user_agent: Some(
                 "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
             ),
-            labels: &["bot:category:search_engine"],
+            labels: &["bot:category:search_engine", "CategorySearchEngine"],
             blocked: false,
             blocked_by: None,
         },
@@ -220,7 +231,7 @@ async fn bot_control_labels_and_blocks_by_the_client_a_request_names() {
             user_agent: Some(
                 "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/120.0.0.0 Safari/537.36",
             ),
-            labels: &["signal:automated_browser"],
+            labels: &["signal:automated_browser", "SignalAutomatedBrowser"],
             blocked: true,
             blocked_by: Some("AWS#AWSManagedRulesBotControlRuleSet#SignalAutomatedBrowser"),
         },

@@ -8,6 +8,9 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# Renders the authenticated cursor a `NextToken` carries in the URL-safe base64 alphabet:
+# every list operation of this service carries that token as an `httpQuery` member.
+base64 = "0.22"
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

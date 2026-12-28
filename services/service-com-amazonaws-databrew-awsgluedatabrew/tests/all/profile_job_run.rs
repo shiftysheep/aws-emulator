@@ -21,7 +21,7 @@
 //! profile job is run on the number of rows specified in the `Size` parameter" (model:
 //! `JobSample$Mode`).
 //!
-//! RULE THREE: every `RunId` `StartJobRun` mints is the fixed prefix `db_` followed by 64
+//! RULE THREE: every `RunId` `StartJobRun` mints is the fixed prefix `jr_` followed by 64
 //! lowercase hexadecimal characters, opaque: it is neither a counter nor derived from the
 //! job, and each run of the emulator gets its own.
 //!
@@ -604,7 +604,7 @@ async fn each_run_of_a_profile_job_leaves_its_own_profile_under_the_jobs_output_
     );
 }
 
-/// RULE THREE: every minted `RunId` is `db_` and 64 lowercase hexadecimal characters,
+/// RULE THREE: every minted `RunId` is `jr_` and 64 lowercase hexadecimal characters,
 /// opaque and distinct — and an id of that form that was never minted resolves nothing.
 #[tokio::test]
 async fn every_minted_run_id_is_the_opaque_form_a_databrew_run_id_has() {
@@ -638,11 +638,11 @@ async fn every_minted_run_id_is_the_opaque_form_a_databrew_run_id_has() {
     for case in ["first run", "second run", "third run"] {
         for job in ["ids-job-one", "ids-job-two"] {
             let (run_id, _) = run_to_completion(&emulator, job).await;
-            let variable = run_id.strip_prefix("db_").unwrap_or_default();
+            let variable = run_id.strip_prefix("jr_").unwrap_or_default();
             assert_eq!(
                 variable.len(),
                 HEX_WIDTH,
-                "case {case:?} of {job}: expected db_ and {HEX_WIDTH} characters, got {run_id:?}"
+                "case {case:?} of {job}: expected jr_ and {HEX_WIDTH} characters, got {run_id:?}"
             );
             assert!(
                 variable
@@ -666,7 +666,7 @@ async fn every_minted_run_id_is_the_opaque_form_a_databrew_run_id_has() {
 
     // An id OF THAT FORM that was never minted addresses no run: the form is what a client
     // codes against, and resolving it is still a lookup against what was started.
-    let never_started = format!("db_{}", "a".repeat(HEX_WIDTH));
+    let never_started = format!("jr_{}", "a".repeat(HEX_WIDTH));
     let absent = emulator
         .call(
             "GET",
@@ -1015,7 +1015,7 @@ async fn stopping_a_run_stops_one_in_flight_and_leaves_a_finished_one_alone() {
 
     // Case 3: a run id nothing minted is answered with that id, and adds no run: a stop
     // ASKS for a run to be stopped, so there is simply nothing to move.
-    let unknown_id = format!("db_{}", "b".repeat(64));
+    let unknown_id = format!("jr_{}", "b".repeat(64));
     let runs_before = emulator
         .call("GET", "/jobs/stop-job/jobRuns", None)
         .await
@@ -1068,8 +1068,8 @@ async fn stopping_a_run_stops_one_in_flight_and_leaves_a_finished_one_alone() {
     );
     assert_eq!(
         absent_job.error_message(),
-        "The job no-such-job wasn't found".to_string(),
-        "case \"a job nothing created\": the refusal must name the job name addressed, got {:?}",
+        format!("The job {finished} wasn't found"),
+        "case \"a job nothing created\": the refusal must name the run id addressed, got {:?}",
         absent_job.error_message()
     );
 }

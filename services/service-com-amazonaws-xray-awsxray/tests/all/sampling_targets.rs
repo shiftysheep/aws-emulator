@@ -20,9 +20,11 @@
 //! * a rule's `ReservoirSize` is a pool shared by every service reporting for
 //!   it: each service is allocated the share of it its own reported
 //!   `RequestCount` is of everything reported, the shares never add up to more
-//!   than the pool, and the only service reporting gets all of it — and a share
-//!   that comes to NOTHING is no allocation, so the document carries no quota,
-//!   no expiry for one and no interval;
+//!   than the pool, and the only service reporting gets all of it — and once the
+//!   pool HAS been divided every reporting service is told its share even when
+//!   that share comes to NOTHING, as a `ReservoirQuota` of zero beside the
+//!   expiry and the interval, the member being absent only before the first
+//!   cycle;
 //! * statistics reported against a rule the account does not hold and no
 //!   division of a reservoir stands for are answered in `UnprocessedStatistics`,
 //!   never with an allocation;
@@ -306,15 +308,16 @@ async fn a_reported_rule_is_served_its_stored_rate_and_a_share_only_once_a_cycle
             case.case,
             case.fixed_rate
         );
-        // The only service reporting for the rule is allocated the whole pool —
-        // and a rule with no pool at all allocates nothing, so its document
-        // carries no quota, no expiry and no cadence.
-        let allocated = (case.reservoir_size > 0).then_some(case.reservoir_size);
+        // The only service reporting for the rule is allocated the whole pool,
+        // and a rule with no pool at all allocates it nothing — which a divided
+        // pool reports as a quota of zero, beside the expiry and the cadence
+        // every reported share comes with.
+        let allocated = Some(case.reservoir_size);
         let interval = target.get("Interval").and_then(Value::as_i64);
         assert_eq!(
             interval,
             allocated.map(|_| i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
-            "case {:?}: the interval to come back at ({SAMPLING_TARGET_INTERVAL_SECONDS}) goes with a granted share and nothing else, got {interval:?}",
+            "case {:?}: the interval to come back at ({SAMPLING_TARGET_INTERVAL_SECONDS}) goes with the share a document reports, got {interval:?}",
             case.case
         );
         let quota = target.get("ReservoirQuota").and_then(Value::as_i64);
@@ -329,7 +332,7 @@ async fn a_reported_rule_is_served_its_stored_rate_and_a_share_only_once_a_cycle
         assert_eq!(
             ttl.is_some(),
             allocated.is_some(),
-            "case {:?}: an expiry is served with an allocated quota and only with one, got {ttl:?}",
+            "case {:?}: an expiry is served with the share a document reports, got {ttl:?}",
             case.case
         );
         assert!(
@@ -447,9 +450,9 @@ async fn the_reservoir_is_shared_between_the_services_reporting_for_the_rule() {
             } else {
                 ((reservoir_size as f64) / (requests.len() as f64)).floor() as i64
             };
-            // A share that floors to nothing is no allocation, so the document
-            // carries no quota at all and claims none of the pool.
-            let expected = (share > 0).then_some(share);
+            // A share that floors to nothing claims none of the pool, and the
+            // division that allocated it says so with a quota of zero.
+            let expected = Some(share);
             assert_eq!(
                 quota, expected,
                 "case {label:?}: a service reporting {count} of {total} requests takes {expected:?} of a pool of {reservoir_size}, got {quota:?}"
@@ -508,8 +511,8 @@ async fn a_service_joining_a_divided_reservoir_is_told_no_share_until_the_next_c
     );
 
     // A service joining a pool that has already been divided is told its share
-    // of that division, which is nothing at all — and a share of nothing is no
-    // allocation, so the document carries no quota.
+    // of that division, which is nothing at all — reported as a quota of ZERO,
+    // because the pool HAS been divided and this service's share of it is none.
     let joining = get_targets(
         &xray,
         &[statistics(rule, &second_client, reported_at, 10, 1, 0)],
@@ -517,8 +520,8 @@ async fn a_service_joining_a_divided_reservoir_is_told_no_share_until_the_next_c
     .await;
     assert_eq!(
         quota_of(&joining, "a service joining a divided pool"),
-        None,
-        "a service reporting into a live cycle holds no share of it yet, got {joining:?}"
+        Some(0),
+        "a service reporting into a live cycle is told its share of it is nothing, got {joining:?}"
     );
 
     // And from the next cycle on it is told the share its traffic earns.
@@ -857,7 +860,8 @@ async fn a_rules_lifecycle_moves_what_the_targets_serve() {
     );
     // And a service that was NOT in the division is answered out of it too: the
     // rate it was made under, and what it left unclaimed — nothing, the earlier
-    // service having claimed the whole pool of 6, so no quota at all.
+    // service having claimed the whole pool of 6, which a divided pool reports
+    // as a quota of zero.
     let stranger = get_targets(
         &xray,
         &[statistics(rule, &client_id(44), reported_at, 20, 2, 0)],
@@ -869,8 +873,8 @@ async fn a_rules_lifecycle_moves_what_the_targets_serve() {
             target.get("FixedRate").and_then(Value::as_f64),
             target.get("ReservoirQuota").and_then(Value::as_i64)
         ),
-        (Some(0.75), None),
-        "a service that was not in the division is told the rate, and no share of a pool that is fully claimed, got {target:?}"
+        (Some(0.75), Some(0)),
+        "a service that was not in the division is told the rate, and that a fully claimed pool leaves it none, got {target:?}"
     );
     assert!(
         list(&stranger, "UnprocessedStatistics").is_empty(),

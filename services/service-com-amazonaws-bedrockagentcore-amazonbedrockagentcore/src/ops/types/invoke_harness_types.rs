@@ -23,7 +23,7 @@
 //! `skills` IS read: a skill names where the agent FETCHES its instructions from, and the one
 //! source among them this emulator reaches is `s3`, the object store it holds itself — so a
 //! skill stored there is fetched before the loop runs and its instructions go into the prompt
-//! the turn is composed over ([`crate::state::fetched_skill_instructions`]), and one naming a
+//! the turn is composed over ([`crate::state::fetched_skills`]), and one naming a
 //! filesystem path of the runtime, a git repository or the skills baked into the runtime is
 //! read and left unfetched, because nothing here reaches any of those.
 //!

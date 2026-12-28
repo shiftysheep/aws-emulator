@@ -691,7 +691,7 @@ fn issuer_host(region: &str, issuer_type: &str) -> String {
 /// LATER has to carry, since a name this emulator announces has to lead back to this
 /// emulator — the well-known documents a pool publishes ([`UserPool::served_document_base`],
 /// which is where a verifier reads the key set its discovery document locates), and the hosted
-/// UI ASSET locators a UI customization publishes
+/// UI LOGO locator a UI customization publishes
 /// ([`UserPool::to_ui_customization_type`]), which a browser fetches.
 ///
 /// It is the endpoint the request itself reached when that endpoint is the
@@ -872,6 +872,37 @@ pub fn serves_hosted_domain<Eng: Send + Sync + 'static>(engine: &Eng, domain: &s
     };
     let pools = pools.lock();
     pools.domain_reached_as(domain.trim()).is_some()
+}
+
+/// WHERE this emulator serves the hosted authorization server of the user pool reached under
+/// the hosted-UI domain `domain` ([`UserPool::served_hosted_ui_base`]) — the ORIGIN its
+/// `/oauth2/authorize`, `/login`, `/logout` and `/oauth2/token` paths answer under — and
+/// `None` when this emulator holds no pool reached under that domain, or holds one it serves
+/// at no endpoint of its own.
+///
+/// The question a service OTHER than this one asks before it SENDS A CLIENT to a pool's hosted
+/// sign-in: an Application Load Balancer rule that authenticates users against a user pool
+/// answers an unauthenticated request by redirecting the client to that server, and a client
+/// FOLLOWS the address it is handed — so for a pool this emulator holds, the address is the
+/// one this emulator answers that pool's hosted pages at, and not the host Amazon Cognito
+/// publishes the server on, which resolves nowhere near this process. A domain naming no pool
+/// of this emulator names a provider outside it, whose own published host is the only address
+/// there is for it ([`serves_hosted_domain`], the sibling reading for whether the pool is here
+/// at all).
+///
+/// The DOMAIN resolves a pool by every name it is reached under, exactly as
+/// [`serves_hosted_domain`] does, so one action's domain names one pool for both readings.
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn hosted_domain_authorization_server<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    domain: &str,
+) -> Option<String> {
+    let pools = service_state(engine)?;
+    let pools = pools.lock();
+    let reached = pools.domain_reached_as(domain.trim())?;
+    pools.pool(&reached.user_pool_id)?.served_hosted_ui_base()
 }
 
 /// Whether `issuer` and `other` are token issuers of the SAME user pool this emulator
@@ -2554,21 +2585,34 @@ impl UserPool {
     /// The modelled view of the stored classic hosted UI branding
     /// `customization` of this pool, rendered from what is stored.
     ///
-    /// Both locators it publishes are rooted at the SAME authority, because both
-    /// address a document only this process holds:
+    /// The two locators it publishes answer two different questions, so they are
+    /// rooted at two authorities:
     ///
-    /// * `CSSUrl` addresses the stylesheet a `SetUICustomization` stored, and
-    /// * `ImageUrl` addresses the logo BLOB the same call uploaded,
+    /// * `CSSUrl` states WHERE the pool's hosted UI publishes the stylesheet of
+    ///   this level, and the stylesheet's own text travels in this very answer
+    ///   (`UICustomizationType.CSS`), so it is rooted at the content-delivery
+    ///   distribution that fronts this pool's hosted UI assets
+    ///   ([`UserPool::hosted_ui_asset_distribution`], the asset domain a read of
+    ///   this pool's Amazon Cognito domain reports as its
+    ///   `DomainDescriptionType.CloudFrontDistribution`) for every caller alike,
+    ///   whichever endpoint the answered request reached. A pool's assets are
+    ///   published under THAT distribution whichever kind of domain it holds: a
+    ///   CUSTOM domain provisions a distribution of its own, which is the
+    ///   caller's to point an alias record at
+    ///   ([`UserPoolDomain::created_cloud_front_domain`]) rather than where the
+    ///   pool's hosted UI assets are served;
+    /// * `ImageUrl` addresses the logo BLOB a `SetUICustomization` uploaded,
+    ///   which travels in no answer at all and is held by THIS process alone, so
+    ///   it leads back to the endpoint of this emulator the request reached
+    ///   ([`reached_endpoint_authority`], passed in as `reached_endpoint`) — the
+    ///   process serving those bytes (`crate::service`) — and names the pool's
+    ///   asset distribution only for the caller that resolves AWS's own
+    ///   hostnames and so reached no endpoint of this emulator at all.
     ///
-    /// so each leads back to the endpoint of this emulator the request reached
-    /// ([`reached_endpoint_authority`], passed in as `reached_endpoint`) — the
-    /// process serving those bytes (`crate::service`) — and falls back to the
-    /// CloudFront distribution that fronts this pool's hosted UI assets
-    /// ([`UserPool::hosted_ui_asset_distribution`], the asset domain a read of
-    /// this pool's Amazon Cognito domain reports as its
-    /// `DomainDescriptionType.CloudFrontDistribution`) for the caller that
-    /// resolves AWS's own hostnames and so reached no endpoint of this emulator
-    /// at all.
+    /// The stylesheet stays fetchable from this emulator all the same: the route
+    /// that serves it is claimed by the PATH the locator carries (`crate::service`),
+    /// so a client that resolves the published asset domain to this process reads
+    /// the stored document there.
     ///
     /// Everything else in both locators — the pool and the level — comes from
     /// STATE, so the write's own answer and every later read of the same level
@@ -2583,12 +2627,13 @@ impl UserPool {
         reached_endpoint: Option<&str>,
         css_locator: CssLocator,
     ) -> crate::ops::types::UICustomizationType {
-        let assets = reached_endpoint.unwrap_or(self.hosted_ui_asset_distribution.as_str());
+        let published_assets = self.hosted_ui_asset_distribution.as_str();
+        let held_assets = reached_endpoint.unwrap_or(published_assets);
         crate::ops::types::UICustomizationType {
             user_pool_id: Some(self.id.clone()),
             client_id: Some(customization.client_id.clone()),
             image_url: customization.image_file.as_ref().and_then(|_| {
-                hosted_logo_url(assets, &self.id, &customization.client_id)
+                hosted_logo_url(held_assets, &self.id, &customization.client_id)
             }),
             css: customization.css.clone(),
             css_version: Some(customization.css_version.clone()),
@@ -2598,13 +2643,13 @@ impl UserPool {
             // a level holding no stylesheet publishes none to fetch.
             css_url: customization.css.as_ref().and_then(|_| match css_locator {
                 CssLocator::AtStoredVersion => hosted_css_url(
-                    assets,
+                    published_assets,
                     &self.id,
                     &customization.client_id,
                     &customization.css_version,
                 ),
                 CssLocator::Templated => {
-                    hosted_css_url_template(assets, &self.id, &customization.client_id)
+                    hosted_css_url_template(published_assets, &self.id, &customization.client_id)
                 }
             }),
         }

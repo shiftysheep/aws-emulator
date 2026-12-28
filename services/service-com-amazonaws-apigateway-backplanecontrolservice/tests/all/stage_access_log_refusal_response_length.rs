@@ -84,10 +84,9 @@ const KEYED_ROUTE: &str = "keyed";
 const SERVED_DOCUMENT: &str = r#"{"served":"open"}"#;
 
 /// The bodies the refusals of this suite carry, each the whole body of its answer: the
-/// document the rendering produced, plus the single line feed that terminates the one response
-/// type whose own default body carries one.
+/// document the rendering produced, with nothing past it.
 const UNAUTHORIZED_DOCUMENT: &str = r#"{"message":"Unauthorized"}"#;
-const NO_ROUTE_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+const NO_ROUTE_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 const FORBIDDEN_DOCUMENT: &str = r#"{"message":"Forbidden"}"#;
 
 /// One request this suite sends to the deployed stage, and the whole answer the rule owes it.

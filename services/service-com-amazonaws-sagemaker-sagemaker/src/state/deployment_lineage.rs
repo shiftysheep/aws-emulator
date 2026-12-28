@@ -173,7 +173,15 @@ impl ComAmazonawsSagemakerSagemakerState {
 
         let artifact_arns: Vec<String> = sources
             .iter()
-            .filter_map(|source| self.ensure_deployment_artifact(region, source, now, &mut tracked))
+            .filter_map(|source| {
+                self.ensure_lineage_artifact(
+                    region,
+                    source.artifact_type,
+                    &source.uri,
+                    now,
+                    &mut tracked,
+                )
+            })
             .collect();
         let action_arn =
             self.record_deployment_action(region, endpoint_name, endpoint_arn, now, &mut tracked);
@@ -188,7 +196,7 @@ impl ComAmazonawsSagemakerSagemakerState {
 
         if let Some(action_arn) = &action_arn {
             for artifact_arn in &artifact_arns {
-                self.record_deployment_edge(
+                self.record_lineage_edge(
                     artifact_arn,
                     action_arn,
                     EDGE_CONTRIBUTED_TO,
@@ -197,7 +205,7 @@ impl ComAmazonawsSagemakerSagemakerState {
                 );
             }
             if let Some(context_arn) = &context_arn {
-                self.record_deployment_edge(
+                self.record_lineage_edge(
                     action_arn,
                     context_arn,
                     EDGE_ASSOCIATED_WITH,
@@ -209,8 +217,12 @@ impl ComAmazonawsSagemakerSagemakerState {
         tracked
     }
 
-    /// The artifact that stands for `source`, creating it when the account holds none for that
-    /// `(SourceUri, ArtifactType)` pair in `region`.
+    /// The artifact that stands for the thing `uri` names, creating it when the account holds
+    /// none for that `(SourceUri, ArtifactType)` pair in `region`.
+    ///
+    /// Shared by every write that AUTO-TRACKS lineage — a deployment's ([`Self::track_deployment_lineage`])
+    /// and a training job's ([`Self::track_training_job_lineage`]) — so an artifact one of them
+    /// stood up is the one the other joins to rather than a second node for the same thing.
     ///
     /// REUSED rather than re-created, because an artifact is the thing its source URI names:
     /// two deployments of one image are two deployments OF THE SAME IMAGE, so they share its
@@ -219,17 +231,18 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// `ExperimentEntityName` — so nothing invents one for it.
     ///
     /// `None` when the artifact store is at [`ARTIFACT_QUOTA`] and cannot take another.
-    fn ensure_deployment_artifact(
+    pub(crate) fn ensure_lineage_artifact(
         &mut self,
         region: &str,
-        source: &DeployedSource,
+        artifact_type: &str,
+        uri: &str,
         now: SystemTime,
         tracked: &mut TrackedLineage,
     ) -> Option<String> {
         if let Some(existing) = self.artifacts.values().find(|artifact| {
             artifact.region == region
-                && artifact.artifact_type == source.artifact_type
-                && artifact.source.source_uri == source.uri
+                && artifact.artifact_type == artifact_type
+                && artifact.source.source_uri == uri
         }) {
             return Some(existing.arn.clone());
         }
@@ -237,13 +250,13 @@ impl ComAmazonawsSagemakerSagemakerState {
             tracing::warn!(
                 bound = ARTIFACT_QUOTA,
                 region,
-                "the artifact store is at its bound, so this deployment's artifact was not \
-                 auto-tracked"
+                "the artifact store is at its bound, so this auto-tracked artifact was not \
+                 recorded"
             );
             return None;
         }
         // The id is the server's, as it is for every artifact: a lineage artifact is named by
-        // its ARN and nothing in the deployment carries an identifier to name one by.
+        // its ARN and nothing the service auto-tracks carries an identifier to name one by.
         let arn = resource_arn(region, ARTIFACT_KIND, &mint_opaque_resource_id());
         self.artifacts.insert(
             arn.clone(),
@@ -251,9 +264,9 @@ impl ComAmazonawsSagemakerSagemakerState {
                 arn: arn.clone(),
                 region: region.to_string(),
                 name: None,
-                artifact_type: source.artifact_type.to_string(),
+                artifact_type: artifact_type.to_string(),
                 source: stored_artifact_source(ArtifactSource {
-                    source_uri: source.uri.clone(),
+                    source_uri: uri.to_string(),
                     source_types: None,
                 }),
                 properties: BTreeMap::new(),
@@ -401,13 +414,13 @@ impl ComAmazonawsSagemakerSagemakerState {
         Some(arn)
     }
 
-    /// Record one edge of the deployment's graph, unless the association store is at
+    /// Record one edge of an auto-tracked graph, unless the association store is at
     /// [`ASSOCIATION_QUOTA`] or the edge is already there.
     ///
     /// The `(SourceArn, DestinationArn)` pair is an association's whole identity, so an edge
     /// the graph already holds keeps the instant it came into being — the same rule
     /// `AddAssociation` applies to a repeated add.
-    fn record_deployment_edge(
+    pub(crate) fn record_lineage_edge(
         &mut self,
         source_arn: &str,
         destination_arn: &str,
@@ -426,8 +439,8 @@ impl ComAmazonawsSagemakerSagemakerState {
         if !self.associations_below_quota() {
             tracing::warn!(
                 bound = ASSOCIATION_QUOTA,
-                "the association store is at its bound, so this deployment's edge was not \
-                 auto-tracked"
+                "the association store is at its bound, so this auto-tracked edge was not \
+                 recorded"
             );
             return;
         }

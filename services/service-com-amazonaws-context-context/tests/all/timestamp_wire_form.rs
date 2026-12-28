@@ -5,10 +5,12 @@
 //! One rule, asserted over a table rather than over the one response a report cites:
 //! every modelled `Timestamp` member this service answers is written as the protocol's
 //! own timestamp — under `rpcv2Cbor`, an RFC 8949 epoch date-time item, which is a
-//! TAGGED item rather than a bare number — and carries the whole second the thing it
-//! reports happened in, the resolution this API publishes an instant at. So a client
-//! decoding the member against its generated model reads a timestamp, and reading it as
-//! an integer epoch, comparing it or round-tripping it answers with the same instant.
+//! TAGGED item rather than a bare number — carrying the instant the thing it reports
+//! happened at. So a client decoding the member against its generated model reads a
+//! timestamp, and comparing it or round-tripping it answers with the same instant.
+//!
+//! WHICH instant a write leaves behind, and that a second write in the same second still
+//! moves it on, is the rule `resource_instants_advance_on_a_write` holds.
 //!
 //! The rows differ along what the rule generalises over: the operation that answers
 //! (a create, a read, a publication, an edit), the resource it answers about (a curation
@@ -123,7 +125,7 @@ fn timestamps(case: &str, body: &[u8], wanted: &[&str]) -> Vec<(String, OnTheWir
     found
 }
 
-/// Every instant in `body` is a tagged epoch item carrying a whole second.
+/// Every instant in `body` is a tagged epoch item carrying the instant it reports.
 fn assert_instants(case: &str, body: &[u8], wanted: &[&str]) {
     let found = timestamps(case, body, wanted);
     let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
@@ -139,11 +141,6 @@ fn assert_instants(case: &str, body: &[u8], wanted: &[&str]) {
             "case {case:?}: expected {member:?} to be written as a tagged epoch \
              timestamp, got {on_the_wire:?}"
         );
-        assert_eq!(
-            on_the_wire.seconds.fract(),
-            0.0,
-            "case {case:?}: expected {member:?} to carry a whole second, got {on_the_wire:?}"
-        );
         assert!(
             on_the_wire.seconds > 0.0,
             "case {case:?}: expected {member:?} to carry the instant it happened at, got \
@@ -153,9 +150,9 @@ fn assert_instants(case: &str, body: &[u8], wanted: &[&str]) {
 }
 
 /// Every operation of this service that reports an instant writes it as the protocol's
-/// timestamp, at whole-second resolution.
+/// own timestamp item.
 #[tokio::test]
-async fn every_reported_instant_is_a_whole_second_timestamp() {
+async fn every_reported_instant_is_a_tagged_epoch_timestamp() {
     let wire = Wire::new();
 
     // A curation policy, created, read, edited and published: each answer reports the

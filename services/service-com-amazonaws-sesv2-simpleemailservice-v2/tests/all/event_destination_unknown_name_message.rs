@@ -22,7 +22,7 @@
 
 use serde_json::{json, Value};
 
-use crate::configuration_set_event_destinations::{reported_destination, EventDestinations};
+use crate::configuration_set_event_destinations::{reported_destination, with_destination, EventDestinations};
 use crate::configuration_sets::{Reply, Ses};
 
 /// The update of one event destination, as the model binds it
@@ -81,10 +81,10 @@ fn refused(case: &str, reply: &Reply, status: u16, code: &str, message: &str) {
 /// depend on the addressed name alone.
 fn definitions() -> Vec<(&'static str, Value)> {
     vec![
-        ("an enabled definition", json!({"Enabled": true})),
+        ("an enabled definition", with_destination(json!({"Enabled": true}))),
         (
             "a definition matching several event types",
-            json!({"Enabled": true, "MatchingEventTypes": ["SEND", "BOUNCE"]}),
+            with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND", "BOUNCE"]})),
         ),
         (
             "a definition naming a destination object",
@@ -117,7 +117,7 @@ async fn an_update_of_a_destination_the_set_does_not_hold_names_both_the_destina
 
     let held = "held-dest";
     assert_eq!(
-        ses.create_destination(set, held, json!({"Enabled": true, "MatchingEventTypes": ["SEND"]}))
+        ses.create_destination(set, held, with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND"]})))
             .await
             .status,
         200,
@@ -127,7 +127,7 @@ async fn an_update_of_a_destination_the_set_does_not_hold_names_both_the_destina
     // attach-and-delete makes a row the refusals below cover.
     let removed = "removed_dest";
     assert_eq!(
-        ses.create_destination(set, removed, json!({"Enabled": false}))
+        ses.create_destination(set, removed, with_destination(json!({"Enabled": false})))
             .await
             .status,
         200,
@@ -141,7 +141,7 @@ async fn an_update_of_a_destination_the_set_does_not_hold_names_both_the_destina
     // The other set holds the same name, so a request that addresses it through the set
     // that does NOT hold it is a miss.
     assert_eq!(
-        ses.create_destination(other_set, "only-here", json!({"Enabled": true}))
+        ses.create_destination(other_set, "only-here", with_destination(json!({"Enabled": true})))
             .await
             .status,
         200,
@@ -199,7 +199,7 @@ async fn an_update_under_a_set_the_account_does_not_hold_is_refused_for_the_set(
     for absent in ["absent-set", "Absent_Set-2", "a"] {
         for addressed in ["held-dest", "never-there"] {
             let updated = ses
-                .update_destination(absent, addressed, json!({"Enabled": true}))
+                .update_destination(absent, addressed, with_destination(json!({"Enabled": true})))
                 .await;
             refused(
                 &format!("the set {absent:?} with the destination {addressed:?}"),
@@ -223,7 +223,7 @@ async fn an_update_of_a_destination_the_set_holds_is_accepted_and_read_back() {
     );
     let name = "events";
     assert_eq!(
-        ses.create_destination(set, name, json!({"Enabled": true, "MatchingEventTypes": ["SEND"]}))
+        ses.create_destination(set, name, with_destination(json!({"Enabled": true, "MatchingEventTypes": ["SEND"]})))
             .await
             .status,
         200,
@@ -235,12 +235,12 @@ async fn an_update_of_a_destination_the_set_holds_is_accepted_and_read_back() {
     for (case, definition, reported_types) in [
         (
             "another single event type",
-            json!({"Enabled": true, "MatchingEventTypes": ["BOUNCE"]}),
+            with_destination(json!({"Enabled": true, "MatchingEventTypes": ["BOUNCE"]})),
             json!(["BOUNCE"]),
         ),
         (
             "several event types",
-            json!({"Enabled": false, "MatchingEventTypes": ["OPEN", "CLICK"]}),
+            with_destination(json!({"Enabled": false, "MatchingEventTypes": ["OPEN", "CLICK"]})),
             json!(["CLICK", "OPEN"]),
         ),
     ] {

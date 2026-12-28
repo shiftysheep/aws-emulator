@@ -55,6 +55,10 @@ rand = "0.9"
 # `time` is for the integration tests' wait past a clock-owed transition; the workspace
 # tokio feature set covers only `#[tokio::test]` itself.
 tokio = { workspace = true, features = ["time"] }
+# `hex`: the suite that drives the shared paging rule builds a token of the form this service
+# issues, which is hex-encoded, with the same crate the service encodes it with rather than by
+# hand. Already a dependency of `src/`; declared here so the test target reaches it too.
+hex = { workspace = true }
 # `percent-encoding`: a registry or record identifier travels as a URI label on this plane's
 # routes, so the suites that address one encode it with the shared encoder rather than by
 # hand. Test-only: nothing in `src/` builds a URI.

@@ -12,10 +12,12 @@
 //! > address published, on the single reader and on the batch one — and the first call past
 //! > that span reports the provisioned domain, on every reader of it and on every later read.
 //!
-//! Work on a domain that already EXISTS is the same rule on its own window: a client that
-//! changes a domain it already holds is told the change is in flight and comes back for it,
-//! which the last case here pins by asserting that an update's change is still in flight on
-//! the call after it — the window itself, and the states it keeps observable, being
+//! Work on a domain that already EXISTS is the same rule on the window the service owes that
+//! work: a client that asks for a change the service has to PROVISION something for is told
+//! the change is in flight and comes back for it, while a change it provisions nothing for —
+//! a setting of the cluster already running — is in force from the call that accepted it,
+//! which the last case here pins by reading the domain straight after such an update. The
+//! window itself, and the states it keeps observable, are
 //! [`super::successive_domain_transitions`]' and [`super::domain_activity_gates`]' axis.
 //! WHAT a domain being provisioned answers each reader of it while it rests there is
 //! [`super::provisioning_is_observable_after_a_create`]'s.
@@ -38,7 +40,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     CONFIG_CHANGE_COMPLETED, OPTION_STATE_ACTIVE, PROCESSING_STATUS_ACTIVE,
-    PROCESSING_STATUS_CREATING, PROCESSING_STATUS_MODIFYING,
+    PROCESSING_STATUS_CREATING,
 };
 
 use super::domain_lifecycle::{
@@ -351,17 +353,18 @@ async fn the_calls_a_provisioned_domain_gates_are_served_once_the_wait_converges
             updated.status, updated.body
         );
 
-        // The other side of the rule: the window work on an EXISTING domain is owed stays open
-        // past the call that started it, so the change above is still in flight on the next
-        // call — which is what tells a client to come back for it.
+        // The other side of the rule: the window work on an EXISTING domain is owed is the
+        // work the service has outstanding for it, and it has nothing outstanding for a
+        // change that moves a setting of the cluster already running — so the change above is
+        // in force on the next call rather than sending the client back for it.
         let in_flight = described(&emulator, row.domain, case).await;
         assert_eq!(
             (
                 in_flight.processing,
                 in_flight.processing_status.as_deref(),
             ),
-            (Some(true), Some(PROCESSING_STATUS_MODIFYING)),
-            "case {case}: a change to a domain that exists is reported in flight on the call \
+            (Some(false), Some(PROCESSING_STATUS_ACTIVE)),
+            "case {case}: a change the service provisions nothing for is in force on the call \
              after it, got {in_flight:?}"
         );
     }

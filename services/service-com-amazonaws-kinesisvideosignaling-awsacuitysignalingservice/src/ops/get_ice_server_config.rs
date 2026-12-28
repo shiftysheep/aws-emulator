@@ -19,11 +19,13 @@
 //! synthesized entry.
 //!
 //! The issued `Uris` are an address a WebRTC client DIALS, so every one of them names the
-//! socket THIS emulator answers on — the base the core publishes when it binds the data port,
-//! else the endpoint this request reached a process served on no socket of its own
+//! socket THIS emulator answers on — the endpoint this request reached, where this process
+//! answers on its host, else the base the core publishes when it binds the data port
 //! ([`crate::state::relay_address`]) — never a host AWS publishes an endpoint at and never an
 //! authority a request merely carried, either of which would send a client out of the
-//! environment the call was served from. Only the control-plane answer is emulated here: no
+//! environment the call was served from. An address that states no PORT is completed with the
+//! port this process is SERVED on, because a client dials a relay at exactly the port its URI
+//! names. Only the control-plane answer is emulated here: no
 //! TURN relay is served, so what the address gives a client is this emulator itself.
 //!
 //! ## Shape of an operation
@@ -384,8 +386,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The relay the issued credentials are good for is reached at the socket THIS emulator
-        // answers on: the base the core publishes when it binds the data port, else the endpoint
-        // this request reached a process that is served on no socket of its own (see
+        // answers on: the endpoint this request reached, else the base the core publishes when
+        // it binds the data port, with a port of this process in every case (see
         // `crate::state::relay_address`). Resolved before the store is locked.
         let relay_uris = crate::state::relay_uris(ctx.parts(), ctx.endpoint().as_str());
 

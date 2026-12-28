@@ -199,6 +199,13 @@ pub use environment_profiles::*;
 mod environment_blueprint_configurations;
 pub use environment_blueprint_configurations::*;
 
+/// ENVIRONMENTS: the record one environment of a project keeps, the status the clock owes
+/// it, and the view every operation that reports one renders it with. A concern of its own,
+/// so it lives in its own module beside this one; everything it declares is re-exported
+/// here, so a handler reaches it as `crate::state::…` like the rest of the store.
+mod environments;
+pub use environments::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -712,6 +719,13 @@ pub struct Domain {
     /// blueprint this domain holds, so this map holds at most one entry per stored
     /// blueprint and inherits [`MAX_ENVIRONMENT_BLUEPRINTS_PER_DOMAIN`].
     pub environment_blueprint_configurations: BTreeMap<String, EnvironmentBlueprintConfiguration>,
+    /// The environments created in this domain, keyed by their `EnvironmentId` — the
+    /// identifier `GetEnvironment` addresses one by, which names no project, so the
+    /// environments of every project in the domain share one namespace and each record
+    /// carries the project it belongs to ([`Environment::project_id`]). A `BTreeMap` so
+    /// every listing iterates in one stable order and a pagination token can resume from a
+    /// key. Bounded by [`MAX_ENVIRONMENTS_PER_DOMAIN`].
+    pub environments: BTreeMap<String, Environment>,
     /// The designations created in this domain, keyed by their `DesignationId` — the
     /// identifier `GetDesignation` addresses one by and a project membership names — so they
     /// go with the domain when it is deleted. A `BTreeMap` so every listing iterates in one
@@ -3883,6 +3897,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             // deploying have moved on: they are being provisioned, or they have landed or
             // failed ([`settle_project_deployments`]).
             settle_project_deployments(domain, now);
+            // And the environment a `CreateEnvironment` accepted has finished being
+            // provisioned ([`settle_environments`]).
+            settle_environments(domain, now);
         }
         // The lineage graph the events whose processing has just completed contribute:
         // owed at the same instant that processing finished, and in a pass of its own
@@ -4252,14 +4269,14 @@ pub fn validate_account_source(
 /// Whether `candidate` is an account id: `AwsAccountId`'s modelled `^\d{12}$`
 /// (smithy_query shape="AwsAccountId"). A Smithy `@pattern` is ECMA-262, where `\d` is
 /// the ASCII digit class.
-fn is_aws_account_id(candidate: &str) -> bool {
+pub fn is_aws_account_id(candidate: &str) -> bool {
     candidate.len() == 12 && candidate.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether `candidate` is a Region identifier: `AwsRegion`'s modelled
 /// `^[a-z]{2}-[a-z]{4,10}-\d$` (smithy_query shape="AwsRegion"), read off the pattern
 /// field by field — two lowercase letters, 4..10 lowercase letters, one digit.
-fn is_aws_region(candidate: &str) -> bool {
+pub fn is_aws_region(candidate: &str) -> bool {
     let lowercase = |field: &str, len: std::ops::RangeInclusive<usize>| {
         len.contains(&field.len()) && field.bytes().all(|byte| byte.is_ascii_lowercase())
     };
@@ -4454,6 +4471,7 @@ pub enum ResourceKind {
     LineageEvent,
     LineageNode,
     Notebook,
+    Environment,
     EnvironmentBlueprint,
     ProjectProfile,
     EnvironmentProfile,
@@ -4485,6 +4503,7 @@ impl ResourceKind {
             Self::LineageEvent => "Lineage event",
             Self::LineageNode => "Lineage node",
             Self::Notebook => "Notebook",
+            Self::Environment => "Environment",
             // An environment blueprint, named by its own API type name the way every kind
             // reported with the generic sentence is.
             Self::EnvironmentBlueprint => "Environment blueprint",
@@ -4518,6 +4537,7 @@ impl ResourceKind {
             Self::Subscription => SUBSCRIPTION_NOT_FOUND_MESSAGE.to_string(),
             Self::SubscriptionRequest => SUBSCRIPTION_REQUEST_NOT_FOUND_MESSAGE.to_string(),
             Self::AssetFilter => ASSET_FILTER_NOT_FOUND_MESSAGE.to_string(),
+            Self::DataProduct => DATA_PRODUCT_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),
         }
     }
@@ -4768,29 +4788,37 @@ pub fn caller_identity_arn() -> String {
 /// id an identity store minted, so an id this emulator owns omits it.
 pub const CALLER_USER_PROFILE_ID: &str = "e398d0a2-f1b6-4c5d-8e7a-0b9c1d2e3f40";
 
-/// The DataZone user every call is attributed to, and so the value of every "who did
-/// this" member this service reports (`createdBy`, `updatedBy`, `firstRevisionCreatedBy`,
-/// an owner, a reviewer: "The Amazon DataZone user that created this asset in the
-/// catalog").
+/// The DataZone user a call presenting this emulator's OWN published credential is
+/// attributed to, and so the value of every "who did this" member this service reports for
+/// one (`createdBy`, `updatedBy`, `firstRevisionCreatedBy`, an owner, a reviewer: "The
+/// Amazon DataZone user that created this asset in the catalog").
 ///
 /// A DataZone user is identified by the id of its USER PROFILE rather than by the IAM
 /// principal behind it, so that id is what an audit member carries: the handle a reader
 /// looks the user up by (`GetUserProfile`) and the one a project membership names. Never
 /// anything the request body carried, and never the caller's access key id.
+///
+/// A call made by ANOTHER principal is attributed to the DataZone user THAT principal is in
+/// the domain it acts in
+/// ([`ComAmazonawsDatazoneDatazoneState::acting_user_id`]), which is the id this one is the
+/// special case of: the profile every domain carries for the account's own published
+/// credential ([`caller_user_profile`]).
 pub fn caller_user_id() -> String {
     CALLER_USER_PROFILE_ID.to_string()
 }
 
-/// The user profile a new domain is created holding: the DataZone user this emulator
-/// authenticates every caller as, which is the user that created the domain and owns its
-/// root domain unit.
+/// The user profile every new domain is created holding: the DataZone user this emulator
+/// authenticates a caller presenting its own published credential as.
 ///
 /// Answers the `user_profiles` entry — its [`user_profile_key`] and the profile — so a
-/// domain holds one from the instant it exists and the id every audit member in it reports
-/// ([`caller_user_id`]) is one `GetUserProfile` resolves, addressed either by that id or
-/// by the IAM ARN behind it. The profile is of an IAM principal, so it is `ACTIVATED`
-/// ([`created_user_profile_status`]) and reports its ARN under the union's `iam` member,
-/// exactly as a profile `CreateUserProfile` stores for the same identity would.
+/// domain holds one from the instant it exists and the id an audit member in it reports for
+/// that credential ([`caller_user_id`]) is one `GetUserProfile` resolves, addressed either by
+/// that id or by the IAM ARN behind it. The profile is of an IAM principal, so it is
+/// `ACTIVATED` ([`created_user_profile_status`]) and reports its ARN under the union's `iam`
+/// member, exactly as a profile `CreateUserProfile` stores for the same identity would.
+///
+/// A domain created by another principal holds that principal's profile beside this one
+/// ([`ComAmazonawsDatazoneDatazoneState::created_domain_user_profiles`]).
 pub fn caller_user_profile(domain_id: &str) -> (String, UserProfile) {
     let arn = caller_identity_arn();
     (

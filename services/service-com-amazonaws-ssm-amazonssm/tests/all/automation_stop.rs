@@ -780,6 +780,104 @@ async fn every_automation_read_carries_the_collection_members() {
     }
 }
 
+/// RULE: the span a RUNBOOK asks a step to wait is spent in HOST time, so an automation started
+/// a moment ago is still standing at that step when the next call reaches it — whatever the
+/// length of the wait and whatever window the step declares — and a `StopAutomationExecution`
+/// that arrives while it stands there is APPLIED: the execution and the step it stood at reach
+/// the cancelled terminal state and the step after them is never entered.
+///
+/// This is the shape a client drives: start, read, stop, read, with NOTHING moving a stored
+/// instant in between — no `pick_up`, no `finish_waits` — so an emulator that carried the walk
+/// past the wait the runbook asked for would report the automation already `Success` and leave
+/// the stop with nothing to apply.
+///
+/// The rows span what the rule generalises over: the length of the wait (seconds, tens of
+/// seconds, minutes), whether the step declares a `timeoutSeconds` window and whether the wait
+/// sits inside it, and a runbook whose later steps wait too. Nothing here sleeps or asserts on
+/// the wall clock: every row reads once per call.
+#[tokio::test]
+async fn a_wait_the_runbook_asked_for_is_spent_in_host_time_and_a_stop_reaches_it() {
+    let (router, _engine) = service();
+
+    // (case, the wait the first step asks for, the window it declares)
+    let rows: Vec<(&str, &str, Option<i64>)> = vec![
+        ("a wait of one second", "PT1S", None),
+        ("a wait of tens of seconds", "PT30S", None),
+        ("a wait of minutes", A_LONG_WAIT, None),
+        ("a wait inside the window its step declares", "PT30S", Some(600)),
+        ("a wait past the window its step declares", "PT90S", Some(10)),
+    ];
+
+    for (case, wait, window) in rows {
+        let mut standing = json!({
+            "name": "stand",
+            "action": "aws:sleep",
+            "inputs": {"Duration": wait},
+        });
+        if let Some(window) = window {
+            standing["timeoutSeconds"] = json!(window);
+        }
+        let name = format!(
+            "HostTime-{}",
+            case.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+        );
+        runbook(
+            &router,
+            &name,
+            &json!({
+                "schemaVersion": "0.3",
+                "mainSteps": [
+                    standing,
+                    {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT30S"}},
+                ],
+            }),
+        )
+        .await;
+        let id = started(&router, case, &json!({"DocumentName": name})).await;
+
+        // The read a client takes right after the start: the service has picked the execution
+        // up — the one span this emulator owes — and it is standing at the wait the runbook
+        // asked for, which no call of this test has waited out.
+        let standing_at = read(&router, case, &id).await;
+        assert_eq!(
+            (
+                text(&standing_at, "AutomationExecutionStatus"),
+                text(&step(&standing_at, "stand"), "StepStatus"),
+            ),
+            ("InProgress".to_string(), "InProgress".to_string()),
+            "case {case:?}: expected the execution to be standing at its wait, got \
+             {standing_at}"
+        );
+
+        // And the stop reaches it: an execution that is still running is cancelled where it
+        // stands.
+        let (status, answered) = stop(&router, &id, None).await;
+        assert_eq!(
+            (status, &answered),
+            (200, &json!({})),
+            "case {case:?}: expected an empty 200 for a stop of a running automation, got \
+             {status} with {answered}"
+        );
+        let stopped = read(&router, case, &id).await;
+        assert_eq!(
+            (
+                text(&stopped, "AutomationExecutionStatus"),
+                text(&step(&stopped, "stand"), "StepStatus"),
+                text(&step(&stopped, "after"), "StepStatus"),
+            ),
+            (
+                "Cancelled".to_string(),
+                "Cancelled".to_string(),
+                "Pending".to_string(),
+            ),
+            "case {case:?}: expected the stop to cancel the execution and the step it stood \
+             at, got {stopped}"
+        );
+    }
+}
+
 /// RULE: every step execution a read reports carries its own two parameter maps and its
 /// blocked flag, and reports each fully-resolved input as the JSON literal it is — a string
 /// inside its own quotes, and every other kind as the JSON it was declared as. Both reads

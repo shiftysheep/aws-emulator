@@ -4,9 +4,8 @@
 //!
 //! Implemented: checks the account a request declares of the content it wrote — its
 //! `ChangedBlocksCount` and, where it carries one, its aggregate `Checksum` — against the
-//! blocks written into the stored snapshot, finalises that record accordingly, and
-//! acknowledges the sealing request with the modelled 202 reporting the snapshot with that
-//! sealing outstanding.
+//! blocks written into the stored snapshot, finalises that record accordingly, and answers
+//! the modelled 202 reporting the status the record this call found was in.
 //!
 //! ## Shape of an operation
 //!
@@ -248,6 +247,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // declares and the only value the form walk above admits — so the aggregation a
         // request that reaches here asked for, or left to the one method there is, is this
         // one.
+        //
+        // The status the record is in AS THIS CALL FINDS IT, which is what the answer below
+        // reports: the seal a completion asks for is taken for processing behind the
+        // `Accepted` answer, so a snapshot still open for writes is reported in the status it
+        // was open in, and one whose completion has already been applied is reported in the
+        // status that completion finalised it to.
+        let reported = snapshot.status;
         match snapshot.status {
             SnapshotStatus::Pending => {
                 snapshot.apply_completion(
@@ -280,17 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming the earliest change the clock really does owe.
         store.refresh_transition_schedule();
 
-        // What the 202 ACKNOWLEDGES. `CompleteSnapshot` is modelled `@http(code: 202)` —
-        // Accepted — so the answer reports the snapshot with the sealing this request asks
-        // for still outstanding, which is the modelled `Status` value of a snapshot whose
-        // content is not yet final: `pending`. It is never the status the seal finalises the
-        // record to, whichever that is and whether this call applied it or an earlier
-        // accepted completion already had — that status belongs to the READS of the record
-        // afterwards (the EC2 read of the same snapshot reports it, and this service's own
-        // read path resolves a snapshot that completed and refuses one that finalised to
-        // `error`), not to the acknowledgement of a request.
+        // What the 202 REPORTS. `CompleteSnapshotResponse` carries a single member, `Status`
+        // targeting the modelled `Status` enum — "The status of the snapshot" — so the answer
+        // carries a status the SNAPSHOT holds, never a constant. Which one is decided by the
+        // record this call found: `CompleteSnapshot` is modelled `@http(code: 202)`, so the
+        // seal it "[s]eals and completes the snapshot" with is taken for processing and the
+        // body reports the snapshot as the request was taken against it — `pending` while it
+        // was still open for writes, and the status an earlier accepted completion finalised
+        // it to (`completed`, or `error` for one whose declared account did not describe the
+        // blocks written) once there is such a status to report.
         Ok(CompleteSnapshotOutput {
-            status: Some(SnapshotStatus::Pending.as_wire().to_string()),
+            status: Some(reported.as_wire().to_string()),
         })
     }
 }

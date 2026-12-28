@@ -289,24 +289,24 @@ pub(super) fn expected_satisfied(
 /// Note that if you use both sets of parameters at once, DynamoDB will return a
 /// ValidationException"; with neither set, there is nothing to check.
 ///
-/// A refusal about the COMPARISON an entry names (that it has operands at all, how many it
-/// takes and of which types) is COUNTED in the `<N> validation error(s) detected: ` envelope on
-/// every write that carries the map: `Expected` is the member a write states its CONDITION
-/// through, and the envelope follows that member. A refusal about the EXPECTATION it states
-/// (`Value` beside `Exists`, the two members an entry expects an attribute to exist and to hold
-/// something through) is a refusal of the parameter's SEMANTICS and is stated BARE on every
-/// surface, write and read alike: it reports no member the model constrains, so there is
-/// nothing for that envelope to count. The same clauses, raised by the same checks about the
-/// legacy filter of a READ, are stated bare
-/// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
+/// EVERY refusal an entry of that map earns is COUNTED in the
+/// `<N> validation error(s) detected: ` envelope on every write that carries it — a refusal
+/// about the COMPARISON the entry names (that it has operands at all, how many it takes and of
+/// which types) and a refusal about the EXPECTATION it states (`Value` beside `Exists`) alike:
+/// `Expected` is the member a write states its CONDITION through, so a request whose entry
+/// cannot be read as an expectation is one violation of that member's own parameters, and the
+/// count opens the sentence as it opens every other refusal this service words about a
+/// request. The same clauses, raised by the same checks about the legacy filter of a READ, are
+/// stated bare ([`legacy_parameter_refusal`]): a read narrows a result rather than stating an
+/// intent. The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
 ) -> Result<bool, RequestError> {
-    // Every refusal about the COMPARISON this entry names is COUNTED in the envelope,
-    // whichever check below notices and whichever write carried the map: the ones the helpers
-    // of the legacy comparison raise are restated in the same form as the ones stated here.
+    // Every refusal this entry earns is COUNTED in the envelope, whichever check below
+    // notices and whichever write carried the map: the ones the helpers of the legacy
+    // comparison raise are restated in the same form as the ones stated here.
     let as_stated = in_the_validation_envelope;
     let shape_refusal =
         |clause: String| in_the_validation_envelope(legacy_parameter_refusal(clause));
@@ -365,16 +365,12 @@ pub(super) fn expected_entry_satisfied(
         check_legacy_operand_list(operator, operands).map_err(as_stated)?;
         return legacy_comparison_matches(operator, held, operands).map_err(as_stated);
     }
-    // What the entry EXPECTS, read off the two members an expectation is stated through. These
-    // are refusals of the parameter's SEMANTICS rather than of a modelled constraint on a
-    // member, so they are stated BARE, outside the `<N> validation error(s) detected: `
-    // envelope: that envelope counts what the request VALIDATOR found about the members the
-    // model constrains, and an `Expected` entry that states an expectation this service cannot
-    // check breaks no modelled constraint ([`legacy_parameter_refusal`] words the sentence,
-    // which is the same on every write). The refusals about the COMPARISON an entry names, and
-    // about the member PAIRS it may not state together, keep the envelope the checks above
-    // give them.
-    let expectation_refusal = legacy_parameter_refusal;
+    // What the entry EXPECTS, read off the two members an expectation is stated through. An
+    // entry whose two members cannot be read as an expectation is one violated parameter of
+    // the `Expected` map like any other, so its sentence is counted in the same envelope as
+    // the refusals about the comparison an entry names — one spelling of "this clause is
+    // counted" for the whole entry ([`legacy_parameter_refusal`] words the clause, which is the
+    // same on every write).
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.
@@ -383,11 +379,11 @@ pub(super) fn expected_entry_satisfied(
         }
         // "Exists is false but you also provide a Value" is refused, as is an `Exists`
         // of true with nothing to check.
-        (Some(_), Some(false)) => Err(expectation_refusal(format!(
+        (Some(_), Some(false)) => Err(shape_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value cannot be used when Exists is false for \
              Attribute: {name}"
         ))),
-        (None, Some(true)) => Err(expectation_refusal(format!(
+        (None, Some(true)) => Err(shape_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is true for \
              Attribute: {name}"
         ))),
@@ -396,7 +392,7 @@ pub(super) fn expected_entry_satisfied(
         // true — "If you supply a Value all by itself, DynamoDB assumes the attribute
         // exists" — and an expectation that the attribute exists needs the value it is
         // expected to hold. AWS names `Exists` as the member that was left out.
-        (None, None) => Err(expectation_refusal(format!(
+        (None, None) => Err(shape_refusal(format!(
             "{INVALID_PARAMETER_CLAUSE}: Value must be provided when Exists is null for \
              Attribute: {name}"
         ))),

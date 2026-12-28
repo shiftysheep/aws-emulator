@@ -11,6 +11,11 @@
 //! success with no `RevisionId`. `ExpectedRevisionId` is the one exception: it "will
 //! then return a PolicyNotFoundException" when no policy matches it.
 //!
+//! A resource whose previous policy write has not come into force yet is PENDING that
+//! update, and this removal is refused `ResourceInUseException` until it falls due, exactly
+//! as a further attach is ([`crate::state::ResourcePolicySlot::update_pending`]); the refused
+//! call removes nothing, so the resource keeps the revision the write before it left.
+//!
 //! DynamoDB "ensures that the root principal of your Amazon Web Services account can
 //! perform DeleteResourcePolicy requests, even if your resource-based policy explicitly
 //! denies the root principal's access" — and the root principal is the only identity
@@ -213,11 +218,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
         let table = store.table_for_policy_mut(&resource).map_err(lift)?;
         let slot = table.policy_slot_mut(&resource).map_err(lift)?;
-        // The propagation of the write the resource already carries is a property of what a
-        // READ reports ([`crate::state::ResourcePolicySlot::visible`]), never a lock on the
-        // resource: this removal is decided on the revision the writes have left, exactly as
-        // the attach path decides its own.
-        //
         // "When you provide an expected revision ID, if the revision ID of the existing
         // policy on the resource doesn't match or if there's no policy attached to the
         // resource, the request will fail and return a PolicyNotFoundException"
@@ -242,6 +242,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        }
+
+        // A policy write the resource is still applying HOLDS it: until that application
+        // falls due the resource is pending its previous policy update, so this removal is
+        // refused rather than allowed to take off a revision the service has not finished
+        // putting in force — "you tried to update a resource that was already being updated.
+        // When appropriate, wait for the ongoing update to complete and attempt the request
+        // again" (the `ResourceInUseException` doc). The same hold the attach path answers,
+        // and read AFTER this request's own expectation: an expectation the stored revision
+        // does not meet is a statement about a view the caller holds, which waiting cannot
+        // make true ([`crate::state::ResourcePolicySlot::update_pending`]).
+        if slot.update_pending(now) {
+            return Err(policy_update_pending(&resource.table));
         }
         let removed = slot.detach(now);
         // A policy over the STREAM decides requests the DynamoDB Streams service serves,
@@ -276,6 +289,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn store_unavailable() -> DeleteResourcePolicyError {
     DeleteResourcePolicyErrorModeled::InternalServerError(InternalServerError {
         message: Some("the DynamoDB table store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The modelled refusal of a policy write against a resource that is still applying the
+/// policy write before it ([`crate::state::policy_update_pending_message`]).
+fn policy_update_pending(table: &str) -> DeleteResourcePolicyError {
+    DeleteResourcePolicyErrorModeled::ResourceInUseException(ResourceInUseException {
+        message: Some(crate::state::policy_update_pending_message(table)),
     })
     .into()
 }

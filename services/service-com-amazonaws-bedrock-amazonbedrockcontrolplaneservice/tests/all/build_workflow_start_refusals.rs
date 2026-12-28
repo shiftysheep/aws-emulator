@@ -18,6 +18,12 @@
 //!    `ServiceQuotaExceededException` (400), whose sentence names the policy the request
 //!    addressed and the maximum it holds and nothing of the workflows holding it — so neither
 //!    a workflow's id nor its status word appears in it.
+//! 3. **A policy builds ONE workflow at a time.** While a build of the policy is still
+//!    working — whatever status of its progression it holds, and including one whose
+//!    cancellation has been asked for but has not wound down — a further start on that
+//!    `policyArn` is refused with the modelled `ResourceInUseException` (400) in the sentence
+//!    naming the busy policy, and adds no workflow to it; once the running build has reached a
+//!    terminal status the identical start is accepted.
 //!
 //! # What the tables below generalise over
 //!
@@ -28,7 +34,11 @@
 //! replay, the divergent replay) against its own policy, so the refusal is about the token's
 //! binding rather than about one payload. Rule 2 is asserted over policies whose ARNs differ
 //! (the variable part of the sentence) and over several workflow types, with the control that
-//! deleting one of the policy's workflows admits the next start.
+//! deleting one of the policy's workflows admits the next start. Rule 3 is asserted over the
+//! STATUS the running build holds — every processing status of the progression and the
+//! winding-down of a cancel — and over the workflow type and source content the second start
+//! asks for, with the control that a build the clock has carried to a terminal status holds
+//! the policy no longer.
 
 use std::time::Duration;
 
@@ -51,6 +61,13 @@ fn quota_refusal(policy_arn: &str) -> String {
         "automated reasoning policy {policy_arn} already holds the maximum of 2 build \
          workflows; delete one or request a quota increase"
     )
+}
+
+/// The sentence Amazon Bedrock refuses a start on a policy that is already building with:
+/// written out here rather than read off the crate, so this suite pins what a client reads —
+/// the fixed text and the `policyArn` the request carried.
+fn in_use_refusal(policy_arn: &str) -> String {
+    format!("Existing build workflow in progress for policy arn: {policy_arn}")
 }
 
 /// A source document's bytes on the wire: `AutomatedReasoningPolicyBuildDocumentBlob` is a
@@ -80,6 +97,19 @@ const SUMMARIES: &str = "automatedReasoningPolicyBuildWorkflowSummaries";
 /// it: the whole progression the start arms, and a little more.
 const PAST_THE_BUILD: Duration =
     bedrock::state::BUILD_WORKFLOW_COMPLETE_AFTER.saturating_add(Duration::from_millis(150));
+
+/// How far a workflow a cancel took over must be aged to be past the cancellation the clock
+/// owes it, for the same reason [`PAST_THE_BUILD`] is long enough for the completion.
+const PAST_THE_CANCELLATION: Duration =
+    bedrock::state::BUILD_WORKFLOW_CANCELLED_AFTER.saturating_add(Duration::from_millis(150));
+
+/// How far a workflow must be aged to hold the `stage`-th status of its progression: each
+/// status dwells one stage span, and a little more carries it over the boundary.
+fn into_stage(stage: u32) -> Duration {
+    bedrock::state::BUILD_WORKFLOW_STAGE_AFTER
+        .saturating_mul(stage)
+        .saturating_add(Duration::from_millis(150))
+}
 
 /// Create a policy and hand back the `policyArn` it minted.
 async fn policy(emu: &Emulator, name: &str) -> String {
@@ -462,6 +492,10 @@ async fn the_full_policy_refusal_names_the_policy_and_nothing_else() {
             first.status, first.body
         );
         let first_id = first.text("buildWorkflowId");
+        // A policy builds ONE workflow at a time, so the first build is carried past the
+        // completion the clock owes it before the next start: what the cap counts is the
+        // workflows the policy HOLDS, and a build that has run is one of them.
+        age_build_workflow(&emu, &policy_arn, &first_id, PAST_THE_BUILD);
         // As many build workflows as the policy may hold are accepted, so the refusal below is
         // the start PAST that cap: this one fills it.
         let alongside = start(&emu, &policy_arn, first_type, baseline_source(), None).await;
@@ -469,6 +503,12 @@ async fn the_full_policy_refusal_names_the_policy_and_nothing_else() {
             alongside.status, 200,
             "case {case:?}: a policy holding one build workflow takes another, got {} {:?}",
             alongside.status, alongside.body
+        );
+        age_build_workflow(
+            &emu,
+            &policy_arn,
+            &alongside.text("buildWorkflowId"),
+            PAST_THE_BUILD,
         );
 
         let refused = start(&emu, &policy_arn, second_type, baseline_source(), None).await;
@@ -556,4 +596,143 @@ fn message(reply: &Reply) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// `GetAutomatedReasoningPolicyBuildWorkflow`'s `status` for one workflow, which is what says
+/// WHICH status of its progression the policy was busy in when the second start was refused.
+async fn workflow_status(emu: &Emulator, case: &str, policy_arn: &str, id: &str) -> String {
+    let read = emu
+        .call(
+            "GET",
+            &format!(
+                "/automated-reasoning-policies/{}/build-workflows/{id}",
+                label(policy_arn)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the running workflow must read back, got {} {:?}",
+        read.status, read.body
+    );
+    read.text("status")
+}
+
+/// How a row leaves the policy's first build before the second start is made: at one status of
+/// the progression the start armed, or winding down under a cancel.
+enum Busy {
+    /// Aged into the `stage`-th status of the progression (0 is the status the start
+    /// accepted).
+    Stage(u32),
+    /// Cancelled, so the build is winding down and has not wound down yet.
+    Cancelling,
+}
+
+/// RULE 3: a policy builds one workflow at a time, so while its build is still working a
+/// further start is refused with `ResourceInUseException` naming that policy and stores
+/// nothing — whatever status the running build holds and whatever the second start asks for —
+/// and once the build is terminal the identical start is accepted.
+#[tokio::test]
+async fn a_start_while_the_policy_is_already_building_is_refused_as_in_use() {
+    // Rows span the status the running build holds (every processing status the progression
+    // passes through, and a build winding down under a cancel) and what the SECOND start asks
+    // for (its workflow type and the form of its source content), so the refusal is about the
+    // policy being busy rather than about one status or one payload.
+    let rows: &[(&str, Busy, &str)] = &[
+        ("the status the start accepted", Busy::Stage(0), INGEST_CONTENT),
+        ("the first processing status", Busy::Stage(1), INGEST_CONTENT),
+        ("the middle of the build", Busy::Stage(2), GENERATE_POLICY_SCENARIOS),
+        ("the last processing status", Busy::Stage(3), RESOLVE_POLICY_AMBIGUITIES),
+        ("a build winding down under a cancel", Busy::Cancelling, INGEST_CONTENT),
+    ];
+
+    let emu = emulator();
+    for (index, (case, busy, second_type)) in rows.iter().enumerate() {
+        let policy_arn = policy(&emu, &format!("busy policy {index}")).await;
+        let first = start(&emu, &policy_arn, INGEST_CONTENT, baseline_source(), None).await;
+        assert_eq!(
+            first.status, 200,
+            "case {case:?}: the first start must answer 200, got {} {:?}",
+            first.status, first.body
+        );
+        let first_id = first.text("buildWorkflowId");
+
+        match busy {
+            Busy::Stage(stage) => age_build_workflow(&emu, &policy_arn, &first_id, into_stage(*stage)),
+            Busy::Cancelling => {
+                let cancelled = emu
+                    .call(
+                        "POST",
+                        &format!(
+                            "/automated-reasoning-policies/{}/build-workflows/{first_id}/cancel",
+                            label(&policy_arn)
+                        ),
+                        None,
+                    )
+                    .await;
+                assert_eq!(
+                    cancelled.status, 202,
+                    "case {case:?}: the cancel must answer 202, got {} {:?}",
+                    cancelled.status, cancelled.body
+                );
+            }
+        }
+        // The build really is in the status the row stands for, read through the API rather
+        // than assumed, and that status is not a terminal one.
+        let busy_status = workflow_status(&emu, case, &policy_arn, &first_id).await;
+        assert!(
+            ![
+                bedrock::state::BUILD_WORKFLOW_STATUS_COMPLETED,
+                bedrock::state::BUILD_WORKFLOW_STATUS_CANCELLED,
+                bedrock::state::BUILD_WORKFLOW_STATUS_FAILED,
+            ]
+            .contains(&busy_status.as_str()),
+            "case {case:?}: the first build must still be working, it reports {busy_status:?}"
+        );
+
+        let refused = start(&emu, &policy_arn, second_type, baseline_source(), None).await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ResourceInUseException")),
+            "case {case:?}: a start while the policy builds ({busy_status}) must be refused \
+             400 ResourceInUseException, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        let answered = message(&refused);
+        let expected = in_use_refusal(&policy_arn);
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected {expected:?}, got {answered:?}"
+        );
+        // A refusal stores nothing: the policy still holds exactly the build that is running.
+        assert_eq!(
+            started_workflow_ids(&emu, case, &policy_arn).await,
+            vec![first_id.clone()],
+            "case {case:?}: the refused start must add no workflow to the policy"
+        );
+
+        // The CONTROL: once the running build has reached a terminal status the policy is no
+        // longer busy, and the identical start is accepted.
+        let past = match busy {
+            Busy::Stage(_) => PAST_THE_BUILD,
+            Busy::Cancelling => PAST_THE_CANCELLATION,
+        };
+        age_build_workflow(&emu, &policy_arn, &first_id, past);
+        let settled = workflow_status(&emu, case, &policy_arn, &first_id).await;
+        let admitted = start(&emu, &policy_arn, second_type, baseline_source(), None).await;
+        assert_eq!(
+            admitted.status, 200,
+            "case {case:?}: the identical start must be accepted once the build is {settled}, \
+             got {} {:?}",
+            admitted.status,
+            admitted.body
+        );
+        assert_ne!(
+            admitted.text("buildWorkflowId"),
+            first_id,
+            "case {case:?}: the accepted start is a build of its own"
+        );
+    }
 }

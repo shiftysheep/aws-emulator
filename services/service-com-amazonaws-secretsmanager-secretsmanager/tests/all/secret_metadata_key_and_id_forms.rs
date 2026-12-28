@@ -22,9 +22,10 @@
 //! * the two filter keys that search text read the VALUE as words, since `all`
 //!   "[b]reaks the filter value string into words and then searches all attributes
 //!   for matches" (`Filter$Key`), and every one of those words has to be found —
-//!   `description` is a "Prefix match" and finds a word that a word of the
-//!   description starts with, while `all` states no prefix and finds a word
-//!   wherever it occurs in an attribute. Neither is case-sensitive.
+//!   each of them by PREFIX, as every key `Filter$Key` documents matches: a word is
+//!   found where an attribute, or any word of it, starts with it, and not where it
+//!   merely sits inside one. `description` searches the description and `all` every
+//!   attribute; neither is case-sensitive.
 //!
 //! Every test is a TABLE over the class its rule generalises: which Region named the
 //! key and what it named, the characters a secret's name ends in and the form the
@@ -430,11 +431,14 @@ async fn the_text_filter_keys_search_for_every_word_of_their_value() {
             "GAMMA",
             &[alpha],
         ),
+        // The same value the `description` row above selects nothing with: `all`
+        // searches more attributes, not more of each one, so the middle of a word is
+        // no match for either key.
         (
             "all, the middle of a word of the description",
             "all",
             "psilon",
-            &[alpha],
+            &[],
         ),
         (
             "all, a value spanning a tag value and the name",

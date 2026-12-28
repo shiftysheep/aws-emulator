@@ -15,9 +15,9 @@
 //! > before a publish and that portal's own page once a publish has settled, and never with
 //! > the front door's answer for a request no service claimed. A name in the zone AWS
 //! > generates those domains in resolves nowhere near this process, so what is announced is
-//! > the name this service generates for the portal in a zone that resolves to the interface
-//! > this process is reached on — the one host that names THAT portal — whether or not a socket
-//! > of the portal's own could be opened for the address that name stands for.
+//! > the ADDRESS this emulator serves that portal's site at — the socket the core opened for
+//! > it — and, where no socket of the portal's own could be opened at all, the name this
+//! > service generates for the portal, which it claims for that portal just the same.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create

@@ -2,11 +2,13 @@
 
 //! @op ListClusters
 //! Implemented: pages through the clusters actually stored for the account, in creation
-//! order, honouring `MaxResults` and round-tripping `NextToken`; a `NextToken` that
-//! names no stored cluster is `ValidationException` (400).
+//! order, honouring `MaxResults` and round-tripping `NextToken`; a `NextToken` this service
+//! did not issue for this listing is `ValidationException` (400).
 //!
-//! A pure read: the cursor is the ARN of the next page's first item, so paging needs no
-//! server-side bookkeeping and this call writes nothing.
+//! A pure read: the position the cursor names travels inside the token
+//! ([`crate::state::page_cursor`]), so paging needs no server-side bookkeeping, this call
+//! writes nothing, and a cluster deleted between two pages leaves the rest of the walk
+//! reachable.
 //!
 //! ## Shape of an operation
 //!
@@ -166,10 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let guard = state.lock();
+        // The account alone scopes a cluster, so the sequence a cursor of this listing
+        // names a position in has no parent.
+        let scope = crate::state::page_scope(Self::NAME, None);
+        let page_token_key = guard.page_token_key();
         let ordered = guard.ordered_clusters();
-        let Some(page) = crate::state::paginate(
+        let Some(page) = crate::state::paginate_records(
+            &page_token_key,
+            &scope,
             &ordered,
-            |cluster: &crate::state::ClusterRecord| cluster.arn.as_str(),
             input.next_token.as_deref(),
             input.max_results,
         ) else {

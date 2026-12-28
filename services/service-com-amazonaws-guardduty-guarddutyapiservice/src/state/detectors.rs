@@ -373,12 +373,17 @@ impl Detector {
         feature_data_source(&self.features, feature, self.updated_at_millis)
     }
 
-    /// Materialise every threat list's clock-owed status change, so no two readers
-    /// of this detector disagree about where a list has got to.
+    /// Materialise every threat list's clock-owed status change, and take away the
+    /// record of every list whose deletion the clock has by now ENDED
+    /// ([`ThreatIntelSetRecord::delete_completed`]), so no two readers of this
+    /// detector disagree about where a list has got to or about which ids it still
+    /// holds a record for.
     pub fn settle_threat_intel_sets(&mut self, now_millis: i64) {
         for set in self.threat_intel_sets.values_mut() {
             set.settle(now_millis);
         }
+        self.threat_intel_sets
+            .retain(|_, set| !set.delete_completed(now_millis));
     }
 
     /// The threat list `id`, if this detector holds it.
@@ -1126,6 +1131,19 @@ impl Detector {
                 !ip_set.is_deleting() && except.is_none_or(|id| ip_set.id != id)
             })
             .count()
+    }
+
+    /// Materialise every IPSet's clock-owed status change, and take away the record
+    /// of every IPSet whose deletion the clock has by now ENDED
+    /// ([`IpSetRecord::delete_completed`]), so no two readers of this detector
+    /// disagree about where a list has got to or about which ids it still holds a
+    /// record for. It is the IPSet counterpart of
+    /// [`Self::settle_threat_intel_sets`].
+    pub fn settle_ip_sets(&mut self, now: i64) {
+        for ip_set in self.ip_sets.values_mut() {
+            ip_set.settle(now);
+        }
+        self.ip_sets.retain(|_, ip_set| !ip_set.delete_completed(now));
     }
 
     /// Accept the deletion of the IPSet `ip_set_id` names.

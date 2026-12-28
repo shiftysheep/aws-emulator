@@ -195,9 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::commands::{
-            command_filter_value_rejection, command_page_size, invoked_window_rejection,
-            is_command_filter_key, is_command_id, CommandInvocationRecord, CommandRecord,
-            LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
+            argument_and_filter_rejection, command_filter_value_rejection, command_page_size,
+            invoked_window_rejection, is_command_filter_key, is_command_id,
+            CommandInvocationRecord, CommandRecord, COMMAND_FILTER_KEY_COMMAND_ID,
+            COMMAND_FILTER_KEY_INSTANCE_ID, LIST_COMMAND_INVOCATIONS_STATUS_FILTER_VALUES,
         };
         use crate::state::{
             duplicate_filter_key_rejection, managed_node_id_is_well_formed, request_region,
@@ -224,6 +225,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(why) =
             duplicate_filter_key_rejection(filters.iter().map(|filter| filter.key.as_str()))
         {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
+        // This listing takes the command and the managed node BOTH as members of its own and as
+        // filter keys of the same name, and the two spellings are two answers to the same
+        // question: a request naming one of them both ways is refused rather than served under
+        // one of them ([`crate::state::commands::argument_and_filter_rejection`]).
+        if let Some(why) = argument_and_filter_rejection(
+            [
+                (COMMAND_FILTER_KEY_COMMAND_ID, input.command_id.as_deref()),
+                (COMMAND_FILTER_KEY_INSTANCE_ID, input.instance_id.as_deref()),
+            ],
+            filters.iter().map(|filter| filter.key.as_str()),
+        ) {
             return Err(crate::scaffolded::Scaffolded::validation(why));
         }
         for filter in filters {

@@ -17,12 +17,12 @@
 //!   reward-received status".
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
-//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a CONFLICT
-//! with the trajectory's current state when it is not ([`admit_lifecycle_transition`],
-//! worded by [`seal_refusal_message`] and [`transition_message`]) — but a call
-//! repeating the very call that took the transition is re-answered rather than refused by
-//! it, for BOTH of them, each under the identifier it binds
-//! ([`Trajectory::is_seal_retry`], [`Trajectory::is_reward_retry`], over [`is_retry_of`]).
+//! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a request
+//! the trajectory's current state does not admit when it is not
+//! ([`admit_lifecycle_transition`], worded by [`seal_refusal_message`] and
+//! [`transition_message`]) — a later call repeating the identifier the call that took the
+//! transition was made under included, that identifier being recorded with the transition
+//! rather than keyed on to re-answer it.
 //! A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
@@ -166,11 +166,10 @@ impl TrajectoryStatus {
     /// and [`transition_message`] words it), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
-    /// A repeated call that asks for no further transition at all — the same call arriving
-    /// again under the identifier its operation binds — is answered before this predicate
-    /// is reached rather than refused by it ([`Trajectory::is_seal_retry`],
-    /// [`Trajectory::is_reward_retry`]); every OTHER later call is a new one and is refused
-    /// here.
+    /// A repeated call asks for no transition the lifecycle has left to take, so it is
+    /// refused here like any other — the `@idempotencyToken` each of the two operations
+    /// binds is recorded with the transition it was made under and does not exempt a later
+    /// call from this predicate.
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -239,24 +238,22 @@ pub fn seal_refusal_message(
 /// Why a rollout-lifecycle call was refused by the trajectory's own status: the sentence,
 /// in the class such a refusal belongs to.
 ///
-/// Nothing the REQUEST carries is wrong when a call is refused this way — its syntax and
-/// its parameters are the ones the model admits, and the same call would have been served
-/// a moment earlier — what it disagrees with is the current state of the trajectory it
-/// names. That is the class the model declares for exactly the two operations that
-/// transition a trajectory, and for nothing else: `ConflictException`, 409, "The request
+/// The model declares two client classes that could carry it for exactly the two operations
+/// that transition a trajectory — `ValidationException`, 400, "The request is not valid.
+/// Check the request syntax and parameters" and `ConflictException`, 409, "The request
 /// conflicts with the current state of the resource"
-/// (`smithy_query(query="shape",shape="ConflictException")`), where the 400 is documented
-/// as "The request is not valid. Check the request syntax and parameters". So every
-/// refusal this type carries is reported through the 409, which leaves the 400 to requests
-/// whose own values this service will not accept, and leaves a caller able to tell the two
-/// apart.
+/// (`smithy_query(query="operation",operation="CompleteRollout,UpdateReward")`) — and says
+/// nothing about which one a transition the current status does not admit takes. The
+/// recorded behavior settles it: such a refusal is answered HTTP 400 with the
+/// `ValidationException` class, carrying the lifecycle's own sentence. So every refusal
+/// this type carries is reported through that one class, for both operations at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LifecycleConflict {
+pub struct RefusedTransition {
     message: String,
 }
 
-impl LifecycleConflict {
-    /// The sentence this conflict is reported with, consuming it.
+impl RefusedTransition {
+    /// The sentence this refusal is reported with, consuming it.
     #[must_use]
     pub fn into_message(self) -> String {
         self.message
@@ -264,11 +261,12 @@ impl LifecycleConflict {
 }
 
 /// Admit one rollout-lifecycle transition from `current` to `target`, or answer the
-/// conflict the call asking for it is refused with.
+/// refusal the call asking for it is refused with.
 ///
 /// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]) and WHICH
-/// class refuses it ([`LifecycleConflict`]) are decided here for both rollout-lifecycle
-/// operations, so neither can come to report a state conflict as something else. What is
+/// class refuses it ([`RefusedTransition`]) are decided here for both rollout-lifecycle
+/// operations, so neither can come to report a refusal by the trajectory's status as
+/// something else. What is
 /// left to each of them is the one thing they genuinely differ on: `word` states the
 /// sentence the refusal carries, a seal having a second wording for the rollout the
 /// platform failed ([`seal_refusal_message`]).
@@ -276,42 +274,12 @@ pub fn admit_lifecycle_transition(
     current: TrajectoryStatus,
     target: TrajectoryStatus,
     word: impl FnOnce() -> String,
-) -> Result<(), LifecycleConflict> {
+) -> Result<(), RefusedTransition> {
     if current.admits(target) {
         Ok(())
     } else {
-        Err(LifecycleConflict { message: word() })
+        Err(RefusedTransition { message: word() })
     }
-}
-
-/// Whether a call carrying `submitted` as its `ClientToken` is a RETRY of the call whose
-/// `ClientToken` was `recorded`.
-///
-/// The two rollout-lifecycle operations are `@idempotent` and each binds a
-/// `@idempotencyToken` member, "a unique, case-sensitive identifier that you provide to
-/// ensure the idempotency of the request"
-/// (`smithy_query(query="doc",shape="UpdateRewardRequest",member="ClientToken")`), so the
-/// identifier a call carries is what says whether it is a NEW call or the same one
-/// arriving again — a retry after a timeout or a retried server error — and the answer a
-/// call already got is the answer its retry gets. The comparison is exact and
-/// case-sensitive, as the member documents; a call carrying no identifier identifies no
-/// earlier call, so it is never a retry of one, and neither is one made against a
-/// transition that was taken without an identifier.
-#[must_use]
-pub fn is_retry_of(recorded: Option<&str>, submitted: Option<&str>) -> bool {
-    matches!((recorded, submitted), (Some(recorded), Some(submitted)) if recorded == submitted)
-}
-
-/// Whether two reward submissions carry the same scores.
-///
-/// Compared VALUE by value over the bits of each score, so two lists match only when
-/// they are the same scores in the same order — the retry of one submission — and a
-/// value the `DoubleList` admits but equality does not relate to itself (a NaN score)
-/// matches its own retry rather than refusing to.
-#[must_use]
-pub fn same_rewards(recorded: &[f64], submitted: &[f64]) -> bool {
-    recorded.len() == submitted.len()
-        && ::std::iter::zip(recorded, submitted).all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
 /// The terminal status `CompleteRollout` seals a trajectory with.
@@ -404,9 +372,8 @@ pub struct Trajectory {
     /// The `ClientToken` of the `CompleteRollout` call that sealed it, recorded with the
     /// seal as the identifier that mark was made under.
     pub complete_rollout_token: Option<String>,
-    /// The `ClientToken` of the `UpdateReward` call that rewarded it, which is what a
-    /// later call of that operation is recognised as a RETRY of the submission by
-    /// ([`Self::is_reward_retry`]).
+    /// The `ClientToken` of the `UpdateReward` call that rewarded it, recorded with the
+    /// scores as the identifier that submission was made under.
     pub update_reward_token: Option<String>,
     /// When the first turn created the trajectory.
     pub created_at: SystemTime,
@@ -415,41 +382,6 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
-    /// Whether an `UpdateReward` submitting `rewards` under `client_token` is a RETRY of
-    /// the submission this trajectory already carries, rather than a new one.
-    ///
-    /// The trajectory still holds exactly what that submission wrote — the
-    /// reward-received status, the scores it recorded ([`same_rewards`]) and the
-    /// identifier it was made under ([`is_retry_of`]) — so answering it again records the
-    /// same scores on the same trajectory.
-    #[must_use]
-    pub fn is_reward_retry(&self, rewards: &[f64], client_token: Option<&str>) -> bool {
-        self.status == TrajectoryStatus::RewardReceived
-            && self
-                .rewards
-                .as_deref()
-                .is_some_and(|recorded| same_rewards(recorded, rewards))
-            && is_retry_of(self.update_reward_token.as_deref(), client_token)
-    }
-
-    /// Whether a `CompleteRollout` sealing this trajectory with `status` under
-    /// `client_token` is a RETRY of the seal this trajectory already carries, rather than a
-    /// new one.
-    ///
-    /// The same comparison the reward submission makes ([`Self::is_reward_retry`]), over
-    /// what the seal wrote: the trajectory still holds the terminal status that seal
-    /// established, the completion status it was sealed with, and the identifier it was
-    /// made under ([`is_retry_of`]) — so answering it again leaves the trajectory sealed
-    /// exactly as that call sealed it. A call asking for the other terminal status, or
-    /// made against a trajectory that has moved on from the seal, asks for a transition of
-    /// its own and is not this seal arriving again.
-    #[must_use]
-    pub fn is_seal_retry(&self, status: CompletionStatus, client_token: Option<&str>) -> bool {
-        self.status == status.lifecycle_status()
-            && self.completion_status == Some(status)
-            && is_retry_of(self.complete_rollout_token.as_deref(), client_token)
-    }
-
     /// A fresh, empty, in-progress trajectory for `job_arn` / `trajectory_id`.
     #[must_use]
     pub fn new(job_arn: &str, trajectory_id: &str, now: SystemTime) -> Self {
@@ -2331,139 +2263,81 @@ mod tests {
         }
     }
 
-    /// RULE: a lifecycle call is the RETRY of the one that took a transition when it
-    /// repeats that call's `ClientToken` exactly — the identifier is "unique,
-    /// case-sensitive" — and asks for what the trajectory already holds; anything else is
-    /// a new call. Both `@idempotent` operations of this lifecycle are recognised that
-    /// way, each under the identifier it binds ([`super::Trajectory::is_seal_retry`],
-    /// [`super::Trajectory::is_reward_retry`]).
+    /// RULE: a rollout-lifecycle transition is admitted by the trajectory's CURRENT status
+    /// alone — the lifecycle runs forwards once — so a trajectory that has already taken a
+    /// transition admits no repeat of it, and the identifier the call that took it was made
+    /// under is recorded with the transition rather than keyed on to admit a later call
+    /// ([`super::admit_lifecycle_transition`], which words such a refusal with the
+    /// lifecycle's own sentence).
     ///
-    /// Rows span what the rule generalises over: whether each side carries an identifier
-    /// at all, how the two identifiers differ (equal, case, prefix, surrounding space,
-    /// empty), the terminal status sealed with, and the scores recorded — including the
-    /// lengths and values a wire test cannot submit.
+    /// Rows are the WHOLE cross product of the statuses a trajectory can hold with the
+    /// statuses a lifecycle call can ask it to take, so every repeat of a transition
+    /// already taken is one of them, checked against the three transitions the lifecycle
+    /// admits.
     #[test]
-    fn a_retry_repeats_the_recorded_identifier_and_what_it_recorded() {
-        // (case, recorded identifier, submitted identifier, whether it is a retry)
-        for (case, recorded, submitted, retry) in [
-            ("the identifier repeated", Some("tok-1"), Some("tok-1"), true),
-            ("the empty identifier repeated", Some(""), Some(""), true),
-            ("another identifier", Some("tok-1"), Some("tok-2"), false),
-            ("the same letters in another case", Some("tok-1"), Some("TOK-1"), false),
-            ("the identifier with a space around it", Some("tok-1"), Some(" tok-1"), false),
-            ("the identifier as a prefix", Some("tok-1"), Some("tok-10"), false),
-            ("no identifier submitted", Some("tok-1"), None, false),
-            ("no identifier recorded", None, Some("tok-1"), false),
-            ("no identifier on either side", None, None, false),
-        ] {
-            assert_eq!(
-                super::is_retry_of(recorded, submitted),
-                retry,
-                "case {case:?}: expected is_retry_of({recorded:?}, {submitted:?}) to be {retry}"
-            );
+    fn a_transition_is_admitted_by_the_trajectory_status_alone() {
+        // Every status a trajectory of this service can hold: the one a sampled rollout
+        // starts in, the two terminal statuses of the modelled `CompletionStatus` enum
+        // (`smithy_query(query="shape",shape="CompletionStatus")`: READY, FAILED) and the
+        // reward-received status `UpdateReward` "transitions it to"
+        // (`smithy_query(query="doc",shape="UpdateReward")`).
+        const STATUSES: [TrajectoryStatus; 4] = [
+            TrajectoryStatus::InProgress,
+            TrajectoryStatus::Ready,
+            TrajectoryStatus::Failed,
+            TrajectoryStatus::RewardReceived,
+        ];
+        // The transitions the lifecycle admits, in full: either seal of a rollout still in
+        // progress, and the reward submission of one sealed eligible for it.
+        const ADMITTED: [(TrajectoryStatus, TrajectoryStatus); 3] = [
+            (TrajectoryStatus::InProgress, TrajectoryStatus::Ready),
+            (TrajectoryStatus::InProgress, TrajectoryStatus::Failed),
+            (TrajectoryStatus::Ready, TrajectoryStatus::RewardReceived),
+        ];
+
+        for current in STATUSES {
+            for target in STATUSES {
+                let case = format!("{current:?} -> {target:?}");
+                let admitted = ADMITTED.contains(&(current, target));
+                assert_eq!(
+                    current.admits(target),
+                    admitted,
+                    "case {case:?}: expected admits() to be {admitted}, got {}",
+                    current.admits(target)
+                );
+                let answered = super::admit_lifecycle_transition(current, target, || {
+                    super::transition_message("traj-1", target, current)
+                });
+                let expected = if admitted {
+                    Ok(())
+                } else {
+                    Err(super::transition_message("traj-1", target, current))
+                };
+                assert_eq!(
+                    answered.clone().map_err(super::RefusedTransition::into_message),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {answered:?}"
+                );
+            }
         }
 
-        // (case, recorded scores, submitted scores, whether they are the same submission)
-        for (case, recorded, submitted, same) in [
-            ("one score repeated", vec![0.5], vec![0.5], true),
-            ("no score on either side", vec![], vec![], true),
-            (
-                "three scores repeated, a zero and a negative among them",
-                vec![0.0, -1.5, 2.25],
-                vec![0.0, -1.5, 2.25],
-                true,
-            ),
-            (
-                "a score equality does not relate to itself, repeated",
-                vec![f64::NAN, 1.0],
-                vec![f64::NAN, 1.0],
-                true,
-            ),
-            ("one score changed", vec![1.0, 1.0], vec![1.0, 2.0], false),
-            (
-                "the same scores in another order",
-                vec![0.1, -0.2, 7.5],
-                vec![7.5, 0.1, -0.2],
-                false,
-            ),
-            ("a score dropped", vec![0.1, -0.2], vec![0.1], false),
-            ("a score added", vec![0.1], vec![0.1, -0.2], false),
-            ("the sign of a zero", vec![0.0], vec![-0.0], false),
-        ] {
-            assert_eq!(
-                super::same_rewards(&recorded, &submitted),
-                same,
-                "case {case:?}: expected same_rewards({recorded:?}, {submitted:?}) to be {same}"
-            );
-        }
-
-        // And the two together, on the trajectory each predicate reads: the retry is
-        // recognised only while the trajectory still holds what the recorded call left.
+        // The identifier a transition was made under is recorded with it and changes
+        // nothing about what the trajectory admits next: a trajectory sealed `ready` under
+        // one admits neither seal again.
         let now = SystemTime::now();
         let mut trajectory =
             super::Trajectory::new(&job_arn(ACCOUNT, ROLLOUT_CATEGORY, "run-1"), "traj-1", now);
         trajectory.status = TrajectoryStatus::Ready;
         trajectory.completion_status = Some(CompletionStatus::Ready);
         trajectory.complete_rollout_token = Some("tok-1".to_string());
-        // A SEAL the trajectory already carries admits no further TRANSITION, whichever
-        // identifier a later one repeats — the lifecycle runs forwards once — so a repeat
-        // of it is recognised by the identifier it was made under instead, which is what
-        // keeps the answer the recorded call got the answer its retry gets.
-        for (case, target) in [
-            ("the status it already holds", TrajectoryStatus::Ready),
-            ("the other terminal status", TrajectoryStatus::Failed),
+        for (case, status) in [
+            ("the status it already holds", CompletionStatus::Ready),
+            ("the other terminal status", CompletionStatus::Failed),
         ] {
             assert!(
-                !trajectory.status.admits(target),
+                !trajectory.status.admits(status.lifecycle_status()),
                 "case {case:?}: expected a sealed trajectory to admit no further seal, got \
                  {trajectory:?}"
-            );
-        }
-        for (case, status, token, retry) in [
-            ("the recorded seal", CompletionStatus::Ready, Some("tok-1"), true),
-            (
-                "the other terminal status",
-                CompletionStatus::Failed,
-                Some("tok-1"),
-                false,
-            ),
-            ("another identifier", CompletionStatus::Ready, Some("tok-2"), false),
-            ("no identifier", CompletionStatus::Ready, None, false),
-        ] {
-            assert_eq!(
-                trajectory.is_seal_retry(status, token),
-                retry,
-                "case {case:?}: expected is_seal_retry({status:?}, {token:?}) to be {retry}, got \
-                 {trajectory:?}"
-            );
-        }
-
-        assert!(
-            !trajectory.is_reward_retry(&[0.5], Some("tok-r")),
-            "case \"a trajectory holding no scores\": expected no submission to be a retry, got \
-             {trajectory:?}"
-        );
-        trajectory.status = TrajectoryStatus::RewardReceived;
-        trajectory.rewards = Some(vec![0.5]);
-        trajectory.update_reward_token = Some("tok-r".to_string());
-        // The trajectory has moved ON from the seal, so the call that took it is no longer
-        // the call a repeat of it would be arriving again.
-        assert!(
-            !trajectory.is_seal_retry(CompletionStatus::Ready, Some("tok-1")),
-            "case \"a trajectory that moved on from the seal\": expected no seal to be a retry, \
-             got {trajectory:?}"
-        );
-        for (case, rewards, token, retry) in [
-            ("the recorded submission", vec![0.5], Some("tok-r"), true),
-            ("other scores", vec![0.75], Some("tok-r"), false),
-            ("another identifier", vec![0.5], Some("tok-r2"), false),
-            ("no identifier", vec![0.5], None, false),
-        ] {
-            assert_eq!(
-                trajectory.is_reward_retry(&rewards, token),
-                retry,
-                "case {case:?}: expected is_reward_retry({rewards:?}, {token:?}) to be {retry}, \
-                 got {trajectory:?}"
             );
         }
     }

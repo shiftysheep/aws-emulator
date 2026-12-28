@@ -334,12 +334,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 last_update_time: now,
                 trigger: ExecutionTrigger {
                     trigger_type: Some(crate::state::TRIGGER_TYPE_MANUAL_ROLLBACK.to_string()),
-                    // `ExecutionTrigger$triggerDetail` is "detail related to the event
-                    // that started a pipeline execution … the user ARN for a
-                    // user-initiated start-pipeline-execution CLI command": this
-                    // execution was started by THIS call, so the detail is the ARN of the
-                    // principal that made it, read from the request that made it
-                    // ([`crate::state::caller_identity_arn`]) rather than fixed here.
+                    // `ExecutionTrigger$triggerDetail` is "[d]etail related to the event
+                    // that started a pipeline execution, such as the webhook ARN of the
+                    // webhook that triggered the pipeline execution or the user ARN for a
+                    // user-initiated `start-pipeline-execution` CLI command": the detail
+                    // of an event that IS a caller's own command is the principal that
+                    // made it, and rolling a stage back is such a command, so it is the
+                    // ARN of the principal this request resolves to
+                    // ([`crate::state::caller_identity_arn`]) rather than a value fixed
+                    // here. WHICH execution the stage was rolled back to is a different
+                    // fact, and the model has its own member for it
+                    // (`PipelineExecution$rollbackMetadata`), which this record fills
+                    // below.
                     trigger_detail: Some(caller),
                 },
                 execution_mode,

@@ -9,11 +9,12 @@
 //! 1. `Parameter$Source` is "the source of the parameter value", so a report carries the
 //!    source the value it reports comes from: the managed service for a parameter bounding a
 //!    facility that service runs AROUND the engine, the engine's own build for a setting the
-//!    build settles, and the caller for a value a caller set. Every cluster parameter the
-//!    document engine publishes bounds a facility of the managed service — the audit log, the
-//!    change-stream log, the profiler, TLS termination, the monitor that expires documents —
-//!    so every row of every family of that engine is reported under the service's source, and
-//!    none under the engine's.
+//!    build settles, and the caller for a value a caller set. Nearly every cluster parameter
+//!    the document engine publishes bounds a facility of the managed service — the audit log,
+//!    the change-stream log, the compression new collections are created with, the profiler,
+//!    TLS termination, the monitor that expires documents — so those rows are reported under
+//!    the service's source, and the recovery point objective of a GLOBAL database, which the
+//!    engine's own build settles as it commits, under the engine's.
 //! 2. A row's `DataType` and `AllowedValues` are the domain the service publishes for that
 //!    parameter, which is also the domain a value written to a GROUP of that family is held
 //!    to: a published word, a published selection of words and each published range bound are
@@ -49,32 +50,51 @@ const GROUP_ACTION: &str = "DescribeDBClusterParameters";
 /// The code this front door refuses a parameter value outside the published domain with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
-/// The word a report carries as the `Source` of every entry of this catalog, as the published
-/// report words it — stated here as that literal, independently of the constant the handlers
-/// read it from (which the first test holds to it).
+/// The word a report carries as the `Source` of an entry of this catalog whose value the
+/// managed service supplies, as the published report words it — stated here as that literal,
+/// independently of the constant the handlers read it from (which the first test holds to it).
 const PUBLISHED_SOURCE: &str = "system";
+
+/// The word a report carries as the `Source` of an entry whose value the engine's own build
+/// settles.
+const ENGINE_SOURCE: &str = "engine-default";
 
 /// What a DB cluster parameter group family of this engine is named after its release line
 /// with.
 const FAMILY_PREFIX: &str = "docdb";
 
+/// One row of [`PUBLISHED`]: `(parameter, the release it was introduced in, apply type, data
+/// type, allowed values, value, description, source)`.
+type PublishedRecord = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+);
+
 /// The published record of each cluster parameter of the document engine, in the order the
-/// report publishes them: `(parameter, the release it was introduced in, apply type, data
-/// type, allowed values, value, description)`.
+/// report publishes them; see [`PublishedRecord`] for the columns.
 ///
 /// Source: the published cluster-parameter record of a `docdb` family — the metadata the
 /// service itself reports for each entry. The value domain of a parameter whose value is a
 /// SELECTION of words is published as the words it may carry, which is what its `list` data
-/// type says the value is; the domain of a numeric one is published as `<low>-<high>`.
-const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
+/// type says the value is; the domain of a numeric one is published as `<low>-<high>`. An entry
+/// the published list pins NO value for carries no `ParameterValue` at all, which the `value`
+/// column states as `None`.
+const PUBLISHED: [PublishedRecord; 9] = [
     (
         "audit_logs",
         "4.0.0",
         "dynamic",
         "list",
         "enabled,disabled,ddl,dml_read,dml_write,all,none",
-        "disabled",
+        Some("disabled"),
         "Enables auditing on cluster.",
+        PUBLISHED_SOURCE,
     ),
     (
         "change_stream_log_retention_duration",
@@ -82,9 +102,31 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "dynamic",
         "integer",
         "3600-604800",
-        "10800",
+        Some("10800"),
         "Duration of time in seconds that the change stream log is retained and can be \
          consumed.",
+        PUBLISHED_SOURCE,
+    ),
+    (
+        "default_collection_compression",
+        "8.0.0",
+        "dynamic",
+        "string",
+        "disabled,lz4,zstd",
+        Some("zstd"),
+        "Default document compression setting for new collections in cluster",
+        PUBLISHED_SOURCE,
+    ),
+    (
+        "global_db_rpo",
+        "8.0.1",
+        "dynamic",
+        "integer",
+        "20-2147483647",
+        None,
+        "(s) Recovery point objective threshold, in seconds, that blocks user commits when it \
+         is violated.",
+        ENGINE_SOURCE,
     ),
     (
         "profiler",
@@ -92,8 +134,9 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "dynamic",
         "string",
         "enabled,disabled",
-        "disabled",
+        Some("disabled"),
         "Enables database profiler.",
+        PUBLISHED_SOURCE,
     ),
     (
         "profiler_sampling_rate",
@@ -101,8 +144,9 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "dynamic",
         "float",
         "0.0-1.0",
-        "1.0",
+        Some("1.0"),
         "Fraction of slow operations that should be profiled or logged.",
+        PUBLISHED_SOURCE,
     ),
     (
         "profiler_threshold_ms",
@@ -110,8 +154,9 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "dynamic",
         "integer",
         "50-2147483646",
-        "100",
+        Some("100"),
         "Operations taking longer than profiler_threshold_ms are logged or profiled.",
+        PUBLISHED_SOURCE,
     ),
     (
         "tls",
@@ -119,8 +164,9 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "static",
         "string",
         "disabled,enabled,fips-140-3,tls1.2+,tls1.3+",
-        "enabled",
+        Some("enabled"),
         "TLS Settings",
+        PUBLISHED_SOURCE,
     ),
     (
         "ttl_monitor",
@@ -128,8 +174,9 @@ const PUBLISHED: [(&str, &str, &str, &str, &str, &str, &str); 7] = [
         "dynamic",
         "string",
         "enabled,disabled",
-        "enabled",
+        Some("enabled"),
         "Enables TTL Monitoring",
+        PUBLISHED_SOURCE,
     ),
 ];
 
@@ -206,7 +253,7 @@ async fn every_document_engine_family_reports_its_published_cluster_parameter_re
         let case = format!("the cluster defaults of {family}");
         let rows = engine_defaults_of(&router, &case, family).await;
 
-        for (name, introduced, apply_type, data_type, allowed_values, value, description) in
+        for (name, introduced, apply_type, data_type, allowed_values, value, description, source) in
             PUBLISHED
         {
             let case = format!("{case}, {name}");
@@ -240,9 +287,9 @@ async fn every_document_engine_family_reports_its_published_cluster_parameter_re
                     Some(apply_type),
                     Some(data_type),
                     Some(allowed_values),
-                    Some(value),
+                    value,
                     Some(description),
-                    Some(PUBLISHED_SOURCE),
+                    Some(source),
                     Some(minimum_in_family(family, introduced).as_str()),
                 ),
                 "case {case:?}: expected the record this engine publishes for the parameter, \
@@ -250,16 +297,25 @@ async fn every_document_engine_family_reports_its_published_cluster_parameter_re
             );
         }
 
-        // Rule 1 over the WHOLE report rather than over the named rows: this engine publishes
-        // no entry whose value its own build settles, so no row carries the engine's source.
-        let engine_sourced: Vec<&Reported> = rows
+        // Rule 1 over the WHOLE report rather than over the named rows: a row carries the
+        // engine's source only where this catalog states that its value is the engine build's
+        // own, and every other row carries the service's.
+        let engine_sourced: Vec<&str> = rows
             .iter()
             .filter(|row| row.source.as_deref() == Some(PARAMETER_SOURCE_ENGINE_DEFAULT))
+            .map(|row| row.name.as_str())
             .collect();
-        assert!(
-            engine_sourced.is_empty(),
-            "case {case:?}: every published parameter of this engine is one the managed \
-             service supplies the value of, got {engine_sourced:?}"
+        let published_as_the_engines: Vec<&str> = PUBLISHED
+            .iter()
+            .filter(|(name, introduced, .., source)| {
+                *source == ENGINE_SOURCE && family_carries(family, introduced) && !name.is_empty()
+            })
+            .map(|(name, ..)| *name)
+            .collect();
+        assert_eq!(
+            engine_sourced, published_as_the_engines,
+            "case {case:?}: the rows carrying the engine's own source are the ones this catalog \
+             publishes as the engine build's, got {rows:?}"
         );
     }
 }

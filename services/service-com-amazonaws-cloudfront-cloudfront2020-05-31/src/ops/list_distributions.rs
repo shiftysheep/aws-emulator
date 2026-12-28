@@ -4,7 +4,8 @@
 //!
 //! Enumerates the persisted distributions, one page at a time: `MaxItems` is the page
 //! size, `Marker` is the distribution id the previous page ended at, and `NextMarker`
-//! arrives exactly when distributions remain.
+//! arrives exactly when distributions remain. A `Marker` naming no distribution of this
+//! account is no resume point this listing handed out and is refused with `InvalidArgument`.
 //!
 //! ## Shape of an operation
 //!
@@ -157,10 +158,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The marker is the distribution id the previous page ended at, so a value that
-        // is not a distribution id was never a resume point this service handed out.
+        let mut store = state.lock();
+        // Materialise the propagation the clock already owes, so each summary reports
+        // the status its distribution has at this instant.
+        store.settle(SystemTime::now());
+
+        // The marker is the distribution id the previous page ended at, so a value this
+        // listing never handed out is no resume point at all: one that is not a distribution
+        // id, and one that IS but names no distribution of this account — the id of a
+        // distribution that has since been deleted, or one of another account — leave the
+        // listing nothing to resume after, and are refused rather than answered with the
+        // first page. Read against the stored distributions, which is what the markers this
+        // listing hands out are drawn from.
         if let Some(marker) = crate::state::resume_marker(input.marker.as_deref()) {
-            if !crate::state::is_distribution_id(marker) {
+            if !crate::state::is_distribution_id(marker) || store.distribution(marker).is_none() {
                 return Err(ListDistributionsErrorModeled::InvalidArgument(InvalidArgument {
                     message: Some(crate::state::invalid_marker_message(
                         crate::state::DISTRIBUTION_MARKER_KIND,
@@ -169,11 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-
-        let mut store = state.lock();
-        // Materialise the propagation the clock already owes, so each summary reports
-        // the status its distribution has at this instant.
-        store.settle(SystemTime::now());
 
         // Every distribution in the store, paged by the one page walk every CloudFront
         // distribution listing shares.

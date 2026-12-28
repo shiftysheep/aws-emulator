@@ -192,13 +192,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, name_conflict_message, now_ms, stored_term_relations,
+            acting_identity_arn, name_conflict_message, now_ms, stored_term_relations,
             term_usage_restrictions, GlossaryTerm, IdempotencyKey, ResourceKind,
             API_TYPE_NAME_GLOSSARY_TERM, GLOSSARY_TERM_STATUS_ENABLED,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateGlossaryTermErrorModeled::InternalServerException(InternalServerException {
@@ -305,6 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the term, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let term = GlossaryTerm {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
@@ -321,12 +328,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .status
                 .unwrap_or_else(|| GLOSSARY_TERM_STATUS_ENABLED.to_string()),
             term_relations,
-            created_by: caller_user_id(),
+            created_by: created_by.clone(),
             created_at_ms: now,
             // Creating the term IS its first write, so it reports a last-change stamp
             // from the start: `updatedAt`/`updatedBy` are this create, until an update
             // replaces them.
-            updated_by: Some(caller_user_id()),
+            updated_by: Some(created_by),
             updated_at_ms: Some(now),
         };
 

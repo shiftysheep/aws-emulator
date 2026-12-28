@@ -806,14 +806,12 @@ pub(crate) fn parameter_published_from(engine: &str, name: &str) -> Option<&'sta
 /// against a family the same way — an introduction, a removal, the line a published list starts
 /// at ([`crate::state::family_carries_parameter`]) and the release a parameter's published
 /// record moved at (`crate::state::published_spec_for_family`) — so the one comparison lives
-/// here rather than once per column.
+/// here rather than once per column, and it is the comparison the crate the views of this door
+/// share states once
+/// ([`::service_common::rds_cluster_parameters::family_line_precedes_release`]), so the two
+/// views cannot read one family's releases differently.
 pub(crate) fn family_line_precedes_release(version: &str, release: &str) -> bool {
-    let line: String = release
-        .split('.')
-        .take(version.split('.').count())
-        .collect::<Vec<&str>>()
-        .join(".");
-    ::service_common::rds_cluster_parameters::engine_version_precedes(version, &line)
+    ::service_common::rds_cluster_parameters::family_line_precedes_release(version, release)
 }
 
 /// The parameters whose reported value the MANAGED SERVICE supplies rather than the engine's

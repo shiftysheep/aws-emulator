@@ -124,7 +124,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "elasticloadbalancing",
         service_name: "Elastic Load Balancing (ELB)",
-        quota_count: 31,
+        quota_count: 32,
         withdrawn: &[
             "ApplicationLoadBalancersPerRegion",
             "ClassicLoadBalancersPerRegion",
@@ -264,7 +264,7 @@ const ROWS: &[Row] = &[
         service_code: "ecr",
         quota_code: "L-CFEB8E8D",
         quota_name: "Registered repositories",
-        value: 10_000.0,
+        value: 100_000.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of repositories that you can create in this account \
@@ -272,7 +272,7 @@ const ROWS: &[Row] = &[
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "ECR",
-            resource: "RegisteredRepositories",
+            resource: "RepositoryCount",
         },
     },
     Row {

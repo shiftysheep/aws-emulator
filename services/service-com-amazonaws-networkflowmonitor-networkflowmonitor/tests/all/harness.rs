@@ -92,6 +92,11 @@ pub const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 /// How long one round of such a poll waits before looking again.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
+/// How many times [`Emulator::await_clock_past`] mints a probe record before giving up.
+/// Deliberately far more than the handful of calls one millisecond of this service's
+/// reported resolution takes, so a fast host never decides a suite's outcome.
+pub const CLOCK_PROBES: usize = 10_000;
+
 /// Look again until `holds` is true of the answer `call` gives, or
 /// [`SETTLE_DEADLINE`] passes: a suite waits for the CONDITION a status the clock
 /// owes arrives on, never for a span of the clock. Answers the settled read.
@@ -178,8 +183,21 @@ impl Answer {
         self.member(name).as_str().unwrap_or_default().to_string()
     }
 
-    pub fn number(&self, name: &str) -> f64 {
-        self.member(name).as_f64().unwrap_or(f64::NAN)
+    /// The instant a modelled timestamp member reports, in seconds from the epoch.
+    ///
+    /// Every instant this service answers targets its own `Iso8601Timestamp`, a bare
+    /// `timestamp` declaring no `@timestampFormat`, so on this `restJson1` wire it travels
+    /// in the protocol's own form: a JSON NUMBER of seconds since the epoch
+    /// (`service::override_protocol` corrects only the members whose model declares the
+    /// `date-time` string form). Reading one asserts that form on the way and hands back
+    /// the instant it names — which is what a suite comparing two instants of one record
+    /// compares. A member carrying anything else fails here, where the member is read,
+    /// rather than as a confusing comparison later.
+    pub fn instant(&self, name: &str) -> f64 {
+        let value = self.member(name);
+        value.as_f64().unwrap_or_else(|| {
+            panic!("member {name:?}: expected an epoch-seconds JSON number, got {value}")
+        })
     }
 
     /// Whether this answer carries the error code `code`, in whichever of the two
@@ -417,6 +435,42 @@ impl Emulator {
     pub async fn delete_performance_monitor(&self, name: &str) -> Answer {
         self.call("DELETE", &format!("/performance-monitors/{name}"), None)
             .await
+    }
+
+    /// Look again until this service's own clock has moved PAST `instant`, an instant one
+    /// of its records reports.
+    ///
+    /// This service reports an instant at the resolution its records keep — whole
+    /// milliseconds (`state::reported_instant`) — so two writes a suite has to tell apart
+    /// have to land in different milliseconds, which is not something the host can be
+    /// trusted to arrange: in-process calls can serve several writes inside one of them.
+    /// The clock is observed THROUGH the emulator, by minting a throwaway record and
+    /// reading the instant that record says it was created at, so a suite waits for the
+    /// CONDITION rather than for a span of the clock.
+    pub async fn await_clock_past(&self, instant: f64, what: &str) {
+        for probe in 0..CLOCK_PROBES {
+            let name = format!("clock-probe-{probe}");
+            let created = self
+                .create_performance_monitor(json!({
+                    "monitorName": name,
+                    "targets": [{
+                        "type": "AWS::EC2::VPC",
+                        "identifier": format!("arn:aws:ec2:{}:123456789012:vpc/vpc-clock-probe", self.region),
+                    }],
+                }))
+                .await;
+            assert_eq!(
+                created.status, 201,
+                "case {what:?}: the clock probe must be created, got {} with body {}",
+                created.status, created.body
+            );
+            let minted = created.instant("createdAt");
+            self.delete_performance_monitor(&name).await;
+            if minted > instant {
+                return;
+            }
+        }
+        panic!("case {what:?}: this service's clock never reported an instant past {instant}");
     }
 
     /// `ListPerformanceMonitors`: `GET /performance-monitors`, with `query`

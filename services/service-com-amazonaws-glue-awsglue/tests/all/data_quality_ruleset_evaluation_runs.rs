@@ -253,7 +253,7 @@ fn is_minted_token(id: &str, width: usize) -> bool {
 /// How many hexadecimal characters the token of a minted RUN id carries, and how many the
 /// token of a minted RESULT id does — written out here rather than read from the crate's own
 /// constants so this suite pins each grammar.
-const RUN_ID_TOKEN_WIDTH: usize = 32;
+const RUN_ID_TOKEN_WIDTH: usize = 40;
 const RESULT_ID_TOKEN_WIDTH: usize = 40;
 
 /// Whether `id` is one of this service's minted data quality RUN ids: the grammar every run

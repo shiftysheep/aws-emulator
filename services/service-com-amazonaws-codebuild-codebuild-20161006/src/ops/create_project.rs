@@ -277,6 +277,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A build of this project RESTORES and SAVES its cache at the location the project
+        // declares, so a cache held in the account's object store has to name the bucket it
+        // is held in — the rule in `crate::state::cache_location_violation`, which
+        // `UpdateProject` applies to the configuration one of its requests would leave behind
+        // and the starts apply to an override of it. Whether the bucket EXISTS is resolved
+        // when a build that would read or write it runs, for the reason the artifacts rule
+        // above states. Needs no state, so it is checked beside the rules above.
+        if let Some(message) = input
+            .cache
+            .as_ref()
+            .and_then(crate::state::cache_location_violation)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A build of this project ADDRESSES each secondary destination by its own
         // `artifactIdentifier`, so every secondary entry has to carry one — the rule in
         // `crate::state::secondary_artifacts_violation`, which `UpdateProject` applies to the

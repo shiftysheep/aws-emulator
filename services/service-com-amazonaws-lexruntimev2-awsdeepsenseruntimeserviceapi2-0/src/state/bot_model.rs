@@ -365,7 +365,7 @@ pub struct ModelSlot {
     /// more than one value in a response. When false, the slot returns only a
     /// single value" (`MultipleValuesSetting$allowMultipleValues`) — so the
     /// values heard for such a slot are held as a list and the slot's own shape
-    /// is `List`, while a single-valued slot holds one `Scalar` value.
+    /// is `List`, while a single-valued slot holds the one value `value` carries.
     pub allow_multiple_values: bool,
     /// The custom slot type the slot elicits values for, or `None` for a slot
     /// whose type is one Amazon Lex supplies (`AMAZON.*`) or that names none.

@@ -222,27 +222,30 @@ async fn a_batch_entry_and_an_update_bind_it_the_same_way() {
     for row in supplied_rows() {
         let case = row.case;
 
-        // The batch: an entry is served or reported failed, never refusing the call itself.
+        // The batch: an entry is created, or the call is refused in whole with the reading's
+        // own modelled error — the reading behind it is the single create's.
         let (status, parsed) = call(
             &router,
             "CreateAssociationBatch",
             &json!({ "Entries": [write_body(&format!("batch {case}"), &row.members)] }),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: a batch reports its entries rather than refusing, got {status} with \
-             {parsed}"
-        );
         match &row.refused {
-            None => assert!(
-                parsed["Successful"][0]["AssociationId"].is_string(),
-                "case {case:?}: expected the entry to be created, got {parsed}"
-            ),
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the batch to be served, got {status} with {parsed}"
+                );
+                assert!(
+                    parsed["Successful"][0]["AssociationId"].is_string(),
+                    "case {case:?}: expected the entry to be created, got {parsed}"
+                );
+            }
             Some(refused) => assert_eq!(
-                parsed["Failed"][0]["Message"].as_str(),
-                Some(refused.as_str()),
-                "case {case:?}: expected the entry to report {refused:?}, got {parsed}"
+                (status, error_code(&parsed), error_message(&parsed)),
+                (400, "InvalidParameters".to_string(), refused.clone()),
+                "case {case:?}: expected the call refused with {refused:?}, got {status} with \
+                 {parsed}"
             ),
         }
     }

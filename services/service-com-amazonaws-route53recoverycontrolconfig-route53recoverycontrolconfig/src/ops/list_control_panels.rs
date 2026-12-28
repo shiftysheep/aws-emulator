@@ -4,11 +4,13 @@
 //! Implemented: pages through the control panels actually stored, in creation order —
 //! every panel in the account, or only those of the cluster `ClusterArn` names —
 //! honouring `MaxResults` and round-tripping `NextToken`. A `ClusterArn` no cluster is
-//! stored under is `ResourceNotFoundException` (404) and a `NextToken` that names no
-//! item of the selected set is `ValidationException` (400).
+//! stored under is `ResourceNotFoundException` (404) and a `NextToken` this service did not
+//! issue for the selected set is `ValidationException` (400).
 //!
-//! A pure read: the cursor is the ARN of the next page's first item, so paging needs no
-//! server-side bookkeeping and this call writes nothing.
+//! A pure read: the position the cursor names travels inside the token
+//! ([`crate::state::page_cursor`]), so paging needs no server-side bookkeeping, this call
+//! writes nothing, and a panel deleted between two pages leaves the rest of the walk
+//! reachable.
 //!
 //! ## Shape of an operation
 //!
@@ -204,9 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let ordered = guard.ordered_control_panels(input.cluster_arn.as_deref());
-        let Some(page) = crate::state::paginate(
+        // The filter is part of the sequence a cursor names a position in: the account-wide
+        // walk and the walk of one cluster publish different sets of panels.
+        let scope = crate::state::page_scope(Self::NAME, input.cluster_arn.as_deref());
+        let page_token_key = guard.page_token_key();
+        let Some(page) = crate::state::paginate_records(
+            &page_token_key,
+            &scope,
             &ordered,
-            |cp: &crate::state::ControlPanelRecord| cp.arn.as_str(),
             input.next_token.as_deref(),
             input.max_results,
         ) else {

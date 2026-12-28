@@ -252,11 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
                         InvalidRequestException {
+                            // The refusal is about the REQUEST, so it reports the member
+                            // this request identifies the association's integration by
+                            // and the value the caller sent on it — not the id this
+                            // service minted for that integration, which the caller never
+                            // sent and cannot match its own request against.
                             message: Some(crate::state::client_token_minted_other_resource(
                                 crate::state::DATA_INTEGRATION_ASSOCIATION_RESOURCE,
                                 &[(
-                                    crate::state::ADDRESSED_BY_DATA_INTEGRATION_NAME,
-                                    &integration_id,
+                                    crate::state::DATA_INTEGRATION_IDENTIFIER_MEMBER,
+                                    &input.data_integration_identifier,
                                 )],
                             )),
                         },

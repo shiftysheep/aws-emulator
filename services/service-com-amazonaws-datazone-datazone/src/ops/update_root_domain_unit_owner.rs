@@ -152,10 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, owner_key, required_member_message, DomainUnitOwner,
+            acting_identity_arn, now_ms, owner_key, required_member_message, DomainUnitOwner,
             OwnerProfileRefusal, ResourceKind, DOMAIN_STATUS_AVAILABLE,
             MAX_USER_PROFILES_PER_DOMAIN, OWNER_DOES_NOT_EXIST_MESSAGE,
         };
@@ -167,6 +167,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -328,6 +331,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // WHO this call attributes the handover to: the profile the domain holds for the
+        // principal handing ownership over, materialised now when it holds none for it yet.
+        // Read before the unit is taken mutably below.
+        let updated_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let unit = store
             .owned_entity_mut(
                 &input.domain_identifier,
@@ -358,7 +365,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Handing ownership over changes the unit, which is what `lastUpdatedAt` reports:
         // "The timestamp at which the domain unit was last updated" (smithy_query
         // query="doc", shape="GetDomainUnitOutput", member="lastUpdatedAt").
-        unit.last_updated_by = Some(caller_user_id());
+        unit.last_updated_by = Some(updated_by);
         unit.last_updated_at_ms = Some(now);
 
         Ok(UpdateRootDomainUnitOwnerOutput {})

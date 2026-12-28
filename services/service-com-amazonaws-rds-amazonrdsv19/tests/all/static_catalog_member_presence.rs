@@ -39,7 +39,7 @@
 //! assertion reads the XML the emulator answered with.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    encode_marker, DOCDB_PARAMETER_GROUP_FAMILIES, DOCDB_PUBLISHED_PARAMETER_SOURCE,
+    docdb_published_parameter_source, encode_marker, DOCDB_PARAMETER_GROUP_FAMILIES,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -350,12 +350,13 @@ pub(crate) const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
 ///
 /// Which values the managed service supplies is a fact about that service around the engine a
 /// family names: the relational engines publish the forwarding pair above beside entries the
-/// engine's own build settles, while every cluster parameter the DOCUMENT engine publishes
-/// bounds a facility the service runs around that engine and is reported under the one source
-/// its catalog states (`DOCDB_PUBLISHED_PARAMETER_SOURCE`).
+/// engine's own build settles, while the DOCUMENT engine's entries are reported under the
+/// source ITS OWN catalog states for each of them — the service around the engine for an entry
+/// bounding a facility it runs, and the engine's own build for an entry that build settles
+/// (`docdb_published_parameter_source`).
 pub(crate) fn cluster_source(family: &str, name: &str) -> &'static str {
     if DOCDB_PARAMETER_GROUP_FAMILIES.contains(&family) {
-        return DOCDB_PUBLISHED_PARAMETER_SOURCE;
+        return docdb_published_parameter_source(name);
     }
     if SERVICE_SUPPLIED_CLUSTER_PARAMETERS.contains(&name) {
         PARAMETER_SOURCE_SYSTEM

@@ -37,8 +37,8 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::job_runs::{already_past, emulator_with_engine, far_future};
-use crate::ml_task_runs::{set_due_instant, start_labeling_run};
+use crate::job_runs::{emulator_with_engine, far_future};
+use crate::ml_task_runs::{set_due_instant, start_labeling_run, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::ok;
 
@@ -150,7 +150,7 @@ async fn a_task_run_comes_to_rest_in_the_timeout_status() {
 
         // Once the owed transition is due, the run is terminated in the status its budget
         // running out puts it in — never in the status a rejected input earns.
-        set_due_instant(&engine, already_past());
+        set_due_instant(&engine, walk_already_past());
         let settled = read_run(&router, &transform, &run_id).await;
         assert_eq!(
             settled["Status"].as_str(),

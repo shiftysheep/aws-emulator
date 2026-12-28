@@ -165,19 +165,40 @@ pub fn memory_validation_failed(operation: &str, why: &str) -> ValidationExcepti
     }
 }
 
+/// How a strategy TYPE is named inside a refusal sentence: the `MemoryStrategyType`
+/// value written as prose (`SUMMARIZATION` -> `Summarization`), which is how the
+/// refusal below names the type the offending strategy is of.
+fn strategy_type_in_prose(strategy_type: &str) -> String {
+    let mut characters = strategy_type.chars();
+    match characters.next() {
+        Some(first) => first
+            .to_uppercase()
+            .chain(characters.flat_map(char::to_lowercase))
+            .collect(),
+        None => String::new(),
+    }
+}
+
 /// The modelled refusal of a strategy whose records are scoped to one conversation
 /// but whose namespace template resolves no session.
 ///
 /// A record such a strategy writes is keyed by the namespace the template renders, so
 /// a template carrying no session variable would key every conversation's records to
-/// one namespace — there would be no session to recount. The sentence names the
-/// strategy type the request asked for and the variable the template has to resolve.
-fn namespace_needs_the_session(operation: &str, strategy_type: &str) -> ValidationException {
+/// one namespace — there would be no session to recount. The sentence NAMES THE
+/// STRATEGY the request carried the offending template on, because a request may carry
+/// several and only the named one has to be fixed, then states the type it is of and the
+/// variable its namespace has to resolve.
+fn namespace_needs_the_session(
+    operation: &str,
+    strategy_type: &str,
+    name: &str,
+) -> ValidationException {
     memory_validation_failed(
         operation,
         &format!(
-            "namespace templates for {strategy_type} strategies must include \
-             {{{SESSION_NAMESPACE_VARIABLE}}}"
+            "Memory strategy {name} is of {} type requiring \
+             {{{SESSION_NAMESPACE_VARIABLE}}} as a mandatory part of namespace",
+            strategy_type_in_prose(strategy_type)
         ),
     )
 }
@@ -187,13 +208,15 @@ fn namespace_needs_the_session(operation: &str, strategy_type: &str) -> Validati
 ///
 /// The service runs such a strategy's extraction, consolidation or reflection AS the
 /// memory's execution role, so a memory holding one without a role could never run it.
-/// The sentence names the member that has to carry the role and why.
+/// The sentence names the member that has to carry the role and the strategy class that
+/// needs it; it carries nothing of the request, because the remedy is the same whichever
+/// of the memory's strategies asked for the model.
 fn strategy_needs_an_execution_role(operation: &str) -> ValidationException {
     memory_validation_failed(
         operation,
         &format!(
-            "{MEMORY_EXECUTION_ROLE_MEMBER} is required for strategies with a custom \
-             extraction, consolidation or reflection configuration"
+            "Please provide {MEMORY_EXECUTION_ROLE_MEMBER} as memory contains one or more \
+             Custom strategies"
         ),
     )
 }
@@ -576,6 +599,7 @@ pub fn prepared_strategies(
             return Err(StrategyRefusal::Validation(namespace_needs_the_session(
                 operation,
                 one.strategy_type,
+                &one.name,
             )));
         }
         prepared.push(PreparedStrategy {

@@ -180,8 +180,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The sequence a `nextToken` names is the ordered result set ONE set of criteria
         // produces, so the token carries that sequence's identity: a token offered against
         // other criteria names no position in the set being walked, and so names none of
-        // its records.
-        let criteria = criteria_scope(input.search_query.as_deref(), filters, max_results);
+        // its records. The criteria are the ones the search RAN — the terms the query named,
+        // not the text it was typed in — so two spellings of one query walk one sequence.
+        let criteria = criteria_scope(&terms, filters, max_results);
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(SearchPublicRecordsErrorModeled::InternalServerException(
@@ -366,6 +367,18 @@ const MAX_VALUE_CHARS: usize = 512;
 const EMPTY_FILTER_REFUSAL: &str =
     "filters must hold at least one condition; omit it to search without a filter.";
 
+/// How an expression naming a logical operator beside another key is refused: the grammar
+/// is a choice of two forms — an object of field conditions, or one logical key holding
+/// the whole expression — so a logical key beside a second logical key or a field
+/// condition is outside it. The sentence names neither the keys the request happened to
+/// carry nor the member the expression arrived in, like every other refusal of this
+/// grammar.
+fn mixed_expression_refusal() -> String {
+    format!(
+        "{OPERATOR_AND} and {OPERATOR_OR} hold the whole filter expression, so one cannot be named beside another key."
+    )
+}
+
 /// The fields a filter may name, from the `filters` member's own documentation: "Fields
 /// are `identifier`, `domain`, `recordType`, `descriptorType`, `provenance` and
 /// `recordVersion`".
@@ -397,6 +410,12 @@ const OPERATOR_PREFIX: &str = "$prefix";
 /// objects, never nested".
 const OPERATOR_AND: &str = "$and";
 const OPERATOR_OR: &str = "$or";
+
+/// Whether a key names a logical operator, which the grammar admits only as the one key
+/// of a whole expression and never inside a branch.
+fn is_logical(key: &str) -> bool {
+    matches!(key, OPERATOR_AND | OPERATOR_OR)
+}
 
 /// The operators any field takes, and the ones `identifier` takes.
 const FIELD_OPERATORS: &[&str] = &[OPERATOR_EQ, OPERATOR_NE, OPERATOR_IN];
@@ -444,8 +463,9 @@ struct Filter<'a> {
 }
 
 impl Filter<'_> {
-    /// Walk one expression: an object whose keys are fields or logical operators, read
-    /// conjunctively — several keys in one object all have to hold.
+    /// Walk one expression, which the grammar states as a choice of two forms: an object
+    /// of field conditions, read conjunctively — several fields in one object all have to
+    /// hold — or ONE logical operator key holding the whole expression.
     fn expression(&mut self, document: &Document, position: Position) -> Result<bool, String> {
         let Document::Object(entries) = document else {
             return Err("a filter must be an object naming conditions.".to_string());
@@ -455,6 +475,14 @@ impl Filter<'_> {
                 "{OPERATOR_AND} and {OPERATOR_OR} take single-condition objects, got one naming {} fields.",
                 entries.len()
             ));
+        }
+        // A logical key sitting beside any other key — a second logical key or a field
+        // condition — is neither of the two forms, and the conjunction that would read it
+        // is defined by nothing. It is refused before any key of the object is walked, so
+        // one spelling of such an expression is refused by one rule however the object's
+        // keys happen to be ordered.
+        if entries.len() > 1 && entries.keys().any(|key| is_logical(key)) {
+            return Err(mixed_expression_refusal());
         }
         let mut holds = true;
         for (key, value) in entries {
@@ -818,18 +846,28 @@ const UNIT_SEPARATOR: char = '\u{1f}';
 /// the criteria that produced the result set — the free-text query, the filter
 /// expression and the page size.
 ///
-/// The filter arrives as a `document`, whose object members carry no order of their own,
-/// so the digest is taken over the canonical field sequence of that document
-/// ([`append_document_fields`], the one walk this workspace tells two spellings of a
-/// document apart by): two requests naming the same filter identify the same sequence
-/// however their JSON was spelled.
-fn criteria_scope(
-    search_query: Option<&str>,
-    filters: Option<&Document>,
-    max_results: usize,
-) -> String {
+/// Each component enters the digest in the CANONICAL form the search consumed it in, so
+/// two requests that produce the same ordered result set identify the same sequence and a
+/// walk survives a caller re-spelling its own criteria between pages:
+///
+/// * the free-text query enters as the distinct folded terms it names ([`query_terms`]),
+///   sorted — the only thing selection and ranking read is that SET of terms, order
+///   insensitively ([`relevance`]), so the case, punctuation, spacing, repeats and term
+///   order of the text typed are no part of the sequence's identity;
+/// * the filter arrives as a `document`, whose object members carry no order of their own,
+///   so the digest is taken over the canonical field sequence of that document
+///   ([`append_document_fields`], the one walk this workspace tells two spellings of a
+///   document apart by): two requests naming the same filter identify the same sequence
+///   however their JSON was spelled.
+fn criteria_scope(terms: &[String], filters: Option<&Document>, max_results: usize) -> String {
     let mut scope = String::new();
-    append_text(&mut scope, search_query.unwrap_or_default());
+    // The terms in one canonical order, each length-led like every other text in the scope,
+    // so the term sequence can be read back out of the scope exactly one way.
+    let mut named: Vec<&str> = terms.iter().map(String::as_str).collect();
+    named.sort_unstable();
+    for term in &named {
+        append_text(&mut scope, term);
+    }
     scope.push(UNIT_SEPARATOR);
     match filters {
         Some(expression) => {
@@ -904,6 +942,67 @@ mod tests {
         assert_eq!(
             tabled, modelled,
             "expected the table to name {modelled:?}, got {tabled:?}"
+        );
+    }
+
+    /// The sequence identity a token carries is the criteria the search RAN: every
+    /// spelling of one query names one identity, since the only thing selection and
+    /// ranking read is the SET of terms the query names, while a query naming other terms
+    /// — and the page size and the filter — name other sequences.
+    #[test]
+    fn every_spelling_of_one_query_names_one_sequence_identity() {
+        // Each group's rows spell ONE query: the rows differ in letter case, punctuation,
+        // spacing, repeated terms and term order, all of which `query_terms` folds away
+        // and none of which `relevance` reads.
+        let groups: Vec<(&str, Vec<&str>)> = vec![
+            ("one term", vec!["agent", "AGENT", " Agent ", "agent, agent"]),
+            (
+                "two terms",
+                vec![
+                    "payments orchestrator",
+                    "Payments, Orchestrator",
+                    "orchestrator  payments",
+                    "PAYMENTS orchestrator payments",
+                ],
+            ),
+            ("no term at all", vec!["", "   ", ",.;-", "  ???  "]),
+        ];
+        let mut identities: Vec<(&str, String)> = Vec::new();
+        for (case, spellings) in &groups {
+            let scopes: Vec<String> = spellings
+                .iter()
+                .map(|spelling| criteria_scope(&query_terms(spelling), None, DEFAULT_MAX_RESULTS))
+                .collect();
+            let first = scopes[0].clone();
+            for (spelling, scope) in spellings.iter().zip(&scopes) {
+                assert_eq!(
+                    *scope, first,
+                    "case {case:?}, spelling {spelling:?}: expected the identity {first:?}, \
+                     got {scope:?}"
+                );
+            }
+            identities.push((case, first));
+        }
+        for (case, identity) in &identities {
+            for (other_case, other) in &identities {
+                if case == other_case {
+                    continue;
+                }
+                assert_ne!(
+                    identity, other,
+                    "case {case:?} against {other_case:?}: queries naming other terms must \
+                     name another sequence, got {identity:?} twice"
+                );
+            }
+        }
+        // The rest of the criteria are part of the identity just as they were: the same
+        // query under another page size names another sequence.
+        let terms = query_terms("agent");
+        let sized = criteria_scope(&terms, None, DEFAULT_MAX_RESULTS);
+        let resized = criteria_scope(&terms, None, DEFAULT_MAX_RESULTS + 1);
+        assert_ne!(
+            sized, resized,
+            "case \"another page size\": expected another sequence, got {sized:?} twice"
         );
     }
 

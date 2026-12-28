@@ -8,7 +8,8 @@
 //! unique", `smithy_query(query="doc",shape="PutPermissionRequest",member="StatementId")`), so
 //! granting again under an id already installed REPLACES that one statement in place; and what
 //! the replaced statement reports under `Principal.AWS` is the ACCOUNT the second grant
-//! carried, in the spelling a policy store holds a whole account in — that account's root ARN,
+//! carried, in the spelling the REQUEST supplied — the bare 12-digit account id, never
+//! canonicalised to that account's root ARN,
 //! `arn:aws:iam::<account id>:root`. `PutPermission$Principal` is "the 12-digit Amazon Web Services account
 //! ID that you are permitting to put events to your default event bus", whose modelled
 //! `@length(min 1, max 12)` and `@pattern ^(\d{12}|\*)$`
@@ -90,9 +91,9 @@ fn statement_of<'a>(case: &str, held: &'a [Value], sid: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("case {case:?}: no statement {sid:?} among {held:?}"))
 }
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling that
-/// stands for a whole account in a policy's `Principal` element; composed here rather than read
-/// from the implementation, so a rendering that states another spelling fails.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the OTHER spelling
+/// that stands for a whole account in a policy's `Principal` element; composed here so a case
+/// can assert the statement states the id the grant carried rather than this.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -161,8 +162,8 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
         );
         assert_eq!(
             statement_of(case, &held, REPLACED_SID)["Principal"],
-            json!({ "AWS": account_root_arn(&first) }),
-            "case {case:?}: expected the root of the account the first grant carried, got {held:?}"
+            json!({ "AWS": first.clone() }),
+            "case {case:?}: expected the account the first grant carried, got {held:?}"
         );
 
         // The SAME statement id, a different account: one statement is replaced in place, the
@@ -190,15 +191,15 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
             let replaced = statement_of(case, &held, REPLACED_SID);
             assert_eq!(
                 replaced["Principal"],
-                json!({ "AWS": account_root_arn(&second) }),
-                "case {case:?} attempt {attempt}: expected the root of the account the second \
+                json!({ "AWS": second.clone() }),
+                "case {case:?} attempt {attempt}: expected the account the second \
                  grant carried, got {replaced}"
             );
             assert_ne!(
                 replaced["Principal"],
-                json!({ "AWS": second.clone() }),
-                "case {case:?} attempt {attempt}: the statement names the account as that \
-                 account's root ARN, not as the bare account id, got {replaced}"
+                json!({ "AWS": account_root_arn(&second) }),
+                "case {case:?} attempt {attempt}: the statement names the account as the bare \
+                 account id the grant carried, not as that account's root ARN, got {replaced}"
             );
 
             // The wildcard neighbours are untouched, and the wildcard is still the bare

@@ -21,9 +21,10 @@
 //! carries, and the array of a client's own budget never settles.
 //!
 //! What is asserted, per child: its own `arrayProperties.index`, one attempt carrying its own task
-//! ARN and `exitCode` 0, a run window of ONE container work span rather than a multiple of it, and
-//! the object its program really wrote; and of the parent, the terminal status and the
-//! `arrayProperties.statusSummary` its children add up to.
+//! ARN and `exitCode` 0, and the object its program really wrote; across the children, that their
+//! run windows OVERLAP — the last to start is still inside the window of the first to stop, which a
+//! child held behind another child's program cannot be — and of the parent, the terminal status and
+//! the `arrayProperties.statusSummary` its children add up to.
 //!
 //! Sources: `smithy_query(query="shape",shape="ArrayProperties,ArrayPropertiesDetail")` for the
 //! array's `size`, a child's `index` and a parent's `statusSummary`,
@@ -78,16 +79,6 @@ const MEMORY: &str = "512";
 
 /// The case every assertion below names.
 const CASE: &str = "a 12-shard array whose children run a Python program";
-
-/// The span a standalone Amazon ECS task's work takes, which is the span one child of this array
-/// is RUNNING for — read off the service that runs the container rather than restated here.
-fn container_work_span() -> i64 {
-    i64::try_from(
-        service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::CONTAINER_WORK_SPAN
-            .as_millis(),
-    )
-    .unwrap_or(3_000)
-}
 
 /// A SigV4 credential scope naming Amazon S3, which is what routes the object calls below. The key
 /// id and signature are not credentials: this harness runs with request authentication off.
@@ -357,8 +348,8 @@ async fn until_terminal(router: &MultiServiceRouter, job_id: &str) -> Value {
     }
 }
 
-/// RULE: the children a published maximum admits together each run their own Python program for
-/// the span one container's work takes — none of them waiting for another child's program — and
+/// RULE: the children a published maximum admits together each run their own Python program AT THE
+/// SAME TIME — none of them waiting for another child's program, so their run windows overlap — and
 /// each leaves the object that program wrote.
 #[tokio::test]
 async fn array_children_run_their_python_programs_without_waiting_for_each_other() {
@@ -480,8 +471,8 @@ async fn array_children_run_their_python_programs_without_waiting_for_each_other
         .map(|index| format!("{parent_id}:{index}"))
         .collect();
     let children = described(&router, &ids).await;
-    let span = container_work_span();
     let mut tasks: BTreeSet<String> = BTreeSet::new();
+    let mut windows: Vec<(usize, i64, i64)> = Vec::new();
     for (index, child) in children.iter().enumerate() {
         let child_case = format!("{CASE}: child {index}");
         assert_eq!(
@@ -509,23 +500,45 @@ async fn array_children_run_their_python_programs_without_waiting_for_each_other
             "case {child_case}: each child runs as a task of its own, got {task_arn} twice"
         );
 
-        // The RUN itself: one container work span, because the program ran from the moment the
-        // child was placed. A child held behind another child's program reports a window that is a
-        // MULTIPLE of that span, so the bound is generous at twice it.
+        // The RUN itself: the window the child was RUNNING in, kept for the overlap below.
         let started = child["startedAt"].as_i64().unwrap_or_else(|| {
             panic!("case {child_case}: a child whose container ran reports startedAt, got {child}")
         });
         let stopped = child["stoppedAt"].as_i64().unwrap_or_else(|| {
             panic!("case {child_case}: a child whose container ran reports stoppedAt, got {child}")
         });
-        let window = stopped - started;
         assert!(
-            window < span * 2,
-            "case {child_case}: a child the published maximum admitted runs for the span one \
-             container's work takes ({span} ms), never for a multiple of it, got {window} ms \
-             between {started} and {stopped}"
+            stopped >= started,
+            "case {child_case}: a run stops no earlier than it starts, got {started} to {stopped}"
         );
+        windows.push((index, started, stopped));
     }
+
+    // TOGETHER: the children ran at the SAME TIME rather than one behind another. A child held
+    // behind another child's program starts only once that one has stopped, so the two windows do
+    // not overlap; children that ran together are all RUNNING at one instant, which is what the
+    // latest start being inside every window says. Asserted on the ORDER of the reported instants
+    // rather than on how long a window is, so a loaded or a fast host cannot decide it.
+    let latest_start = windows
+        .iter()
+        .max_by_key(|(_, started, _)| *started)
+        .copied()
+        .unwrap_or_default();
+    let earliest_stop = windows
+        .iter()
+        .min_by_key(|(_, _, stopped)| *stopped)
+        .copied()
+        .unwrap_or_default();
+    assert!(
+        latest_start.1 <= earliest_stop.2,
+        "case {CASE:?}: every child runs while the others do, so the last to start (child {}, at \
+         {}) starts no later than the first to stop (child {}, at {}) — a child held behind \
+         another child's program starts only once that one stopped",
+        latest_start.0,
+        latest_start.1,
+        earliest_stop.0,
+        earliest_stop.2
+    );
 
     // WHAT THE CHILDREN PRODUCED: one object per child, holding the digest of its OWN shard — a
     // child that was reported as run but ran nothing leaves none.

@@ -523,55 +523,93 @@ async fn a_put_under_a_stored_identifier_updates_that_asset() {
     );
 }
 
-/// A retry carrying the `ClientToken` of the put already stored is answered with that
-/// record and writes nothing: the asset keeps the name, description and forms the first
-/// put stored, and its update instant does not move. A put carrying ANOTHER token, or
-/// none, is a fresh write and does update the record.
+/// RULE: a `ClientToken` says which earlier request a put REPLAYS. A replay — the same
+/// identifier, the same token and the same request — is answered with the record that put
+/// already stored and writes nothing, so the asset keeps the name, description and forms the
+/// first put stored and its update instant does not move. The same token carrying a DIFFERENT
+/// request is no replay: it is refused and the stored asset is left as it was. A put carrying
+/// ANOTHER token, or none, is a fresh write and does update the record.
 #[tokio::test]
 async fn a_put_retried_under_its_own_token_is_idempotent() {
     let router = emulator();
     let order_form = form_type(&router, "OrderForm").await;
     let order_asset_type = asset_type("OrderAssetType");
 
+    // (case, the asset the row writes, the token the second put carries, whether that second
+    //  put resends the first put's own request)
+    //
+    // A token names ONE request, so each row drives its own: `Some("its own")` is the token
+    // the row's first put carried and `Some("another")` is a token no request has used.
     let rows: Vec<(&str, &str, Option<&str>, bool)> = vec![
-        ("the same token", "retried", Some("token-one"), true),
-        ("another token", "retoken", Some("token-two"), false),
+        ("the same token and the same request", "retried", Some("its own"), true),
+        ("the same token and a changed request", "reused", Some("its own"), false),
+        ("another token", "retoken", Some("another"), false),
         ("no token at all", "untokened", None, false),
     ];
 
-    for (case, identifier, retry_token, idempotent) in rows {
-        let mut put = json!({
+    for (case, identifier, second_token, replayed) in rows {
+        let token = format!("token-{identifier}");
+        let first = json!({
             "Identifier": identifier,
             "AssetTypeId": &order_asset_type,
             "Name": "First",
             "Description": "the first put",
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{\"a\":\"1\"}" } },
-            "ClientToken": "token-one",
+            "ClientToken": &token,
         });
-        let created = ok(&router, "PutAsset", &written_as_reported(&put)).await;
+        let created = ok(&router, "PutAsset", &written_as_reported(&first)).await;
         let first_read = get(&router, identifier).await;
         let created_at = instant(case, &created, "CreatedAt");
         let first_update = instant(case, &first_read, "UpdatedAt");
 
-        // The retry differs from the first put in every member the put SETS, so what it
-        // answers with says whether the token made it a retry or a rewrite.
-        put["Name"] = json!("Second");
-        put["Description"] = json!("the second put");
-        put["Forms"] = json!({ "Audit": { "Content": "{\"a\":\"2\"}" } });
-        match retry_token {
-            Some(token) => put["ClientToken"] = json!(token),
+        // A second put that is NOT the replay differs from the first in every member the put
+        // SETS, so what it answers with says whether the token made it a replay or a rewrite.
+        let mut second = first.clone();
+        if !replayed {
+            second["Name"] = json!("Second");
+            second["Description"] = json!("the second put");
+            second["Forms"] = json!({ "Audit": { "Content": "{\"a\":\"2\"}" } });
+        }
+        match second_token {
+            Some("its own") => second["ClientToken"] = json!(&token),
+            Some(_) => second["ClientToken"] = json!(format!("{token}-another")),
             None => {
-                put.as_object_mut().expect("the request is an object").remove("ClientToken");
+                second
+                    .as_object_mut()
+                    .expect("the request is an object")
+                    .remove("ClientToken");
             }
         }
 
-        let answered = ok(&router, "PutAsset", &written_as_reported(&put)).await;
+        // A token reused for a request the catalog has not seen under it is refused, and
+        // the asset it addressed is left exactly as the first put wrote it.
+        let refused = second_token == Some("its own") && !replayed;
+        if refused {
+            let (status, body) = call(&router, "PutAsset", &written_as_reported(&second)).await;
+            assert_eq!(
+                status, 400,
+                "case {case}: a reused token must be refused, got {status} with {body}"
+            );
+            assert!(
+                error_code(&body).contains("InvalidInputException"),
+                "case {case}: expected InvalidInputException, got {body}"
+            );
+            let read = get(&router, identifier).await;
+            assert_eq!(
+                read, first_read,
+                "case {case}: a refused put must leave the stored asset as it was; expected \
+                 {first_read}, got {read}"
+            );
+            continue;
+        }
+
+        let answered = ok(&router, "PutAsset", &written_as_reported(&second)).await;
         let read = get(&router, identifier).await;
-        let expected_name = if idempotent { "First" } else { "Second" };
-        let expected_forms = if idempotent {
+        let expected_name = if replayed { "First" } else { "Second" };
+        let expected_forms = if replayed {
             &created["Forms"]
         } else {
-            &put["Forms"]
+            &second["Forms"]
         };
         assert_eq!(
             (
@@ -596,10 +634,10 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
             "case {case}: the creation instant must not move, got {read}"
         );
         let second_update = instant(case, &read, "UpdatedAt");
-        if idempotent {
+        if replayed {
             assert_eq!(
                 second_update, first_update,
-                "case {case}: a retry must not move the update instant, got {read}"
+                "case {case}: a replay must not move the update instant, got {read}"
             );
         } else {
             assert!(

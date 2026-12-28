@@ -202,11 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, created_notebook, now_ms, stored_notebook_map, IdempotencyKey,
+            acting_identity_arn, created_notebook, now_ms, stored_notebook_map, IdempotencyKey,
             NotebookRequest, ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_NOTEBOOKS_PER_DOMAIN,
             NOT_FULLY_IDENTICAL_REQUEST_MESSAGE,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateNotebookErrorModeled::InternalServerException(InternalServerException {
@@ -324,11 +327,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the notebook, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let notebook = created_notebook(
             id.clone(),
             input.domain_identifier.clone(),
             requested,
-            caller_user_id(),
+            created_by,
             input.client_token.clone(),
             now,
         );

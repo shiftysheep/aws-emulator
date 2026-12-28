@@ -13,8 +13,8 @@
 //! service's own reader answers that the schema does not declare is no property of this type
 //! and is not projected into the model. Catalog source: the `AWS::Logs::LogGroup` resource
 //! provider schema's `properties` — `LogGroupName`, `Tags`, `RetentionInDays`,
-//! `LogGroupClass` and the read-only `Arn`, each carried by the owning record and each
-//! applied here.
+//! `LogGroupClass` and the read-only `Arn` and `LogGroupArn`, each carried by the owning
+//! record and each applied here.
 //!
 //! The schema's remaining properties are ones THIS path cannot apply, so a model that asks
 //! for one is refused rather than accepted and dropped — a property a caller sets has to be
@@ -70,14 +70,25 @@ pub const TYPE_NAME: &str = "AWS::Logs::LogGroup";
 /// `primaryIdentifier` points at (`/properties/LogGroupName`).
 const IDENTIFIER_PROPERTY: &str = "LogGroupName";
 
-/// The type's one read-only property: the group's ARN
-/// (`readOnlyProperties: ["/properties/Arn"]`), which the owning service writes with the
-/// trailing `:*` it scopes a log group's events with.
-///
-/// The owning service's own reader answers a SECOND spelling of that ARN beside it — the one
-/// without the trailing `:*` (`logs:DescribeLogGroups$logGroups$logGroupArn`) — which this
-/// type's schema declares no property for, so no model this provider renders carries it.
+/// The read-only property that carries the group's ARN in the spelling with the trailing
+/// `:*` the owning service scopes a log group's events with
+/// (`readOnlyProperties: ["/properties/Arn"]`, the `logs:DescribeLogGroups$logGroups$arn`
+/// that service answers: "This version of the ARN includes a trailing :* after the log group
+/// name").
 const ARN: &str = "Arn";
+
+/// The read-only property that carries the group's ARN in the OTHER spelling the owning
+/// service publishes for it — the one without the trailing `:*`
+/// (`readOnlyProperties: ["/properties/LogGroupArn"]`, the
+/// `logs:DescribeLogGroups$logGroups$logGroupArn` that service answers: "This version of the
+/// ARN doesn't include a trailing :* after the log group name").
+///
+/// Both spellings are properties of this type, because the owning service publishes both and
+/// each is the one its own API takes in a different place: this one is what
+/// `logGroupIdentifier` inputs and the `resourceArn` of that service's tagging operations
+/// take, so a client that reads a group here and feeds the value onward needs it reported
+/// rather than derived by trimming the other.
+const LOG_GROUP_ARN: &str = "LogGroupArn";
 
 /// The member of the call this type's READ handler makes that carries the reference it was
 /// handed: the read reports the group through `logs:DescribeLogGroups`, which takes the name
@@ -160,6 +171,7 @@ pub const DECLARED_PROPERTIES: &[&str] = &[
     DELETION_PROTECTION_ENABLED,
     FIELD_INDEX_POLICIES,
     KMS_KEY_ID,
+    LOG_GROUP_ARN,
     LOG_GROUP_CLASS,
     IDENTIFIER_PROPERTY,
     RETENTION_IN_DAYS,
@@ -359,6 +371,7 @@ impl NativeResourceProvider for LogGroupProvider {
             properties,
             &Held {
                 arn: &logs::log_group_arn(region, identifier, true),
+                log_group_arn: &logs::log_group_arn(region, identifier, false),
                 // No group holds a class or a key yet: this create is what settles the
                 // class, and a key is one this path cannot apply at all.
                 class: None,
@@ -400,8 +413,9 @@ impl NativeResourceProvider for LogGroupProvider {
             .log_groups
             .get(identifier)
             .ok_or(NativeRefusal::NotFound)?;
-        let (arn, class, kms_key_id) = (
+        let (arn, log_group_arn, class, kms_key_id) = (
             held.arn.clone(),
+            held.log_group_arn.clone(),
             held.log_group_class.clone(),
             held.kms_key_id.clone(),
         );
@@ -411,6 +425,7 @@ impl NativeResourceProvider for LogGroupProvider {
             properties,
             &Held {
                 arn: &arn,
+                log_group_arn: &log_group_arn,
                 class: Some(&class),
                 kms_key_id: kms_key_id.as_deref(),
                 unapplied,
@@ -453,6 +468,10 @@ fn model(group: &logs::LogGroupRecord) -> Value {
     let mut model = Map::new();
     model.insert(IDENTIFIER_PROPERTY.to_string(), Value::from(group.name.clone()));
     model.insert(ARN.to_string(), Value::from(group.arn.clone()));
+    model.insert(
+        LOG_GROUP_ARN.to_string(),
+        Value::from(group.log_group_arn.clone()),
+    );
     model.insert(
         LOG_GROUP_CLASS.to_string(),
         Value::from(group.log_group_class.clone()),
@@ -524,8 +543,12 @@ fn policy_document(document: &str) -> Value {
 /// What the owning service already HOLDS for a group a model is read against: the values
 /// the properties this path does not apply may be carried with, and nothing else.
 struct Held<'a> {
-    /// The group's own ARN, which every read reports.
+    /// The group's own ARN in the spelling that carries the trailing `:*`, which every read
+    /// reports.
     arn: &'a str,
+    /// The group's own ARN in the spelling without that suffix, which every read reports
+    /// beside it.
+    log_group_arn: &'a str,
     /// The class the group is of — `None` where no group holds one yet, which is the create
     /// that settles it.
     class: Option<&'a str>,
@@ -575,6 +598,7 @@ impl DesiredModel {
             match property.as_str() {
                 IDENTIFIER_PROPERTY => require_value(property, value, identifier)?,
                 ARN => require_value(property, value, held.arn)?,
+                LOG_GROUP_ARN => require_value(property, value, held.log_group_arn)?,
                 // Whether this key may encrypt this group is the key policy's answer, which
                 // lives in KMS; see this module's header.
                 KMS_KEY_ID => require_held(TYPE_NAME, property, value, held.kms_key_id)?,

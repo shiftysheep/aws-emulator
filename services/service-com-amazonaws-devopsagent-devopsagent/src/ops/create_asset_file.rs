@@ -204,15 +204,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the token record is scoped to that asset as well as to this operation.
         let token_scope = token_scope(&input.agent_space_id, &input.asset_id);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(existing) = store.replayed_id(&token_scope, token, now).and_then(|path| {
-                store
-                    .agent_spaces
-                    .get(&input.agent_space_id)
-                    .and_then(|space| space.assets.get(&input.asset_id))
-                    .and_then(|asset| asset.files.get(&path))
-            }) {
+            if let Some((existing, asset_type)) =
+                store.replayed_id(&token_scope, token, now).and_then(|path| {
+                    store
+                        .agent_spaces
+                        .get(&input.agent_space_id)
+                        .and_then(|space| space.assets.get(&input.asset_id))
+                        .and_then(|asset| {
+                            asset
+                                .files
+                                .get(&path)
+                                .map(|file| (file, asset.asset_type.clone()))
+                        })
+                })
+            {
                 return Ok(CreateAssetFileOutput {
-                    file: existing.to_api(),
+                    file: existing.to_api(&asset_type),
                 });
             }
         }
@@ -336,6 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read the response back out of the store, so what the caller sees is what was
         // persisted.
+        let asset_type = asset.asset_type.clone();
         let stored = asset
             .files
             .get(&input.path)
@@ -344,7 +352,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: format!("asset file {} was not persisted", input.path),
                 })
             })?
-            .to_api();
+            .to_api(&asset_type);
 
         // The token is recorded only once the file IS stored, so a recorded token never
         // names a path a later replay cannot find.

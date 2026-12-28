@@ -284,7 +284,9 @@ async fn every_published_function_computes_its_documented_value() {
         "ms": "9",
         "neg": "-4.5",
         "ip": "198.51.100.7",
-        "epoch": epoch_ms.to_string(),
+        // Written as the NUMBER it is: `fromMillis` converts an epoch-millisecond number, so a
+        // member a document quoted would be text and carry no instant to convert.
+        "epoch": epoch_ms,
     })
     .to_string()];
     let window = seeded(&logs, GROUP, &messages).await;

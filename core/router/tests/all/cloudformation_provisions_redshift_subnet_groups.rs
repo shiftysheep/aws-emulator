@@ -7,7 +7,8 @@
 //! The rule under test: **a stack reaches its completed status only once the service that
 //! owns each declared resource has created it, and the handle the stack publishes for that
 //! resource (`Ref`) resolves in that service** — so a sibling resource whose property is a
-//! `Ref` to it is configured with a name the owning service really holds. For a cluster
+//! `Ref` to it is configured with a name the owning service really holds, and the owning
+//! service reports that resource under exactly the name the stack published. For a cluster
 //! subnet group the handle is its `ClusterSubnetGroupName`, and Amazon Redshift resolves a
 //! cluster's `ClusterSubnetGroupName` against the groups it HOLDS before it will create a
 //! cluster in one (`ClusterSubnetGroupNotFoundFault`) — so a stack declaring both can only
@@ -292,6 +293,16 @@ async fn a_completed_stack_has_created_its_subnet_group_in_redshift() {
         );
         let group = block_of(&reported, "ClusterSubnetGroup")
             .unwrap_or_else(|| panic!("case {case:?}: no ClusterSubnetGroup in {reported}"));
+        // The name the stack publishes and the name Amazon Redshift reports are ONE string:
+        // the physical name CloudFormation generated keeps the logical id's casing, and the
+        // group is held under exactly it — so a client that reads a group back by the stack's
+        // own `Ref` finds the group it names and sees that same spelling.
+        assert_eq!(
+            opt_element(group, "ClusterSubnetGroupName").as_deref(),
+            Some(group_name.as_str()),
+            "case {case:?}: expected the described group to report the name the stack \
+             publishes ({group_name}), got {group}"
+        );
         assert_eq!(
             opt_element(group, "Description").as_deref(),
             Some(row.description),
@@ -338,7 +349,7 @@ async fn a_completed_stack_has_created_its_subnet_group_in_redshift() {
         );
         assert_eq!(
             element(&cluster, "ClusterSubnetGroupName"),
-            group_name.to_ascii_lowercase(),
+            group_name,
             "case {case:?}: expected the cluster to be launched into the stack's own group, \
              got {cluster}"
         );

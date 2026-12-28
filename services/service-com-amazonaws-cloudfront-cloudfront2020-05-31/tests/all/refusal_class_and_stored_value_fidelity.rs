@@ -628,15 +628,15 @@ async fn a_public_key_reads_back_its_material_byte_for_byte() {
 }
 
 // ---------------------------------------------------------------------------
-// A conditional mutation resolves its resource first
+// A publish weighs its version against the one the resource stands at
 // ---------------------------------------------------------------------------
 
-/// RULE: a conditional mutation of a connection function resolves THAT function before it
-/// weighs the version its `If-Match` states — so publishing one that was DELETED reports the
-/// entity as not found rather than a verdict on the header, at the version the caller really
-/// read as much as at one no function ever stood at.
+/// RULE: a publish's `If-Match` names the version of the stage it READS, and it is weighed
+/// before the resource is reported — so publishing a connection function that was DELETED is a
+/// verdict on the header, the deleted function standing at no version at all, at the version
+/// the caller really read as much as at one no function ever stood at.
 #[tokio::test]
-async fn publishing_a_deleted_connection_function_reports_the_entity_as_not_found() {
+async fn publishing_a_deleted_connection_function_reports_the_version_as_not_valid() {
     let router = emulator();
     let kvs_arn = key_value_store_arn(&router, "refusal_class_store").await;
     let table = connection_function_table(&kvs_arn);
@@ -674,20 +674,20 @@ async fn publishing_a_deleted_connection_function_reports_the_entity_as_not_foun
     ] {
         let republish = publish_connection_function(&router, &id, if_match).await;
         assert_eq!(
-            republish.status, 404,
-            "case {case}: expected HTTP 404 publishing the deleted function, got {} with {}",
+            republish.status, 400,
+            "case {case}: expected HTTP 400 publishing the deleted function, got {} with {}",
             republish.status, republish.raw
         );
         assert_eq!(
             republish.error_code(),
-            "EntityNotFound",
-            "case {case}: expected EntityNotFound, got {:?} in {}",
+            "InvalidIfMatchVersion",
+            "case {case}: expected InvalidIfMatchVersion, got {:?} in {}",
             republish.error_code(),
             republish.raw
         );
         assert_eq!(
             message(&republish),
-            "The specified connection function does not exist.",
+            "The If-Match version is missing or not valid for the resource.",
             "case {case}: expected the sentence this refusal carries, got {}",
             republish.raw
         );

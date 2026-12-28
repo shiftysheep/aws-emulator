@@ -107,7 +107,10 @@ pub const PLAN_CATALOG: &[Plan] = &[
 /// would have narrowed, and the name is matched ignoring ASCII case — the published
 /// spelling and a caller's own casing of it are the one family, and nothing else is: a
 /// value the catalogue resolves is a value every family rule of this service places in the
-/// same family, so no spelling can resolve to a plan and then escape that plan's rules.
+/// same family, so no spelling can resolve to a plan and then escape that plan's rules. The
+/// relation is symmetric, so it is also how two STATED families are weighed against each
+/// other — whether a request names the family another request named
+/// ([`super::subscription_identity::SubscriptionIdentity::matches`]).
 pub fn names_plan_family(plan_family: &str, family: &str) -> bool {
     plan_family.eq_ignore_ascii_case(family)
 }

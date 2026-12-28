@@ -242,9 +242,9 @@ async fn a_free_name_still_answers_the_endpoints_own_refusal() {
     // ownership answer above about ownership rather than about every create.
     let router = router();
 
-    // (case, the endpoint's Region, the constraint the create names, the value its message
-    // must carry — the request's own spelling, and "unspecified" for a create that names
-    // none).
+    // (case, the endpoint's Region, the constraint the create names, the refusal its document
+    // must carry — the endpoint's own, naming the request's own spelling of the constraint, and
+    // the BODY refusal for a create that sent no document to state a location in at all).
     let rows: [(&str, &str, Option<&str>, &str); 4] = [
         (
             "another published Region",
@@ -262,7 +262,7 @@ async fn a_free_name_still_answers_the_endpoints_own_refusal() {
             "no constraint at all, which means us-east-1",
             "ap-south-1",
             None,
-            "unspecified",
+            "",
         ),
         (
             "a Region in another partition",
@@ -275,21 +275,32 @@ async fn a_free_name_still_answers_the_endpoints_own_refusal() {
     for (index, (case, endpoint_region, constraint, named)) in rows.iter().enumerate() {
         let bucket = format!("ownership-order-free-{index}");
         let refused = create_through(&router, endpoint_region, &bucket, *constraint).await;
-        let expected = format!(
-            "The {named} location constraint is incompatible for the region specific endpoint \
-             this request was sent to."
-        );
+        // A create that sent NO DOCUMENT states its location nowhere, so the endpoint that
+        // cannot serve the Region an absent constraint means has no value of the request to
+        // report against and answers it for the BODY it is missing (recorded behaviour); a
+        // create that DID name a location is answered about that location.
+        let expected = match constraint {
+            None => (
+                400,
+                "MissingRequestBodyError".to_string(),
+                "Request Body is empty".to_string(),
+            ),
+            Some(_) => (
+                400,
+                "IllegalLocationConstraintException".to_string(),
+                format!(
+                    "The {named} location constraint is incompatible for the region specific \
+                     endpoint this request was sent to."
+                ),
+            ),
+        };
         assert_eq!(
             (
                 refused.status,
                 refused.error_code(),
                 refused.error_message()
             ),
-            (
-                400,
-                "IllegalLocationConstraintException".to_string(),
-                expected.clone()
-            ),
+            expected,
             "case {case:?}: expected the endpoint's own refusal, got {:?} with body {:?}",
             (refused.status, refused.error_code(), refused.error_message()),
             String::from_utf8_lossy(&refused.body)

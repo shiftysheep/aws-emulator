@@ -10,10 +10,11 @@
 //!   a run of their own and each report that run's `executionId`, while a start repeating an
 //!   earlier `clientToken` answers with the run that token already started rather than a
 //!   second one — and every one of those runs goes on to move the records at the source;
-//! * the one `StartFlow` AppFlow does refuse as a conflict is a call made while ANOTHER
-//!   `StartFlow` of the same flow is still being served — a conflict between the two calls
-//!   rather than with the state of a resource — so its `ConflictException` message is one
-//!   fixed sentence with no variable part at all: it names neither the flow the request
+//! * the starts of ONE flow are serialized: a call takes the flow for the span it spends
+//!   admitting the run it starts, so of however many starts of one flow are in flight
+//!   together exactly one records a run and every other is refused — a conflict between the
+//!   CALLS rather than with the state of a resource, so its `ConflictException` message is
+//!   one fixed sentence with no variable part at all: it names neither the flow the request
 //!   addressed nor the run already in flight.
 //!
 //! The rows differ along what the rules generalise over: the flow name, the file type the
@@ -354,13 +355,13 @@ async fn a_start_is_served_while_an_unperformed_run_is_still_in_flight() {
     );
 }
 
-/// One row of the run-state table: what the flow's history already holds when the next
-/// `StartFlow` arrives.
+/// One row of the run-state table: what the flow already holds when the next `StartFlow`
+/// arrives.
 struct HeldRun {
     case: &'static str,
-    /// Whether the clock has been handed this run's terminal status, which is what tells a
-    /// run whose `StartFlow` has answered from one whose call is still being served.
-    clock_owes_terminal_status: bool,
+    /// Whether a `StartFlow` of this flow is still BEING SERVED — the flow taken by a call
+    /// that has not answered yet, which is what the next start collides with.
+    start_in_flight: bool,
     /// The status the next `StartFlow` is answered with.
     expected_status: u16,
 }
@@ -368,10 +369,10 @@ struct HeldRun {
 /// Whether the next `StartFlow` is served is decided by whether ANOTHER `StartFlow` of that
 /// flow is still being served — not by the flow having a run that has not finished.
 ///
-/// Driven through the stored run, because that is the only way to hold a flow in either
-/// state for as long as it takes to make the next call: a run the clock owes a terminal
-/// status is one whose starting call has already answered, and a run it owes nothing yet is
-/// one whose starting call is still in flight.
+/// Both rows hold a run the clock has not finished, so the only thing that differs between
+/// them is whether a start of that flow is still in flight: the flow is held by whichever
+/// call took it until that call answers, and that hold is driven directly here because it is
+/// the only way to keep a flow in that state for as long as it takes to make the next call.
 #[tokio::test]
 async fn only_a_start_still_being_served_refuses_the_next_one() {
     use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
@@ -380,13 +381,13 @@ async fn only_a_start_still_being_served_refuses_the_next_one() {
 
     let rows = [
         HeldRun {
-            case: "a run whose start has answered and whose terminal status is owed",
-            clock_owes_terminal_status: true,
+            case: "a run in progress whose start has already answered",
+            start_in_flight: false,
             expected_status: 200,
         },
         HeldRun {
-            case: "a run whose start is still being served",
-            clock_owes_terminal_status: false,
+            case: "a start of the same flow still being served",
+            start_in_flight: true,
             expected_status: 409,
         },
     ];
@@ -429,15 +430,23 @@ async fn only_a_start_still_being_served_refuses_the_next_one() {
                 execution_result: None,
                 started_at: now,
                 last_updated_at: now,
-                settles_at: row
-                    .clock_owes_terminal_status
-                    // Far enough out that the run is still unfinished when the next call
-                    // reads it, however slowly this host runs.
-                    .then(|| now + EXECUTION_SETTLES_AFTER + std::time::Duration::from_secs(3600)),
+                // Far enough out that the run is still unfinished when the next call reads
+                // it, however slowly this host runs.
+                settles_at: Some(
+                    now + EXECUTION_SETTLES_AFTER + std::time::Duration::from_secs(3600),
+                ),
                 outcome: None,
                 data_pull_start_time: None,
                 data_pull_end_time: None,
+                metadata_catalog_details: None,
             });
+            if row.start_in_flight {
+                store.claim_flow_start(flow_name);
+                assert!(
+                    store.flow_start_in_flight(flow_name),
+                    "case {case:?}: the fixture must hold the flow for a start of its own"
+                );
+            }
         }
 
         let answer = call(
@@ -543,4 +552,185 @@ async fn two_starts_issued_together_accept_one_run_and_refuse_the_other() {
         1,
         "expected one run for two racing starts, got {history:?}"
     );
+}
+
+/// One row of the starts-in-flight-together table.
+struct Together {
+    case: &'static str,
+    /// The name every start of this row addresses the flow by.
+    flow_name: &'static str,
+    source_bucket: &'static str,
+    destination_bucket: &'static str,
+    /// The one source object every run of this flow would read.
+    source_key: &'static str,
+    source_body: &'static str,
+    /// The file type the source declares for it, or `None` for a source declaring none.
+    input_file_type: Option<&'static str>,
+    /// The records the admitted run moves \u2014 every start reads the same source.
+    records: i64,
+    /// How many starts of this flow are issued TOGETHER, none of them waiting for an answer.
+    racers: usize,
+    /// Whether each racer carries an idempotency token of its own, or none at all: a token
+    /// of its own makes no racer a retry of another, and a start naming none is the call a
+    /// client makes when it leaves the token to its SDK.
+    tokens: bool,
+}
+
+/// The table: the rows differ in how many starts race, in the flow and the locations they
+/// address, in the file type and record count the source presents, and in whether the racers
+/// name idempotency tokens at all.
+fn starts_in_flight_together() -> Vec<Together> {
+    vec![
+        Together {
+            case: "two starts together, each naming a token of its own, over CSV records",
+            flow_name: "fanout-race-flow",
+            source_bucket: "fanout-in",
+            destination_bucket: "fanout-out",
+            source_key: "inbound/orders.csv",
+            source_body: "id,amount\n1,10\n2,20\n3,30\n4,40\n",
+            input_file_type: Some("CSV"),
+            records: 4,
+            racers: 2,
+            tokens: true,
+        },
+        Together {
+            case: "three starts together, none of them naming a token",
+            flow_name: "Race_Flow_3",
+            source_bucket: "orders-in",
+            destination_bucket: "orders-out",
+            source_key: "inbound/orders.json",
+            source_body: r#"[{"id":"1"},{"id":"2"}]"#,
+            input_file_type: None,
+            records: 2,
+            racers: 3,
+            tokens: false,
+        },
+        Together {
+            case: "five starts together over a one-record JSON source",
+            flow_name: "maps.race-flow",
+            source_bucket: "maps-in",
+            destination_bucket: "maps-out",
+            source_key: "inbound/one.json",
+            source_body: r#"{"id":"7"}"#,
+            input_file_type: Some("JSON"),
+            records: 1,
+            racers: 5,
+            tokens: true,
+        },
+    ]
+}
+
+/// However many `StartFlow` calls on ONE on-demand flow are in flight together, exactly one
+/// is admitted and answers with the run it recorded; every other is refused 409
+/// `ConflictException` with the fixed sentence that names nothing about either call, the
+/// flow's history holds that single run, and the run goes on to move the source's records.
+///
+/// Driven over real HTTP, with the racers issued as tasks that are all submitted before any
+/// of them answers \u2014 which is what a client issuing them from a thread pool does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn starts_of_one_flow_in_flight_together_admit_exactly_one_run() {
+    for row in starts_in_flight_together() {
+        let case = row.case;
+        let flow_name = row.flow_name;
+        let router = Arc::new(appflow_and_object_store());
+        put_object(case, &router, row.source_bucket, row.source_key, row.source_body).await;
+
+        let created = call(
+            &router,
+            "/create-flow",
+            &json!({
+                "flowName": flow_name,
+                "triggerConfig": on_demand_trigger(),
+                "sourceFlowConfig": s3_source_of(row.source_bucket, row.input_file_type),
+                "destinationFlowConfigList": [s3_destination(row.destination_bucket)],
+                "tasks": [map_task("id", "id")],
+            }),
+        )
+        .await;
+        assert!(
+            created.is_ok(),
+            "case {case:?}: expected CreateFlow to succeed, got {} {:?}",
+            created.status,
+            created.body
+        );
+
+        let mut racing = Vec::with_capacity(row.racers);
+        for index in 0..row.racers {
+            let router = Arc::clone(&router);
+            let token = row.tokens.then(|| format!("racer-{index}"));
+            let request = start_request(flow_name, token.as_deref());
+            racing.push(tokio::spawn(async move {
+                call(&router, "/start-flow", &request).await
+            }));
+        }
+        let mut answers = Vec::with_capacity(row.racers);
+        for task in racing {
+            answers.push(task.await.expect("a racing start to answer"));
+        }
+
+        let served: Vec<&crate::flow_lifecycle::Answer> =
+            answers.iter().filter(|answer| answer.is_ok()).collect();
+        assert_eq!(
+            served.len(),
+            1,
+            "case {case:?}: expected exactly one of the {} starts to be admitted, got {answers:?}",
+            row.racers
+        );
+        let admitted = served[0].string("executionId").to_string();
+        assert!(
+            !admitted.is_empty(),
+            "case {case:?}: expected the admitted start to report the run it recorded, got {:?}",
+            served[0].body
+        );
+        for refused in answers.iter().filter(|answer| !answer.is_ok()) {
+            assert_eq!(
+                (
+                    refused.status,
+                    refused.error.as_str(),
+                    refused.string("message")
+                ),
+                (409, "ConflictException", RACING_START_CONFLICT),
+                "case {case:?}: expected a refused start to carry AppFlow's conflict sentence, \
+                 got {} {:?}",
+                refused.status,
+                refused.body
+            );
+            assert!(
+                !refused.string("message").contains(flow_name),
+                "case {case:?}: expected no flow name in the message, got {:?}",
+                refused.string("message")
+            );
+        }
+
+        // The ONE run the admitted start recorded, which goes on to move the source's
+        // records: a refused racer recorded nothing at all.
+        let recorded = settled_runs(&router, flow_name).await;
+        assert_eq!(
+            recorded.len(),
+            1,
+            "case {case:?}: expected the history to hold the one admitted run, got {recorded:?}"
+        );
+        assert_eq!(
+            recorded[0].get("executionId").and_then(Value::as_str),
+            Some(admitted.as_str()),
+            "case {case:?}: expected the run the admitted start reported, got {:?}",
+            recorded[0]
+        );
+        assert_eq!(
+            recorded[0].get("executionStatus").and_then(Value::as_str),
+            Some(SUCCESSFUL),
+            "case {case:?}: expected the admitted run to finish {SUCCESSFUL}, got {:?}",
+            recorded[0]
+        );
+        assert_eq!(
+            recorded[0]
+                .get("executionResult")
+                .and_then(|result| result.get("recordsProcessed"))
+                .and_then(Value::as_i64),
+            Some(row.records),
+            "case {case:?}: expected the admitted run to move {} records, got {:?}",
+            row.records,
+            recorded[0]
+        );
+    }
 }

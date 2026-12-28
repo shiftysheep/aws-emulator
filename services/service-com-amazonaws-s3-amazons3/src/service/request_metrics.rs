@@ -830,7 +830,16 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
         crate::ops::create_multipart_upload::CreateMultipartUpload::new(Arc::clone(engine)),
         RequestKind::Post,
     );
-    meter(
+    // The COMPLETION of a multipart upload, served behind the wrapper that puts the refusals S3
+    // answers ahead of a request's document in front of it
+    // ([`super::readable_document::ReadableDocument`], and
+    // [`super::ahead_of_the_document::completable_upload`] for what those are here): the UPLOAD
+    // the request addresses bars the call whatever its document lists, and a request whose
+    // document the codec cannot read reaches no handler at all, so only a seam in front of the
+    // operation can keep that order. The counting stays OUTSIDE it, for the reason every other
+    // metered row keeps: what is counted is the answer the caller really got, a refused
+    // completion included.
+    meter_in_front_of_the_document(
         table,
         engine,
         data_events,
@@ -881,6 +890,56 @@ pub(super) fn meter_behind_door<Eng, O>(
             |audited| counted_behind_door(audited, engine, kind),
         ),
         None => Box::new(counted_behind_door(operation, engine, kind)),
+    };
+    table.add_operation(O::NAME, served_to_every_caller::<O>(entry));
+}
+
+/// Add one metered operation to `table` behind the wrapper that answers what S3 refuses a call
+/// for AHEAD of its request document ([`super::readable_document::ReadableDocument`]).
+///
+/// What that wrapper buys, and why such an operation needs it: a request whose document the
+/// published schema cannot read reaches no handler, so the refusals the handler would have made
+/// first — about the resource the call addresses rather than about the shape of its payload —
+/// can only be kept by a seam in FRONT of the operation. The counting stays outside it, so what
+/// is counted is the answer the caller really got.
+fn meter_in_front_of_the_document<Eng, O>(
+    table: &mut OperationRoutingTable,
+    engine: &Arc<Eng>,
+    data_events: &Arc<super::data_events::ObjectDataEvents<Eng>>,
+    operation: O,
+    kind: RequestKind,
+) where
+    Eng: Send + Sync + 'static,
+    O: Operation + ErasedOperation + 'static,
+{
+    // The same split [`meter`] makes, for the same reason: a call on one object's contents is
+    // a DATA event of the account, recorded inside this wrapper and delivered outside it.
+    let entry: Box<dyn ErasedOperation> = match super::data_events::recorded_class(O::NAME) {
+        Some(class) => super::data_events::served_as_data_event(
+            data_events,
+            operation,
+            class,
+            |audited| {
+                Metered::new(
+                    super::readable_document::ReadableDocument::in_front_of::<O, _, _>(
+                        audited,
+                        O::NAME,
+                        engine,
+                    ),
+                    Arc::clone(engine),
+                    kind,
+                )
+            },
+        ),
+        None => Box::new(Metered::new(
+            super::readable_document::ReadableDocument::in_front_of::<O, _, _>(
+                operation,
+                O::NAME,
+                engine,
+            ),
+            Arc::clone(engine),
+            kind,
+        )),
     };
     table.add_operation(O::NAME, served_to_every_caller::<O>(entry));
 }

@@ -44,11 +44,11 @@ const REGION: &str = "us-east-1";
 /// here rather than read off the crate under test, so the rows assert the wording AWS uses.
 const NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
-/// The sentence the lookup for a cluster addressed by its minted ARN states when this account
-/// holds no cluster for it: that lookup's own class in front of the condition, with no
+/// The sentence the node-volume ATTACHMENT states when this account holds no cluster for the
+/// minted ARN it was handed: the class that answers for the fact, then the condition, with no
 /// identifier echoed back. Spelled out here rather than read off the crate under test, so
-/// the rows assert the wording AWS uses. (That every operation resolving the ARN states it is
-/// the `cluster_lookup_refusal_sentence` suite's table.)
+/// the rows assert the wording AWS uses. (Which operations word it this way and which state
+/// the condition alone is the `cluster_lookup_refusal_sentence` suite's table.)
 const ARN_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
 
 /// A well-formed `ClusterArn` (pattern

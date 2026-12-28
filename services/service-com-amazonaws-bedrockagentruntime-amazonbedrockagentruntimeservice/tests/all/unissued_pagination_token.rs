@@ -44,7 +44,10 @@ const QUERY: &str = "hydraulic pump coolant";
 
 /// Well-formed tokens this service never issued: each one satisfies `NextToken`'s published
 /// length and `^\S*$` pattern, and none of them is a cursor of any operation here.
-fn unissued_tokens() -> Vec<(&'static str, String)> {
+///
+/// Shared with the suites that check the same rule on another store a knowledge base's
+/// content can live in, so one catalogue of token forms serves them all.
+pub(crate) fn unissued_tokens() -> Vec<(&'static str, String)> {
     vec![
         (
             "a base64 cursor of the form an SDK caches",

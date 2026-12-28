@@ -6,8 +6,8 @@
 //! resource's own create stored and its own read answers with, resolved out of the ARN by
 //! [`crate::state::addressed_resource`]. A value that addresses no DataBrew resource is
 //! refused on the member (400), and an ARN addressing a resource this account does not
-//! hold is refused about that resource (404), in the sentence DataBrew words a miss of
-//! that kind with.
+//! hold is refused 404 in the tag plane's own fixed sentence, which names neither the kind
+//! nor the name the ARN carries ([`crate::state::not_found_message_stated_by`]).
 //!
 //! ## Shape of an operation
 //!
@@ -164,9 +164,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a second call reports the same set.
         let store = state.lock();
         let Some(tags) = store.tags_of(&addressed) else {
+            // The tag plane refuses about the ARN rather than about a named resource, so
+            // the sentence is the fixed one this site is worded in and carries nothing the
+            // request supplied (`crate::state::SITE_NOT_FOUND_FORMS`).
             return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message(
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
                         addressed.kind.in_prose(),
                         addressed.name,
                     )),

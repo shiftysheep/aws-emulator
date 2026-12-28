@@ -30,17 +30,26 @@
 //! media-resolution suite stands up (`crate::media_object_resolution`) and the family
 //! table and output bucket of the sibling suite (`crate::job_output_objects`) rather
 //! than building a second of either.
+//!
+//! A row whose premise is a job still being WORKED ON holds that premise on the record
+//! (`crate::transcription_jobs::hold_jobs_in_flight`), where a job's completion is due,
+//! and then makes it fall due again
+//! (`crate::transcription_jobs::release_held_job_completions`): what a row asserts is
+//! then the state a fast host meets too, and nothing here turns on how fast this host
+//! gets from one call to the next.
 
 use serde_json::Value;
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::job_output_objects::{
-    Family, OUTPUT_BUCKET, Row, assert_document, given_output_buckets, start_request,
+    Family, OUTPUT_BUCKET, Row, UNFINISHED, assert_document, given_output_buckets, start_request,
 };
 use crate::media_object_resolution::{
-    BUCKET, STAGED_KEYS, call, emulator, given_staged_media, s3, s3_response,
+    BUCKET, STAGED_KEYS, call, emulator, emulator_keeping_its_engine, given_staged_media, s3,
+    s3_response,
 };
+use crate::transcription_jobs::{hold_jobs_in_flight, release_held_job_completions};
 
 /// How long a poll waits between two observing calls, and how many it makes before
 /// giving up: together comfortably past the spans of
@@ -86,6 +95,19 @@ fn list_operation(family: Family) -> &'static str {
         Family::Medical => "ListMedicalTranscriptionJobs",
         Family::CallAnalytics => "ListCallAnalyticsJobs",
         Family::Scribe => "ListMedicalScribeJobs",
+    }
+}
+
+/// The member of that listing's answer that carries this family's job summaries, as the
+/// family's own listing operation spells it
+/// (`smithy_query(query="operation", operation="ListTranscriptionJobs,\
+/// ListMedicalTranscriptionJobs,ListCallAnalyticsJobs,ListMedicalScribeJobs")`).
+fn summaries_member(family: Family) -> &'static str {
+    match family {
+        Family::Transcription => "TranscriptionJobSummaries",
+        Family::Medical => "MedicalTranscriptionJobSummaries",
+        Family::CallAnalytics => "CallAnalyticsJobSummaries",
+        Family::Scribe => "MedicalScribeJobSummaries",
     }
 }
 
@@ -353,80 +375,137 @@ async fn a_finished_job_serves_its_documents_without_being_read_back() {
     }
 }
 
-/// The document is owed when the job FINISHES and not before: a listing made straight
-/// after the start leaves the location the finished job will report empty, exactly as
-/// the family's own reader does.
+/// The document is owed when the job FINISHES and not before: a listing made while the
+/// job is still being worked on leaves the location the finished job will report empty,
+/// exactly as the family's own reader does — and the very same listing leaves every
+/// document there once the job has finished.
+///
+/// The premise of the first half — the job is still being worked on — is held ON THE
+/// RECORD (`crate::transcription_jobs::hold_jobs_in_flight`), since a job's completion is
+/// due at an instant stored there (`crate::state::JOB_TRANSITION_DELAY`), rather than
+/// raced by getting the asserted listing in before that span runs out: the state that
+/// listing meets is then the one a fast host meets, and what this test asserts no longer
+/// turns on how fast this host is. Nothing waits the span out — the second half makes the
+/// held completion fall due (`crate::transcription_jobs::release_held_job_completions`)
+/// and then POLLS the row's own listing for the documents, which is the very transition
+/// the service owes a record whose span has passed, materialised exactly as it would be on
+/// a host fast enough to need no hold at all.
 #[tokio::test]
 async fn a_listing_writes_nothing_for_a_job_still_being_worked_on() {
-    let router = emulator();
+    let (router, engine) = emulator_keeping_its_engine();
     given_staged_media(&router).await;
-    let row = Row {
-        case: "a job listed straight after it was started",
-        family: Family::Transcription,
-        name: "listed-while-running",
-        output: || {
-            json!({"OutputBucketName": OUTPUT_BUCKET, "OutputKey": "listed-pending/out.json"})
-        },
-        buckets: &[OUTPUT_BUCKET],
-        locations: 1,
-    };
-    given_output_buckets(&router, &row).await;
-    call(&router, row.family.start(), start_request(&row))
-        .await
-        .ok(row.case);
 
-    let listing = call(&router, list_operation(row.family), json!({})).await;
-    let summaries = listing.ok(row.case)["TranscriptionJobSummaries"].clone();
-    assert!(
-        summaries.is_array(),
-        "case {:?}: the listing reports this family's jobs, got {summaries:?}",
-        row.case
-    );
-
-    let path = format!("/{OUTPUT_BUCKET}/listed-pending/out.json");
-    let (status, _, body) = served(&router, &path).await;
-    assert_eq!(
-        status, 404,
-        "case {:?}: nothing is stored at {path} while the job is still being worked on, \
-         got HTTP {status} with body {:?}",
-        row.case,
-        String::from_utf8_lossy(&body)
-    );
-
-    // …and once the job has finished, the very same listing leaves the document there.
-    for _ in 0..POLLS_FOR_THE_DOCUMENT {
-        call(&router, list_operation(row.family), json!({}))
+    // Every family, each observed by its own listing: the rule holds whichever family
+    // started the job, wherever its request directed the output, and however many
+    // documents the job therefore owes.
+    let cases = cases();
+    for case in cases.iter().filter(|case| case.observer == Observer::Listing) {
+        let row = &case.row;
+        let paths = (case.paths)(row.name);
+        given_output_buckets(&router, row).await;
+        call(&router, row.family.start(), start_request(row))
             .await
             .ok(row.case);
-        if served(&router, &path).await.0 == 200 {
-            break;
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
-    let (status, content_type, body) = served(&router, &path).await;
-    assert_eq!(
-        status, 200,
-        "case {:?}: the finished job's location serves its transcript, got HTTP {status} \
-         with body {:?}",
-        row.case,
-        String::from_utf8_lossy(&body)
-    );
-    assert_eq!(
-        content_type.as_deref(),
-        Some(UNTYPED_CONTENT_TYPE),
-        "case {:?}: the document at {path} is served as the store's own default for an \
-         object stored with no stated type, got {content_type:?}",
-        row.case
-    );
-    assert_document(row.family, row.case, row.name, &path, &body);
+        hold_jobs_in_flight(&engine);
 
-    // The object store holds it, so a plain GET of the same address serves the same
-    // bytes a second time: nothing about the write depended on the poll.
-    let (again, same_body) = s3(&router, "GET", &path, &[]).await;
-    assert_eq!(
-        (again, same_body),
-        (status, body),
-        "case {:?}: the stored document is served unchanged on a second fetch",
-        row.case
-    );
+        let listing = call(&router, list_operation(row.family), json!({})).await;
+        let summaries = listing.ok(row.case)[summaries_member(row.family)].clone();
+        let listed = summaries.as_array().unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the listing reports this family's jobs, got {summaries:?}",
+                row.case
+            )
+        });
+        let summary = listed
+            .iter()
+            .find(|summary| summary[row.family.name_member()].as_str() == Some(row.name))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the listing reports the job that was just started, got \
+                     {listed:?}",
+                    row.case
+                )
+            });
+        let status = summary[row.family.status_member()]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a listed job reports its status, got {summary:?}",
+                    row.case
+                )
+            });
+        // The premise this half asserts, checked rather than assumed: the job the
+        // listing reports is one still being worked on.
+        assert!(
+            UNFINISHED.contains(&status),
+            "case {:?}: the listing must report a job still being worked on, got \
+             {status:?} in {summary:?}",
+            row.case
+        );
+        for path in &paths {
+            let (status, _, body) = served(&router, path).await;
+            assert_eq!(
+                status, 404,
+                "case {:?}: nothing is stored at {path} while the job is still being \
+                 worked on, got HTTP {status} with body {:?}",
+                row.case,
+                String::from_utf8_lossy(&body)
+            );
+        }
+
+        // …and once the job has finished, the very same listing leaves the documents
+        // there. The completion the clock owes is made due and the condition — the
+        // document being served — is what is polled for, never a wall-clock reading.
+        release_held_job_completions(&engine);
+        let mut served_now = Vec::new();
+        for _ in 0..POLLS_FOR_THE_DOCUMENT {
+            call(&router, list_operation(row.family), json!({}))
+                .await
+                .ok(row.case);
+            served_now.clear();
+            for path in &paths {
+                served_now.push(served(&router, path).await);
+            }
+            if served_now.iter().all(|(status, _, _)| *status == 200) {
+                break;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+
+        assert_eq!(
+            served_now.len(),
+            row.locations,
+            "case {:?}: expected {} document(s) at {paths:?}",
+            row.case,
+            row.locations
+        );
+        for (path, (status, content_type, body)) in paths.iter().zip(&served_now) {
+            assert_eq!(
+                *status, 200,
+                "case {:?}: the finished job's location serves its document, got HTTP \
+                 {status} from {path} with body {:?}",
+                row.case,
+                String::from_utf8_lossy(body)
+            );
+            assert_eq!(
+                content_type.as_deref(),
+                Some(UNTYPED_CONTENT_TYPE),
+                "case {:?}: the document at {path} is served as the store's own default \
+                 for an object stored with no stated type, got {content_type:?}",
+                row.case
+            );
+            assert_document(row.family, row.case, row.name, path, body);
+
+            // The object store holds it, so a plain GET of the same address serves the
+            // same bytes a second time: nothing about the write depended on the poll.
+            let (again, same_body) = s3(&router, "GET", path, &[]).await;
+            assert_eq!(
+                (again, &same_body),
+                (*status, body),
+                "case {:?}: the stored document at {path} is served unchanged on a \
+                 second fetch",
+                row.case
+            );
+        }
+    }
 }

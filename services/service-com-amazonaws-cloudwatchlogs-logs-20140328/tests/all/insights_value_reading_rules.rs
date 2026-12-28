@@ -22,9 +22,11 @@
 //!   a record carrying no value under the field carries no address and stands in no subnet, which
 //!   is the same false verdict text that is no address is judged with, and a grouping by such a
 //!   test buckets that record with the others it judges false;
-//! * a `*` of a `parse` glob stands in for ONE RUN of the field's text, so what it extracts is
-//!   the value standing at that place and not the words written after it — while an event the
-//!   pattern does not match is kept, carrying none of the fields it extracts.
+//! * a `*` of a `parse` glob that the pattern writes literal text after stands in for ONE RUN of
+//!   the field's text, so what it extracts is the value standing at that place and not the words
+//!   written after it, while a `*` the pattern writes NOTHING after stands in for the rest of the
+//!   line — and an event the pattern does not match is kept, carrying none of the fields it
+//!   extracts.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` — so a value a handler does not compute from the
@@ -619,9 +621,11 @@ async fn an_address_test_judges_a_field_the_record_does_not_carry() {
     }
 }
 
-/// RULE: a `*` of a `parse` glob stands in for ONE RUN of the field's text, so the field it
-/// extracts carries the value standing at that place and not the words written after it; an event
-/// the pattern does not match is kept, carrying none of the fields the pattern extracts.
+/// RULE: a `*` of a `parse` glob that the pattern writes literal text after stands in for ONE RUN
+/// of the field's text, so the field it extracts carries the value standing at that place and not
+/// the words written after it; a `*` the pattern writes NOTHING after stands in for the REST OF
+/// THE LINE, white space and all. An event the pattern does not match is kept, carrying none of
+/// the fields the pattern extracts.
 ///
 /// The rows span where the `*` stands in the pattern (at its end and between literal parts), a
 /// parse of a field a previous command extracted as well as of a field of the message, and events
@@ -645,8 +649,8 @@ async fn a_glob_wildcard_stands_in_for_one_run_of_the_text() {
         .collect();
     let window = seeded(&logs, GROUP, &messages).await;
 
-    // The `*` sits at the END of the first pattern and BETWEEN literal parts of the second, which
-    // reads a field the first one extracted.
+    // The `*` sits at the END of the first pattern, where it stands in for the whole tail of the
+    // line, and BETWEEN literal parts of the second, which reads a field the first one extracted.
     let case = "a chained parse of an extracted field";
     let reported = queried(
         &logs,
@@ -671,9 +675,17 @@ async fn a_glob_wildcard_stands_in_for_one_run_of_the_text() {
         Option<(&'static str, &'static str)>,
     );
     let expected: [Extracted; 4] = [
-        ("0", Some("/api/v1/users/ana"), Some(("v1", "ana"))),
-        ("1", Some("/static/logo.png"), None),
-        ("2", Some("/api/v2/users/bo"), Some(("v2", "bo"))),
+        (
+            "0",
+            Some("/api/v1/users/ana served in 12ms"),
+            Some(("v1", "ana served in 12ms")),
+        ),
+        ("1", Some("/static/logo.png served in 3ms"), None),
+        (
+            "2",
+            Some("/api/v2/users/bo served in 7ms"),
+            Some(("v2", "bo served in 7ms")),
+        ),
         ("3", None, None),
     ];
     for (row, (seq, path, chained)) in reported.iter().zip(expected.iter()) {

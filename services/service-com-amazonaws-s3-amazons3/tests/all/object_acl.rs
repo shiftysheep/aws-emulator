@@ -1026,7 +1026,7 @@ async fn a_refused_object_acl_changes_nothing() {
                 Some(&foreign_owner),
                 &[GrantXml::user(&owner, PERMISSION_FULL_CONTROL)],
             ),
-            "InvalidArgument",
+            "MalformedACLError",
         ),
     ];
 
@@ -1458,11 +1458,11 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
     // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
     // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`) — so such a bucket
-    // admits a write naming NO ACL and one naming an ACL whose grants leave the bucket
-    // owner in full control, in either form the member is spelled in: a canned value, and the
-    // explicit grant headers, which are the equivalent form of that ACL an object write has,
-    // its payload being the object's bytes rather than a document. An ACL that leaves the owner
-    // with less, or reaches anyone else, is refused in either form.
+    // admits a write naming NO ACL and one naming the canned bucket-owner-full-control ACL, and
+    // refuses every other: every other canned value, whatever it grants, and every ACL named
+    // through the explicit grant headers, whichever grantee and permission it names, the owner's
+    // own FULL_CONTROL included — the equivalent form the sentence admits beside the canned value
+    // is a DOCUMENT, which an object write, its payload being the object's bytes, carries none of.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1481,10 +1481,10 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the owner's FULL_CONTROL in an explicit grant header, the equivalent \
-             form of the ACL such a bucket admits",
+            "a write naming the owner's FULL_CONTROL in an explicit grant header, a form such a \
+             bucket takes no ACL in",
             vec![("x-amz-grant-full-control", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
             "a write naming the owner's READ in an explicit grant header, the same form and \
@@ -1495,7 +1495,7 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
         (
             "a write naming the private canned ACL",
             vec![("x-amz-acl", "private".to_string())],
-            true,
+            false,
         ),
         (
             "a write naming the public-read canned ACL",

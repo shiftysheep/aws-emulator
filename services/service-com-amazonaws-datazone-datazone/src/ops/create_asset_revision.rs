@@ -213,13 +213,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            asset_type_revision, caller_user_id, now_ms, stored_forms, AssetRevision,
+            acting_identity_arn, asset_type_revision, now_ms, stored_forms, AssetRevision,
             StoredBusinessNameGeneration, StoredPredictionConfiguration, DOMAIN_STATUS_AVAILABLE,
             MAX_ASSET_REVISIONS, PROJECT_STATUS_ACTIVE,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateAssetRevisionErrorModeled::InternalServerException(InternalServerException {
@@ -352,11 +356,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The number this revision takes and the DataZone user it is attributed to, both
+        // read before the attribution below takes the store mutably: the profile the domain
+        // holds for the principal revising the asset, materialised now when it holds none for
+        // that principal yet.
+        let number = asset.next_revision_number();
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // A revision describes the asset's metadata AS OF that revision — the input
         // carries the whole of it, not a patch — so every member is taken from the
         // request, and one the request left out is absent at this revision.
         let revision = AssetRevision {
-            revision: asset.next_revision_number(),
+            revision: number,
             name: input.name,
             description: input.description,
             type_revision,
@@ -373,11 +383,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }),
                 }
             }),
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             client_token: input.client_token,
         };
-        let number = revision.revision;
 
         // The asset was proved present above, but the lookup is answered rather than
         // assumed: the response is built from the record that was actually stored, so a

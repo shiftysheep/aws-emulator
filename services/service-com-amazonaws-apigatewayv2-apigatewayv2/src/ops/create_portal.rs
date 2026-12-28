@@ -2,12 +2,12 @@
 
 //! @op CreatePortal
 //! IMPLEMENTED: mints a `PortalId` and its ARN, opens the socket this emulator serves the
-//! portal's website on (`crate::service::portal_socket`) and keeps that socket's `host:port`
-//! as the base of the portal's URL-typed members, generates the default domain NAME the portal
-//! publishes
-//! (`crate::state::portal_default_domain_name` — the one domain a consumer of the
-//! portal is handed, which this portal's data plane answers for host-style and which this
-//! emulator records as an address it answers at),
+//! portal's website on (`crate::service::portal_socket`) and PUBLISHES that socket's
+//! `host:port` as the portal's default domain — the address a consumer reaches the site at —
+//! beside the default domain NAME it generates for the portal
+//! (`crate::state::portal_default_domain_name` — the name that address stands for, which this
+//! portal's data plane answers for host-style and which this emulator records as an address it
+//! answers at),
 //! resolves the endpoint configuration the request asked
 //! for, persists a [`crate::state::Portal`] record under that id, and answers with that STORED
 //! record. This is the ONLY file to touch for this operation.
@@ -345,8 +345,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &portal_id,
         )
         .await;
-        let (site_base, socket) = match opened {
-            Ok(opened) => (opened.authority, Some(opened.listener)),
+        let (site_base, socket, served_at) = match opened {
+            Ok(opened) => (
+                opened.authority.clone(),
+                Some(opened.listener),
+                Some(opened.authority),
+            ),
             Err(reason) => {
                 // An emulator that could not open a socket for this portal serves the site
                 // at the portal's own endpoint on this emulator's front door, which is the
@@ -367,21 +371,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ctx.endpoint().as_str(),
                     ),
                     ::std::option::Option::None,
+                    ::std::option::Option::None,
                 )
             }
         };
 
-        // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member carries
-        // a DOMAIN NAME — a client resolves it, writes it into a `CNAME` or a Route 53 alias
-        // beside the hosted zone reported next to it, and presents it as a TLS `server_name` —
-        // so what is published is the PORTLESS, multi-label name this service generates for the
-        // portal, which names THIS portal and nothing else
-        // (`crate::state::portal_default_domain_name`, which states the whole rule). The ADDRESS
-        // that name stands for is the socket opened for the portal just above, which the
-        // portal's URL-typed members carry, where a URL may hold the port a name may not.
+        // The NAME API Gateway generates for this portal, composed once here and kept on the
+        // record beside the address the portal publishes, so every later reader of either
+        // reports the one the create composed and this service answers for the name host-style
+        // (`crate::state::portal_default_domain_name`, which states what that name is for).
+        let generated_domain_name = crate::state::portal_default_domain_name(&portal_id, &region);
+        // WHAT `EndpointConfigurationResponse$PortalDefaultDomainName` publishes — "the portal
+        // default domain name. This domain name is generated and managed by API Gateway": the
+        // ADDRESS this emulator serves the portal's website at, the `host:port` of the socket
+        // opened for it just above. What a client DOES with the member is reach the portal's
+        // site at it, and no resolver on the machine this emulator runs on answers for a host in
+        // AWS's own zone, which leads away from this process, or for a name of this emulator's
+        // own invention, so a name published here would be a portal address nothing reaches. The
+        // generated NAME is announced beside it and is what the member falls back to for a
+        // portal no socket could be opened for, whose site this emulator's own front door
+        // answers for a client that states that name. This is the reading this crate publishes
+        // for the endpoint of a custom domain name
+        // (`DomainNameConfiguration$ApiGatewayDomainName`, `crate::ops::create_domain_name`),
+        // read once for every member of this tree that publishes an endpoint
+        // (`::service_common::regional_custom_domain_host::published_endpoint_address`).
         let portal_default_domain_name =
-            crate::state::portal_default_domain_name(&portal_id, &region);
+            ::service_common::regional_custom_domain_host::published_endpoint_address(
+                served_at.as_deref(),
+                &generated_domain_name,
+            );
 
         let mut store = state.lock();
         weigh(&store, &included_portal_product_arns)?;
@@ -392,22 +410,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.portal_transport.remember(&portal_id, socket);
         }
         // EVERY address this emulator ANSWERS the portal's site at is recorded as one it answers
-        // at: the NAME the portal publishes, which is where a resolver reads whether a record a
-        // caller pointed at it names a plane of this emulator — and so which address it resolves
-        // that record to — and the `host:port` of the socket that name stands for, so a client
+        // at: the NAME generated for the portal, which is where a resolver reads whether a record
+        // a caller pointed at it names a plane of this emulator — and so which address it
+        // resolves that record to — and the `host:port` of the socket that name stands for,
+        // which is what the portal PUBLISHES, so a client
         // in this process handed either of them is routed to this service
         // (`::service_common::published_data_planes`). The holds are kept beside the record, so
         // the delete releases them and nothing accumulates. The name is recorded whether or not
         // a socket was opened above: this emulator's own front door answers the portal's site
         // for a client that states that name either way (`crate::service::portal`).
-        let served_at = store.portal_transport.authority(&portal_id);
-        let announced: Vec<&str> = [
-            Some(portal_default_domain_name.as_str()),
-            served_at.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let served = store.portal_transport.authority(&portal_id);
+        let announced: Vec<&str> = [Some(generated_domain_name.as_str()), served.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
         store.portal_transport.announces(
             &portal_id,
             &announced,
@@ -443,6 +459,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // URL-typed members name: the `host:port` of the socket the portal was given,
             // which is the address a client on this machine dials.
             site_base,
+            // And the name generated for that website, announced beside the address the
+            // portal publishes and answered for host-style by this portal's data plane.
+            generated_domain_name,
             included_portal_product_arns,
             logo_uri: input.logo_uri,
             portal_content,

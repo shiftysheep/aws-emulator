@@ -205,7 +205,10 @@ async fn an_invite_message_template_carrying_no_placeholder_is_refused() {
     // for the SMS template, this model's own text for it
     // (`smithy_query(query="shape",shape="SmsInviteMessageType")`) with that placeholder.
     let email_pattern = r"[\p{L}\p{M}\p{S}\p{N}\p{P}\s*]*\{####\}[\p{L}\p{M}\p{S}\p{N}\p{P}\s*]*";
-    let sms_pattern = r".*\{####\}.*";
+    // The SMS template's expression carries the inline-flag group this model's own text for the
+    // member opens with (`^(?s)`), once at the open and once after the placeholder, so each run
+    // beside the placeholder spans newlines too.
+    let sms_pattern = r"(?s).*\{####\}(?s).*";
     let rows: Vec<(&str, Value, String)> = vec![
         (
             "an email template with no placeholder",
@@ -288,6 +291,37 @@ async fn an_invite_message_template_carrying_no_placeholder_is_refused() {
         template["SMSMessage"].as_str(),
         Some("Your code is {####}"),
         "the stored pool carries the template it was created with, got {read}"
+    );
+
+    // And a template whose placeholder sits on a LINE of its own is stored too: the runs the
+    // SMS expression admits beside the placeholder span newlines, which is what the inline-flag
+    // group the member's own text opens with sets.
+    let multi_line = "Your temporary password is\n{####}\nSign in soon.";
+    let created = ok(
+        &router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": "invite-template-pool-multiline",
+            "AdminCreateUserConfig": {
+                "InviteMessageTemplate": { "SMSMessage": multi_line },
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a minted pool id: {created}"))
+        .to_string();
+    let read = ok(
+        &router,
+        "DescribeUserPool",
+        &json!({ "UserPoolId": user_pool_id }),
+    )
+    .await;
+    assert_eq!(
+        read["UserPool"]["AdminCreateUserConfig"]["InviteMessageTemplate"]["SMSMessage"].as_str(),
+        Some(multi_line),
+        "case a multi-line SMS template: expected it stored as sent, got {read}"
     );
 }
 

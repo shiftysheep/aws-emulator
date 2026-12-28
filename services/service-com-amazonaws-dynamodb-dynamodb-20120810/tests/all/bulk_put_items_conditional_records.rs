@@ -504,13 +504,25 @@ async fn a_skipped_record_is_reported_under_the_condition_check_output() {
     );
     let condition_key = keys
         .iter()
-        .find(|key| key.contains("condition_check_failure"))
+        .find(|key| key.contains("/output/condition-check-failures/"))
         .cloned()
         .unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected a data file for the condition-check output, got {keys:?}"
             )
         });
+    // ...and the ERROR segment carries the record the task could not apply, and only that one:
+    // the two output classes are distinct, so a condition-check row is never reported there.
+    let error_keys: Vec<&String> = keys
+        .iter()
+        .filter(|key| key.contains("/output/errors/"))
+        .collect();
+    assert_eq!(
+        error_keys.len(),
+        1,
+        "case {case:?}: only the record the task could not process belongs under the error \
+         segment, got {keys:?}"
+    );
 
     // What that data file SAYS: "reports the attempted item and, when present, the existing
     // item for a write whose condition expression evaluates to false"
@@ -550,16 +562,18 @@ async fn a_skipped_record_is_reported_under_the_condition_check_output() {
         (
             reported["itemLocation"]["inputSourceArn"].clone(),
             reported["itemLocation"]["itemIndex"].clone(),
-            reported["item"].clone(),
-            reported["existingItem"].clone(),
+            reported["errorMessages"].clone(),
+            reported["newImage"].clone(),
+            reported["oldImage"].clone(),
         ),
         (
             json!(format!("arn:aws:s3:::{BUCKET}/reported/source.json")),
             json!(0),
-            item("reported-taken", 9),
-            item("reported-taken", 1),
+            json!(["The conditional request failed"]),
+            json!({"Item": item("reported-taken", 9)}),
+            json!({"Item": item("reported-taken", 1)}),
         ),
-        "case {case:?}: expected the attempted item, the existing item and where the record was \
-         read from, got {reported}"
+        "case {case:?}: expected the attempted image, the existing image, why the write was not \
+         made and where the record was read from, got {reported}"
     );
 }

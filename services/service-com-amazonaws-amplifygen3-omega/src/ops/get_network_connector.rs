@@ -4,7 +4,9 @@
 //!
 //! IMPLEMENTED: reports the network connector its `NetworkConnectorName` addresses as it
 //! stands in [`crate::state::ComAmazonawsAmplifygen3OmegaState::network_connectors`],
-//! including the status the clock has already made due, and writes nothing.
+//! including the status the clock has already made due and the instant it was last
+//! changed, and writes nothing. A name whose connector a delete has already taken away is
+//! reported as not found.
 //!
 //! ## Shape of an operation
 //!
@@ -170,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has already made due, and writes nothing.
         let now = crate::state::now();
         let store = state.lock();
-        let Some(connector) = store.network_connector(&input.network_connector_name) else {
+        let Some(connector) = store.network_connector(&input.network_connector_name, now) else {
             return Err(not_found(
                 crate::state::network_connector_not_found_message(&input.network_connector_name),
             ));
@@ -187,9 +189,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // connector is in none of them, so there is no reason to report.
             status_reason: None,
             created_at: crate::state::wire_timestamp(connector.created_at),
-            // Absent until something changes the connector, which is what the member being
-            // optional while `CreatedAt` is `@required` allows.
-            updated_at: connector.updated_at.map(crate::state::wire_timestamp),
+            // "The time at which the network connector was last updated": the instant of
+            // the connector's last write, which for one nothing has changed since it was
+            // created is the create itself.
+            updated_at: Some(crate::state::wire_timestamp(connector.updated_at)),
         })
     }
 }

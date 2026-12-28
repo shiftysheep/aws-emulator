@@ -224,9 +224,48 @@ async fn every_listed_version_resolves_through_its_own_reader() {
             let permissions = entries(&read, "permissions");
             let actions = entries(&read, "configurableActions");
             assert!(
-                (1..=16).contains(&permissions.len()) && (1..=16).contains(&actions.len()),
-                "case {case:?}: expected the modelled 1..16 permissions and actions, got {read:?}"
+                (1..=16).contains(&permissions.len()),
+                "case {case:?}: expected the modelled 1..16 permissions, got {read:?}"
             );
+            // The capabilities a version exposes are the version's own, and a
+            // version that exposes none reports none: "If it exposes none, omit
+            // this field" (`smithy_query(query="shape", shape="FlowModule")`,
+            // member `selectedActions`) is what a flow does with such a version.
+            assert_eq!(
+                actions.len(),
+                version.configurable_actions.len(),
+                "case {case:?}: expected the reader to answer the version's own capabilities, got \
+                 {read:?}"
+            );
+            assert!(
+                actions.len() <= 16,
+                "case {case:?}: the modelled ConfigurableActionList holds at most 16, got {read:?}"
+            );
+            // `configurationSchema` is what tells a client what to put in
+            // `configurationValues`, so a version that takes parameters reports
+            // the JSON Schema document for them.
+            assert_eq!(
+                read["configurationSchema"].is_null(),
+                version.configuration_schema.is_none(),
+                "case {case:?}: expected the reader to answer the version's own \
+                 configurationSchema, got {read:?}"
+            );
+            if let Some(schema) = version.configuration_schema {
+                let reported: serde_json::Value =
+                    serde_json::from_str(read["configurationSchema"].as_str().unwrap_or_default())
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "case {case:?}: expected a JSON Schema document, got {read:?}: \
+                                 {error}"
+                            )
+                        });
+                assert_eq!(
+                    reported,
+                    serde_json::from_str::<serde_json::Value>(schema)
+                        .expect("the catalog's configurationSchema is a JSON document"),
+                    "case {case:?}: expected the published schema, got {read:?}"
+                );
+            }
             assert!(
                 read["createdAt"].is_number() && read["updatedAt"].is_number(),
                 "case {case:?}: expected both instants to be reported, got {read:?}"

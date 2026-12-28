@@ -8,7 +8,7 @@
 //! account does not hold is refused the modelled `ResourceNotFoundException`.
 //!
 //! The table spans what the rule generalises over: how the unresolved id is unresolved (an
-//! id nothing minted, an id that belongs to ANOTHER job's run) and its form (the `db_` plus
+//! id nothing minted, an id that belongs to ANOTHER job's run) and its form (the `jr_` plus
 //! 64 hexadecimal characters this service mints, the shortest id the model admits and one
 //! at its 255-character maximum — model: `JobRunId`, len 1..255, which states no pattern).
 
@@ -115,7 +115,7 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     let cases = [
         (
             "an id nothing minted, in the form this service mints",
-            format!("db_{}", "e".repeat(64)),
+            format!("jr_{}", "e".repeat(64)),
         ),
         ("another job's run id", other_run.clone()),
         ("the shortest id the model admits", "x".to_string()),
@@ -175,7 +175,7 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     );
 
     // The JOB is what has to resolve: a stop against a job nobody created is refused, and
-    // names the job name whose lookup failed.
+    // names the run id the stop addressed.
     let absent_job = emulator
         .call(
             "POST",
@@ -196,8 +196,8 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     );
     assert_eq!(
         absent_job.error_message(),
-        "The job no-such-job wasn't found".to_string(),
-        "case \"a job nothing created\": the refusal must name the job name addressed, got {:?}",
+        format!("The job {own_run} wasn't found"),
+        "case \"a job nothing created\": the refusal must name the run id addressed, got {:?}",
         absent_job.error_message()
     );
 }

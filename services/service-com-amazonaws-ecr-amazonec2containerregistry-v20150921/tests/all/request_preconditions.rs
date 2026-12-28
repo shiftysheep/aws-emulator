@@ -274,12 +274,14 @@ async fn a_push_is_refused_while_any_blob_its_manifest_references_is_absent() {
     }
 }
 
-/// A manifest that references no blob at all has no blob to be missing, so it is stored
-/// as it stands — whatever else the document carries.
+/// A manifest that declares its content but references no blob OF THE REPOSITORY has no blob
+/// to be missing, so it is stored as it stands — whatever else the document carries.
 ///
-/// The rows differ along what makes the document reference nothing: an empty layer list,
-/// an image index (whose `manifests` entries are other images rather than this one's
-/// blobs), a descriptor carrying no digest, and a manifest that is not JSON at all.
+/// The rows differ along what makes the document reference nothing: an image index (whose
+/// `manifests` entries are other images rather than this one's blobs), a layer descriptor
+/// carrying no digest, and a configuration descriptor carrying none either. A document
+/// declaring no layer and no child manifest is not stored at all — `PutImage` refuses it (see
+/// `crate::pushed_manifest_declares_an_image`), which is a different rule from this one.
 #[tokio::test]
 async fn a_manifest_that_references_no_blob_is_stored_as_it_stands() {
     let index = json!({
@@ -294,18 +296,19 @@ async fn a_manifest_that_references_no_blob_is_stored_as_it_stands() {
     .to_string();
 
     let rows: Vec<(&str, String)> = vec![
-        (
-            "an OCI manifest with an empty layer list and no config",
-            json!({"schemaVersion": 2, "layers": []}).to_string(),
-        ),
         ("an image index referencing another manifest", index),
         (
-            "a config descriptor carrying no digest",
-            json!({"schemaVersion": 2, "config": {"size": 7}}).to_string(),
+            "a layer descriptor carrying no digest",
+            json!({"schemaVersion": 2, "layers": [{"size": 7}]}).to_string(),
         ),
         (
-            "a manifest that is not JSON at all",
-            "not a manifest".to_string(),
+            "a config descriptor carrying no digest",
+            json!({
+                "schemaVersion": 2,
+                "config": {"size": 7},
+                "layers": [{"size": 3}],
+            })
+            .to_string(),
         ),
     ];
 
@@ -388,8 +391,8 @@ async fn a_completed_upload_registers_the_blob_it_assembled() {
 async fn describe_images_refuses_an_identifier_that_names_no_stored_image() {
     let router = emulator();
     given_repository(&router, "setup", "image-probes").await;
-    let first = json!({"schemaVersion": 2, "layers": [], "n": 1}).to_string();
-    let second = json!({"schemaVersion": 2, "layers": [], "n": 2}).to_string();
+    let first = json!({"schemaVersion": 2, "layers": [{"size": 1}], "n": 1}).to_string();
+    let second = json!({"schemaVersion": 2, "layers": [{"size": 1}], "n": 2}).to_string();
     let kept = ok(
         &router,
         "setup",

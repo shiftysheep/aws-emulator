@@ -261,7 +261,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let issued_token_type = exchange.issued_token_type;
 
         let issued = guard
-            .issue_derived_token(&exchange, now)
+            .issue_derived_token(
+                &exchange,
+                now,
+                // What this exchange was made from, which the lineage the issued token
+                // starts is reported as active from.
+                &crate::state::SessionActivity::of_request(ctx.parts()),
+            )
             .ok_or_else(internal_error)?;
         Ok(GetDerivedTokenOutput {
             issued_token: issued.token,

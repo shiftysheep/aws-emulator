@@ -16,22 +16,26 @@
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
 //! hex around separators. A value of the UUID form claims NO namespace of the token mint — its
 //! leading character is no namespace letter and the value carries separators the identifier
-//! alphabet does not — and WHICH sentence each kind's one not-found code carries for it is settled
-//! by the RECORD this account holds under it: a value that really names a record of another kind
-//! was issued for that record, so no record of the addressed kind ever was and the route reports
-//! the identifier it cannot READ, while a value of that form naming no record at all is resolved
-//! as that kind's own reading says — a field-level encryption profile's routes read the namespace
-//! a value claims, so they report the profile ABSENT, and a public key's routes, which read the
-//! FORM a value is written in, read no namespace of their mint in it either, so they report the
-//! key ABSENT.
-//! The form a public key route reads as issued elsewhere whatever the store holds is the value
+//! alphabet does not — but that form is fully specified, so it says which MINT wrote the value,
+//! and WHICH sentence each kind's one not-found code carries for it is settled
+//! by the reading the ADDRESSED kind gives such a value. A field-level encryption profile's routes
+//! read the namespace a value claims and then what the account HOLDS under it: a value that really
+//! names a record of another kind was issued for that record, so no profile ever was and the route
+//! reports the identifier it cannot READ, while a value of that form naming no record at all is the
+//! profile reported ABSENT. A public key's routes read the FORM the value is written in and nothing
+//! else: a value of the UUID form was written as an identifier of a kind keyed by that mint and
+//! never as a key's, so every UUID — one nobody was ever issued included — is the identifier those
+//! routes report they cannot READ.
+//! The forms a public key route reads as issued elsewhere whatever the store holds are the value
 //! written exactly as another kind of this service has an ENTITY identifier issued — another
-//! kind's namespace letter over a body of the issued width — which no UUID is.
+//! kind's namespace letter over a body of the issued width — and the UUID the other mint keys its
+//! records by.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the PROVENANCE of the UUID: one a `CreateKeyGroup` of this account really minted (so the
-//!   value names another kind's record, which is what makes it unreadable to these routes), and
+//!   value names another kind's record, which is what makes it unreadable to the profile's routes,
+//!   while the public key's routes read the form alone), and
 //!   three nobody minted, which name nothing;
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
@@ -82,9 +86,9 @@ pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 /// key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a body of the issued width
 /// ([`ISSUED_ENTITY_ID_LEN`]).
 ///
-/// The UUID form the key groups, the policy kinds and the key value stores are keyed in is NOT
-/// such a value: it claims no namespace of the token mint, so the public key routes read nothing
-/// in it that rules a key out and resolve it against their own store.
+/// The UUID form the key groups, the policy kinds and the key value stores are keyed in is not
+/// such a value either: it claims no namespace of the token mint, and a public key route reads it
+/// as an identifier of the OTHER mint instead ([`sentence`]).
 ///
 /// Written out from the mint's own constants rather than taken from the producer under test, so
 /// the rows are held to the rule rather than to the code that implements it.
@@ -103,19 +107,20 @@ pub(crate) fn issued_for_another_kind(id: &str) -> bool {
 /// another kind under it.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract, and what the STORE adds is the same for both kinds: a value that really
-/// names a record of another kind was issued for that record, so no record of the addressed kind
-/// ever was and the route reports the identifier it cannot READ. Otherwise the field-level
-/// encryption profile's routes read the NAMESPACE a value
-/// claims, and a value of the UUID form opens under no namespace letter of the token mint, so they
-/// carry it through to the store and report the profile that is ABSENT. The public key's routes
-/// read the FORM the value is written in: a value written as another KIND's ENTITY identifier
-/// ([`issued_for_another_kind`]) was issued for something else and is the identifier those routes
-/// report they cannot READ, while every other value is the key store's to answer for and
-/// earns the absent-key sentence.
+/// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
+/// claims and then the STORE: a value that really names a record of another kind was issued for
+/// that record, so no profile ever was and the route reports the identifier it cannot READ;
+/// otherwise they carry it through and report the profile that is ABSENT. The public key's routes
+/// read the FORM the value is written in and nothing else: a value written as another KIND's
+/// ENTITY identifier ([`issued_for_another_kind`]), and one written as the UUID this service's
+/// other mint keys its records by ([`is_minted_uuid`]), were each written as an identifier issued
+/// for something else and are the identifier those routes report they cannot READ, while every
+/// other value — whatever record of
+/// another kind the account holds under it — is the key store's to answer for and earns the
+/// absent-key sentence.
 pub(crate) fn sentence(code: &str, id: &str, names_another_kinds_record: bool) -> &'static str {
     match code {
-        "NoSuchPublicKey" if issued_for_another_kind(id) || names_another_kinds_record => {
+        "NoSuchPublicKey" if issued_for_another_kind(id) || is_minted_uuid(id) => {
             UNREADABLE_IDENTIFIER
         }
         "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
@@ -307,13 +312,15 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
     );
 }
 
-/// RULE: a value written in the UUID form claims no namespace of the token mint, so what settles
-/// the sentence each kind's one not-found code carries is the RECORD this account holds under it:
-/// the id of a key group this account really holds NAMES that group, so neither a public key nor a
-/// field-level encryption profile was ever issued it and both surfaces report the identifier they
-/// cannot READ. A value of that same form naming no record at all is each kind's own store to
-/// answer for — the profile that is ABSENT and the key that is ABSENT — because WHICH identifier
-/// was ever issued is a property of the store.
+/// RULE: a value written in the UUID form is written as an identifier of the mint this service
+/// keys its key groups, its policy kinds and its key value stores by, and WHICH sentence each
+/// kind's one not-found code carries for it is settled by the reading that kind gives such a
+/// value: a public key's routes read the FORM alone, so every row here is the identifier they
+/// report they cannot READ, while a field-level encryption profile's routes read the RECORD this
+/// account holds under it — the id of a key group this account really holds NAMES that group, so
+/// no profile was ever issued it and that surface reports the identifier it cannot READ, and a
+/// value of that same form naming no record at all is the profile reported ABSENT, because WHICH
+/// identifier was ever issued is a property of the store.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();

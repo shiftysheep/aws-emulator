@@ -5,8 +5,9 @@
 //! The RULE under test: the operation reports the VPC endpoint service that fronts the
 //! PERSISTED cluster the `@httpLabel` `identifier` names — `com.amazonaws.{region}.dsql-`
 //! qualified by the SHORT endpoint-service suffix that cluster was minted with, in that
-//! cluster's region — together with that cluster's VPC CONNECTION endpoint, which is the
-//! address this emulator answers that cluster's data plane at. A cluster this service does
+//! cluster's region — together with that cluster's VPC CONNECTION endpoint, which is a name of
+//! THAT cluster's own: its identifier as the leading DNS label, the same endpoint-service
+//! suffix and its Region, in the zone this emulator answers in. A cluster this service does
 //! not hold is refused with the modelled `ResourceNotFoundException` (404).
 //!
 //! Every case drives `MultiServiceRouter::dispatch` with a signed-looking restJson1
@@ -74,13 +75,14 @@ impl Dsql {
 /// from the cluster rather than assumed.
 const REGIONS: &[&str] = &["us-east-1", "eu-west-1", "ap-southeast-2", "us-gov-west-1"];
 
-/// The host a cluster's connection endpoints are announced at when the harness drives this
-/// emulator in process: the harness serves it on no endpoint of its own, so the host is the
-/// zone RFC 6761 reserves for the loopback interface the core binds its listeners on
-/// (`service_common::data_plane_addressing::announced_dns_host` answers it for such a base).
-/// Both the cluster's own data-plane `endpoint` and its VPC CONNECTION endpoint carry it;
-/// `cluster_vpc_endpoint_host` spans the other bases the emulator can be served at.
-const ANNOUNCED_HOST: &str = "localhost";
+/// The zone a cluster's VPC connection name is composed in when the harness drives this
+/// emulator in process: the harness serves it on no endpoint of its own, so the zone is the one
+/// RFC 6761 reserves for the loopback interface the core binds its listeners on
+/// (`service_common::data_plane_addressing::announced_zone_of_authority` answers it for such a
+/// base). The cluster's own data-plane `endpoint` is that same zone's single name, which is the
+/// host this process is reached at; `cluster_vpc_endpoint_host` spans the other bases the
+/// emulator can be served at.
+const ANNOUNCED_ZONE: &str = "localhost";
 
 /// How many characters the per-cluster endpoint-service suffix carries. Source: the
 /// recorded service's own reply, whose `serviceName` carries a four-character token
@@ -100,17 +102,18 @@ fn is_endpoint_service_suffix(suffix: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-/// Whether the `clusterVpcEndpoint` of ONE reply is an address this emulator answers on: the
-/// host of the endpoint it is served at ([`ANNOUNCED_HOST`]), which is the very address the
-/// cluster's own data-plane `endpoint` carries, with no label of the cluster's own in front of
-/// it — nothing in this process answers for a sub-name of the host it is reached at.
-fn is_an_own_host(reported: &str, identifier: &str) -> bool {
-    reported == ANNOUNCED_HOST && !reported.contains(identifier)
+/// The VPC connection name the rule requires for the cluster `identifier`, whose endpoint
+/// service carries `suffix` in `region`: the cluster's identifier as the leading DNS label,
+/// then the `dsql-` label of its endpoint service, then its Region, in the zone this emulator
+/// answers in ([`ANNOUNCED_ZONE`]) — a name of that one cluster's own, which a client resolves
+/// and dials for it.
+fn the_clusters_vpc_name(identifier: &str, region: &str, suffix: &str) -> String {
+    format!("{identifier}.dsql-{suffix}.{region}.{ANNOUNCED_ZONE}")
 }
 
 /// RULE: for a persisted cluster in any region, the reported service name is
 /// `com.amazonaws.{cluster region}.dsql-{that cluster's endpoint-service suffix}` and
-/// the reported VPC connection endpoint is the host this emulator answers that cluster on.
+/// the reported VPC connection endpoint is that cluster's own per-cluster name.
 #[tokio::test]
 async fn the_service_name_names_the_persisted_cluster_and_its_region() {
     for region in REGIONS {
@@ -152,12 +155,13 @@ async fn the_service_name_names_the_persisted_cluster_and_its_region() {
 
             let reported = answered.str("clusterVpcEndpoint");
             // The round trip: the cluster the reply is about is the one the control
-            // plane holds, and the endpoint it reports is where this emulator answers.
+            // plane holds, and the name it reports is that cluster's own.
             let read_back = dsql.get(&identifier).await;
-            assert!(
-                is_an_own_host(&reported, &identifier),
-                "case {case:?} in {region}: clusterVpcEndpoint must be the host this \
-                 emulator answers on ({ANNOUNCED_HOST}), got {reported:?}"
+            let expected_host = the_clusters_vpc_name(&identifier, region, &suffix);
+            assert_eq!(
+                reported, expected_host,
+                "case {case:?} in {region}: clusterVpcEndpoint must be this cluster's own \
+                 name ({expected_host:?}), got {reported:?}"
             );
             assert!(
                 is_cluster_vpc_endpoint(&reported),
@@ -171,23 +175,28 @@ async fn the_service_name_names_the_persisted_cluster_and_its_region() {
                  is about, got {:?}",
                 read_back.str("identifier")
             );
-            // The cluster's OWN data-plane endpoint is the other member, and it is the
-            // same address: the host this emulator announces its data plane at.
+            // The cluster's OWN data-plane endpoint is the other member: the host this
+            // emulator is reached at, which is the zone the per-cluster name stands in.
             assert_eq!(
                 read_back.str("endpoint"),
-                reported,
+                ANNOUNCED_ZONE,
                 "case {case:?} in {region}: the cluster's endpoint must be the host this \
                  emulator announces its data plane at, got {:?}",
                 read_back.str("endpoint")
+            );
+            assert!(
+                reported.ends_with(&format!(".{ANNOUNCED_ZONE}")),
+                "case {case:?} in {region}: clusterVpcEndpoint must stand in the zone this \
+                 emulator answers in ({ANNOUNCED_ZONE}), got {reported:?}"
             );
         }
     }
 }
 
-/// RULE (invariant): the service name is a property of the CLUSTER and the VPC connection
-/// endpoint is the address this PROCESS answers at, so repeated reads of one cluster get the
-/// same pair, distinct clusters get distinct service names, and every cluster is announced at
-/// the one host this emulator serves them all on.
+/// RULE (invariant): the service name and the VPC connection endpoint are both properties of
+/// the CLUSTER, so repeated reads of one cluster get the same pair, and distinct clusters get
+/// distinct service names AND distinct connection endpoints — a client tells two clusters apart
+/// by either value alone.
 #[tokio::test]
 async fn names_are_stable_per_cluster_and_distinct_between_clusters() {
     let dsql = Dsql::new();
@@ -215,9 +224,9 @@ async fn names_are_stable_per_cluster_and_distinct_between_clusters() {
 
     for (left_index, (left_id, left_name, left_endpoint)) in seen.iter().enumerate() {
         assert!(
-            is_an_own_host(left_endpoint, left_id),
-            "case {left_id:?}: clusterVpcEndpoint must be the host this emulator answers on \
-             ({ANNOUNCED_HOST}), got {left_endpoint:?}"
+            left_endpoint.starts_with(&format!("{left_id}.")),
+            "case {left_id:?}: clusterVpcEndpoint must be named for the cluster it fronts, \
+             got {left_endpoint:?}"
         );
         for (right_id, right_name, right_endpoint) in seen.iter().skip(left_index + 1) {
             assert_ne!(
@@ -225,10 +234,10 @@ async fn names_are_stable_per_cluster_and_distinct_between_clusters() {
                 "case {left_id:?} vs {right_id:?}: distinct clusters must get distinct \
                  service names, both got {left_name:?}"
             );
-            assert_eq!(
+            assert_ne!(
                 left_endpoint, right_endpoint,
-                "case {left_id:?} vs {right_id:?}: one process answers for both clusters, so \
-                 both must report its one address, got {left_endpoint:?} and {right_endpoint:?}"
+                "case {left_id:?} vs {right_id:?}: distinct clusters must get distinct \
+                 connection endpoints, both got {left_endpoint:?}"
             );
         }
     }
@@ -281,13 +290,14 @@ async fn the_region_is_the_clusters_not_the_readers() {
                  cluster's region, expected {expected:?}, got {:?}",
                 answered.str("serviceName")
             );
-            // The endpoint is the address this PROCESS answers at, which neither call's
-            // Region moves: both reads report the host this emulator is served at.
+            // The name is the CLUSTER's, which neither call's Region moves: both reads
+            // report the cluster's own name, in the cluster's own Region.
             let reported = answered.str("clusterVpcEndpoint");
-            assert!(
-                is_an_own_host(&reported, &identifier),
-                "case {home}->{reader} read from {case}: clusterVpcEndpoint must be the \
-                 host this emulator answers on ({ANNOUNCED_HOST}), got {reported:?}"
+            let expected_host = the_clusters_vpc_name(&identifier, home, &suffix);
+            assert_eq!(
+                reported, expected_host,
+                "case {home}->{reader} read from {case}: clusterVpcEndpoint must be this \
+                 cluster's own name ({expected_host:?}), got {reported:?}"
             );
         }
     }
@@ -418,8 +428,8 @@ async fn a_malformed_identifier_is_refused_as_invalid() {
 /// RULE: the endpoint service that fronts a cluster has a SHORT name of its OWN — a
 /// per-cluster suffix minted with the cluster and stored on it — so the `serviceName` never
 /// renders the cluster's identifier as the endpoint service, distinct clusters name
-/// distinct endpoint services, and the `clusterVpcEndpoint` beside the name is the address
-/// this emulator answers that cluster at rather than a second rendering of either name.
+/// distinct endpoint services, and the `clusterVpcEndpoint` beside the name is that cluster's
+/// own connection name rather than a second rendering of either name.
 #[tokio::test]
 async fn the_endpoint_service_is_named_by_a_short_per_cluster_suffix() {
     // The rows span the request forms a cluster is created from — the minimum, tags, a
@@ -486,11 +496,11 @@ async fn the_endpoint_service_is_named_by_a_short_per_cluster_suffix() {
             "case {case:?}: serviceName must name the endpoint service and not the \
              cluster {identifier:?}, got {service_name:?}"
         );
-        assert!(
-            is_an_own_host(&reported, &identifier),
-            "case {case:?}: clusterVpcEndpoint must be the host this emulator answers on \
-             ({ANNOUNCED_HOST}) rather than a second rendering of either name, got \
-             {reported:?}"
+        assert_eq!(
+            reported,
+            the_clusters_vpc_name(&identifier, region, &suffix),
+            "case {case:?}: clusterVpcEndpoint must be this cluster's own connection name \
+             rather than a second rendering of either name, got {reported:?}"
         );
         assert!(
             is_cluster_vpc_endpoint(&reported),

@@ -758,6 +758,11 @@ pub mod native_plane;
 /// the entry schemas both carry, so no two writers or readers of such a container state an
 /// entry's members differently.
 pub mod iceberg_manifest;
+/// WHICH PARTITION of an Apache Iceberg table a row belongs to — the value each field of the
+/// table's partition spec gives that row — and what a reader reports about that partition, so
+/// no two writers of such a table place the same row differently and no reader of one disagrees
+/// with them about a partition's type or its value.
+pub mod iceberg_partitioning;
 pub mod iam_authorization;
 /// The ONE reading of whether a value supplied for a condition context key is a value of the
 /// data type its supplier declared for it — the same reading [`iam_authorization`] compares a
@@ -831,6 +836,10 @@ pub mod iot_job_executions;
 pub mod iot_job_rollout;
 pub mod iot_jobs;
 pub mod iot_mqtt_broker;
+/// The ONE in-process call a service INGESTS an asset property value to IoT SiteWise with, so
+/// that hop — and the fact that it opens no socket — is put together once rather than per
+/// service.
+pub mod iotsitewise_client;
 /// The ONE question put to the AWS IoT control plane about a caller-supplied `ThingArn` —
 /// what thing it names, and whether that plane ANSWERED that it holds no such record — for
 /// every service whose API takes a thing it does not own and refuses a request naming one
@@ -1317,6 +1326,10 @@ pub mod service_principal_calls;
 /// that placed the run in that VPC, read by the service that has to authorize those calls and
 /// cannot see the network path they travelled.
 pub mod vpc_attributed_calls;
+/// The SERVICE-SPECIFIC condition context keys an emulated service supplies for the calls it
+/// makes as a resource of its own — written by that service under the credential it signs them
+/// with, read by the service that has to authorize them and holds no record of that resource.
+pub mod supplied_request_context;
 /// The secrets whose ROTATION another Amazon Web Services service manages — recorded by the
 /// service that created and owns the secret, read by Secrets Manager, which cannot see that
 /// service's resources and so can only ask it for the rotation of a credential it manages.

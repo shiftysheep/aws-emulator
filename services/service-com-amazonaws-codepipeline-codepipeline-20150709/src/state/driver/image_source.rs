@@ -364,9 +364,10 @@ fn pushed_instant(pushed_at: ::aws_smithy_types::DateTime) -> String {
 
 /// An Amazon ECR client over the in-process callback into this same emulator.
 ///
-/// Built exactly like the clients the driver performs the other actions' work with: a fixed
-/// endpoint literal (`state::in_process_endpoint`), the emulator's own credentials, and no
-/// retry, timeout or stalled-stream machinery, because the transport is in process.
+/// Built exactly like the clients the driver performs the other actions' work with: the
+/// endpoint of the Region the call is signed for (`state::in_process_endpoint`), the
+/// emulator's own credentials, and no retry, timeout or stalled-stream machinery, because
+/// the transport is in process.
 fn ecr_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -374,7 +375,7 @@ fn ecr_client(
     let config = ::aws_sdk_ecr::Config::builder()
         .behavior_version(::aws_sdk_ecr::config::BehaviorVersion::latest())
         .region(::aws_sdk_ecr::config::Region::new(region.to_string()))
-        .endpoint_url(crate::state::in_process_endpoint("ecr"))
+        .endpoint_url(crate::state::in_process_endpoint("ecr", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_ecr::config::retry::RetryConfig::disabled())

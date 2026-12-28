@@ -942,7 +942,11 @@ async fn the_keys_own_policy_decides_the_use_beside_the_roles() {
     for row in &rows {
         emulator.create_stream(row.case, row.case).await;
     }
-    let another_principal = format!("arn:aws:iam::{ACCOUNT}:role/another-writer");
+    // A role of ANOTHER account: KMS resolves every principal a key policy names against
+    // THIS account's IAM before it stores the document, and an identity of another account is
+    // not one it is the one to ask — so the row is about WHO the document names rather than
+    // about whether that identity exists here.
+    let another_principal = "arn:aws:iam::210987654321:role/another-writer".to_string();
     for row in &rows {
         let case = row.case;
         let policy = row.statement.map(|(effect, named, actions)| {

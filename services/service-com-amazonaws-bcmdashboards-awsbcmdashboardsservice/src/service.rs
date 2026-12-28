@@ -52,15 +52,15 @@
 //!
 //! A SECOND seam is taken for the media type this service's responses announce, which is not
 //! one value: the recorded wire shows `application/x-amz-json-1.1` on what this service's
-//! FRONT DOOR answers — every success and every error a handler raises about stored state,
-//! except the SUCCESS of the two dashboard READS, which carries the protocol-implied value —
-//! while the `application/x-amz-json-1.0` its `aws.protocols#awsJson1_0` model implies stays on
-//! what the other announcers answer: the request validator's refusal, everything the
+//! FRONT DOOR answers — every success about a dashboard the caller stores and every error a
+//! handler raises about stored state — while the `application/x-amz-json-1.0` its
+//! `aws.protocols#awsJson1_0` model implies stays on what the other announcers answer: the
+//! CURATED AWS-managed catalog's own reports, the request validator's refusal, everything the
 //! resource-TAGGING tier answers, an unroutable request, a transport-level failure and the
 //! authentication refusal. So `override_operation` serves the front door's requests through the
 //! shared re-announcing wrapper, which replaces the media type on the responses that door
-//! produced and hands every other one back exactly as its producer wrote it. The pair and the
-//! two reads' own rule are named once in [`response_media_type`], and
+//! produced and hands every other one back exactly as its producer wrote it. The pair and which
+//! responses the door produced are named once in [`response_media_type`], and
 //! `tests/all/response_media_type.rs` pins both values across the layers that answer while
 //! `tests/all/shared_media_type_rule.rs` pins them across the media type the REQUEST announced.
 //!
@@ -73,9 +73,7 @@ pub mod authorization;
 pub mod response_media_type;
 pub mod validation;
 
-use service_common::response_media_type::{
-    not_an_input_validation_refusal, ResponseMediaTypeOperation,
-};
+use service_common::response_media_type::ResponseMediaTypeOperation;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
@@ -93,11 +91,6 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// header). Held in a field, built once, because [`Service::override_operation`] hands
     /// back a borrow of it.
     media_type: ResponseMediaTypeOperation,
-    /// The same wrapper for the operations that report stored dashboards, whose recorded wire
-    /// carries the protocol-implied media type on SUCCESS and the front door's on the error
-    /// they raise about stored state
-    /// ([`response_media_type::an_error_a_dashboard_read_raised`]).
-    read_media_type: ResponseMediaTypeOperation,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -109,11 +102,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
             entry: crate::ServiceDefinition::new(engine),
             media_type: ResponseMediaTypeOperation::announcing(
                 response_media_type::RESPONSE_MEDIA_TYPE,
-                not_an_input_validation_refusal,
-            ),
-            read_media_type: ResponseMediaTypeOperation::announcing(
-                response_media_type::RESPONSE_MEDIA_TYPE,
-                response_media_type::an_error_a_dashboard_read_raised,
+                response_media_type::announced_by_the_dashboard_front_door,
             ),
         }
     }
@@ -142,23 +131,6 @@ fn answered_by_the_tagging_tier<Eng: Send + Sync + 'static>(key: &str) -> bool {
         crate::ops::list_tags_for_resource::ListTagsForResource::<Eng>::NAME,
         crate::ops::tag_resource::TagResource::<Eng>::NAME,
         crate::ops::untag_resource::UntagResource::<Eng>::NAME,
-    ]
-    .contains(&key)
-}
-
-/// The operations that REPORT stored dashboards — the single dashboard READ and the dashboard
-/// LISTING — read off each operation's own `Operation::NAME` so the routing keys come from the
-/// model rather than being spelled here.
-///
-/// Their recorded SUCCESS carries the media type the model's protocol trait implies while the
-/// error they raise about stored state carries the front door's own, so they are served through
-/// a wrapper whose pair reaches only that error
-/// ([`response_media_type::an_error_a_dashboard_read_raised`]).
-fn reports_stored_dashboards<Eng: Send + Sync + 'static>(key: &str) -> bool {
-    use smithy_server_runtime::Operation as _;
-    [
-        crate::ops::get_dashboard::GetDashboard::<Eng>::NAME,
-        crate::ops::list_dashboards::ListDashboards::<Eng>::NAME,
     ]
     .contains(&key)
 }
@@ -205,13 +177,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if key.is_some_and(|key| answered_by_the_tagging_tier::<Eng>(key)) {
             return None;
         }
-        // The dashboard LISTING announces the protocol-implied value on success and the
-        // door's own on the error it raises about stored state, so it is served through
-        // the wrapper whose pair reaches that error alone.
-        match key.is_some_and(|key| reports_stored_dashboards::<Eng>(key)) {
-            true => Some(&self.read_media_type as &dyn ErasedOperation),
-            false => Some(&self.media_type as &dyn ErasedOperation),
-        }
+        Some(&self.media_type as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

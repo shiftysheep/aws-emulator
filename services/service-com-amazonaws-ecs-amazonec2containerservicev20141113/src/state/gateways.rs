@@ -124,26 +124,28 @@ pub fn gateway_page_size_violation_within(max_results: i32, ceiling: i32) -> Opt
 pub const GATEWAY_INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken";
 
 /// The `status` a gateway listing will not filter its results by: the FIRST value `requested`
-/// names that is not one the listing's own enum publishes (`published`), and `None` when every
-/// value it names is one of them.
+/// names that is not one the listing's own enum publishes (`published`), and `None` for a filter
+/// whose every entry names one.
 ///
 /// A `status` member of this surface is a FILTER — "The <resource> status to filter the results
 /// by" — so what it names is a SET of statuses to report: the set two entries name is the set
 /// one of them names, and a filter naming more statuses than the member's modelled list admits
-/// still names a set of them. So the listing reads the VALUES, and nothing about how many
+/// still names a set of them. So the listing judges the VALUES, and nothing about how many
 /// entries carry them or how often one is repeated — RECORDED behaviour of this surface, which
 /// serves a filter that repeats a status and one that carries more statuses than that maximum.
-/// Each listing's own enum is what a value has to be a member of
-/// ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
+///
+/// Each VALUE is held to the listing's own enum ([`crate::ops::types::GATEWAY_STATUS_VALUES`],
 /// [`crate::ops::types::GATEWAY_ROUTE_STATUS_VALUES`],
 /// [`crate::ops::types::GATEWAY_CLUSTER_ASSOCIATION_STATUS_VALUES`]): a value outside it names no
-/// status the resource is ever in, so it selects nothing and the listing refuses it
-/// ([`gateway_status_filter_message`]) rather than reporting a filtered listing it never
-/// filtered by.
+/// status the resource is ever in, so the filter states a set this listing cannot read and is
+/// refused ([`gateway_status_filter_message`]) naming the first such value — whatever else the
+/// filter carries, a published status of the resource beside it included. A caller that names a
+/// status of another resource, a misspelling or a status of a newer or older enum learns which
+/// value the listing could not read rather than being served a page filtered by the rest.
 ///
-/// Every listing of this surface holds its own filter to its own enum this way, entry by entry
-/// — the gateway, the gateway-route and the gateway-cluster association listings alike — so one
-/// surface cannot answer one condition two ways.
+/// Every listing of this surface reads its own filter that way, entry by entry — the gateway,
+/// the gateway-route and the gateway-cluster association listings alike — so one surface cannot
+/// answer one condition two ways.
 pub fn gateway_status_filter_violation<'a>(
     requested: &'a [String],
     published: &[&str],

@@ -549,6 +549,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         .map_err(RestoreDBInstanceToPointInTimeError::invalid_parameter_combination)?;
+        // And the DOMAIN itself: "the Active Directory directory ID to restore the DB instance
+        // in" names a directory the plane that OWNS directories has to hold
+        // ([`crate::state::check_domain_is_held`]), so an id the account holds none for is the
+        // modelled `DomainNotFoundFault` — answered after the role, the half Amazon RDS
+        // resolves first, and before anything is stored, so no restored instance comes up
+        // reporting a Kerberos membership that can never be served.
+        if let Err(message) =
+            crate::state::check_domain_is_held(&*self.engine, input.domain.as_deref())
+        {
+            return Err(RestoreDBInstanceToPointInTimeErrorModeled::DomainNotFoundFault(
+                DomainNotFoundFault {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         // No store means this service was mounted on an engine it has no state in, so it
         // cannot serve the operation at all. Unreachable with the engine the router builds;
@@ -1092,7 +1108,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `PromotionTier` is not a member of this operation, so a restored instance
                 // carries the documented default.
                 promotion_tier: crate::state::DEFAULT_PROMOTION_TIER,
-                domain: input.domain.clone().or_else(|| source.domain.clone()),
+                // The DOMAIN the restored instance joins: the directory this restore resolved
+                // where the request named one, and otherwise the membership of the instance it
+                // was restored from.
+                domain: match input.domain.as_deref() {
+                    Some(named) => crate::state::DomainJoin::requested(Some(named)),
+                    None => source.domain.clone(),
+                },
                 ca_certificate_identifier: input
                     .ca_certificate_identifier
                     .clone()

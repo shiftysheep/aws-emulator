@@ -211,7 +211,7 @@ impl Emulator {
         let manifest = json!({
             "schemaVersion": 2,
             "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-            "layers": [],
+            "layers": [{"size": 1}],
             "annotations": {
                 "org.opencontainers.image.ref.name": format!("{region}/{repository}"),
             },

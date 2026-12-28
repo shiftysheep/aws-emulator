@@ -89,6 +89,11 @@ pub(super) use crate::state::provisioner::appflow_flows;
 // ([`crate::state::provisioner::appflow_connectors`]), for the same reason.
 pub(super) use crate::state::provisioner::appflow_connectors;
 
+// The Amazon CloudWatch Internet Monitor MONITOR: its own NAME, the ARN form it publishes and the
+// attributes it publishes live beside the arms that provision it
+// ([`crate::state::provisioner::internetmonitor_monitors`]), for the same reason.
+pub(in crate::state) use crate::state::provisioner::internetmonitor_monitors;
+
 // The Amazon AppIntegrations data integration: its own NAME and the attributes it publishes
 // live beside the arms that provision it
 // ([`crate::state::provisioner::appintegrations_data_integrations`]), for the same reason.
@@ -206,7 +211,12 @@ pub(super) const ACMPCA_ARN_NAMESPACE: &str = "acm-pca";
 /// really answered, exactly as it re-points a minted identifier. It is deliberately NOT a
 /// well-formed PEM body: a request that reaches a service still carrying it is refused by
 /// that service rather than taken for a certificate.
-pub(super) fn service_assigned_document(name: &str, attribute: &str) -> String {
+///
+/// Reached from the rest of this service's state because an arm of [`crate::state::provisioner`]
+/// carries its own type's row of this table beside the arms that provision the resource
+/// ([`crate::state::provisioner::internetmonitor_monitors::row`]), and such a row stands in for
+/// the values only the owning service can produce the same way the rows here do.
+pub(in crate::state) fn service_assigned_document(name: &str, attribute: &str) -> String {
     format!("the {attribute} of {name} is not available until it has been created")
 }
 
@@ -232,6 +242,16 @@ pub(super) fn service_assigned_document(name: &str, attribute: &str) -> String {
 /// resolves to the empty list, where elements carried one per indexed key
 /// ([`list_attribute_element`]) can only carry a list that has some.
 pub fn published_list_attribute_names(resource_type: &str) -> &'static [&'static str] {
+    // Both Amazon Translate types publish the TARGET LANGUAGES that service read off the
+    // imported file as a list ("all possible target languages are returned as an array"), so a
+    // template that wants one of them reads the entries with `Fn::Select`. Resolved ahead of
+    // the table, so the type is read once and a type that is not one of that family's falls
+    // through to it.
+    let translate =
+        crate::state::provisioner::translate_resources::translate_list_attributes(resource_type);
+    if !translate.is_empty() {
+        return translate;
+    }
     match resource_type {
         ELB_LOAD_BALANCER => &["SecurityGroups"],
         ELB_TARGET_GROUP => &["LoadBalancerArns"],
@@ -324,6 +344,19 @@ pub fn published_list_attribute_names(resource_type: &str) -> &'static [&'static
 /// where it takes a zone id. (An `AWS::Route53::RecordSet` is NOT one of them: "Ref returns
 /// the record name", which is the `Name` its own declaration states.)
 pub fn identity_is_service_assigned(resource_type: &str) -> bool {
+    // The three S3 ACCESS GRANTS types are three: `CreateAccessGrantsInstance` takes no
+    // identifier at all and answers the `AccessGrantsInstanceArn` S3 Control minted for the
+    // account's instance, and `CreateAccessGrantsLocation` and `CreateAccessGrant` answer the
+    // `AccessGrantsLocationId` / `AccessGrantId` that service assigned — which is what each
+    // type's `Ref` returns and what every later call about one takes. None of the three
+    // declares a name a rule could compute an identifier from: a location declares the prefix
+    // it scopes and the role it is reached through, and a grant the location, the grantee and
+    // the permission ([`crate::state::provisioning::s3control_resources`]).
+    if let Some(kind) = crate::state::provisioning::s3control_resources::kind_of(resource_type) {
+        if crate::state::provisioning::s3control_resources::identity_is_minted(kind) {
+            return true;
+        }
+    }
     // Every `AWS::DataZone::*` type is one: that control plane MINTS the `DomainId` of a
     // governance domain and the identifier of each resource a domain holds, every create
     // taking the name the resource is CALLED by and no identifier of its own, and each
@@ -332,6 +365,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
     // them, and every later call on the resource takes it
     // ([`crate::state::provisioner::datazone_resources`]).
     crate::state::provisioner::datazone_resources::resource_of(resource_type).is_some()
+        // An `AWS::Translate::Terminology` is one: the ARN Amazon Translate names a custom
+        // terminology by carries a REVISION beside the name
+        // (`…:terminology/<name>/<revision>`), derived from the imported FILE rather than from
+        // anything the declaration states, and that ARN is what the type's `Ref` returns — so
+        // no naming rule could compute it and the one the import answered is the identifier in
+        // force ([`crate::state::provisioner::translate_resources`]). (An
+        // `AWS::Translate::ParallelData` is NOT one: its ARN is `…:parallel-data/<name>`,
+        // which any deployment recomputes identically from the declared name.)
+        || resource_type
+            == crate::state::provisioner::translate_resources::TRANSLATE_TERMINOLOGY
         // Every `AWS::ImageBuilder::*` type is one too: EC2 Image Builder MINTS the ARN every
         // call on a component, a recipe, an infrastructure or distribution configuration and an
         // image pipeline takes, and each type's `Ref` returns it. The ARN carries a NORMALIZED
@@ -2100,6 +2143,31 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // stack it binds — and the type declares no name of its own.
         crate::state::provisioner::appstream_resources::APPSTREAM_STACK_FLEET_ASSOCIATION => {
             crate::state::provisioner::appstream_resources::APPSTREAM_ASSOCIATION_IDENTITY
+        }
+        // Five further `AWS::AppStream::*` types are in that same position. A DIRECTORY CONFIG
+        // is the ONE directory its `DirectoryName` names, which every call of that service on
+        // one takes and which it mints no identifier beside. An ENTITLEMENT is
+        // `<StackName>|<Name>`, the pair `CreateEntitlement`, `UpdateEntitlement`,
+        // `DescribeEntitlements` and `DeleteEntitlement` each address one by. A USER is
+        // `<UserName>|<AuthenticationType>`, the pool identity `CreateUser` and `DeleteUser`
+        // take. And the two BINDINGS are the triples their own calls take:
+        // `<StackName>|<EntitlementName>|<ApplicationIdentifier>` for an application entitled
+        // to an entitlement, and `<StackName>|<UserName>|<AuthenticationType>` for a user
+        // entitled to a stack.
+        crate::state::provisioner::appstream_estate::APPSTREAM_DIRECTORY_CONFIG => {
+            crate::state::provisioner::appstream_estate::APPSTREAM_DIRECTORY_CONFIG_IDENTITY
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT => {
+            crate::state::provisioner::appstream_estate::APPSTREAM_ENTITLEMENT_IDENTITY
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_USER => {
+            crate::state::provisioner::appstream_estate::APPSTREAM_USER_IDENTITY
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION_ENTITLEMENT_ASSOCIATION => {
+            crate::state::provisioner::appstream_estate::APPSTREAM_APPLICATION_ENTITLEMENT_ASSOCIATION_IDENTITY
+        }
+        crate::state::provisioner::appstream_estate::APPSTREAM_STACK_USER_ASSOCIATION => {
+            crate::state::provisioner::appstream_estate::APPSTREAM_STACK_USER_ASSOCIATION_IDENTITY
         }
         // An `AWS::Backup::RestoreTestingSelection` is `<RestoreTestingPlanName>|<RestoreTesting
         // SelectionName>`: a selection is a resource OF a restore testing plan, which

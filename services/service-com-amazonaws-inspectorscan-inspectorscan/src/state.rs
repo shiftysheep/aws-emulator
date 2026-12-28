@@ -683,6 +683,41 @@ pub fn normalize_version(version: &str) -> Option<ReleaseVersion> {
     Some(ReleaseVersion::new(parts[0], parts[1], parts[2]))
 }
 
+/// The release a submitted package version RESOLVES to — the value every
+/// advisory interval is compared against.
+///
+/// Comparable and orderable so a coordinate can be keyed by it: two submitted
+/// versions are the same release exactly when they resolve to the same value
+/// here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResolvedRelease {
+    /// The upstream release [`normalize_version`] reduced the version to, which
+    /// is the whole of what an advisory interval is matched against.
+    Release(ReleaseVersion),
+    /// A version carrying no leading release number at all (`latest`, a git
+    /// hash): it reduces to NO release, so it is held as the submitted string
+    /// and only the identical spelling resolves to the same value. Reading
+    /// every such version as one release would make two unrelated unresolvable
+    /// versions the same release.
+    Unresolved(String),
+}
+
+/// The RELEASE part of a package coordinate, folded exactly as the advisory
+/// lookup reads it.
+///
+/// Public for the same reason as [`lookup_key`]: a coordinate is compared
+/// outside the index too, and a release the lookup reduces to the same numbers
+/// — an SBOM spelling carrying a `v` prefix, a Debian epoch or a distribution
+/// release suffix beside a bare upstream version — must be the same release at
+/// every site that compares coordinates, because it matches the identical
+/// advisory set ([`version_in_range`]).
+pub fn release_key(version: &str) -> ResolvedRelease {
+    match normalize_version(version) {
+        Some(release) => ResolvedRelease::Release(release),
+        None => ResolvedRelease::Unresolved(version.trim().to_string()),
+    }
+}
+
 /// The advisory fixture this emulator scans against.
 ///
 /// Real, published CVEs across the ecosystems Amazon Inspector's SBOM scanner

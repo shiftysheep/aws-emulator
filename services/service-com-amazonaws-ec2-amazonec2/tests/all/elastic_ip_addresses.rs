@@ -600,6 +600,32 @@ async fn describe_addresses_narrows_by_id_address_and_filter() {
             },
         ),
         (
+            // `domain` selects on the reported `Address$Domain` ("The network (`vpc`)"), whose
+            // own enum publishes the two words a request compares against.
+            "the domain filter on the network every address is allocated into",
+            filters(&[("domain", &["vpc"])]),
+            all.clone(),
+        ),
+        (
+            "the domain filter on the other word its enum publishes",
+            filters(&[("domain", &["standard"])]),
+            Vec::new(),
+        ),
+        (
+            "the domain filter with both words, joined with OR",
+            filters(&[("domain", &["standard", "vpc"])]),
+            all.clone(),
+        ),
+        (
+            "the domain filter beside an id narrowing",
+            {
+                let mut params = indexed("AllocationId", &[second_id.as_str()]);
+                params.extend(filters(&[("domain", &["vpc"])]));
+                params
+            },
+            vec![second_id.clone()],
+        ),
+        (
             "an association filter, nothing being associated",
             filters(&[("instance-id", &["i-0123456789abcdef0"])]),
             Vec::new(),

@@ -16,6 +16,12 @@
 //! reported in; and `MaxItems`/`Marker` cut that order into pages whose marker is the ARN
 //! of the last execution the previous page reported.
 //!
+//! Not every combination of those filters is one the listing expresses: `DurableExecutionName`
+//! selects the ONE execution a function holds under that name, so pairing it with a `Statuses`
+//! filter or with a `Qualifier` asks for a selection this listing does not express and is
+//! refused `InvalidParameterValueException` before anything is looked up — as is a `Statuses`
+//! filter naming more statuses than the one it selects on.
+//!
 //! This is a REPORTING operation (`@readonly`): the only thing it writes is the
 //! transition the CLOCK already made due (see
 //! [`crate::state::DurableExecutionRecord::materialize`]).
@@ -219,6 +225,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Filter executions by name. Only executions with names that matches this string are
+        // returned": the NAME is the key one execution of a function is started and addressed
+        // under, so naming it selects a single execution — a selection no other filter of this
+        // listing can narrow further. A request that pairs the name with another filter asks
+        // for a selection this listing does not express, and it is refused before anything is
+        // looked up rather than answered with a page no filter of it produced
+        // ([`NAME_WITH_STATUS_MESSAGE`], [`NAME_WITH_QUALIFIER_MESSAGE`]).
+        if input.durable_execution_name.is_some() {
+            if input.statuses.is_some() {
+                return Err(invalid_parameter(NAME_WITH_STATUS_MESSAGE.to_string()));
+            }
+            // The qualifier may come from the `Qualifier` parameter or from the
+            // `FunctionName` itself, and either names the version the listing is filtered by
+            // (`crate::state::named_qualifier`), so either is the pair this refusal is about.
+            if crate::state::named_qualifier(&input.function_name, input.qualifier.as_deref())
+                .is_some()
+            {
+                return Err(invalid_parameter(NAME_WITH_QUALIFIER_MESSAGE.to_string()));
+            }
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListDurableExecutionsByFunctionErrorModeled::ServiceException(
                 ServiceException {
@@ -417,6 +444,34 @@ const MAX_STATUS_FILTERS: usize = 1;
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
 /// `lambda.list-durable-executions-multiple-statuses-rejected`.
 const TOO_MANY_STATUSES_MESSAGE: &str = "Cannot filter by more than one status";
+
+/// The WHOLE sentence a listing that filters by NAME and by STATUS at once is refused with:
+/// fixed text stating the pair of filters that cannot be combined, carrying nothing of the
+/// request — neither the name nor the statuses the caller named.
+///
+/// It is the SERVICE's own parameter refusal, for the same reason
+/// [`TOO_MANY_STATUSES_MESSAGE`] is: the combination the filters admit is not one the model
+/// declares, so no walk ahead of this handler could have stated it.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-execution-list-by-name-and-status-together-rejected`, which records that the
+/// pair is REFUSED — `400 InvalidParameterValueException` rather than a page of executions — and
+/// does not disclose the sentence it is refused with. So the STATUS and the CODE are the
+/// recording's; the sentence below is this emulator's own, stated in the form the two refusals
+/// this operation IS recorded wording use ([`TOO_MANY_STATUSES_MESSAGE`] and
+/// `crate::state::DURABLE_EXECUTION_ALIAS_QUALIFIER_MESSAGE`): fixed text naming the filters
+/// that cannot be paired, with no value of the request in it. Whoever reads AWS's own sentence
+/// for this refusal should replace these two constants with it.
+const NAME_WITH_STATUS_MESSAGE: &str = "Cannot filter by name and status";
+
+/// The WHOLE sentence a listing that filters by NAME under a QUALIFIER is refused with; see
+/// [`NAME_WITH_STATUS_MESSAGE`] for the form, the class, and what of it the recording settles.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.durable-execution-list-by-name-under-a-qualifier-rejected`, where a listing naming
+/// both a `DurableExecutionName` and a `Qualifier` is refused rather than answered with the
+/// execution the name selects.
+const NAME_WITH_QUALIFIER_MESSAGE: &str = "Cannot filter by name and qualifier";
 
 /// The modelled 400 this operation refuses a request it cannot satisfy with.
 fn invalid_parameter(message: String) -> ListDurableExecutionsByFunctionError {

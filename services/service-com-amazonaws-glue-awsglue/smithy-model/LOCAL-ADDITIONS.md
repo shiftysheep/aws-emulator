@@ -353,8 +353,11 @@ from a configuration that runs on no schedule.
   of a RUN of such a job reports the assessment that run was observed under — the analysis, the
   release the run ran on and the code it ran. A read of a job whose artifacts are managed in a
   remote repository reports WHEN the last synchronization between the two ran, beside the commit
-  it was brought up to date with (`LastCommitId`, which the snapshot does declare). The snapshot
-  binds none of these three members.
+  it was brought up to date with (`LastCommitId`, which the snapshot does declare) — and it
+  reports that instant as a STRING of whole milliseconds since the epoch, which is why the
+  overlay targets a string shape for it rather than the `TimestampValue` the snapshot's own
+  instant members target (those stay the epoch-seconds JSON number this protocol serialises a
+  timestamp as). The snapshot binds none of these three members.
 - **Where they are declared**: `Job` and `SourceControlDetails` in
   `src/ops/types/shared_types.rs`, each naming the overlay on its derive;
   `UpgradeAnalysisMetadata` beside the `JobRun` that targets it in
@@ -370,7 +373,9 @@ from a configuration that runs on no schedule.
 
 `tests/all/job_run_consumption_and_upgrade_metadata.rs` pins all three on the wire, over a
 table of the releases a definition is switched onto the channel from and over both directions a
-synchronization runs in.
+synchronization runs in; `tests/all/source_control_sync_instant_form.rs` pins the FORM the
+synchronization instant is issued in, over a table of the directions, the coordinates and the
+repository folders a synchronization runs with.
 
 ## After a model refresh
 

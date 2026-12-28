@@ -22,9 +22,10 @@
 //!    it.
 //! 5. A page of parts is the parts above `part-number-marker`, at most `max-parts` of them,
 //!    and carries BOTH pagination markers: the position the page began after (`0` when the
-//!    request named none) and the position a next page resumes after — the last part the
-//!    page carried, or the page's own marker when it carried none. `IsTruncated` is what
-//!    says whether parts are left over.
+//!    request named none) and the position a next page resumes after — the last part the page
+//!    carried, and `0` for a page that carried none, which has no part to resume after.
+//!    `IsTruncated` is what says whether parts are left over, and a `max-parts` of none asks
+//!    for no part at all, which is a complete page rather than a truncated one.
 //! 6. A request this emulator cannot serve as asked is refused rather than recorded: a part
 //!    number outside the published 1..=10,000 range with 400 `InvalidArgument`, a
 //!    `Content-MD5` that is not the digest of the bytes with 400 `BadDigest`, an upload id
@@ -590,7 +591,9 @@ async fn a_page_of_parts_is_the_parts_above_the_marker_bounded_by_max_parts() {
     }
 
     // One row per page size the rule generalises over: a page smaller than the upload
-    // holds, one exactly its size, one larger, and a marker past every part.
+    // holds, one exactly its size, one larger, and a marker past every part. The next marker
+    // is the last part the page CARRIED and `0` where it carried none — "this element
+    // specifies the last part in the list" (`ListPartsOutput$NextPartNumberMarker`).
     let rows = vec![
         PageCase {
             case: "no marker and no bound",
@@ -646,13 +649,13 @@ async fn a_page_of_parts_is_the_parts_above_the_marker_bounded_by_max_parts() {
             expected: Vec::new(),
             truncated: false,
             marker: "25",
-            next_marker: "25",
+            next_marker: "0",
         },
         PageCase {
             case: "a page of none, with parts left over",
             query: "&max-parts=0",
             expected: Vec::new(),
-            truncated: true,
+            truncated: false,
             marker: "0",
             next_marker: "0",
         },

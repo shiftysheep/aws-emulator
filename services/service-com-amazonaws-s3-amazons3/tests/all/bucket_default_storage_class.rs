@@ -35,6 +35,10 @@
 
 use std::sync::Arc;
 
+use service_com_amazonaws_s3_amazons3::state::{
+    DEFAULT_STORAGE_CLASS_ARGUMENT, INVALID_ARGUMENT_CODE, INVALID_DEFAULT_STORAGE_CLASS_MESSAGE,
+    MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE,
+};
 use service_com_amazonaws_s3_amazons3::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -464,33 +468,51 @@ async fn a_class_outside_the_published_values_is_refused_and_records_nothing() {
     // alone.
     given_default(&router, bucket, "INTELLIGENT_TIERING").await;
 
-    // One row per way the class can fall outside the published pair: a storage class that is
-    // not one of them (though it IS a `StorageClass` value elsewhere in this API), a value
-    // differing only in case, the empty value, and a container carrying no
-    // `DefaultStorageClass` at all for the REQUIRED member.
-    let refused: &[(&str, String)] = &[
+    // One row per way the class can fall outside the published pair, with the refusal each
+    // earns. TWO refusals split them: a value that IS one of this service's storage classes
+    // (`StorageClass`, a wider vocabulary than this subresource's) names a class this
+    // configuration cannot carry, so what the caller must change is the CLASS — `InvalidArgument`
+    // with the fixed sentence for a class that is not valid here and the member and value in the
+    // `<ArgumentName>` / `<ArgumentValue>` pair — and text naming no storage class of this
+    // service at all is outside the vocabulary the published schema declares for the element, so
+    // what did not validate is the DOCUMENT.
+    let refused: &[(&str, String, &str, Option<&str>)] = &[
         (
             "a storage class outside the published pair",
             configuration("ONEZONE_IA"),
+            INVALID_ARGUMENT_CODE,
+            Some("ONEZONE_IA"),
+        ),
+        (
+            "another storage class of this service outside the pair",
+            configuration("GLACIER"),
+            INVALID_ARGUMENT_CODE,
+            Some("GLACIER"),
         ),
         (
             "a storage class this API does not name at all",
             configuration("CRYOGENIC"),
+            MALFORMED_XML_CODE,
+            None,
         ),
         (
             "a class differing only in case",
             configuration("Intelligent_Tiering"),
+            MALFORMED_XML_CODE,
+            None,
         ),
-        ("an empty class", configuration("")),
+        ("an empty class", configuration(""), MALFORMED_XML_CODE, None),
         (
             "no DefaultStorageClass element at all",
             "<DefaultStorageClassConfiguration \
              xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
              </DefaultStorageClassConfiguration>"
                 .to_string(),
+            MALFORMED_XML_CODE,
+            None,
         ),
     ];
-    for (case, payload) in refused {
+    for (case, payload, code, argument) in refused {
         let answer = send(
             &router,
             "PUT",
@@ -499,13 +521,42 @@ async fn a_class_outside_the_published_values_is_refused_and_records_nothing() {
             payload,
         )
         .await;
-        // Two channels refuse a payload outside the published schema — the boundary
-        // validator, when the value breaks a MODELLED constraint, and the handler's own
-        // `MalformedXML` — and both answer HTTP 400, which is what a client branches on.
+        // Both refusals answer HTTP 400, which is what a client branches on beside the code.
         assert_eq!(
             answer.status, 400,
             "case {case:?}: expected HTTP 400, got {} with body {}",
             answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            *code,
+            "case {case:?}: expected the code {code}, got body {}",
+            answer.body
+        );
+        let message = match argument {
+            Some(_) => INVALID_DEFAULT_STORAGE_CLASS_MESSAGE,
+            None => MALFORMED_XML_MESSAGE,
+        };
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(message),
+            "case {case:?}: expected the sentence {message:?}, got body {}",
+            answer.body
+        );
+        // The argument pair is what says WHICH value to change, and the schema refusal names
+        // none: its sentence is about the document, not about a field.
+        assert_eq!(
+            (
+                answer.element("ArgumentName").as_deref(),
+                answer.element("ArgumentValue").as_deref()
+            ),
+            (
+                argument.map(|_| DEFAULT_STORAGE_CLASS_ARGUMENT),
+                *argument
+            ),
+            "case {case:?}: expected the argument pair {:?}, got body {}",
+            argument,
+            answer.body
         );
 
         // And nothing was recorded: the configuration the bucket carried is still what a

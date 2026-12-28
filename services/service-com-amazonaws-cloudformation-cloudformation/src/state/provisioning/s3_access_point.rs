@@ -39,39 +39,27 @@ use ::std::collections::BTreeMap;
 
 use ::serde_json::Value;
 
+use super::s3control_wire::{
+    declared_public_access_block, declared_text, ACCOUNT_ID_HEADER, BUCKET, BUCKET_ACCOUNT_ID,
+    S3_SIGNING_NAME, VERSION_PATH, XML_NAMESPACE,
+};
 use super::{call_rest_xml_named, xml_element, Created, Readiness, Refusal, Removal};
 use crate::state::StoredResource;
 
 /// The resource type this module provisions, as a template declares it.
 pub(in crate::state) const S3_ACCESS_POINT: &str = "AWS::S3::AccessPoint";
 
-/// The signing name Amazon S3 Control shares with Amazon S3, and the path space its own model
-/// publishes every operation under — which is what tells the two services apart.
-const S3_SIGNING_NAME: &str = "s3";
-const ACCESS_POINT_PATH: &str = "/v20180820/accesspoint";
-
-/// The header that model binds every operation's `AccountId` to.
-const ACCOUNT_ID_HEADER: &str = "x-amz-account-id";
-
-/// The XML namespace Amazon S3 Control's own documents are written in, which its model declares
-/// and which a request document names on its root element.
-const XML_NAMESPACE: &str = "http://awss3control.amazonaws.com/doc/2018-08-20/";
+/// The path space this type's operations live under, inside the one every operation of that
+/// service shares ([`super::s3control_wire::VERSION_PATH`]).
+const ACCESS_POINT_SEGMENT: &str = "accesspoint";
 
 /// The properties an `AWS::S3::AccessPoint` declares that travel as `CreateAccessPoint`'s own
-/// members, each spelled as both sides spell it.
-const BUCKET: &str = "Bucket";
-const BUCKET_ACCOUNT_ID: &str = "BucketAccountId";
+/// members, beside the two every resource of this service states
+/// ([`super::s3control_wire::BUCKET`]), each spelled as both sides spell it.
 const VPC_CONFIGURATION: &str = "VpcConfiguration";
-const PUBLIC_ACCESS_BLOCK_CONFIGURATION: &str = "PublicAccessBlockConfiguration";
 
-/// The members those two structures carry, as the model publishes them.
+/// The member that structure carries, as the model publishes it.
 const VPC_ID: &str = "VpcId";
-const PUBLIC_ACCESS_BLOCK_FLAGS: [&str; 4] = [
-    "BlockPublicAcls",
-    "BlockPublicPolicy",
-    "IgnorePublicAcls",
-    "RestrictPublicBuckets",
-];
 
 /// The attributes this type publishes, each carrying a value Amazon S3 decided.
 pub(in crate::state) const ALIAS_ATTRIBUTE: &str = "Alias";
@@ -158,28 +146,11 @@ fn create_request(properties: &Value) -> String {
             super::xml_leaf(VPC_ID, &vpc)
         ));
     }
-    if let Some(block) = properties.get(PUBLIC_ACCESS_BLOCK_CONFIGURATION) {
-        let flags: String = PUBLIC_ACCESS_BLOCK_FLAGS
-            .iter()
-            .filter_map(|flag| {
-                let stated = block.get(*flag)?.as_bool()?;
-                Some(super::xml_leaf(flag, &stated.to_string()))
-            })
-            .collect();
-        members.push_str(&format!(
-            "<{PUBLIC_ACCESS_BLOCK_CONFIGURATION}>{flags}</{PUBLIC_ACCESS_BLOCK_CONFIGURATION}>"
-        ));
-    }
+    members.push_str(&declared_public_access_block(
+        properties,
+        super::s3control_wire::PUBLIC_ACCESS_BLOCK_CONFIGURATION,
+    ));
     format!("<CreateAccessPointRequest xmlns=\"{XML_NAMESPACE}\">{members}</CreateAccessPointRequest>")
-}
-
-/// One property of a declaration as the text an S3 Control member takes, or `None` where the
-/// declaration states it as nothing, as the empty string or as a composite.
-fn declared_text(properties: &Value, property: &str) -> Option<String> {
-    properties
-        .get(property)
-        .and_then(crate::state::scalar_text)
-        .filter(|text| !text.is_empty())
 }
 
 /// The `NetworkOrigin` Amazon S3 Control reports for the access point named `name`, or `None`
@@ -291,7 +262,7 @@ async fn call(
         Some(operation),
         method,
         &format!(
-            "{ACCESS_POINT_PATH}/{}",
+            "{VERSION_PATH}/{ACCESS_POINT_SEGMENT}/{}",
             super::percent_encoded(name)
         ),
         body,

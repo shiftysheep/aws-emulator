@@ -8,15 +8,14 @@
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a continuation carrying a cursor is
 //! served the REMAINDER of the listing from that position on, and an ABSENT (or empty) member asks
 //! for the beginning. This listing refuses no token, and a value carrying no cursor of its own
-//! names no position of this enumeration at all, so it is IGNORED: the member is read exactly as
-//! an absent one and the FIRST page of the selection the request's other members name is served,
-//! whatever those members select. The rule
-//! itself, over both listings of this service that serve such a token, is
+//! names no position INSIDE this enumeration, so what it asks for is the END of it: the three
+//! alarm lists present and EMPTY with no token, whatever the request's other members select. The
+//! rule itself, over both listings of this service that serve such a token, is
 //! `crate::unresumable_page_token`'s.
 //!
 //! What a client gets from it: a caller resuming with a stale, truncated, logged or rewritten
-//! token is served the alarms its request selects rather than a successful answer saying the
-//! account holds none of them.
+//! token is told its walk is over instead of being handed the first page again — which would
+//! deliver the alarms it has already seen and never let the walk terminate.
 //!
 //! The rows span what the rule generalises over: the FORM the unplaceable value takes (a word, text
 //! that is no cursor, a hexadecimal cursor whose bytes are no text, an opaque base64 blob of
@@ -122,7 +121,7 @@ fn unreadable_tokens(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_serves_the_first_page_of_the_selection() {
+async fn a_next_token_this_listing_cannot_place_ends_the_walk_it_belongs_to() {
     let router = build_router();
     for (name, topic) in [
         ("other-quiet", "delta"),
@@ -190,10 +189,9 @@ async fn a_next_token_this_listing_cannot_place_serves_the_first_page_of_the_sel
 
     for (selection, request, expected) in selections {
         let expected: Vec<String> = expected.iter().map(ToString::to_string).collect();
-        // What the selection answers with no token at all, which is what the rows below show such
-        // a value is answered too — page and owed token alike.
+        // What the selection answers with no token at all, which is the page the rows below must
+        // NOT be answered: they are answered the end of the enumeration instead.
         let baseline = ok(&router, "DescribeAlarms", &request).await;
-        let baseline_token = next_token(&baseline);
         assert_eq!(
             listed(&baseline),
             expected,
@@ -203,24 +201,23 @@ async fn a_next_token_this_listing_cannot_place_serves_the_first_page_of_the_sel
         for (form, token) in &tokens {
             let case = format!("{selection} resumed with {form} ({token:?})");
             let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
-            // The value names no position of this enumeration, so the member is read as absent:
-            // the FIRST page of the selection, with the token that page owes.
+            // The value names no position inside this enumeration, so it asks for the END of it:
+            // no alarm, and no token for a page after this one.
             assert_eq!(
                 listed(&answered),
-                expected,
-                "case {case:?}: expected the first page of the selection {expected:?}, got \
-                 {answered}"
+                Vec::<String>::new(),
+                "case {case:?}: expected the empty page that ends the walk, got {answered}"
             );
             assert_eq!(
                 next_token(&answered),
-                baseline_token,
-                "case {case:?}: expected the first page's own token {baseline_token:?}, got \
-                 {answered}"
+                None,
+                "case {case:?}: the page that ends a walk owes no token, got {answered}"
             );
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                assert!(
-                    answered.get(member).and_then(Value::as_array).is_some(),
-                    "case {case:?}: expected {member} present, got {answered}"
+                assert_eq!(
+                    answered.get(member).and_then(Value::as_array),
+                    Some(&vec![]),
+                    "case {case:?}: expected {member} present and empty, got {answered}"
                 );
             }
             // Nothing was consumed: the same request answers the same page again, and the
@@ -228,8 +225,8 @@ async fn a_next_token_this_listing_cannot_place_serves_the_first_page_of_the_sel
             let again = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
             assert_eq!(
                 listed(&again),
-                expected,
-                "case {case:?}: expected the same page twice, got {again}"
+                Vec::<String>::new(),
+                "case {case:?}: expected the same empty page twice, got {again}"
             );
             let untouched = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
@@ -242,12 +239,12 @@ async fn a_next_token_this_listing_cannot_place_serves_the_first_page_of_the_sel
 }
 
 #[tokio::test]
-async fn a_next_token_this_listing_cannot_place_still_serves_a_filtered_selection() {
+async fn a_next_token_this_listing_cannot_place_ends_the_walk_over_a_filtered_selection() {
     // The recorded shape of the rule: a name list naming two alarms in DIFFERENT states, narrowed
     // by `StateValue`. "Specify this parameter to receive information only about alarms that are
     // currently in the state that you specify." (`DescribeAlarmsInput$StateValue`) — the selection
-    // the filters name is what the read answers without a token, and it is what it answers a value
-    // it can read no cursor out of.
+    // the filters name is what the read answers without a token, and a value it can read no cursor
+    // out of is answered the end of that enumeration however narrow it is.
     //
     // The states are forced rather than evaluated: "Temporarily sets the state of an alarm for
     // testing purposes." (`SetAlarmState`) — a metric alarm returns to its evaluated state
@@ -285,9 +282,8 @@ async fn a_next_token_this_listing_cannot_place_still_serves_a_filtered_selectio
         let answered = ok(&router, "DescribeAlarms", &resumed(&request, token)).await;
         assert_eq!(
             (listed(&answered), next_token(&answered)),
-            (expected.clone(), None),
-            "case {form:?}: expected the first page of the narrowed selection {expected:?}, got \
-             {answered}"
+            (Vec::<String>::new(), None),
+            "case {form:?}: expected the empty page that ends the walk, got {answered}"
         );
     }
     // The narrowed selection is still what the same request without a token reports.

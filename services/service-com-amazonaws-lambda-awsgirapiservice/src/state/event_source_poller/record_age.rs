@@ -16,7 +16,11 @@
 //! `FilterCriteria` rejected is ([`super::record_filter`]): no invocation will report about
 //! it, so the shard's position moves past it as soon as it has been read — which is what
 //! lets the records behind a discarded one be delivered, and what makes a mapping whose
-//! whole backlog has aged out invoke its function not at all while still reading on.
+//! whole backlog has aged out invoke its function not at all while still reading on. What a
+//! client can still learn about a batch shed this way is the record written where the
+//! mapping's `DestinationConfig$OnFailure` points ([`super::failure_destination`]), which is
+//! owed per batch given up on ([`expired_batches`]) whether or not the function was ever
+//! invoked with its records.
 //!
 //! Two cases discard nothing: the infinite default, which is what a mapping carrying no
 //! value and one carrying a negative value both ask for, and a record this emulator holds no
@@ -63,6 +67,38 @@ pub(super) fn aged_out(
         .collect()
 }
 
+/// The BATCHES a pass gives up on for their records' age: the records of `records` named by
+/// `discarded`, grouped as the batches the mapping would have read them in.
+///
+/// A discard is accounted for per BATCH and not per record — "Lambda reads items from the event
+/// source and invokes the function" a batch at a time — so a run of discarded records is one
+/// batch for as many records as one batch of this mapping holds (`limit`) and the records past
+/// that are the batch behind it, exactly as the shard would have handed them over. A record the
+/// age still allows ends the run it sits behind, so the records a batch really would have held
+/// together stay together.
+pub(super) fn expired_batches(
+    records: &[ShardRecord],
+    discarded: &[String],
+    limit: usize,
+) -> Vec<Vec<ShardRecord>> {
+    let held = limit.max(1);
+    let mut batches: Vec<Vec<ShardRecord>> = Vec::new();
+    // Whether the record before this one was discarded too, so the two belong to one run.
+    let mut running = false;
+    for record in records {
+        if !discarded.contains(&record.sequence_number) {
+            running = false;
+            continue;
+        }
+        match batches.last_mut() {
+            Some(batch) if running && batch.len() < held => batch.push(record.clone()),
+            _ => batches.push(vec![record.clone()]),
+        }
+        running = true;
+    }
+    batches
+}
+
 /// How old a record WRITTEN at `written_at` was at `read_at`, or `None` for a record carrying
 /// no write instant.
 ///
@@ -88,7 +124,7 @@ pub(super) fn age_of(
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{aged_out, maximum_record_age};
+    use super::{aged_out, expired_batches, maximum_record_age};
     use crate::state::event_source_poller::ShardRecord;
 
     /// One record WRITTEN at `written_at`, named by its sequence number. The stamp the source
@@ -250,6 +286,92 @@ mod tests {
                 "case {case:?}: a record written {written}s before the read, whose source \
                  published {published}s, must {} under an age of {allowed:?}, got {discarded:?}",
                 if expected { "be discarded" } else { "be handed over" }
+            );
+        }
+    }
+
+    /// One row of the table below: the case, the sequence numbers the pass read, the ones its
+    /// record age discards of them, how many records one batch of the mapping holds, and the
+    /// batches the discard is accounted for as.
+    type BatchRow = (
+        &'static str,
+        Vec<&'static str>,
+        Vec<&'static str>,
+        usize,
+        Vec<Vec<&'static str>>,
+    );
+
+    /// RULE: a run of records one pass gives up on for their age is accounted for as the
+    /// BATCHES the mapping would have read them in — one batch per run of at most the records
+    /// one batch of that mapping holds — so a client is owed one record per skipped batch.
+    ///
+    /// The rows differ along what the rule generalises over: nothing discarded, a whole read
+    /// discarded, a backlog ahead of a record the age still allows, a run that outgrows one
+    /// batch, several runs separated by a record the age allows, and a batch size of one.
+    #[test]
+    fn the_records_one_pass_gives_up_on_are_grouped_as_the_batches_they_were_read_in() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let rows: Vec<BatchRow> = vec![
+            ("nothing-discarded", vec!["1", "2"], vec![], 10, vec![]),
+            (
+                "a-whole-read-discarded-as-one-batch",
+                vec!["1", "2", "3"],
+                vec!["1", "2", "3"],
+                10,
+                vec![vec!["1", "2", "3"]],
+            ),
+            (
+                "a-backlog-ahead-of-a-record-the-age-allows",
+                vec!["1", "2", "3"],
+                vec!["1", "2"],
+                10,
+                vec![vec!["1", "2"]],
+            ),
+            (
+                "a-run-longer-than-one-batch",
+                vec!["1", "2", "3", "4", "5"],
+                vec!["1", "2", "3", "4", "5"],
+                2,
+                vec![vec!["1", "2"], vec!["3", "4"], vec!["5"]],
+            ),
+            (
+                "runs-split-by-a-record-the-age-allows",
+                vec!["1", "2", "3", "4"],
+                vec!["1", "2", "4"],
+                10,
+                vec![vec!["1", "2"], vec!["4"]],
+            ),
+            (
+                "a-batch-of-one-record",
+                vec!["1", "2"],
+                vec!["1", "2"],
+                1,
+                vec![vec!["1"], vec!["2"]],
+            ),
+        ];
+        for (case, read, discarded, limit, expected) in rows {
+            let records: Vec<ShardRecord> = read
+                .iter()
+                .map(|sequence_number| record(sequence_number, Some(now)))
+                .collect();
+            let discarded: Vec<String> = discarded
+                .iter()
+                .map(|sequence_number| (*sequence_number).to_string())
+                .collect();
+            let batches = expired_batches(&records, &discarded, limit);
+            let named: Vec<Vec<String>> = batches
+                .iter()
+                .map(|batch| {
+                    batch
+                        .iter()
+                        .map(|record| record.sequence_number.clone())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected the batches {expected:?} for {discarded:?} read in \
+                 batches of {limit}, got {named:?}"
             );
         }
     }

@@ -164,15 +164,19 @@ fn policy_of_len(len: usize) -> String {
 /// pattern allows) and the characters (a Latin-1 value, the top of the modelled
 /// `^[\u0009\u000A\u000D\u0020-\u00FF]+$` range).
 ///
-/// Every row is attached to the SAME key in sequence, so each one also asserts that
-/// the previous document is gone rather than merged with.
+/// Every row is attached to a key of its own, over the DEFAULT document `CreateKey`
+/// attached, so each one also asserts that the previous document is gone rather than merged
+/// with. A key of its own per row, because a document that grants the caller no
+/// `kms:PutKeyPolicy` leaves no path to the next write — "required permissions:
+/// kms:PutKeyPolicy (key policy)" (`smithy_query(query="doc",shape="PutKeyPolicy")`) — and
+/// what a document the caller is not named by then withholds is
+/// [`super::key_policy_lockout`]'s rule rather than this one.
 #[tokio::test]
 async fn put_key_policy_replaces_the_document_get_key_policy_serves() {
     let router = router();
     let account = engine::emulator_account_id();
     let root = format!("arn:aws:iam::{account}:root");
     let metadata = create_key(&router, &json!({"Description": "policy round trip"})).await;
-    let key_id = text("setup", &metadata, "KeyId");
     let key_arn = text("setup", &metadata, "Arn");
 
     // Rows: the case, the document, and the policy name the request carries (`None`
@@ -307,6 +311,10 @@ async fn put_key_policy_replaces_the_document_get_key_policy_serves() {
     ];
 
     for (case, document, policy_name) in cases {
+        // The key this row attaches its document to, carrying the default policy until it
+        // does: what the row asserts is that the document it attaches REPLACED that one.
+        let metadata = create_key(&router, &json!({"Description": case})).await;
+        let key_id = text(case, &metadata, "KeyId");
         put_policy(&router, case, &key_id, &document, policy_name).await;
         let served = get_policy(&router, case, &key_id).await;
         assert_eq!(

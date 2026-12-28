@@ -195,8 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // skips are never projected.
         let matching = store.delegation_sets.values().map(|set| (set.id.clone(), set));
 
-        let page = marked_page(matching, &resume_after, page_size as usize)
-            .map_err(ListReusableDelegationSetsErrorModeled::InvalidInput)?;
+        let page = marked_page(matching, &resume_after, page_size as usize);
         let is_truncated = page.is_truncated();
         let delegation_sets = page
             .items

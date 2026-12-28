@@ -44,9 +44,9 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/glue-data-quality-role";
 /// The bucket every table below points its data at.
 const DATA_BUCKET: &str = "dq-cancel-data";
 
-/// How wide the token of a minted data quality run id is: the 32 lowercase hexadecimal
+/// How wide the token of a minted data quality run id is: the 40 lowercase hexadecimal
 /// characters this store mints every data quality run id with.
-const MINTED_TOKEN_WIDTH: usize = 32;
+const MINTED_TOKEN_WIDTH: usize = 40;
 
 /// An emulator plus the engine it runs on, so a test can move the due instants the run
 /// lifecycle turns on instead of waiting for them.

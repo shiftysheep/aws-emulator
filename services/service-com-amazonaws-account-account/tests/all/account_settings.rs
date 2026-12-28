@@ -1410,3 +1410,173 @@ async fn a_client_token_replays_its_own_configuration_request() {
     );
 }
 
+/// `request` with `ClientToken` set, carrying `RequesterComment` only when the
+/// call supplies one — an omitted optional member is not an empty one.
+fn with_token_and_comment(mut request: Value, token: &str, comment: Option<&str>) -> Value {
+    request["ClientToken"] = json!(token);
+    if let Some(comment) = comment {
+        request["RequesterComment"] = json!(comment);
+    }
+    request
+}
+
+/// Retries of one configuration request, each differing from it in its
+/// `RequesterComment` only: the comment the first call carried, and comments
+/// that differ by wording, by case, by emptiness, by the longest length the
+/// member admits, and by being absent altogether. The length bound is
+/// `RequesterComment`'s own `@length(max: 200)`, from
+/// `smithy_query(query="operation", operation="PutMpaConfiguration")`.
+fn comment_retries(comment: &str, longest: &str) -> Vec<(&'static str, Option<String>, u16)> {
+    vec![
+        ("the same comment", Some(comment.to_string()), 202),
+        (
+            "another reason",
+            Some("a completely different reason".to_string()),
+            409,
+        ),
+        (
+            "the same words in another case",
+            Some(comment.to_uppercase()),
+            409,
+        ),
+        ("an empty comment", Some(String::new()), 409),
+        (
+            "the longest comment the member admits",
+            Some(longest.to_string()),
+            409,
+        ),
+        ("no comment at all", None, 409),
+    ]
+}
+
+/// `RequesterComment` is one of a configuration request's parameters, so a
+/// retried `ClientToken` replays only while that comment is the same one too:
+/// the token reused with a different comment is the `ConflictException` both
+/// operations document, and the pending request is left exactly as it was.
+#[tokio::test]
+async fn a_client_token_reused_with_another_requester_comment_conflicts() {
+    let token = "11111111-2222-3333-4444-555555555555";
+    let comment = "enabling mpa";
+    let longest = "c".repeat(200);
+
+    for (variant, retried_comment, expected) in comment_retries(comment, &longest) {
+        let case = format!("a put retried with {variant}");
+        let router = emulator();
+        let first = put_mpa_configuration(
+            &router,
+            with_token_and_comment(
+                configuration_request(APPROVAL_TEAMS[0]),
+                token,
+                Some(comment),
+            ),
+        )
+        .await;
+        assert_eq!(
+            first.status, 202,
+            "case {case:?}: the first request must answer 202, got {} with {:?}",
+            first.status, first.body
+        );
+
+        let retried = put_mpa_configuration(
+            &router,
+            with_token_and_comment(
+                configuration_request(APPROVAL_TEAMS[0]),
+                token,
+                retried_comment.as_deref(),
+            ),
+        )
+        .await;
+        assert_eq!(
+            retried.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} with {:?}",
+            retried.status, retried.body
+        );
+        if expected == 202 {
+            assert_eq!(
+                &retried.body, &first.body,
+                "case {case:?}: a retry must replay the original answer, got {:?}",
+                retried.body
+            );
+        } else {
+            assert_eq!(
+                retried.error_code(),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {:?}",
+                retried.body
+            );
+            assert!(
+                retried.message().contains("ClientToken"),
+                "case {case:?}: the refusal must be the reused-token one, got {:?}",
+                retried.message()
+            );
+        }
+
+        // Replayed or refused, neither answer started a second session: the
+        // account still carries the request the first call recorded.
+        let reported = get_mpa_configuration(&router).await;
+        assert_eq!(
+            reported.body["ConfigurationRequest"]["NewTeamSessionArn"].as_str(),
+            Some(first.member("NewTeamSessionArn")),
+            "case {case:?}: the account must still carry the first session, got {:?}",
+            reported.body
+        );
+    }
+
+    // The same rule on `DeleteMpaConfiguration`, where the comment is the only
+    // parameter the request carries beside the token.
+    for (variant, retried_comment, expected) in comment_retries(comment, &longest) {
+        let case = format!("a removal retried with {variant}");
+        let router = emulator();
+        with_approval_team(&router, &case, APPROVAL_TEAMS[1]).await;
+
+        let first = delete_mpa_configuration(
+            &router,
+            with_token_and_comment(json!({}), token, Some(comment)),
+        )
+        .await;
+        assert_eq!(
+            first.status, 202,
+            "case {case:?}: the first removal must answer 202, got {} with {:?}",
+            first.status, first.body
+        );
+
+        let retried = delete_mpa_configuration(
+            &router,
+            with_token_and_comment(json!({}), token, retried_comment.as_deref()),
+        )
+        .await;
+        assert_eq!(
+            retried.status, expected,
+            "case {case:?}: expected HTTP {expected}, got {} with {:?}",
+            retried.status, retried.body
+        );
+        if expected == 202 {
+            assert_eq!(
+                &retried.body, &first.body,
+                "case {case:?}: a retry must replay the original answer, got {:?}",
+                retried.body
+            );
+        } else {
+            assert_eq!(
+                retried.error_code(),
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {:?}",
+                retried.body
+            );
+            assert!(
+                retried.message().contains("ClientToken"),
+                "case {case:?}: the refusal must be the reused-token one, got {:?}",
+                retried.message()
+            );
+        }
+
+        let reported = get_mpa_configuration(&router).await;
+        assert_eq!(
+            reported.body["ConfigurationRequest"]["CurrentTeamSessionArn"].as_str(),
+            Some(first.member("MpaSessionArn")),
+            "case {case:?}: the account must still carry the first session, got {:?}",
+            reported.body
+        );
+    }
+}
+

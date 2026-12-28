@@ -257,7 +257,10 @@ fn matches_filter(record: &crate::state::DbInstanceRecord, filter: &Filter) -> b
             .db_cluster_identifier
             .as_ref()
             .is_some_and(|stored| stored == wanted),
-        "domain" => record.domain.as_ref().is_some_and(|stored| stored == wanted),
+        "domain" => record
+            .domain
+            .as_ref()
+            .is_some_and(|joined| joined.directory_id() == *wanted),
         _ => false,
     })
 }

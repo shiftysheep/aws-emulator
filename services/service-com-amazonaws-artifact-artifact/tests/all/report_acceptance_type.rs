@@ -58,7 +58,10 @@ fn never_issued_tokens() -> Vec<(String, String)> {
 /// The `acceptanceType` the catalog reports for every report it publishes, read through
 /// `ListReports`: the attribute the download decision has to follow.
 async fn reported_acceptance_types(router: &MultiServiceRouter) -> BTreeMap<String, String> {
-    let listed = list_reports(router, "?maxResults=300").await;
+    // Unpaged: a request naming no `maxResults` asked for no page at all, so it is answered
+    // with the whole inventory — which holds more reports than `@range(max: 300)` admits in
+    // one page.
+    let listed = list_reports(router, "").await;
     assert_eq!(
         listed.status, 200,
         "ListReports must serve the catalog, got {} with {:?}",
@@ -106,7 +109,15 @@ async fn no_acceptance_type_waives_the_term_grant_a_download_needs() {
             expected.id
         );
 
-        for version in expected.versions {
+        // The first and the newest published version of the report: the refusal is a property
+        // of the RECEIPT, not of the version, so the rows are the ends of the publication run
+        // rather than every version of every published report — the inventory holds more
+        // versions than a suite can drive a token shape through one by one.
+        let mut versions = vec![expected.versions.first().copied().unwrap_or(1)];
+        if expected.latest() != versions[0] {
+            versions.push(expected.latest());
+        }
+        for version in versions {
             for (shape, token) in never_issued_tokens() {
                 let case = format!("{} v{version} {acceptance} with {shape}", expected.id);
                 let answer = get_report(

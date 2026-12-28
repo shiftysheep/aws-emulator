@@ -210,7 +210,7 @@ pub struct InvokedHarness {
     pub runtime_id: String,
     /// The IAM role the harness runs as, "the IAM role that provides permissions for the
     /// harness to access Amazon Web Services services": the identity its skill fetch is made
-    /// with ([`super::fetched_skill_instructions`]).
+    /// with ([`super::fetched_skills`]).
     pub execution_role_arn: String,
     /// The skills the harness is configured with, in the order it holds them, normalised to
     /// where each one keeps its instructions ([`super::ConfiguredSkill`]). An invocation that

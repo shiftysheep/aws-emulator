@@ -137,19 +137,36 @@ pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     Some(body[start..end].to_string())
 }
 
-/// The same document with the account's statement WITHDRAWN: the key still carries a
-/// policy, and that policy grants the action to one other principal only, so nothing
-/// in it allows the caller these requests are signed as.
+/// The same document with the account's USE of the key withdrawn: the key still carries a
+/// policy, and that policy grants the cryptographic actions to one other principal only, so
+/// nothing in it allows the caller these requests are signed as to use the key.
+///
+/// Two things keep it a document KMS takes. The other principal is a role of ANOTHER
+/// account, because KMS resolves every principal a key policy names against this account's
+/// IAM before it stores the document and an identity of another account is not one it is the
+/// one to ask. And the account keeps its own `kms:PutKeyPolicy` — "Required permissions:
+/// kms:PutKeyPolicy (key policy)" — because the legs that withdraw the use put the document
+/// BACK afterwards, which the key's own policy is what allows; it grants the account no
+/// cryptographic action, so what the rows are about is unchanged.
 pub(crate) fn withdrawn_policy() -> Value {
     json!({
         "Version": "2012-10-17",
-        "Statement": [{
-            "Sid": "OneOtherRoleOnly",
-            "Effect": "Allow",
-            "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:role/another-reader") },
-            "Action": ["kms:Decrypt", "kms:DescribeKey"],
-            "Resource": "*"
-        }]
+        "Statement": [
+            {
+                "Sid": "OneOtherRoleOnly",
+                "Effect": "Allow",
+                "Principal": { "AWS": "arn:aws:iam::210987654321:role/another-reader" },
+                "Action": ["kms:Decrypt", "kms:DescribeKey"],
+                "Resource": "*"
+            },
+            {
+                "Sid": "AccountAdministersTheKeyPolicy",
+                "Effect": "Allow",
+                "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+                "Action": "kms:PutKeyPolicy",
+                "Resource": "*"
+            },
+        ]
     })
 }
 

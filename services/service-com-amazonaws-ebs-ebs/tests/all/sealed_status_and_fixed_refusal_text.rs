@@ -9,9 +9,9 @@
 //! table of inputs:
 //!
 //! 1. An operation the spec documents as CHANGING a resource's status applies that
-//!    change when it runs, so every later READER of the record sees the changed one, while
-//!    an `Accepted` (202) response acknowledges the request that asked for the change
-//!    rather than reporting the record it changed.
+//!    change when it runs, so every later READER of the record sees the changed one — a
+//!    repeat of the `Accepted` (202) call included, while the call that asked for the change
+//!    reports the record it was taken against.
 //! 2. A payload the service cannot read as the request declared it is a bad request
 //!    parameter — `INVALID_PARAMETER_VALUE` with the service's fixed sentence for a
 //!    failed read — while `INVALID_BLOCK` stays with a block that WAS read and is then
@@ -118,13 +118,13 @@ async fn completing_a_snapshot_applies_the_seal_every_later_reader_then_sees() {
             sealed.json()
         );
 
-        // The acknowledgement of a second call says the same: it reports the request, not
-        // the record the first one sealed.
+        // A second call is taken against the record the first one sealed, so it reports that
+        // record's own status.
         let again = complete_snapshot(&router, &snapshot_id, count).await;
         assert_eq!(
             member(&again, "Status"),
-            "pending",
-            "case {case:?}: a repeat must acknowledge its own request too, got {}",
+            "completed",
+            "case {case:?}: a repeat must report the record the first seal finalised, got {}",
             again.json()
         );
 

@@ -465,9 +465,10 @@ async fn a_started_scan_is_reported_until_the_clock_completes_it() {
 /// An image whose manifest declares no filesystem layer is of a type a basic scan cannot
 /// examine, and the refusal records nothing.
 ///
-/// The rows differ along what declares no layer: a Docker manifest list and an OCI image
-/// index (both reference other manifests), a manifest whose `layers` list is empty, and a
-/// document that is not an image manifest at all.
+/// The rows differ along what declares no layer of its own: a Docker manifest list and an OCI
+/// image index, both of which reference other manifests. A document declaring neither a layer
+/// nor a child manifest cannot be in the repository at all — `PutImage` refuses it (see
+/// `crate::pushed_manifest_declares_an_image`) — so there is no such image to scan.
 #[tokio::test]
 async fn an_image_that_declares_no_filesystem_layer_cannot_be_scanned() {
     let child = format!("sha256:{}", "a".repeat(64));
@@ -498,20 +499,6 @@ async fn an_image_that_declares_no_filesystem_layer_cannot_be_scanned() {
                     "digest": child,
                 }],
             }),
-        ),
-        (
-            "a manifest declaring an empty layer list",
-            "unscannable-no-layers",
-            json!({
-                "schemaVersion": 2,
-                "mediaType": "application/vnd.oci.image.manifest.v1+json",
-                "layers": [],
-            }),
-        ),
-        (
-            "a document that is not an image manifest",
-            "unscannable-not-a-manifest",
-            json!({"schemaVersion": 2, "image": "neither one thing nor the other"}),
         ),
     ];
 

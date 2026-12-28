@@ -79,13 +79,14 @@ fn mqtt_connect_plane(code: &str, counted_plane: &str, per_second: f64) -> Quota
 /// the recorded listing of this code states for them.
 pub(in crate::state) fn iotdeviceadvisor_quotas() -> Vec<QuotaRow> {
     vec![
-        // The READ paths of the Device Advisor API. The limit AWS publishes for the
-        // suite-run listing and for the suite-definition read is not among the data
-        // available here, so each carries the per-second allowance this service publishes a
-        // read path at — the figure its recorded `ListTagsForResource` row states — rather
-        // than a number chosen here, and each is replaced the moment its own figure can be
-        // sourced.
-        iotdeviceadvisor_api_rate("L-3BBA7D5E", "ListSuiteRuns", READ_RATE),
+        // The TAGGING path and the READ paths of the Device Advisor API, every one of them
+        // published at the per-second allowance this service publishes an API rate at
+        // ([`PUBLISHED_API_RATE`]): the figure a source available here states for the
+        // tagging, the test-case listing and the run-report read alike, and the figure the
+        // suite-run listing and the suite-definition read — whose own limits are not among
+        // that data — therefore carry as the class's rather than as a number chosen here.
+        iotdeviceadvisor_api_rate("L-038F5083", "TagResource", PUBLISHED_API_RATE),
+        iotdeviceadvisor_api_rate("L-3BBA7D5E", "ListSuiteRuns", PUBLISHED_API_RATE),
         // How long ONE test case may run before it fails, which this service publishes
         // MEASURED in seconds rather than counted — the unit the recorded listing carries
         // for it — and words as the time until the case fails.
@@ -94,32 +95,36 @@ pub(in crate::state) fn iotdeviceadvisor_quotas() -> Vec<QuotaRow> {
             .unit("Seconds")
             .fixed()
             .describe("The maximum time until a test case fails if not completed."),
-        iotdeviceadvisor_api_rate("L-47C420DE", "GetSuiteDefinition", READ_RATE),
-        // The DEVICES one account may have connected to a test suite at the same time,
-        // counted rather than rated. The sentence AWS publishes under this code is not
-        // among the data available here, and this service has no SOURCED counted row whose
-        // wording the class could be taken from — every sentence it states is a rate's, a
-        // connection plane's or the test-case timeout's — so the row states the plane its
-        // own name counts: a choice of this catalog rather than a published fact, replaced
-        // the moment the row's own sentence can be sourced.
+        iotdeviceadvisor_api_rate("L-47C420DE", "GetSuiteDefinition", PUBLISHED_API_RATE),
+        // The DEVICES one account may have connected at the same time, counted rather than
+        // rated: the devices of ONE TEST SUITE RUN, which is the plane the sentence published
+        // under this code states and the plane the row is therefore described by.
         quota("Concurrently connected devices", 1.0)
             .code("L-814F086E")
             .fixed()
-            .describe("The maximum number of concurrently connected devices."),
+            .describe(
+                "The maximum number of test devices that can be concurrently connected per \
+                 test suite run.",
+            ),
+        iotdeviceadvisor_api_rate("L-AB741764", "ListTestCases", PUBLISHED_API_RATE),
         // The MQTT connection planes: the CONNECT requests a test device may send per
         // second under one client id, and across the account.
         mqtt_connect_plane("L-A93693EE", "client ID", 1.0),
-        iotdeviceadvisor_api_rate("L-ACC4886B", "ListTagsForResource", READ_RATE),
+        iotdeviceadvisor_api_rate("L-ACC4886B", "ListTagsForResource", PUBLISHED_API_RATE),
         mqtt_connect_plane("L-B2C37235", "account", 5.0),
         // The path that STARTS a suite run, which this service publishes at the lower
         // per-second allowance its run-starting path carries.
         iotdeviceadvisor_api_rate("L-D95868BC", "StartSuiteRun", 1.0),
+        iotdeviceadvisor_api_rate("L-E1EAD877", "GetSuiteRunReport", PUBLISHED_API_RATE),
     ]
 }
 
-/// The requests of one READ operation of this API that may be made per second.
+/// The requests of one operation of this API that may be made per second.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which publishes this
-/// per-second allowance for the read path the evidence behind this catalog cites, so it is
-/// the figure the READ class is published at rather than one row's own limit.
-const READ_RATE: f64 = 10.0;
+/// same per-second allowance for every API rate the evidence behind this catalog cites —
+/// the tagging path, the test-case listing, the run-report read and the tag listing alike —
+/// so it is the figure the CLASS is published at rather than one row's own limit. The one
+/// row published at a figure of its own is the path that STARTS a suite run, which states
+/// its own.
+const PUBLISHED_API_RATE: f64 = 10.0;

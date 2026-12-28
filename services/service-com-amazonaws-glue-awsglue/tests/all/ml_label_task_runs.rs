@@ -43,8 +43,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::column_statistics_computation::emulator_with_s3;
-use crate::job_runs::already_past;
-use crate::ml_task_runs::set_due_instant;
+use crate::ml_task_runs::{set_due_instant, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, error_code, error_message, ok, s3_client, ACCOUNT_ID};
 
@@ -223,7 +222,7 @@ async fn settled_run(
     transform: &str,
     run_id: &str,
 ) -> Value {
-    set_due_instant(engine, already_past());
+    set_due_instant(engine, walk_already_past());
     get_run(router, transform, run_id).await
 }
 
@@ -512,14 +511,17 @@ async fn a_label_task_run_of_nothing_is_refused_and_starts_no_run() {
     let missing_message = |id: &str| {
         format!("Cannot find MLTransform in account {ACCOUNT_ID} with handle {id}")
     };
-    // The paths that are no Amazon S3 path: another scheme, a bare relative path, a value
-    // naming no bucket, and — for an import, which reads ONE object — a path naming the
-    // bucket alone. The refusal is the reading of the URI itself, so it names the value and
-    // not the member it arrived in.
-    let bad_path = |member: &str, path: &str| {
-        let _ = member;
-        format!("Invalid S3 URI: no hostname: {path}")
-    };
+    // The paths that name no object store location the labels can travel through: another
+    // scheme, a bare relative path, a value naming no bucket, and — for an import, which reads
+    // ONE object — a path naming the bucket alone. The refusal is the reading of the URI
+    // itself, so it names the value and not the member it arrived in, and which fixed text it
+    // carries is which part of the location that reading could not take out of the value: a
+    // value under the `s3` scheme carries its bucket as the URI's authority, so one with no
+    // authority is a URI with no bucket, where a value that is no such URI left no authority to
+    // read a host out of at all. Both tables below state those two fixed texts once
+    // ([`NO_HOSTNAME`], [`NO_BUCKET`]), so neither can drift from the other.
+    let no_hostname = |path: &str| format!("{NO_HOSTNAME}{path}");
+    let no_bucket = |path: &str| format!("{NO_BUCKET}{path}");
 
     let rows: &[RefusalRow<'_>] = &[
         (
@@ -541,42 +543,42 @@ async fn a_label_task_run_of_nothing_is_refused_and_starts_no_run() {
             "StartImportLabelsTaskRun",
             json!({ "TransformId": transform, "InputS3Path": "https://example.test/labels.csv" }),
             "InvalidInputException",
-            bad_path("InputS3Path", "https://example.test/labels.csv"),
+            no_hostname("https://example.test/labels.csv"),
         ),
         (
             "an import from a relative path",
             "StartImportLabelsTaskRun",
             json!({ "TransformId": transform, "InputS3Path": "uploads/labels.csv" }),
             "InvalidInputException",
-            bad_path("InputS3Path", "uploads/labels.csv"),
+            no_hostname("uploads/labels.csv"),
         ),
         (
             "an import from a path naming no bucket",
             "StartImportLabelsTaskRun",
             json!({ "TransformId": transform, "InputS3Path": "s3:///uploads/labels.csv" }),
             "InvalidInputException",
-            bad_path("InputS3Path", "s3:///uploads/labels.csv"),
+            no_bucket("s3:///uploads/labels.csv"),
         ),
         (
             "an import from a path naming no object",
             "StartImportLabelsTaskRun",
             json!({ "TransformId": transform, "InputS3Path": format!("s3://{BUCKET}") }),
             "InvalidInputException",
-            bad_path("InputS3Path", &format!("s3://{BUCKET}")),
+            no_hostname(&format!("s3://{BUCKET}")),
         ),
         (
             "an export to another scheme",
             "StartExportLabelsTaskRun",
             json!({ "TransformId": transform, "OutputS3Path": "https://example.test/out/" }),
             "InvalidInputException",
-            bad_path("OutputS3Path", "https://example.test/out/"),
+            no_hostname("https://example.test/out/"),
         ),
         (
             "an export to a path naming no bucket",
             "StartExportLabelsTaskRun",
             json!({ "TransformId": transform, "OutputS3Path": "s3:///out/" }),
             "InvalidInputException",
-            bad_path("OutputS3Path", "s3:///out/"),
+            no_bucket("s3:///out/"),
         ),
     ];
 
@@ -627,5 +629,135 @@ async fn a_label_task_run_of_nothing_is_refused_and_starts_no_run() {
         listed,
         vec![format!("{export}.csv")],
         "an export to the bucket alone writes at the top of it, got {listed:?}"
+    );
+}
+
+/// One row of the URI-reading table: the case, the operation, the member the path arrives
+/// in, the path the request sends and the fixed text the refusal leads with.
+type UriReadingRow<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str);
+
+/// The fixed text of a path under the Amazon S3 scheme whose bucket could not be taken out
+/// of it.
+const NO_BUCKET: &str = "Invalid S3 URI: no bucket: ";
+
+/// The fixed text of a path no host could be read out of at all.
+const NO_HOSTNAME: &str = "Invalid S3 URI: no hostname: ";
+
+#[tokio::test]
+async fn a_label_path_refusal_states_the_part_of_the_uri_it_could_not_read() {
+    let (router, _engine) = emulator().await;
+    let transform = given_transform(&router, "uri-reading", Value::Null).await;
+
+    // The rows differ along WHICH part of the location the reading of the URI could not take
+    // out of the value, and along the form the value takes: the Amazon S3 scheme with nothing
+    // behind it, with an empty authority, spelled in capitals (a URI's scheme is read without
+    // regard to case) and carrying no authority component at all — each a URI whose BUCKET is
+    // missing — against values no host can be read out of: no scheme at all, a Hadoop spelling
+    // of the scheme, a value that merely begins with the scheme's letters and another scheme
+    // entirely. Both directions are covered, because one reading answers the import's
+    // `InputS3Path` and the export's `OutputS3Path` alike. The variable part is always the
+    // value as sent, whatever it holds.
+    let rows: &[UriReadingRow<'_>] = &[
+        (
+            "an import under the scheme with nothing behind it",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "s3://",
+            NO_BUCKET,
+        ),
+        (
+            "an import whose authority is empty",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "s3:///uploads/more labels.csv",
+            NO_BUCKET,
+        ),
+        (
+            "an import under the scheme spelled in capitals",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "S3:///uploads/labels.csv",
+            NO_BUCKET,
+        ),
+        (
+            "an import carrying no authority component",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "s3:/uploads/labels.csv",
+            NO_BUCKET,
+        ),
+        (
+            "an export whose authority is empty",
+            "StartExportLabelsTaskRun",
+            "OutputS3Path",
+            "s3:///exports/",
+            NO_BUCKET,
+        ),
+        (
+            "an export under the scheme with nothing behind it",
+            "StartExportLabelsTaskRun",
+            "OutputS3Path",
+            "s3://",
+            NO_BUCKET,
+        ),
+        (
+            "an import from a path under no scheme at all",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "/uploads/labels.csv",
+            NO_HOSTNAME,
+        ),
+        (
+            "an import under a Hadoop spelling of the scheme",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "s3a:///uploads/labels.csv",
+            NO_HOSTNAME,
+        ),
+        (
+            "an import whose value only begins with the scheme's letters",
+            "StartImportLabelsTaskRun",
+            "InputS3Path",
+            "s3-uploads/labels.csv",
+            NO_HOSTNAME,
+        ),
+        (
+            "an export to another scheme entirely",
+            "StartExportLabelsTaskRun",
+            "OutputS3Path",
+            "file:///exports/",
+            NO_HOSTNAME,
+        ),
+    ];
+
+    for (case, operation, member, path, lead) in rows {
+        let mut body = serde_json::Map::new();
+        body.insert("TransformId".to_string(), json!(transform));
+        body.insert((*member).to_string(), json!(path));
+        let (status, answered) = call(&router, operation, &Value::Object(body)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the modelled InvalidInputException's 400, got {status} \
+             with {answered}"
+        );
+        assert!(
+            error_code(&answered).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {}",
+            error_code(&answered)
+        );
+        assert_eq!(
+            error_message(&answered),
+            format!("{lead}{path}"),
+            "case {case:?}: expected the refusal to state the part of the URI it could not \
+             read and to echo the value sent, got {answered}"
+        );
+    }
+
+    // Reading the URI decides the request, so none of the rows above started a run.
+    let history = ok(&router, "GetMLTaskRuns", &json!({ "TransformId": transform })).await;
+    assert_eq!(
+        history.get("TaskRuns").and_then(Value::as_array),
+        Some(&vec![]),
+        "a refused start must record no task run, got {history}"
     );
 }

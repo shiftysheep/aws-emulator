@@ -183,6 +183,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its own while it does (see
         // `crate::state::caller_organization_accounts`).
         let roster = crate::state::caller_organization_accounts(&*self.engine);
+        // And the other half of what that service holds about the organization:
+        // which of its organizational units hold which of its accounts, read for
+        // the same lock-order reason. The `OrganizationalUnitScope` of the
+        // administrative scope in force grants the accounts its units hold, so
+        // the scope is resolved against that hierarchy (see
+        // `crate::state::caller_organization_account_units`).
+        let organizational_units = crate::state::caller_organization_account_units(&*self.engine);
         let store = state.lock();
         // Nothing of this answer is read off the request's metadata: it is the
         // outcome of resolving the payload's identifiers in this service's own
@@ -216,6 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &policy.policy,
             &input.member_account,
             roster,
+            &organizational_units,
             now,
         ) {
             return Err(GetViolationDetailsErrorModeled::ResourceNotFoundException(

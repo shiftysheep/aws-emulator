@@ -481,6 +481,13 @@ async fn discovered_sessions(
 /// service's own attribute namespace — because a client reading a results group reads these
 /// records beside the spans they were computed from and tells one session's result from
 /// another's by those members.
+///
+/// The job is carried by every identity a reader attributes a record to it by: its ARN, its id,
+/// its name, and the RUN of it that wrote the record. One job has exactly one run here, named by
+/// the job's own id — the same id the job's results stream is named after
+/// ([`super::results_log_stream`]) — so the run id a record carries IS that job id rather than an
+/// identity of its own, and a reader of a group several jobs write into resolves a record to the
+/// run that left it without resolving its ARN.
 #[must_use]
 fn result_event(
     job: &super::BatchEvaluationRecord,
@@ -510,6 +517,7 @@ fn result_event(
             "gen_ai.evaluation.explanation": rated.explanation,
             "aws.bedrock_agentcore.evaluation_job.arn": job.batch_evaluation_arn,
             "aws.bedrock_agentcore.evaluation_job.id": job.batch_evaluation_id,
+            "aws.bedrock_agentcore.evaluation_job.run_id": job.batch_evaluation_id,
             "aws.bedrock_agentcore.evaluation_job.name": job.name,
         },
         "batchEvaluationId": job.batch_evaluation_id,
@@ -573,12 +581,19 @@ pub async fn run_batch_evaluation<Eng: Send + Sync + 'static>(
              got through are left unevaluated",
         );
     }
-    // The run is over either way, so the slot it was registered in is given up: nothing is left
-    // holding a handle to a task that has finished.
-    state
-        .lock()
-        .batch_evaluation_runs
-        .remove(&batch_evaluation_id);
+    // The run is over either way — it got through its sessions, found none to get through or was
+    // given up at its ceiling — so the job is told so and the slot it was registered in is given
+    // up: the job can SETTLE now that the work it was accepted for has really been carried out
+    // ([`super::BatchEvaluationRecord::finished_at`]), and nothing is left holding a handle to a
+    // task that has finished.
+    let over_at = ::std::time::SystemTime::now();
+    {
+        let mut store = state.lock();
+        if let Some(held) = store.batch_evaluations.get_mut(&batch_evaluation_id) {
+            held.record_run_finished(over_at);
+        }
+        store.batch_evaluation_runs.remove(&batch_evaluation_id);
+    }
 }
 
 /// The run itself, which [`run_batch_evaluation`] bounds.

@@ -3,7 +3,9 @@
 //! @op UpdateWorkspaceConfiguration
 //!
 //! Replaces the `OverridableConfigurationJson` document the workspace record carries,
-//! and may move it to a later Grafana version. Accepted (HTTP 202), not finished: the
+//! and may move it to another Grafana version — one of the versions `ListVersions`
+//! publishes for that workspace, which is the set the member's own documentation sends
+//! the caller to. Accepted (HTTP 202), not finished: the
 //! workspace carries the `WorkspaceStatus` value NAMING the work this call started
 //! until the clock owes it `ACTIVE` again — `VERSION_UPDATING` when the call moved the
 //! workspace's Grafana version, and `UPDATING` otherwise, exactly as `UpdateWorkspace`
@@ -169,10 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(UpdateWorkspaceConfigurationErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateWorkspaceConfigurationErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the grafana workspace store is unavailable".to_string(),
-                    retry_after_seconds: None,
-                },
+                crate::state::ServerFault::StoreUnavailable.payload(),
             )
             .into());
         };
@@ -196,26 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The version member upgrades only, so a request naming an earlier version
-        // than the workspace runs is refused before anything is written. The ordering
-        // is `crate::state`'s, the one `ListVersions`' upgrade catalogue reads.
+        // The version member names a version the workspace can be MOVED to, and the
+        // member's own documentation points the caller at `ListVersions` for that set,
+        // so a request naming any other version is refused before anything is written:
+        // an earlier version because the member upgrades only, and a later one the
+        // service does not offer because `ListVersions` never published it for this
+        // workspace. The set, and the refusal of a value outside it, is
+        // `crate::state`'s — the one the reader publishes.
         if let Some(requested) = input.grafana_version.as_deref() {
-            if crate::state::is_downgrade(&workspace.grafana_version, requested) {
-                let current = workspace.grafana_version.clone();
-                return Err(UpdateWorkspaceConfigurationErrorModeled::ValidationException(
-                    ValidationException {
-                        message: format!(
-                            "grafanaVersion {requested} is earlier than the version this \
-                             workspace runs ({current}); the version can only be upgraded"
-                        ),
-                        reason: "FIELD_VALIDATION_FAILED".to_string(),
-                        field_list: Some(vec![ValidationExceptionField {
-                            name: "grafanaVersion".to_string(),
-                            message: format!("cannot downgrade from {current}"),
-                        }]),
-                    },
-                )
-                .into());
+            if let Some(refusal) =
+                crate::state::refused_version_move(&workspace.grafana_version, requested)
+            {
+                return Err(
+                    UpdateWorkspaceConfigurationErrorModeled::ValidationException(refusal).into(),
+                );
             }
         }
 

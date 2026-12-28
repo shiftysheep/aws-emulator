@@ -57,7 +57,7 @@ fn duplicate_tag_key(tags: &[Tag]) -> Option<&str> {
 /// Everything a reader of this resource later replays is stored here, so a job accepted
 /// through either version reads back the same way.
 pub async fn accept_auto_ml_job<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
+    engine: &::std::sync::Arc<Eng>,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     state: &::engine::ServiceState<super::ComAmazonawsSagemakerSagemakerState>,
     operation: &str,
@@ -142,6 +142,10 @@ pub async fn accept_auto_ml_job<Eng: ::std::marker::Send + ::std::marker::Sync +
                 stopped_at: None,
                 // Filled in by the run below, once it has reported.
                 run: None,
+                // What the run builds for the job's output location is held on the record once
+                // it reports ([`AutoMLJobV2::record_run`]); a job that has only just been
+                // accepted has produced nothing yet.
+                pending_output: Vec::new(),
                 // The job is accepted in `Starting` and enters the stages of its work as its
                 // run reports them ([`AutoMLJobV2::record_run`]).
                 phases: vec![AutoMLPhase {
@@ -160,13 +164,35 @@ pub async fn accept_auto_ml_job<Eng: ::std::marker::Send + ::std::marker::Sync +
     // over.
     let mut recorder = RunOutcomeRecorder {
         store: state.clone(),
-        job_key: key,
+        job_key: key.clone(),
         reported: false,
     };
     let outcome =
-        super::run_auto_ml_job_v2(engine, ctx, &region, &request.auto_ml_job_name, request).await;
+        super::run_auto_ml_job_v2(&**engine, ctx, &region, &request.auto_ml_job_name, request)
+            .await;
     recorder.report(outcome);
     drop(recorder);
+
+    // The appearance of what the run BUILT under the job's output location, armed for the
+    // instant the stage of the work that writes it falls due
+    // ([`super::publish_auto_ml_output_when_due`]). A client that submits a job and then
+    // watches that location never calls this service again, so the instant is armed here
+    // rather than left to a read that may never come; it claims the same held objects a read
+    // claims, so whichever gets there first writes them once.
+    let due_at = state
+        .lock()
+        .auto_ml_jobs_v2
+        .get(&key)
+        .and_then(AutoMLJobV2::output_due_at);
+    if let Some(due_at) = due_at {
+        super::publish_auto_ml_output_when_due(
+            ::std::sync::Arc::clone(engine),
+            ctx.callback().clone(),
+            region.clone(),
+            key,
+            due_at,
+        );
+    }
 
     super::record_state_change(operation, &arn, ctx);
     Ok(arn)

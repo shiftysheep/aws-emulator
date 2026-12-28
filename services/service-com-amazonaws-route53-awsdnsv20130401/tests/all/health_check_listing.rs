@@ -26,7 +26,6 @@
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_route53_awsdnsv20130401::state::page_marker::INVALID_MARKER_MESSAGE;
 
 use crate::health_checks::{
     child_for, create_health_check, get_health_check, health_check_count, health_check_id, CATALOG,
@@ -258,10 +257,10 @@ async fn a_marker_resumes_the_listing_after_the_health_check_it_names() {
     // `NextMarker` names the LAST health check a page served and the next page resumes
     // STRICTLY AFTER it, so a listing resumed at any position reports the tail BELOW that
     // position. Every position is a row; a marker the listing never issued is the other
-    // half of the rule and is refused.
+    // half of the rule and resumes where its value sorts.
     let router = router();
     populate(&router, "resumed").await;
-    let all = listed_ids(&listing(&router, "the whole listing").await);
+    let all: Vec<String> = listed_ids(&listing(&router, "the whole listing").await);
     assert!(
         all.len() > 1,
         "the suite needs several health checks to resume at, got {}",
@@ -285,37 +284,38 @@ async fn a_marker_resumes_the_listing_after_the_health_check_it_names() {
         );
     }
 
-    // A marker this listing never issued identifies no page of it, so it is refused rather
-    // than answered with the empty page that tells a caller its walk is over. The rows differ
-    // in HOW the marker departs from the ids the listing resumes at: a value no id resembles,
-    // an id past every one, and an id of the right form the account holds no check under.
-    for (case, marker) in [
-        ("a marker no health check id resembles", "not-a-marker"),
+    // A marker this listing never issued still names the POSITION its value sorts at in the
+    // listing's own id order, so the page resumes at the first health check past it. The rows
+    // differ in WHERE the marker sorts relative to the ids the listing resumes at: a value no
+    // id resembles, an id past every one, and an id below every one.
+    for (case, marker, expected) in [
+        (
+            "a marker no health check id resembles",
+            "not-a-marker",
+            Vec::new(),
+        ),
         (
             "an id past every health check of the account",
             "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            Vec::new(),
         ),
         (
             "an id below every health check of the account",
             "00000000-0000-0000-0000-000000000000",
+            all.clone(),
         ),
     ] {
-        let refused = list_health_checks(&router, &format!("?marker={marker}")).await;
+        let page = list_health_checks(&router, &format!("?marker={marker}")).await;
         assert_eq!(
-            refused.status, 400,
-            "case {case:?}: expected 400, got {} with body {}",
-            refused.status, refused.body
+            page.status, 200,
+            "case {case:?}: expected 200, got {} with body {}",
+            page.status, page.body
         );
         assert_eq!(
-            (refused.error_code(), refused.first("Error/Message")),
-            ("InvalidInput", Some(INVALID_MARKER_MESSAGE)),
-            "case {case:?}: expected the invalid-marker refusal; body {}",
-            refused.body
-        );
-        assert!(
-            listed_ids(&refused).is_empty(),
-            "case {case:?}: a refused listing reports no health check; body {}",
-            refused.body
+            listed_ids(&page),
+            expected,
+            "case {case:?}: expected the health checks past the marker; body {}",
+            page.body
         );
     }
 }

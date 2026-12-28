@@ -109,6 +109,17 @@ pub fn layer_part_not_consecutive_message(part_first_byte: i64, expected_first_b
 pub const LAYER_DIGEST_MISMATCH_MESSAGE: &str =
     "None of the provided layer digests match the calculated layer digest";
 
+/// What the close of an upload whose non-final parts are smaller than
+/// [`MIN_NON_FINAL_LAYER_PART_BYTES`] is refused with.
+///
+/// Fixed text with no variable parts: ECR states the rule and names neither the part, nor
+/// its size, nor the upload. Worded here, beside the push this registry performs, so the one
+/// sentence answers a close refused on either plane: the API's `CompleteLayerUpload` — whose
+/// `LayerPartTooSmallException` is the error for exactly this — and the registry endpoint's
+/// `PUT` that closes an upload session.
+pub const LAYER_PART_TOO_SMALL_MESSAGE: &str =
+    "All layer parts except the last part should be at least 5MB";
+
 /// The list of layer digests as ECR PUBLISHES it, which is what a refusal of that list's
 /// own CONTENT names — `CompleteLayerUpload`'s `layerDigests` targets `LayerDigestList`
 /// (`smithy_query(query="shape", shape="LayerDigestList")`), and a refusal of the list is
@@ -219,6 +230,8 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
                 // A freshly opened upload has received nothing: the parts a client sends
                 // are what stream the layer's bytes into it.
                 received_bytes: Vec::new(),
+                last_part_bytes: None,
+                undersized_non_final_part: false,
             },
         );
         Some(upload_id)

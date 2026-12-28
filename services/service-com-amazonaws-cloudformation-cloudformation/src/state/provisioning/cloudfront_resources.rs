@@ -632,12 +632,15 @@ pub(super) async fn create(
 /// CloudFront propagates the configuration to its edge locations and reports it
 /// `InProgress`; that is CloudFront's own transition rather than a wait on the creation,
 /// exactly as the DB instance an `AWS::RDS::DBInstance` creates is reported created while
-/// Amazon RDS still has it `creating`. A VPC ORIGIN is in that same position: it exists and is
-/// nameable by an origin's `VpcOriginConfig` while that service still reports it `Deploying`.
+/// Amazon RDS still has it `creating`.
 ///
-/// A KEY VALUE STORE is the one resource here whose create answers it in a status CloudFront
-/// takes it OUT of — `PROVISIONING`, which the store's own `Status` return value reports — so
-/// that kind is asked about ([`connection_and_store_resources::readiness`]).
+/// Two kinds ARE asked about, because the value the stack publishes for them is the status
+/// itself: a KEY VALUE STORE's create answers it `PROVISIONING`, a status CloudFront takes it
+/// out of ([`connection_and_store_resources::readiness`]), and a VPC ORIGIN's create answers it
+/// `Deploying`, which that service takes it out of once the endpoint has reached the edge
+/// locations ([`vpc_origin::readiness`]) — and until it has, CloudFront refuses the DELETE of
+/// that origin, so a stack reporting one created while it is still deploying publishes a
+/// resource its own rollback cannot take away yet.
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -649,15 +652,18 @@ pub(super) async fn readiness(
             connection_and_store_resources::readiness(ctx, region, kind, physical_resource_id)
                 .await
         }
+        Kind::VpcOrigin => vpc_origin::readiness(ctx, region, physical_resource_id).await,
         _ => Ok(Readiness::Ready),
     }
 }
 
 /// The attributes CloudFront publishes for a resource it now reports up.
 ///
-/// Every value every one of these types publishes is one its own create answered, with the one
-/// exception the readiness above waits for: a key value store's `Status`, which is read again
-/// once that store is provisioned ([`connection_and_store_resources::ready_attributes`]).
+/// Every value every one of these types publishes is one its own create answered, with the two
+/// exceptions the readiness above waits for, where the value published IS the status: a key
+/// value store's `Status` ([`connection_and_store_resources::ready_attributes`]) and a VPC
+/// origin's ([`vpc_origin::ready_attributes`]), each read again once that service reports the
+/// resource up.
 pub(super) async fn ready_attributes(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -674,6 +680,7 @@ pub(super) async fn ready_attributes(
             )
             .await
         }
+        Kind::VpcOrigin => vpc_origin::ready_attributes(ctx, region, physical_resource_id).await,
         _ => Ok(BTreeMap::new()),
     }
 }

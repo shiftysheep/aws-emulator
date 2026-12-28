@@ -401,6 +401,19 @@ pub fn csv_records(rows: usize, features: usize) -> String {
         .collect()
 }
 
+/// The ARN of the trial component SageMaker records for the job `job`, built from that job's own
+/// ARN so the partition, Region and account are the ones the request signed for. `suffix` is the
+/// one the calling suite spells for its kind of job, so a wrong constant in the implementation
+/// still fails that suite.
+pub fn job_trial_component_arn(job_arn: &str, job: &str, suffix: &str) -> String {
+    let mut parts: Vec<&str> = job_arn.split(':').collect();
+    parts.truncate(5);
+    format!(
+        "{}:experiment-trial-component/{job}{suffix}",
+        parts.join(":")
+    )
+}
+
 /// The URI `ModelArtifacts.S3ModelArtifacts` must name for `job` under `output`.
 pub fn artifact_uri(output: &str, job: &str) -> String {
     format!("{}/{job}/output/model.tar.gz", output.trim_end_matches('/'))

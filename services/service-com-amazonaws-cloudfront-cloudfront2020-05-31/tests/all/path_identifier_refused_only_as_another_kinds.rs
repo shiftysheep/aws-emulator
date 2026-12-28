@@ -35,8 +35,10 @@
 //! a letter no kind of this service issues an identifier under — where the record the store holds
 //! none under is the record that is simply
 //! absent. The UUID the kinds keyed OUTSIDE that letter mint carry
-//! their identifier in claims no namespace of this mint either, so BOTH surfaces read the
-//! namespace alone and resolve it against their own store.
+//! their identifier in claims no namespace of this mint either, so the surface that reads the
+//! namespace ALONE resolves it against its own store, while the surface that reads the FORM an
+//! identifier of its kind is issued in reads it as the other mint's and reports the identifier it
+//! cannot read.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -337,9 +339,10 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         .next()
         .expect("a minted public key id");
     let issued = held.public_key.len();
-    // The sentence a public key route owes `id`: the store's answer for every value that claims no
-    // namespace of this mint the key does not own, and the unreadable-identifier sentence for one
-    // that does — the SAME namespace claim the field-level encryption arm below reads.
+    // The sentence a public key route owes `id`: the store's answer for every value written in a
+    // form a key COULD have been issued in, and the unreadable-identifier sentence for one
+    // claiming a namespace this kind does not own — the SAME namespace claim the field-level
+    // encryption arm below reads — or written as the other mint keys its records.
     let sentence = |id: &str| {
         if claims_another_namespace(letter, issued, id) {
             UNREADABLE_IDENTIFIER
@@ -372,7 +375,7 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         "a UUID nobody was issued, the form CloudFront issues its other kinds' identifiers in"
             .to_string(),
         UUID_FORM.to_string(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     // And the class ruled out: an identifier this account really holds for another kind of this
     // service, which NAMES that record and so could never have named a key.

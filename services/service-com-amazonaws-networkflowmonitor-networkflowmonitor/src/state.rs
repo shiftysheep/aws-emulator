@@ -77,7 +77,8 @@ pub const MONITOR_RESOURCE: &str = "monitor";
 ///
 /// A SCOPE has no such span: its terminal status is owed from the instant its create
 /// returns ([`Scope::succeeded_at`]), so the status a caller reads back never depends
-/// on how it spaces its polls.
+/// on how it spaces its polls. Neither has a PERFORMANCE monitor, which its own create
+/// answers `ACTIVE` ([`PerformanceMonitor`]).
 pub const PROVISIONING_DELAY: Duration = Duration::from_millis(500);
 
 /// The most items a `@paginated` list in this service returns in one page,
@@ -267,8 +268,10 @@ impl ScopeStatus {
 /// `DELETING` arrive with the operations that produce them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonitorStatus {
-    /// "The monitor is in the process of being created" — the status a create
-    /// answers with.
+    /// "The monitor is in the process of being created" — the status a MONITOR's
+    /// create answers with, until the clock owes it [`Self::Active`]
+    /// ([`PROVISIONING_DELAY`]). A performance monitor's create answers
+    /// [`Self::Active`] outright.
     Pending,
     /// "The monitor is active."
     Active,
@@ -762,6 +765,33 @@ pub fn tags_as_map(tags: &BTreeMap<String, String>) -> HashMap<String, String> {
         .collect()
 }
 
+/// A stored instant as a response of this service carries it: a `timestamp` whose
+/// value this wire reports as the protocol's own number of seconds since the epoch,
+/// at the MILLISECOND resolution this service keeps its records at.
+///
+/// Every instant this service reports targets its own `Iso8601Timestamp`
+/// (`smithy_query(query="shape",shape="Iso8601Timestamp")`), a bare `timestamp`
+/// carrying no `@timestampFormat`, and no member reporting one overrides it — so the
+/// FORM is whatever `restJson1` writes a format-less timestamp as, which is that
+/// number rather than a date-time string. What this function settles is the
+/// RESOLUTION of the value: a record of this service names its instants to the
+/// millisecond, so a reading the host clock handed back at a finer resolution is
+/// truncated to whole milliseconds and the number carries at most three fractional
+/// digits.
+///
+/// One home for the rule, called by every handler that reports an instant, so a
+/// create, a read and an update of one record all report that record's instants the
+/// same way.
+pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    let at = ::aws_smithy_types::DateTime::from(at);
+    match at.to_millis() {
+        Ok(millis) => ::aws_smithy_types::DateTime::from_millis(millis),
+        // An instant outside the range that conversion can express keeps the reading
+        // it came with: this truncates an instant, it never substitutes another one.
+        Err(_) => at,
+    }
+}
+
 /// The account id a `TargetId` union carries. `accountId` is its only member
 /// today ("currently, a target is always an Amazon Web Services account"), so an
 /// id that is not one compares equal to nothing.
@@ -1238,9 +1268,8 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         for monitor in self.monitors.values_mut() {
             monitor.settle(now);
         }
-        for monitor in self.performance_monitors.values_mut() {
-            monitor.settle(now);
-        }
+        // A performance monitor is served `ACTIVE` by its own create, so the clock owes
+        // one nothing and there is no status here to materialize.
         for query in self.queries.values_mut() {
             query.settle(now);
         }
@@ -1332,6 +1361,30 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         match self.arn_index.get(arn) {
             Some(ResourceRef::Monitor(monitor_name)) => self.monitors.get(monitor_name),
             _ => None,
+        }
+    }
+
+    /// The MONITORING state of whichever monitor an ARN names: the status that monitor
+    /// reports and the instant it reached `ACTIVE`.
+    ///
+    /// A `MonitorArn` of this service names a monitor OR a performance monitor — both
+    /// families mint one, both report it as their `monitorArn`, and the member every
+    /// ARN-addressed operation takes is the one `MonitorArn` shape
+    /// (`smithy_query(query="shape",shape="MonitorArn")`) — so an operation that
+    /// resolves a monitor by ARN resolves it here rather than through one family's own
+    /// store. `None` when the ARN names nothing this store holds, or names a resource
+    /// of this service that is no monitor at all (a scope).
+    pub fn monitored_state_by_arn(&self, arn: &str) -> Option<(MonitorStatus, SystemTime)> {
+        match self.arn_index.get(arn)? {
+            ResourceRef::Monitor(name) => self
+                .monitors
+                .get(name)
+                .map(|monitor| (monitor.monitor_status, monitor.active_at)),
+            ResourceRef::PerformanceMonitor(name) => self
+                .performance_monitors
+                .get(name)
+                .map(|monitor| (monitor.monitor_status, monitor.active_at)),
+            ResourceRef::Scope(_) => None,
         }
     }
 

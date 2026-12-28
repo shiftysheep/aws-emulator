@@ -71,6 +71,13 @@
 //! object the documents in force withhold is one the store would refuse, so nothing of the
 //! upload is written and the phase ends in the refusal, carrying the store's own answer
 //! ([`denied_message`]).
+//!
+//! And the write is MADE as that role: every object goes to the store signed with the session
+//! CodeBuild assumed the role in for the build ([`upload_client`],
+//! [`super::build_role_session`]), so the store resolves the principal to that session and
+//! decides the write for itself — against the policies in force on the role and against the
+//! destination bucket's own policy. A bucket policy that admits only the build's role is
+//! therefore a policy the build's own write satisfies.
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -149,6 +156,44 @@ pub struct UploadIdentity {
     /// context: a grant scoped to the project the role is granted FOR is decided against it
     /// ([`super::build_tools::BuildPrincipal`]).
     pub project_arn: String,
+    /// The CREDENTIAL the write is signed with: the session CodeBuild assumed the role in for
+    /// this build ([`super::build_role_session`]), so the object store resolves the principal
+    /// to that session and decides the write against the policies in force on the role and
+    /// against the bucket's own policy. `None` where this emulator can establish nothing about
+    /// the role, in which case the write is signed with the emulator's own credential.
+    pub session: Option<super::build_role_session::BuildRoleSession>,
+}
+
+/// Where the credential a build's write is signed with comes from, as the SDK records it.
+const BUILD_SESSION_CREDENTIAL_SOURCE: &str = "CodeBuildBuildRoleSession";
+
+/// The Amazon S3 client ONE object of a build's output is written through: signed as the
+/// session the build acts in when this emulator minted one for its role, and with the
+/// emulator's own credential otherwise.
+///
+/// `pub(super)`: every object a build puts in the account's object store — its artifacts, the
+/// raw data of the report runs it produced ([`super::report_export`]) and its own log object
+/// ([`super::build_log_object`]) — is written by the same build as the same principal, so one
+/// construction serves all of them.
+pub(super) fn upload_client(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    identity: Option<&UploadIdentity>,
+) -> ::aws_sdk_s3::Client {
+    match identity.and_then(|identity| identity.session.as_ref()) {
+        Some(session) => ::service_common::s3_client::s3_client_signed_as(
+            callback,
+            region,
+            ::aws_sdk_s3::config::Credentials::new(
+                session.access_key_id.clone(),
+                session.secret_access_key.clone(),
+                Some(session.session_token.clone()),
+                None,
+                BUILD_SESSION_CREDENTIAL_SOURCE,
+            ),
+        ),
+        None => ::service_common::s3_client::s3_client(callback, region),
+    }
 }
 
 /// The `ArtifactsType` whose destination CODEPIPELINE manages: "CODEPIPELINE: The build
@@ -438,7 +483,7 @@ pub async fn upload(
         };
         return ArtifactUpload::Refused(client_error(message));
     }
-    let client = ::service_common::s3_client::s3_client(callback, region);
+    let client = upload_client(callback, region, identity);
     // The objects this upload is made of: one per file for the packaging that produces a
     // folder, and the single archive for the one that produces a ZIP file.
     let objects: Vec<(String, Vec<u8>)> = if destination.zipped {

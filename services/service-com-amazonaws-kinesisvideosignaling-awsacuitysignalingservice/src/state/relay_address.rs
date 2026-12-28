@@ -3,14 +3,12 @@
 //! The ADDRESS the relay URIs of an issued TURN credential set name.
 //!
 //! `IceServer$Uris` is not a label: a WebRTC client takes each URI verbatim and DIALS the
-//! relay it names. So the address has to be one THIS emulator answers on AND one THIS CALLER
-//! can reach. Two failures to avoid, and the second is as total as the first: a host AWS
-//! publishes its own endpoints at, or a host nothing here answers on, resolves nowhere near
-//! this process; and the address of a socket that this process holds in a namespace the caller
-//! is not in — a port published through a mapping or a forwarding front end, where the caller
-//! dials one address and this process is bound on another — answers only where the caller is
-//! not. Either way the client's every relay candidate fails while the answer still promises a
-//! relay there for the reported `Ttl`.
+//! relay it names. So the address has to be one THIS PROCESS ANSWERS ON: a host AWS publishes
+//! its own endpoints at, or a host nothing here answers on, resolves nowhere near this process,
+//! and a PORT no listener of this process holds accepts no connection at all even on a host
+//! that does. Either way the client's every relay candidate fails while the answer still
+//! promises a relay there for the reported `Ttl` — and the failure reads as a relay outage
+//! rather than as a wrong address.
 //!
 //! Which address this emulator ANNOUNCES for a plane served at its FRONT DOOR is one question
 //! with one reading for the whole tree, and it is CALLED here rather than written again
@@ -35,11 +33,24 @@
 //!
 //! The endpoint the request REACHED leads because a relay URI is dialled by the caller that was
 //! just answered, or by a peer it hands the answer to: the one address such a client is known to
-//! reach this emulator at is the one it is already talking to, port included, while the socket
-//! this process reports for itself is spelled in its own namespace and may be unreachable from
-//! the caller's. It is narrowed to a host this process ANSWERS on because the issued set is
-//! RECORDED on the channel and served again inside its `Ttl`: a carried host this process does
-//! not answer on would send a later caller somewhere this emulator is not.
+//! reach this emulator at is the one it is already talking to, port included — a port published
+//! through a mapping or a forwarding front end is reached at the port the CLIENT dialled and not
+//! at the one this process bound behind it, so that half of the address is the caller's to state.
+//! It is narrowed to a host this process ANSWERS on because the issued set is RECORDED on the
+//! channel and served again inside its `Ttl`: a carried host this process does not answer on
+//! would send a later caller somewhere this emulator is not.
+//!
+//! What a DIALLED address needs on top of that reading is a PORT IN EVERY CASE, because a client
+//! dials a relay at exactly the port its URI names and an address that states none would be
+//! dialled on the port the scheme implies. That completion is this module's own, because the
+//! reading above answers which authority is announced and not which port a portless one means,
+//! and it names the port THIS PROCESS IS SERVED ON ([`published_front_door_port`], the post-bind
+//! port off the base above) — a port a listener of this process actually holds — falling back to
+//! the port `https` implies ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`])
+//! only where this process published no port of its own at all. Nothing a request STATED is
+//! replaced: completing a portless address with the scheme's default while the core published a
+//! port announces a relay at a port nothing here accepts on, which is the failure this module
+//! exists to avoid.
 //!
 //! It is the emulator's OWN FRONT DOOR that is named, not the socket this service opens for
 //! a channel's peers ([`super::wss_endpoint`]): that one serves one protocol to a peer
@@ -76,13 +87,17 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 /// The first two readings and the order between them are the tree's own
 /// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`], the
 /// reading for an address that is RECORDED and handed to later callers, which the issued
-/// credential set is), so this module holds no second copy of them. What it adds is what a
-/// DIALLED address needs on top of a fetched one:
+/// credential set is), so this module holds no second copy of them, and nothing a request
+/// STATED is replaced. What it adds is what a DIALLED address needs on top of a fetched one:
 ///
-/// * a PORT in every case, because a client dials a relay at exactly the port its URI names —
-///   an authority stating none is dialled on the port `https` implies
-///   ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]), which is where an
-///   `https` endpoint carrying no port of its own is reached;
+/// * a PORT in every case, because a client dials a relay at exactly the port its URI names.
+///   An address that STATES one is announced with it: that is the port the client reached this
+///   emulator at, through whatever mapping or front end carries it, and the only port such a
+///   caller is known to be able to dial. An address that states NONE is completed with the port
+///   THIS PROCESS IS SERVED ON ([`published_front_door_port`]) — a port a listener of this
+///   process holds — and only with the port `https` implies
+///   ([`::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT`]) where this process
+///   published no port of its own either;
 /// * nothing that is no address of this process at all
 ///   ([`::service_common::data_plane_addressing::authority_names_a_bound_socket`]): an
 ///   authority naming no host, a port no socket can hold, or the host a process served on no
@@ -91,36 +106,59 @@ const RELAY_TRANSPORTS: [(&str, &str); 3] = [("turn", "udp"), ("turns", "udp"), 
 #[must_use]
 pub fn relay_authority(parts: &::http::request::Parts, served_base: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
-    dialable_authority(&addressing::announced_bound_emulator_authority(
-        parts,
-        served_base,
-    ))
+    dialable_authority(
+        &addressing::announced_bound_emulator_authority(parts, served_base),
+        published_front_door_port(served_base),
+    )
     .filter(|authority| addressing::authority_names_a_bound_socket(authority))
     .unwrap_or_else(configured_authority)
 }
 
-/// `authority` as the host and port a client DIALS a relay at: its host, and the port it states
-/// or the one `https` implies for an authority stating none.
+/// The port THIS PROCESS IS SERVED ON: the one the core bound for the data plane and PUBLISHED
+/// post-bind, read off the base [`::smithy_server_runtime::OperationContext::endpoint`] reports
+/// ([`::service_common::data_plane_addressing::served_endpoint_authority`]).
 ///
-/// `None` for a value naming no host, and for one whose stated port no socket can hold —
-/// neither is an address of this process, so the next reading of where this emulator answers is
-/// taken instead.
-fn dialable_host_and_port(authority: &str) -> Option<(String, u16)> {
+/// `None` where this process published no port of its own — served on no socket at all, a base
+/// carrying no port, or one stating a value no port can hold — so there is no port of this
+/// process to complete a portless address with.
+///
+/// This is deliberately not what
+/// [`::service_common::data_plane_addressing::reached_emulator_host_and_port`] reports for a
+/// portless authority, which is the port the SCHEME implies: that reading answers for a resource
+/// whose host and port are separate members and whose port is the protocol's own, while an
+/// announced value a client DIALS has to name a port something here accepts on. Harmonise them
+/// only by moving this completion up, never by taking the scheme's default here.
+fn published_front_door_port(served_base: &str) -> Option<u16> {
+    use ::service_common::data_plane_addressing as addressing;
+    let served = addressing::served_endpoint_authority(served_base)?;
+    let published = addressing::addressed_port(Some(served.as_str()))?;
+    u16::try_from(published).ok()
+}
+
+/// `authority` as the host and port a client DIALS a relay at: its host, the port it STATES, and
+/// `published` — the port this process is served on — for a value that states none.
+///
+/// A portless value on a process that published no port either is dialled where `https` implies,
+/// which is the one port such an address can mean at all.
+///
+/// `None` for a value naming no host, and for one whose stated port no socket can hold — neither
+/// is an address of this process, so the configured address is taken instead.
+fn dialable_host_and_port(authority: &str, published: Option<u16>) -> Option<(String, u16)> {
     use ::service_common::data_plane_addressing as addressing;
     let host = addressing::host_only(authority);
     if host.is_empty() {
         return None;
     }
     let port = match addressing::addressed_port(Some(authority)) {
-        None => addressing::IMPLICIT_HTTPS_PORT,
         Some(stated) => u16::try_from(stated).ok()?,
+        None => published.unwrap_or(addressing::IMPLICIT_HTTPS_PORT),
     };
     Some((host.to_string(), port))
 }
 
 /// [`dialable_host_and_port`] as the ONE value a URI carries.
-fn dialable_authority(authority: &str) -> Option<String> {
-    let (host, port) = dialable_host_and_port(authority)?;
+fn dialable_authority(authority: &str, published: Option<u16>) -> Option<String> {
+    let (host, port) = dialable_host_and_port(authority, published)?;
     Some(::service_common::data_plane_addressing::host_port_authority(
         &host, port,
     ))
@@ -243,7 +281,8 @@ mod tests {
     /// — the emulator's own endpoint THIS request reached, port and all, where this process
     /// answers on the host it names; else the front door the core published post-bind; else the
     /// address it is configured to serve on — and a port is always named, because a client dials
-    /// one.
+    /// one: the port the address STATES, else the port this process is served on, else the one
+    /// `https` implies.
     ///
     /// The rows differ along the addressing the request carries (none at all, the served
     /// endpoint itself, another port of this emulator, a loopback name, a bracketed IPv6
@@ -304,11 +343,11 @@ mod tests {
                 expected: "127.0.0.1:9443".to_string(),
             },
             Row {
-                case: "an addressing naming no port is dialled on the https port",
+                case: "an addressing naming no port takes the port this process is served on",
                 addressed: Some("localhost"),
                 forwarded: None,
                 base: "https://127.0.0.1:9443",
-                expected: "localhost:443".to_string(),
+                expected: "localhost:9443".to_string(),
             },
             Row {
                 case: "the address a front end states its client dialled it at",
@@ -341,7 +380,7 @@ mod tests {
                 expected: "127.0.0.1:35713".to_string(),
             },
             Row {
-                case: "a served base naming no port is dialled on the https port",
+                case: "a served base naming no port, addressed at none either: the https port",
                 addressed: None,
                 forwarded: None,
                 base: "https://localhost",
@@ -362,8 +401,8 @@ mod tests {
                 expected: configured,
             },
             Row {
-                case: "a served base stating a value no port can hold: the endpoint the \
-                       request reached",
+                case: "a served base stating a value no port can hold: the port the request \
+                       stated, the only one known",
                 addressed: Some("127.0.0.1:18443"),
                 forwarded: None,
                 base: "https://127.0.0.1:70000",
@@ -394,6 +433,26 @@ mod tests {
                 "case {case:?}: the relay authority must name a socket of the interface this \
                  emulator is bound on, got {resolved:?}"
             );
+            // A PORT is always named, and it is never the one `https` merely implies while
+            // this process is served on a port of its own.
+            let announced =
+                ::service_common::data_plane_addressing::addressed_port(Some(resolved.as_str()));
+            assert!(
+                announced.is_some(),
+                "case {case:?}: the relay authority must name the port a client dials, got \
+                 {resolved:?}"
+            );
+            let implied =
+                i32::from(::service_common::data_plane_addressing::IMPLICIT_HTTPS_PORT);
+            if announced == Some(implied) {
+                let published = published_front_door_port(base);
+                assert!(
+                    published.is_none_or(|published| i32::from(published) == implied),
+                    "case {case:?}: an address stating no port must be completed with the port \
+                     this process is served on ({published:?}), not the one https implies, got \
+                     {resolved:?}"
+                );
+            }
         }
     }
 
@@ -488,6 +547,48 @@ mod tests {
                 "case {addressed:?}: the relay authority must not name the host an unserved \
                  base reports, got {resolved:?}"
             );
+        }
+    }
+
+    /// RULE, on the completion this module adds to the announced authority: an address that
+    /// states NO port of its own is dialled on the port THIS PROCESS IS SERVED ON, not on the
+    /// one `https` merely implies — so such an answer never promises a relay, for the whole
+    /// reported `Ttl`, at a port no listener of this process holds. An address that STATES a
+    /// port keeps it: that is the port its client reached this emulator at.
+    ///
+    /// The rows span what a call states (no port at all, one below the ephemeral range, two
+    /// ephemeral ones, the served port itself) against the ports this process can be served on
+    /// (the well-known default, an ephemeral one, a low one), and along where the call states
+    /// it: the `Host` the client wrote and a front end's statement about its own client.
+    #[test]
+    fn an_address_stating_no_port_is_dialled_on_the_port_this_process_is_served_on() {
+        for served in [9297u16, 35713, 1024] {
+            let base = format!("https://127.0.0.1:{served}");
+            for stated in ["", ":9463", ":31001", ":45037", &format!(":{served}")] {
+                let addressed = format!("127.0.0.1{stated}");
+                // A stated port is the client's own address and is kept; a call that states
+                // none is completed with the port this process is served on.
+                let expected = match stated.is_empty() {
+                    true => format!("127.0.0.1:{served}"),
+                    false => addressed.clone(),
+                };
+                for by_a_front_end in [false, true] {
+                    let parts = match by_a_front_end {
+                        true => request_parts(Some("127.0.0.1:18443"), Some(&addressed)),
+                        false => request_parts(Some(&addressed), None),
+                    };
+                    let case = format!(
+                        "a call stating {addressed:?} (front end: {by_a_front_end}) on a process \
+                         served at {served}"
+                    );
+                    let resolved = relay_authority(&parts, &base);
+                    assert_eq!(
+                        resolved, expected,
+                        "case {case:?}: expected the relay authority {expected:?}, got \
+                         {resolved:?}"
+                    );
+                }
+            }
         }
     }
 

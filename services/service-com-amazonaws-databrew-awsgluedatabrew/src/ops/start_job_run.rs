@@ -18,10 +18,12 @@
 //! ([`crate::state::JobRunRecord::finish`]) — nothing is ever reported for work that did
 //! not run, and the objects a `SUCCEEDED` run wrote are in Amazon S3 by the time the id
 //! reaches the caller. The run itself is IN FLIGHT for the span a started DataBrew run is
-//! in flight for ([`crate::state::JobRunRecord::advance_to`]), not for the microseconds
-//! this emulator spent computing what the run produced: a client that starts a run and acts
-//! straight after still observes the run in flight and the refusal that window carries.
-//! Nothing sleeps, in the handler or in the task.
+//! in flight for, counted from the instant its work answered
+//! ([`crate::state::JobRunRecord::advance_to`]) rather than from the start that asked for
+//! it: whatever performing the run cost — microseconds or longer than that span — the run
+//! is still in a non-terminal state when the `RunId` reaches the caller, so a client that
+//! starts a run and acts straight after still observes the run in flight and the refusal
+//! that window carries. Nothing sleeps, in the handler or in the task.
 //!
 //! The run belongs to the JOB rather than to this request: the task performing it outlives
 //! a caller that stops waiting for the answer, so an abandoned or timed-out start still

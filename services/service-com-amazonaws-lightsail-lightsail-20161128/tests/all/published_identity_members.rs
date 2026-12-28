@@ -82,8 +82,12 @@ enum Backing {
     /// `ipAddress`.
     ReservedAddress,
     /// The backing service addresses the resource by the NAME the Lightsail
-    /// resource carries — an SSH key pair, a DNS zone.
+    /// resource carries — an SSH key pair.
     Name,
+    /// A resource the Lightsail service RUNS for the account in an account of
+    /// its own — the DNS zone a domain's recordsets live in — which that service
+    /// holds under an identifier the Lightsail service gave it.
+    DnsZone,
 }
 
 impl Backing {
@@ -99,6 +103,7 @@ impl Backing {
                 .unwrap_or_else(|| panic!("expected a reserved address, got {reported:?}"))
                 .to_string(),
             Self::Name => name.to_string(),
+            Self::DnsZone => state::backing_dns_zone_id(id),
         }
     }
 }
@@ -329,8 +334,9 @@ const ROWS: &[Row] = &[
         arn_resource_type: "Domain",
         arn_region: "global",
         call_region: "us-east-1",
-        // A DNS zone is addressed by the domain name it is a zone for.
-        backing: Backing::Name,
+        // A DNS zone is held under the identifier the service that holds it gave
+        // it, not under the domain name it is a zone for.
+        backing: Backing::DnsZone,
     },
 ];
 

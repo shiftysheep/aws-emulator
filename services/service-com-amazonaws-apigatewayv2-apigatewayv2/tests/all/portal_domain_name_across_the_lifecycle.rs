@@ -9,16 +9,15 @@
 //! `UpdatePortal` whose member was asserted by SHAPE rather than by value):
 //!
 //! > A member a service GENERATES and MANAGES as the DOMAIN a resource's own plane is reached
-//! > at carries a portless, multi-label NAME of that resource which THIS emulator answers that
-//! > plane for — never the `host:port` of the
+//! > at carries the address THIS emulator answers that plane at — the `host:port` of the
 //! > listener the core opened for the resource
 //! > (`crate::portal_lifecycle::assert_announced_default_domain`, the tree's one reading of that
 //! > for this member). Here the member is
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName`, "the portal default domain name.
 //! > This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is settled ONCE
-//! > from the portal's own id and Region and is therefore a fact of the RECORD: no view of the
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is settled ONCE,
+//! > by the create, and is therefore a fact of the RECORD: no view of the
 //! > portal
 //! > substitutes the authority the reading call reached this emulator at, and no work the service
 //! > carries out on the portal afterwards — a preview, a publish, a take-down, a delete — moves

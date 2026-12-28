@@ -935,6 +935,22 @@ pub fn to_unix_millis(at: SystemTime) -> i64 {
     i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// An instant as a STRING-typed member states it: the whole milliseconds since the epoch
+/// [`to_unix_millis`] counts, written out in decimal.
+///
+/// RECORDED form: a member the published wire model does not declare is answered in the form
+/// the service really issues it in, and the instant this API carries in such a member
+/// (`SourceControlDetails$LastSyncTimestamp`) is a STRING of epoch milliseconds — not the
+/// epoch-seconds JSON number its MODELLED timestamp members serialise to
+/// ([`to_date_time`]). Rendering it here, rather than storing a timestamp and hoping a
+/// serializer spells it differently, is what keeps the two forms apart: a modelled
+/// `Timestamp` member stays a number of seconds, and a string-typed member carries the count
+/// of milliseconds as text, at the same resolution every other instant of this crate is
+/// reduced to.
+pub fn to_instant_string(at: SystemTime) -> String {
+    to_unix_millis(at).to_string()
+}
+
 /// How many digits the instant part of a continuation token is padded to, so the token
 /// orders the same way as a string as the instant it names orders as a number. Twenty
 /// digits hold any nanosecond count this clock can report.

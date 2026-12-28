@@ -36,6 +36,10 @@
 
 use std::collections::BTreeMap;
 
+// The civil date a seeded record states it became available for fulfillment, written as a
+// date literal and checked when this crate compiles.
+use ::time::macros::date;
+
 /// The per-category tier of the seeded catalog, which is what makes a search over the whole
 /// catalog and a facet-refined one alike continuable.
 mod taxonomy_rows;
@@ -92,6 +96,13 @@ mod seller_publishing;
 /// The identifier this catalog issues for one fulfillment option of a product, which carries
 /// nothing of the product it fulfils or the route it delivers.
 mod fulfillment_option_identity;
+
+/// The date a seeded record states its product became available for fulfillment, and the
+/// instant that stated date is stored as — which is what every fulfillment option's
+/// `availableFromTime` reports.
+mod availability;
+pub(crate) use availability::available_for_fulfillment_on;
+
 mod breadth_rows;
 pub(crate) use breadth_rows::*;
 
@@ -600,25 +611,6 @@ pub fn now_secs() -> i64 {
             .unwrap_or(0),
     )
     .unwrap_or(0)
-}
-
-/// The instant the FIRST record of this catalog became available for fulfillment:
-/// `2023-11-07T00:00:00Z`, as seconds since the Unix epoch.
-///
-/// A stored instant rather than one read off the clock, because that is what the member it
-/// feeds reports: `availableFromTime` is "[t]he date and time when the SaaS product became
-/// available for fulfillment" (`smithy_query(query="shape",shape="SaasFulfillmentOption")`) — a
-/// fact about the RECORD, not about when the record is read. Derived from the clock it would
-/// move with every call and every boot, so a client that sorts or filters by availability, or
-/// renders "available since", would report the moment of the call for every product.
-const FULFILLMENT_EPOCH: i64 = 1_699_315_200;
-
-/// The instant the records of catalog block `sequence` became available for fulfillment: the
-/// catalog's own availability epoch plus one day per block, so each record block carries a
-/// distinct stored instant that is the same on every boot and in the past however long the
-/// process has been running.
-fn available_for_fulfillment_since(sequence: usize) -> i64 {
-    FULFILLMENT_EPOCH + i64::try_from(sequence).unwrap_or(0) * DAY
 }
 
 /// Translatable text of a catalog record.
@@ -3034,7 +3026,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Register with your AWS account, then invite your analysts from the \
                          Acme console.",
                     ),
-                    available_for_fulfillment_since(1),
+                    available_for_fulfillment_on(date!(2022-05-17)),
                 )
                 .translate(
                     "fr",
@@ -3049,7 +3041,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Amazon API Gateway",
                         "Fronts the Acme Analytics REST API.",
                     )],
-                    available_for_fulfillment_since(1),
+                    available_for_fulfillment_on(date!(2022-05-17)),
                     // The one option of this catalog an agent can transact with: it accepts
                     // the x402 payment protocol, which is what its listing reports as a
                     // payment protocol it supports.
@@ -3236,7 +3228,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Launch the AMI into the inspection subnet, then adopt the instance from \
                      the Nimbus console.",
                     "c6i.2xlarge",
-                    available_for_fulfillment_since(2),
+                    available_for_fulfillment_on(date!(2023-02-09)),
                 ),
                 cloudformation_option(
                     &issued_fulfillment_option_id("0004-firewall-cfn"),
@@ -3245,7 +3237,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                     "Deploy the stack into the VPC whose edge you want inspected.",
                     "A highly available pair of firewall appliances behind a Gateway Load \
                      Balancer.",
-                    available_for_fulfillment_since(2),
+                    available_for_fulfillment_on(date!(2023-02-09)),
                 ),
                 ec2_image_builder_option(
                     &issued_fulfillment_option_id("0005-firewall-component"),
@@ -3743,7 +3735,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Grant the collector read-only access to your backup inventories, \
                          then open the Vertex console.",
                     ),
-                    available_for_fulfillment_since(7),
+                    available_for_fulfillment_on(date!(2024-09-03)),
                 ),
                 professional_services_option(&issued_fulfillment_option_id("0014-backup-onboarding")),
             ],
@@ -4118,6 +4110,9 @@ fn seed_breadth(state: &mut ComAmazonawsMarketplacediscoveryAwsmarketplacediscov
             promotional_media: row.promotional_media,
             categories: row.categories,
             fulfillment: row.fulfillment,
+            // The date the ROW states its product became available for fulfillment, which is
+            // a fact about that product rather than about where its records sit here.
+            available_from: row.available_from,
             highlights: row.highlights,
             seller: BREADTH_SELLERS[index % BREADTH_SELLERS.len()],
             // The pricing the ROW states: how that kind of record is sold and what its
@@ -4167,6 +4162,13 @@ pub(crate) struct CatalogRow<'a> {
     /// The `FulfillmentOptionType`s its single product is fulfilled through: the options
     /// the record offers.
     pub fulfillment: &'a [&'a str],
+    /// The date this row's product became available for fulfillment, which every option of
+    /// the record reports as its `availableFromTime` ([`available_for_fulfillment_on`]).
+    ///
+    /// Stated by the row rather than derived from `sequence`, because it is a fact about the
+    /// product: a record keeps the date it states wherever it sits in the catalog, and two
+    /// records that state one date report one instant.
+    pub available_from: ::time::Date,
     /// The key features the record offers customers, which both its listing and its product
     /// report as `highlights` ("A list of key features that the listing offers to
     /// customers", `HighlightList` @length ..10).
@@ -4333,7 +4335,7 @@ fn seed_rows(
                             )),
                             row.name,
                             slug,
-                            available_for_fulfillment_since(sequence),
+                            available_for_fulfillment_on(row.available_from),
                         )
                     })
                     .collect(),

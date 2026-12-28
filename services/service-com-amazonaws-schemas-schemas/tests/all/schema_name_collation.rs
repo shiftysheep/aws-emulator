@@ -364,13 +364,14 @@ async fn the_published_catalogue_is_served_in_the_collated_order() {
     // And the recorded run itself: the page the recording resumes opens with this
     // source's whole CloudTrail-delivered block, the legacy capital-`V` spelling first.
     assert_eq!(
-        both[..plans_from.min(7)].to_vec(),
+        both[..plans_from.min(8)].to_vec(),
         vec![
             "aws.autoscaling@AWSAPICallViaCloudTrail".to_string(),
             "aws.autoscaling@AWSAPICallviaCloudTrail".to_string(),
             "aws.autoscaling@AWSConsoleActionviaCloudTrail".to_string(),
             "aws.autoscaling@AWSConsoleSignInviaCloudTrail".to_string(),
             "aws.autoscaling@AWSInsightviaCloudTrail".to_string(),
+            "aws.autoscaling@AWSMcpEventviaCloudTrail".to_string(),
             "aws.autoscaling@AWSNetworkActivityEventviaCloudTrail".to_string(),
             "aws.autoscaling@AWSServiceEventviaCloudTrail".to_string(),
         ],

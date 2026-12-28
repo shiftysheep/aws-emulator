@@ -894,20 +894,19 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // `ListCommonControls` page narrowed to this objective carries (recorded in
             // PUBLISHED_CATALOG_IDENTIFIERS below), so every record below is served under one
             // of them and none under an identifier this project derived. That page names the
-            // records served under ten of those identifiers — "Secrets complexity
+            // records served under those identifiers — "Secrets complexity
             // requirements policies", "Risk-based authentication", "Non-privileged account
             // permissions and management", "Segregation of duties (SoD)", "Administrative
             // account password management", "Privileged account permissions and management",
             // "Secrets expiration and rotation policies", "Multi-factor authentication
-            // (MFA)", "Secrets generation and vaulting" and "Access control segmentation" —
+            // (MFA)", "Secure session management", "Secrets generation and vaulting" and
+            // "Access control segmentation" —
             // and quotes the paragraph of each in full, so each carries the library's own
             // name and its whole paragraph, keyed to THAT identifier and never to a
             // neighbour's: a record read off a neighbour's row inverts what a given ARN
             // requires, and a paragraph clipped to its opening clause re-publishes control
-            // text the library never published. The library's wording for the remaining
-            // record this crate does not hold, so it carries its subject — the management of
-            // an authenticated session, within this objective's own published scope — written
-            // in the library's voice. Federation and single sign-on are not published here at
+            // text the library never published. Federation and single sign-on are not
+            // published here at
             // all: the library publishes that subject under the identity-management objective
             // above, and serving it twice would hand a client two entries where the library
             // publishes one.
@@ -960,16 +959,14 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Multi-factor authentication (MFA)",
                         "Require multi-factor authentication for user identity verification using multiple evidence types: something they know (password), have (token/smartcard), or are (biometrics). Use to layer defense between networks, systems, or applications.",
                     ),
-                    // The one record of this set whose published PARAGRAPH this crate does
-                    // not hold: the recorded page names the record the library keys to this
-                    // identifier, so the name below is the library's own, while the sentence
-                    // below is that record's subject — the management of an authenticated
-                    // session — written in the library's voice rather than quoted, and is
-                    // never another record's text.
+                    // The session-management record of this set, under the identifier the
+                    // recorded page keys it to and with the library's own name and
+                    // paragraph: the page quotes the paragraph in full, so it is served
+                    // verbatim rather than paraphrased.
                     (
                         "secure-session-management",
                         "Secure session management",
-                        "Define and implement secure session management processes, including terminating a session after a defined period of inactivity or at a maximum session lifetime, and re-authenticating before a session is resumed.",
+                        "Manage user sessions securely, including the length of time a session can remain active, and how often users must re-authenticate.",
                     ),
                     // The secrets-generation record of this set, under the identifier the
                     // recorded page keys it to and with the library's own name and paragraph.
@@ -1547,6 +1544,27 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the MEASUREMENT of incident management — how long a
+            // response took, how many incidents were resolved and what the root-cause work
+            // found — as a further objective of this domain, under the identifier recorded
+            // in PUBLISHED_CATALOG_IDENTIFIERS below: a recorded `ListObjectives` page
+            // carries that identifier under the name below, with this domain and the
+            // paragraph below, which the page quotes as it ends, without a closing full
+            // stop.
+            //
+            // Its common-control set is left EMPTY: the library publishes records under it,
+            // but no recorded response this project holds names one of them, and `Arn`,
+            // `Name` and `Description` are all `@required` on a common-control summary, so
+            // a record whose published identity and wording are both unknown has nothing to
+            // be served with. The objective itself is served because its own published
+            // identity and wording ARE known, and a client joining on the objective ARN a
+            // recorded page carries needs the objective to resolve.
+            (
+                "incident-metrics-and-continuous-improvement",
+                "Incident metrics and continuous improvement",
+                "This control objective focuses on measuring and tracking incident management performance, such as incident response times, incident resolution rates, and root cause analysis outcomes",
+                &[],
+            ),
         ],
     ),
     // The library's own paragraph for this domain, as a recorded response of `ListDomains`
@@ -2022,6 +2040,14 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         OBJECTIVE,
         "incident-reporting-and-communication",
         "a6ihee17qsvu28p9orr72ri00",
+    ),
+    // The fifth objective the library publishes under the incident management domain: the
+    // measurement of incident management performance. A recorded `ListObjectives` page
+    // carries this identifier under that objective's name, with this domain.
+    (
+        OBJECTIVE,
+        "incident-metrics-and-continuous-improvement",
+        "710tiwdcbaqxcewwfhpfu40xx",
     ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.

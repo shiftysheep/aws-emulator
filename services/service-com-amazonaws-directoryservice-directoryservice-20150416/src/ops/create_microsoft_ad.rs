@@ -26,15 +26,16 @@
 //! and gives each controller an address out of its own subnet's CIDR block — the addresses
 //! `DescribeDirectories` reports as `DnsIpAddrs`.
 //!
-//! The create also provisions the network the controllers sit behind: the domain controller
-//! security group is created in the service that OWNS security groups, in the VPC those
-//! subnets belong to ([`crate::state::provision_controllers_group`]), and the id it minted is
-//! recorded on the directory — the `VpcSettings.SecurityGroupId` every reporting operation
-//! then names. The controllers are placed ON that network too: one network interface per
-//! resolved subnet is created in the service that OWNS network interfaces
-//! ([`crate::state::provision_server_interfaces`]), in that subnet, carrying that group and
-//! the address the subnet's controller answers DNS at, so a client reading the directory's
-//! network off EC2 finds the interfaces its servers really answer on.
+//! The create also starts the network the controllers sit behind, in the window the BUILD owes
+//! rather than inside this call ([`crate::state::start_directory_network_build`]): the domain
+//! controller security group is created in the service that OWNS security groups, in the VPC
+//! those subnets belong to, and the id it minted lands on the directory — the
+//! `VpcSettings.SecurityGroupId` every reporting operation then names. The controllers are
+//! placed ON that network too: one network interface per resolved subnet is created in the
+//! service that OWNS network interfaces, in that subnet, carrying that group and the address
+//! the subnet's controller answers DNS at, so a client reading the directory's network off EC2
+//! finds the interfaces its servers really answer on. Both land while the directory is still
+//! walking the stage chain below, because both exist for servers that are still coming up.
 //!
 //! The directory is persisted in the modelled `Requested` stage, and the stage the create
 //! owes is the CHAIN a build goes through: `Creating` once
@@ -291,6 +292,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has to be in. Read before the placement is moved into the record below.
         let subnet_networks = resolved_subnets.networks;
         let placement_vpc = crate::state::placement_vpc_id(&subnet_networks);
+        // The same placement, for the build the create hands off below: the record keeps the
+        // one the create resolved, and the build asks the services that own the network for
+        // one interface per subnet of it.
+        let build_subnets = subnet_networks.clone();
 
         // Nothing caller-sized reaches the store unchecked: the tag list is bounded
         // before the store lock is taken at all. `CreateMicrosoftAD` models no
@@ -345,36 +350,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The directory's domain controllers sit behind a security group Directory Service
         // provisions for them — `DirectoryVpcSettingsDescription$SecurityGroupId`, "the
-        // domain controller security group identifier for the directory". A security group is
-        // Amazon EC2's resource, so it is CREATED THERE, in the VPC the subnets resolved
-        // above belong to, and the id EC2 minted is what this directory reports: the group a
-        // client authorizes traffic to the directory's servers against is one the owner of
-        // security groups really holds. `None` where there was no resolved placement to put a
-        // group in, so nothing is reported that names no group anywhere.
-        let security_group_id = crate::state::provision_controllers_group(
-            ctx,
-            &region,
-            &directory_id,
-            placement_vpc.as_deref(),
-        )
-        .await;
-
-        // The servers themselves are placed ON that network: Directory Service "creates a
-        // directory server and a DNS server in each of these subnets"
-        // (`DirectoryVpcSettings$SubnetIds`), and a server on a VPC subnet answers on an
-        // elastic network interface there. A network interface is Amazon EC2's resource, so
-        // each one is CREATED THERE — one per resolved subnet, in that subnet, carrying the
-        // group provisioned above and the address that subnet's server answers DNS at — and
-        // the identifiers EC2 minted are recorded on the directory, which is what the
-        // teardown releases again.
-        let provisioned_network_interfaces = crate::state::provision_server_interfaces(
-            ctx,
-            &region,
-            &directory_id,
-            &subnet_networks,
-            security_group_id.as_deref(),
-        )
-        .await;
+        // domain controller security group identifier for the directory" — and each of those
+        // servers answers on a network interface of the subnet it was placed in. Both are
+        // Amazon EC2's resources and both exist because the SERVERS do, so they are created
+        // there in the window this create's build owes rather than inside the call that starts
+        // it, and the ids EC2 minted land on the record while the directory is still being
+        // built ([`crate::state::start_directory_network_build`]). Nothing is asked for where
+        // there was no resolved placement to put them in, so nothing is reported that names no
+        // resource anywhere.
+        let security_group_id = None;
+        let provisioned_network_interfaces = ::std::collections::BTreeMap::new();
 
         let mut store = state.lock();
         let seq = store.next_seq();
@@ -547,9 +532,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             inventory.record_in_service_at(&directory_id, crate::state::directory_active_at(now));
         }
 
-        Ok(CreateMicrosoftADOutput {
+        let answered = CreateMicrosoftADOutput {
             directory_id: Some(stored.directory_id.clone()),
-        })
+        };
+        // The record is persisted, so the build it owes can now be started: the group the
+        // directory's domain controllers sit behind and the interface each of those servers
+        // answers on are made in the services that OWN them, and the ids and addresses those
+        // owners minted land on this record while the directory is still walking the stage
+        // chain above. Started with the store RELEASED, so no guard is held across the hops.
+        drop(store);
+        crate::state::start_directory_network_build(
+            &self.engine,
+            ctx.callback(),
+            crate::state::DirectoryNetworkBuild {
+                directory_id,
+                region,
+                vpc_id: placement_vpc,
+                subnet_networks: build_subnets,
+            },
+        );
+
+        Ok(answered)
     }
 }
 

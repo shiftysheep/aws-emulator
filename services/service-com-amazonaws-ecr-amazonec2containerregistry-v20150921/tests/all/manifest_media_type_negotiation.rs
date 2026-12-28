@@ -193,7 +193,7 @@ async fn an_image_is_served_in_a_schema_the_request_accepts() {
         }],
     });
     let list_digest = given_pushed(&router, case, repository, &list, "list").await;
-    let untyped = json!({"schemaVersion": 1, "name": repository});
+    let untyped = json!({"schemaVersion": 1, "name": repository, "fsLayers": [{}]});
     let untyped_digest = given_pushed(&router, case, repository, &untyped, "untyped").await;
 
     // (case, the stored image, what the request accepts, the document served, the media

@@ -258,15 +258,21 @@ fn clause(violation: &Violation) -> String {
         }
     }
     let member = published_path(&violation.path);
-    // The entry-count CEILING of a collection this service polices itself is published under
+    // How many entries a collection this service polices ITSELF may carry is published under
     // the name the service documents that collection by, and stated as a sentence of its own
-    // ([`CEILINGS_PUBLISHED_AS`]).
-    if let ViolationKind::MaxLength(max) = &violation.kind {
-        if let Some(published) = ceiling_published_as(&violation.path) {
-            return stated(
-                published,
-                &format!("Must have length less than or equal to {max}"),
-            );
+    // ([`ENTRY_COUNTS_PUBLISHED_AS`]): the ceiling as the count it may not pass, and a floor
+    // of one entry as the requirement that the collection carry something at all — which is
+    // what that floor says, so it is what the sentence says.
+    if let Some(published) = entry_count_published_as(&violation.path) {
+        match &violation.kind {
+            ViolationKind::MaxLength(max) => {
+                return stated(
+                    published,
+                    &format!("Must have length less than or equal to {max}"),
+                )
+            }
+            ViolationKind::MinLength(1) => return stated(published, "Must not be empty"),
+            _ => {}
         }
     }
     // The members whose length rule the service states bare — see [`BARE_RULE_PATHS`],
@@ -291,8 +297,8 @@ fn clause(violation: &Violation) -> String {
         }
         // The modelled `@pattern`, stated as the framework states one: the expression the
         // model declares, without the anchoring that makes its match total. The parameters
-        // whose expression this SERVICE checks are stated in its own words instead
-        // ([`own_requirement`]), which is the quoted form.
+        // whose expression this SERVICE checks are stated in that validation's own words
+        // instead ([`own_requirement`]).
         ViolationKind::Pattern(pattern) => ::service_common::validation_message::requirement(
             ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
         ),
@@ -352,11 +358,11 @@ fn published_path(path: &str) -> &str {
         .map_or(path, |(_, published)| *published)
 }
 
-/// The collection members whose entry-count CEILING the service publishes under the name of
-/// the LIST they carry rather than under the wire member name, and that name.
+/// The collection members whose ENTRY COUNT the service publishes under the name of the LIST
+/// they carry rather than under the wire member name, and that name.
 ///
 /// How much one request may carry is a limit the service polices in its own code before it
-/// does the work the request asks for, so it states that ceiling about the value it polices
+/// does the work the request asks for, so it states that bound about the value it polices
 /// — the list of repository names a reader takes — rather than about the position the request
 /// spelled it at, and states it as a sentence of its own, with no leading `Member`. The
 /// sibling private ECR service answers the same ceiling the same way
@@ -364,16 +370,17 @@ fn published_path(path: &str) -> &str {
 /// `SIZE_CEILINGS_ECR_POLICES_ITSELF`); neither service's private helper is reachable from
 /// the other.
 ///
-/// Only the MAXIMUM is such a ceiling: a `@length` minimum says nothing about how much a call
-/// may carry — a list that names nothing asks for nothing — so an empty list keeps the walk's
-/// own clause at the member the request spells, which is where every other modelled bound of
-/// a member is stated ([`clause`]).
-const CEILINGS_PUBLISHED_AS: &[(&str, &str)] = &[("repositoryNames", "RepositoryNameList")];
+/// BOTH bounds of such a member are that code's to state: the maximum is the count a request
+/// may not pass, and a minimum of one entry is the requirement that the list carry an entry at
+/// all, which that code states as the emptiness it is rather than as a length. Every other
+/// collection's entry count keeps the walk's own clause at the member the request spells,
+/// which is where every modelled bound of a member is stated ([`clause`]).
+const ENTRY_COUNTS_PUBLISHED_AS: &[(&str, &str)] = &[("repositoryNames", "RepositoryNameList")];
 
-/// The name the service publishes `path`'s entry-count ceiling at, or `None` when that
-/// member's ceiling is stated at the member itself ([`CEILINGS_PUBLISHED_AS`]).
-fn ceiling_published_as(path: &str) -> Option<&'static str> {
-    CEILINGS_PUBLISHED_AS
+/// The name the service publishes `path`'s entry count at, or `None` when that member's
+/// entry-count bounds are stated at the member itself ([`ENTRY_COUNTS_PUBLISHED_AS`]).
+fn entry_count_published_as(path: &str) -> Option<&'static str> {
+    ENTRY_COUNTS_PUBLISHED_AS
         .iter()
         .find(|(member, _)| *member == path)
         .map(|(_, published)| *published)
@@ -381,13 +388,16 @@ fn ceiling_published_as(path: &str) -> Option<&'static str> {
 
 /// The PARAMETER a violation's path names, as the service's own validation names it: the
 /// last member of the path, with an entry of a collection resolved to the singular parameter
-/// that collection carries ([`ELEMENT_PARAMETERS`]).
+/// that collection carries ([`ELEMENT_PARAMETERS`]) and a member carrying a repository NAME
+/// resolved to the one parameter those names are validated as
+/// ([`REPOSITORY_NAME_PARAMETERS`]).
 ///
 /// The service's own validation is of a VALUE, not of a position: a repository name is
-/// validated as a repository name whether the request carried one or a list of them. So the
-/// parameter it states is the value's own, and the walk's path to it is not part of the
-/// sentence. (A path whose value the service validates ITSELF nowhere falls
-/// through to the modelled clause, which keeps the walk's whole path.)
+/// validated as a repository name whether the request carried one, a list of them, or the
+/// far end of an association. So the parameter it states is the value's own — the singular
+/// name that validation is written about — and neither the walk's path to it nor the wire
+/// member it arrived on is part of the sentence. (A path whose value the service validates
+/// ITSELF nowhere falls through to the modelled clause, which keeps the walk's whole path.)
 fn validated_parameter(path: &str) -> &str {
     if let Some(collection) = ::service_common::validation::list_of_element(path) {
         if let Some((_, parameter)) = ELEMENT_PARAMETERS
@@ -397,7 +407,11 @@ fn validated_parameter(path: &str) -> &str {
             return parameter;
         }
     }
-    path.rsplit_once('.').map_or(path, |(_, member)| member)
+    let member = path.rsplit_once('.').map_or(path, |(_, member)| member);
+    if REPOSITORY_NAME_PARAMETERS.contains(&member) {
+        return REPOSITORY_NAME_PARAMETER;
+    }
+    member
 }
 
 /// The collections whose ENTRY the service's own validation names after the singular
@@ -415,7 +429,9 @@ const ELEMENT_PARAMETERS: &[(&str, &str)] = &[("repositoryNames", REPOSITORY_NAM
 const REPOSITORY_NAME_PARAMETER: &str = "repositoryName";
 
 /// The parameters that carry a repository NAME, which the service validates itself whatever
-/// member the request carried it under.
+/// member the request carried it under — and which it therefore STATES at the one parameter
+/// those names are validated as ([`REPOSITORY_NAME_PARAMETER`], the resolution
+/// [`validated_parameter`] applies).
 const REPOSITORY_NAME_PARAMETERS: &[&str] = &[
     REPOSITORY_NAME_PARAMETER,
     // `AssociateRepositories$associatedRepositoryName` / `Disassociate…` — the other end of
@@ -431,10 +447,20 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// — which leaves the modelled constraint its own clause.
 ///
 /// Each sentence is that validator's, not the framework's: `must …` with no leading `Member`,
-/// and the article the validator itself writes. What each validator checks is its own too —
-/// the repository naming rules are the length FLOOR and the grammar (a name past the ceiling
-/// is refused by the modelled constraint, which states that one), and the registry parameter's
-/// are both bounds of an id-or-alias and the shape of an account id.
+/// the article the validator itself writes, and the delimiters it writes around an expression.
+/// What each validator checks is its own too — the repository naming rules are the length
+/// FLOOR and the grammar (a name past the ceiling is refused by the modelled constraint, which
+/// states that one), and the registry parameter's are both bounds of an id-or-alias and the
+/// shape of an account id.
+///
+/// The two validators word an EXPRESSION differently, and each is reproduced as it words it:
+/// the registry-addressing validator states the expression bare, where the name validator
+/// quotes the one it states. Neither is the framework's `Member must satisfy regular
+/// expression pattern: <expression>`, which every pattern-constrained member NEITHER validator
+/// reads keeps ([`clause`]) — the registry ALIAS, a layer digest, and the opaque identifiers
+/// this service MINTS (an upload session, a publisher report): an identifier the service issued
+/// carries no naming rule of the service's own, only the shape the model declares for it, so
+/// what refuses it is that modelled `@pattern` and the clause says so.
 ///
 /// The image TAG is one of them, for the positions that validation is handed a tag AT
 /// ([`tag_stated_by_the_service`]): the character set a tag is composed of
@@ -447,7 +473,7 @@ const REGISTRY_PARAMETER: &str = "registryId";
 /// path the walk built to the member.
 fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
     match &violation.kind {
-        ViolationKind::MinLength(min) if REPOSITORY_NAME_PARAMETERS.contains(&parameter) => {
+        ViolationKind::MinLength(min) if parameter == REPOSITORY_NAME_PARAMETER => {
             Some(format!("must have length greater than or equal to {min}"))
         }
         ViolationKind::MinLength(min) if parameter == REGISTRY_PARAMETER => {
@@ -462,7 +488,16 @@ fn own_requirement(parameter: &str, violation: &Violation) -> Option<String> {
         {
             Some(crate::state::image_tag::tag_grammar_requirement())
         }
-        ViolationKind::Pattern(pattern) if OWN_EXPRESSION_PARAMETERS.contains(&parameter) => {
+        // The registry a request addresses — the validator that states both of its length
+        // bounds above — states an expression BARE: the sentence ends in the expression
+        // itself, with nothing delimiting it.
+        ViolationKind::Pattern(pattern) if parameter == REGISTRY_PARAMETER => Some(format!(
+            "must satisfy regular expression {}",
+            as_stated(pattern)
+        )),
+        // The naming grammar, stated by the validator that reads a repository NAME, which
+        // delimits the expression it states with quotes.
+        ViolationKind::Pattern(pattern) if parameter == REPOSITORY_NAME_PARAMETER => {
             Some(format!(
                 "must satisfy regular expression '{}'",
                 as_stated(pattern)
@@ -496,25 +531,6 @@ fn tag_stated_by_the_service(path: &str) -> bool {
         Some((carrier, _)) => element_collection(carrier).is_some(),
     }
 }
-
-/// The parameters whose EXPRESSION this service checks itself, and so states in its own words
-/// — the quoted form, over the expression as the service writes it ([`as_stated`]).
-///
-/// The NAMES a caller chooses and the registry it addresses: the repository naming rules and
-/// the shape of an account id are rules the service publishes and reads a request against
-/// itself, so a value outside one is refused in the service's own sentence.
-///
-/// Every other pattern-constrained member keeps the MODELLED clause, stated the way the
-/// framework states a declared constraint (`Member must satisfy regular expression pattern:
-/// <expression>`, [`clause`]) — the registry ALIAS, a layer digest, and the opaque
-/// identifiers this service MINTS (an upload session, a publisher report): an identifier the
-/// service issued carries no naming rule of the service's own, only the shape the model
-/// declares for it, so what refuses it is that modelled `@pattern` and the clause says so.
-const OWN_EXPRESSION_PARAMETERS: &[&str] = &[
-    REPOSITORY_NAME_PARAMETER,
-    "associatedRepositoryName",
-    REGISTRY_PARAMETER,
-];
 
 /// The LIST member whose ELEMENT `path` addresses, when it addresses one and that member is
 /// a list this model declares element constraints for.

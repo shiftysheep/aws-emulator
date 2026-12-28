@@ -30,7 +30,9 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_codepipeline_codepipeline_20150709::state::MAX_TAGS_PER_RESOURCE;
+use service_com_amazonaws_codepipeline_codepipeline_20150709::state::{
+    MAX_TAGS_PER_RESOURCE, UNRESOLVED_EXECUTION_ID,
+};
 
 use crate::pipeline_lifecycle::{build_stage, source_stage, Emulator, ACCOUNT_ID, ROLE_ARN};
 
@@ -213,7 +215,10 @@ async fn a_missing_pipeline_version_names_the_account_the_name_and_the_version()
 }
 
 /// RULE: an execution id that names no execution of the pipeline it was looked up in is
-/// refused with text built from both request members — the id, and the pipeline name.
+/// refused with text built from the pipeline name and the execution the lookup resolved
+/// to — the id as sent where the operation's own member addresses the execution, and the
+/// rendering of an unresolved reference where the id arrived in a FILTER the service
+/// resolves before formatting.
 ///
 /// The rows differ in the shape of the id (an id nothing ever minted, and the id of a
 /// REAL execution of ANOTHER pipeline, which is the "does not belong to the specified
@@ -257,12 +262,13 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
     ];
 
     // (case, the operation, how the request names the execution, the qualifier the
-    // sentence carries)
-    let operations: Vec<(&str, ExecutionRequest, &str)> = vec![
+    // sentence carries, whether the id arrived in a filter the service resolves first)
+    let operations: Vec<(&str, ExecutionRequest, &str, bool)> = vec![
         (
             "GetPipelineExecution",
             |pipeline, id| json!({"pipelineName": pipeline, "pipelineExecutionId": id}),
             "",
+            false,
         ),
         (
             "ListActionExecutions",
@@ -270,6 +276,7 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
                 json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
             },
             "",
+            true,
         ),
         (
             "ListRuleExecutions",
@@ -277,6 +284,7 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
                 json!({"pipelineName": pipeline, "filter": {"pipelineExecutionId": id}})
             },
             "",
+            true,
         ),
         (
             "RollbackStage",
@@ -288,11 +296,12 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
                 })
             },
             "Target ",
+            false,
         ),
     ];
 
     for (id_case, id) in &ids {
-        for (operation, build, qualifier) in &operations {
+        for (operation, build, qualifier, filtered) in &operations {
             let (status, code, message) =
                 refusal(&emulator, operation, &build("left", id)).await;
             assert_eq!(
@@ -301,14 +310,15 @@ async fn an_unknown_execution_names_the_id_and_the_pipeline_it_was_looked_up_in(
                 "case {id_case:?} via {operation}: expected the modelled execution refusal, \
                  got {status} {code} {message:?}"
             );
+            let reported = if *filtered { UNRESOLVED_EXECUTION_ID } else { id };
             assert_eq!(
                 message,
                 format!(
-                    "{qualifier}Pipeline Execution with id '{id}' does not exist in pipeline \
-                     with name 'left'"
+                    "{qualifier}Pipeline Execution with id '{reported}' does not exist in \
+                     pipeline with name 'left'"
                 ),
-                "case {id_case:?} via {operation}: the message is built from the id and the \
-                 pipeline, got {message:?}"
+                "case {id_case:?} via {operation}: the message is built from the pipeline and \
+                 the execution the lookup resolved to, got {message:?}"
             );
         }
     }

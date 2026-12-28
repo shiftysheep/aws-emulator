@@ -227,6 +227,26 @@ pub const PROMPT_ROUTER_TYPE_CUSTOM: &str = "custom";
 /// `bedrock.create-prompt-router-invalid-routing-criteria-rejected`).
 pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 
+/// What a job create of this service answers as its `ConflictException` message for a
+/// `jobName` another job of the account and Region already holds.
+///
+/// RECORDED behaviour, resolved PER API for the reason
+/// [`token_bound_to_another_request_message`] is: the advanced prompt optimization job states
+/// the name it refused (`Job with name '`, `' already exists`, the one variable part being the
+/// name THE REQUEST asked for), while the batch inference job states that the name is in use
+/// and carries no part of the request at all.
+#[must_use]
+pub fn job_name_already_exists_message(operation: &str, job_name: &str) -> String {
+    match operation {
+        "CreateModelInvocationJob" => MODEL_INVOCATION_JOB_NAME_IN_USE.to_string(),
+        _ => format!("Job with name '{job_name}' already exists"),
+    }
+}
+
+/// What `CreateModelInvocationJob` answers for a `jobName` another stored job holds: wholly
+/// FIXED text, naming neither the name it refused nor the job holding it.
+pub const MODEL_INVOCATION_JOB_NAME_IN_USE: &str = "The provided job name is currently in use.";
+
 /// The most prompt routers this account may hold at once, past which a create is
 /// refused with `ServiceQuotaExceededException`.
 ///
@@ -235,27 +255,28 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
-/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
+/// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
 /// under a `promptRouterName` another router of this account and region already holds.
 ///
-/// A message built from the REQUEST: the fixed text is `Failed to create the resource because
-/// the prompt router with name `, ` already exists.` and the closing `.`, and the one variable
-/// part is the name the request asked for — what the refusal states is that the name is taken,
-/// so nothing of the router that holds it is part of it.
+/// A message built from the REQUEST and from STATE: the fixed text is `A router named `,
+/// ` already exists: ` and the closing `.`; the variable parts are the name the request asked
+/// for and the id of the router that already holds it, read off the ARN this store holds that
+/// name under ([`prompt_router_id_of`]).
 ///
 /// RECORDED behaviour, both for the wording and for the CLASS: the name "must be unique within
 /// your Amazon Web Services account in the current region"
 /// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// and Amazon Bedrock reports a create under a name that is taken as a fault of the submitted
-/// name — `ValidationException` (HTTP 400,
-/// `smithy_query(query="operation",operation="CreatePromptRouter")`) — rather than as a
-/// resource-state conflict, whatever the rest of the request asks for.
+/// and Amazon Bedrock reports a create under a name that is taken as the conflict with the
+/// router that holds it — `ConflictException` (HTTP 400, "Error occurred because of a conflict
+/// while performing an operation",
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`) — whatever the rest of
+/// the request asks for.
 #[must_use]
-pub fn prompt_router_already_exists_message(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
+pub fn prompt_router_already_exists_message(
+    prompt_router_name: &str,
+    prompt_router_id: &str,
+) -> String {
+    format!("A router named {prompt_router_name} already exists: {prompt_router_id}.")
 }
 
 /// What this service answers as its `ValidationException` message for a delete addressing a
@@ -1187,6 +1208,18 @@ pub const EVALUATION_MODEL_RESOURCES: &[&str] = &[
     PROMPT_ROUTER_RESOURCE_TYPE,
     DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE,
 ];
+
+/// How an evaluation's `modelIdentifier` that this service resolved to NO model is refused, where
+/// the spelling is not an ARN of a resource type the member is resolved against
+/// ([`EVALUATION_MODEL_RESOURCES`]) — the reading [`UnresolvedModel::UnreadableIdentifier`]
+/// stands for.
+///
+/// RECORDED: the EVALUATION surface words that class exactly as every other model-identifying
+/// member of this service words it — [`INVALID_MODEL_IDENTIFIER_MESSAGE`], one sentence stating
+/// the class with NO variable part, the offending identifier not echoed back. So there is no
+/// evaluation-specific wording at all, and this names the one sentence for the surface that
+/// reads it.
+pub const EVALUATION_MODEL_IDENTIFIER_INVALID_MESSAGE: &str = INVALID_MODEL_IDENTIFIER_MESSAGE;
 
 /// What a create whose artifacts are named by a `modelSourceConfig` answers as its
 /// `ValidationException` message when the request names no role Amazon Bedrock can read

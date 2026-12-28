@@ -439,6 +439,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
+        // A setting the namespace being saved into does not OFFER is answered before the
+        // entries of the settings it does offer are judged: the challenge SDK injection map
+        // belongs to the global namespace alone — "the setting is not available for regional
+        // resources. To configure it, use the CloudFront scope" — so a regional save that
+        // supplies it asks for a field that does not exist there, whichever resource type it
+        // keyed, rather than carrying a bad scope value
+        // (`crate::state::unavailable_field_refusal`). Judged before anything is written, so
+        // the stored document and its lock token are left exactly as they were.
+        if let Some(refusal) = crate::state::unavailable_field_refusal(
+            &input.scope,
+            input.association_config.as_ref(),
+        ) {
+            crate::state::audit(
+                "UpdateWebACL",
+                &input.scope,
+                &input.name,
+                &input.id,
+                &format!(
+                    "WAFInvalidOperationException: {}",
+                    refusal.message.clone().unwrap_or_default()
+                ),
+            );
+            return Err(UpdateWebACLErrorModeled::WAFInvalidOperationException(refusal).into());
+        }
+
         // An `AssociationConfig` keys its settings by RESOURCE TYPE, and a web ACL is only
         // ever put in front of the types its own namespace covers: the same judgement the
         // create path makes, so an update cannot put an entry into a stored web ACL that a

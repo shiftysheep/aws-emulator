@@ -255,13 +255,14 @@ pub use refusals::{
     mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
-    not_null_rule, page_size_below_minimum, prompt_not_found, quoted_constraint_violation_clause,
+    not_null_rule, page_size_below_minimum, prompt_not_found, queue_not_found,
+    quoted_constraint_violation_clause,
     referenced_resource_not_found, resource_in_use, resource_not_found, resource_not_found_of_type,
     resource_not_found_without_a_sentence, security_profile_in_use, security_profile_not_found,
     specified_resource_not_found, stated_constraint_violations, storage_config_not_found,
     storage_type_not_supported,
     user_not_found,
-    value_above_maximum_length,
+    value_above_maximum, value_above_maximum_length,
     value_below_minimum, value_below_minimum_length,
     RetiredInstanceSentence,
     ANALYTICS_NAME_ALREADY_EXISTS_MESSAGE, ANALYTICS_NAME_ALREADY_TAKEN_MESSAGE,
@@ -270,7 +271,8 @@ pub use refusals::{
     INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
     LIMIT_EXCEEDED_MESSAGE,
     MAX_RESULT_100_MAXIMUM,
-    MAX_RESULT_100_MINIMUM, QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
+    MAX_RESULT_100_MINIMUM, MAX_RESULT_500_MAXIMUM, MAX_RESULT_500_MINIMUM,
+    QUEUE_MAX_CONTACTS_MINIMUM, QUEUE_MAX_CONTACTS_PARAMETER,
     QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE,
@@ -410,8 +412,8 @@ pub use security_profiles::{
 mod users;
 pub use users::{
     identity_member_refusal, IdentityMemberRefusal, UserRecord,
-    IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML, USERS_PER_INSTANCE_QUOTA,
-    USER_SEGMENT,
+    IDENTITY_MANAGEMENT_CONNECT_MANAGED, IDENTITY_MANAGEMENT_SAML,
+    LIST_USERS_DEFAULT_PAGE_SIZE, USERS_PER_INSTANCE_QUOTA, USER_SEGMENT,
 };
 
 /// The contacts at an agent's Contact Control Panel and the dismissal that clears one of
@@ -427,10 +429,17 @@ pub use user_contacts::{DismissRefusal, DISMISSED_CONTACTS_PER_USER};
 /// through `crate::state` like everything else here.
 mod resource_search;
 pub use resource_search::{
-    criteria_admits, criteria_admits_dated, date_time_condition_admits, string_condition_admits,
+    criteria_admits, criteria_admits_dated, criteria_admits_typed, date_time_condition_admits,
+    string_condition_admits,
     tag_condition_admits, tag_filter_admits, SearchCriteria, SearchableDates, SearchableFields,
     DEFAULT_DATE_TIME_COMPARISON, DEFAULT_STRING_COMPARISON, SEARCH_CRITERIA_DEPTH,
 };
+
+/// What a search of an instance's QUEUES admits a stored queue by and the page it answers with:
+/// one concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here.
+mod queue_search;
+pub use queue_search::{QUEUE_SEARCH_FIELDS, SEARCH_QUEUES_DEFAULT_PAGE_SIZE};
 
 /// The analytics widgets an instance holds — the visualizations its dashboards render — and
 /// the projections a read, a listing and a search of them report: one concern of its own, so

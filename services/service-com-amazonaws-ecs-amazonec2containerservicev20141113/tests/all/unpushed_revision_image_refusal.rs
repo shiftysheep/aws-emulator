@@ -58,7 +58,8 @@ const PUSHED_TAG: &str = "2.0";
 /// references the registry resolves, not the blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// A manifest this suite never pushes, so the digest it hashes to is a well-formed content

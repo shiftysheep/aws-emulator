@@ -99,7 +99,10 @@ fn header_rows(bucket_name: &str, key: &str) -> Vec<HeaderRow> {
         code: "InvalidRequest",
         message: invalid_header_value_message(mode),
     });
-    for value in ["PER_PART", "composite", "WHOLE_OBJECT"] {
+    // A `ChecksumType` differing from a published value only in CASE names that type rather
+    // than standing outside the set, so it is not a row here (see
+    // `super::multipart_checksum_type`).
+    for value in ["PER_PART", "WHOLE_OBJECT"] {
         rows.push(HeaderRow {
             case: "a checksum type outside ChecksumType on CreateMultipartUpload",
             method: "POST",
@@ -720,14 +723,14 @@ async fn a_location_constraint_the_endpoint_cannot_serve_is_incompatible_with_it
     let router = router();
 
     // The rows differ along WHAT the constraint names: a Region the model publishes that is
-    // not the endpoint's, the legacy alias of such a Region, a value that is no Region at
-    // all, and no constraint at all — every one of which the endpoint reached cannot place a
-    // bucket for.
+    // not the endpoint's, the legacy alias of such a Region, and a value that is no Region at
+    // all — every one of which the endpoint reached cannot place a bucket for. A create that
+    // names NO constraint states its location nowhere, so that endpoint answers it for the BODY
+    // it is missing instead (recorded behaviour, pinned beside this row).
     for (case, constraint) in [
         ("another published Region", Some("us-west-2")),
         ("the legacy alias of another Region", Some("EU")),
         ("a value that is no Region", Some("xx-nowhere-9")),
-        ("no constraint at all", None),
     ] {
         let body = match constraint {
             None => String::new(),
@@ -768,6 +771,29 @@ async fn a_location_constraint_the_endpoint_cannot_serve_is_incompatible_with_it
             refused.error_message()
         );
     }
+
+    // A create that sent NO DOCUMENT at all names no location for that sentence to carry, so
+    // the endpoint answers it for the body it is missing.
+    let bodyless = send_in_region(
+        &router,
+        "ap-south-1",
+        "PUT",
+        "/boundary-constraint-bodyless",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (bodyless.status, bodyless.error_code(), bodyless.error_message()),
+        (
+            400,
+            "MissingRequestBodyError".to_string(),
+            "Request Body is empty".to_string()
+        ),
+        "case \"no constraint at all\": expected the body refusal, got {:?} with body {:?}",
+        (bodyless.status, bodyless.error_code(), bodyless.error_message()),
+        text(&bodyless)
+    );
 
     // The GLOBAL endpoint serves a create for any Region, so there it is the VALUE that is
     // judged: one naming no Region S3 publishes is the other refusal, naming the rejected

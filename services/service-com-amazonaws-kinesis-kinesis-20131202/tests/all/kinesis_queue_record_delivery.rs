@@ -1766,14 +1766,9 @@ const VISIBILITY_TIMEOUT_BOUNDS: (i64, i64) = (0, 43_200);
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
 
 /// The sentence the queue record surface states for a receipt handle it cannot act on that this
-/// queue never issued, where the value is written as no handle of this service at all and the
-/// operation addresses the queue's DEAD-LETTER records: fixed text, quoting nothing of the
-/// request.
-const UNISSUED_HANDLE_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// The sentence the same kind of value earns where the operation addresses the queue's OWN
-/// records. Fixed text as well.
-const UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE: &str = "The input receipt handle is invalid.";
+/// queue never issued, when that value is NO token a receive hands a handle out as
+/// ([`UNISSUED_HANDLE`]): fixed text, quoting nothing of the request, on either record path.
+const UNISSUED_HANDLE_MESSAGE: &str = "The input receipt handle is invalid.";
 
 /// A receipt handle no delivery of any queue was ever issued under — written as no token a
 /// receive hands a handle out as, since it carries a character that encoding never does.
@@ -1933,7 +1928,7 @@ async fn a_visibility_update_reports_each_entrys_own_fault_inside_the_batch() {
             "UpdateQueueRecordsVisibility",
             &live_queue,
             &live_handle,
-            UNISSUED_HANDLE_ON_THE_QUEUE_MESSAGE,
+            UNISSUED_HANDLE_MESSAGE,
         ),
         (
             "the dead-letter record path",

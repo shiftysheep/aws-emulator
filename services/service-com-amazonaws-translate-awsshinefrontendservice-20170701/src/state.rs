@@ -63,6 +63,14 @@ pub mod translation;
 /// by.
 pub mod lexicon;
 
+/// The INPUT FILES a custom terminology and a parallel data resource are each
+/// built from, and the one reading of the three formats they come in.
+pub mod input_files;
+
+/// The parallel data resources `CreateParallelData` imports and
+/// `GetParallelData`, `ListParallelData` and `DeleteParallelData` read back.
+pub mod parallel_data;
+
 /// The bilingual lexicons a translation is read out of, and the lookup over
 /// them.
 pub mod bilingual;
@@ -71,7 +79,11 @@ pub mod bilingual;
 /// English headwords.
 pub mod western_european;
 
-pub use bilingual::{no_lexicon, Dictionary};
+/// The bilingual lexicon for Hindi and Japanese, as one table of English
+/// headwords.
+pub mod hindi_japanese;
+
+pub use bilingual::Dictionary;
 pub use lexicon::{
     canonical_language, is_supported_language, language_for_detector_code, SUPPORTED_LANGUAGES,
 };
@@ -301,6 +313,10 @@ pub struct ComAmazonawsTranslateAwsshinefrontendservice20170701State {
     /// Every submitted batch translation job, keyed by its `JobId`. A
     /// [`BTreeMap`] so a listing enumerates them in one stable order.
     pub jobs: BTreeMap<String, TranslationJob>,
+    /// Every imported parallel data resource, keyed by its `Name`. A
+    /// [`BTreeMap`] so `ListParallelData` enumerates them in one stable order
+    /// and its `NextToken` can resume strictly after the name a page ended on.
+    pub parallel_data: BTreeMap<String, parallel_data::ParallelData>,
 }
 
 impl ComAmazonawsTranslateAwsshinefrontendservice20170701State {
@@ -322,6 +338,37 @@ impl ComAmazonawsTranslateAwsshinefrontendservice20170701State {
     pub fn terminology_name_for_arn(&self, arn: &str) -> Option<String> {
         self.terminology_for_arn(arn)
             .map(|record| record.name.clone())
+    }
+
+    /// The tag set the resource an ARN names carries, whichever of this
+    /// service's TWO taggable resources it is.
+    ///
+    /// "You can add tags to … your custom terminology and parallel data
+    /// resources" — both are addressed by ARN and both carry a `TagList`, so
+    /// the tagging operations resolve one reference against both stores rather
+    /// than one each.
+    pub fn tags_for_arn(&self, arn: &str) -> Option<&Vec<Tag>> {
+        if let Some(record) = self.terminology_for_arn(arn) {
+            return Some(&record.tags);
+        }
+        self.parallel_data
+            .values()
+            .find(|record| record.arn == arn)
+            .map(|record| &record.tags)
+    }
+
+    /// The same set, for the calls that CHANGE it.
+    pub fn tags_for_arn_mut(&mut self, arn: &str) -> Option<&mut Vec<Tag>> {
+        if let Some(name) = self.terminology_name_for_arn(arn) {
+            return self
+                .terminologies
+                .get_mut(&name)
+                .map(|record| &mut record.tags);
+        }
+        self.parallel_data
+            .values_mut()
+            .find(|record| record.arn == arn)
+            .map(|record| &mut record.tags)
     }
 
     /// The stored job a submission's `ClientToken` already started, if any.

@@ -1317,15 +1317,25 @@ pub fn not_deletable_message(kind: &str) -> String {
 /// how many speakers to partition into.
 ///
 /// Entirely FIXED text naming the two members, as Amazon Transcribe words this one
-/// refusal: it carries no request or state value and no member path. It answers the
-/// direction the service has its own sentence for — the partitioning asked for with no
-/// ceiling to bound it; the OTHER direction, a ceiling named with no partitioning asked
-/// for, is a different condition and keeps this service's own template for a broken
-/// co-requirement ([`missing_companion_message`]). Single-homed here because every settings
-/// shape of this service that carries the pair ([`co_required_setting_error`]) is refused
-/// with it.
+/// refusal: it carries no request or state value and no member path. BOTH sentences
+/// belong to it — the first says which two members have to be sent together, the second
+/// the ceiling's permitted span and what the number means, so the caller is told what to
+/// send next. The span the sentence quotes is the one Amazon Transcribe words this
+/// refusal with ("between 2 and 10"), which is narrower than the range
+/// `Settings$MaxSpeakerLabels` is modelled with (`com.amazonaws.transcribe#MaxSpeakers`,
+/// `@range(min: 2, max: 30)`) and does not decide which values are ACCEPTED: the modelled
+/// range alone does that.
+///
+/// It answers the direction the service has its own sentence for — the partitioning asked
+/// for with no ceiling to bound it; the OTHER direction, a ceiling named with no
+/// partitioning asked for, is a different condition and keeps this service's own template
+/// for a broken co-requirement ([`missing_companion_message`]). Single-homed here because
+/// every settings shape of this service that carries the pair
+/// ([`co_required_setting_error`]) is refused with it.
 pub const SPEAKER_LABELING_REFUSAL: &str = "To enable speaker labeling, you must set \
-     ShowSpeakerLabels to true and provide a value for MaxSpeakerLabels.";
+     ShowSpeakerLabels to true and provide a value for MaxSpeakerLabels. MaxSpeakerLabels \
+     must be between 2 and 10 and should be set to the expected number of speakers in the \
+     input audio.";
 
 /// `Settings` member names the co-requirements are decided over, spelled as the model
 /// spells them (`smithy_query(query="shape", shape="Settings")`).

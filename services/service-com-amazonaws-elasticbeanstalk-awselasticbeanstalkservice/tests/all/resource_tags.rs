@@ -50,15 +50,11 @@ pub(crate) fn listed_tags(answer: &Answer) -> Vec<(String, String)> {
 /// `text` with the five predefined XML entities resolved. The harness reads the raw
 /// slice between two tags, so this is what turns an escaped element back into the
 /// value the caller supplied.
-pub(crate) fn xml_unescaped(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'")
-        // Last, so an escaped entity in the ORIGINAL value is not resolved twice.
-        .replace("&amp;", "&")
-}
+///
+/// ONE reader for the whole target: the harness's own
+/// ([`crate::harness::xml_decoded`]), re-exported here under the name this suite and
+/// its siblings import it by, so a decoded element cannot read two ways.
+pub(crate) use crate::harness::xml_decoded as xml_unescaped;
 
 /// `tags` sorted the same way, for comparison with [`listed_tags`].
 pub(crate) fn expected_tags(tags: &[(String, String)]) -> Vec<(String, String)> {

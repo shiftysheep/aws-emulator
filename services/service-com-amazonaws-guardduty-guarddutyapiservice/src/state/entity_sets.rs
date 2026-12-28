@@ -14,8 +14,13 @@
 //! listing names it, the slot it held is free and a replayed `ClientToken` mints a
 //! new set rather than handing this one back — while the RECORD is retained in
 //! [`ENTITY_SET_DELETE_PENDING`], settling to the terminal [`ENTITY_SET_DELETED`]
-//! the clock owes it, so the family's read goes on reporting the deletion itself.
-//! The retention is bounded ([`DELETED_ENTITY_SETS_RETAINED`]).
+//! the clock owes it.
+//!
+//! The deletion then ENDS: a bounded span after that terminal status the clock owes
+//! the record's REMOVAL ([`EntitySetRecord::delete_completed`]), so the id resolves to
+//! nothing at all and no caller polling it waits on a record the service keeps for
+//! ever. How many records can pile up inside that span is bounded as well
+//! ([`DELETED_ENTITY_SETS_RETAINED`]).
 
 use super::*;
 
@@ -74,6 +79,10 @@ pub const ENTITY_SET_DELETED: &str = "DELETED";
 /// [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds the live sets: a caller creating and
 /// deleting in a loop must not be able to make the service retain records without
 /// limit. It is the entity-set counterpart of [`DELETED_IP_SETS_RETAINED`].
+///
+/// It bounds only how many records survive INSIDE the span the clock owes each one
+/// ([`DELETED_SET_RETENTION_MILLIS`]): what retires a record is the clock, so a single
+/// deletion ends on its own rather than waiting for a later one to evict it.
 pub const DELETED_ENTITY_SETS_RETAINED: usize = THREAT_ENTITY_SETS_PER_DETECTOR;
 
 /// The absence refusal BOTH entity-set families answer an id they hold no set
@@ -479,6 +488,22 @@ impl EntitySetRecord {
         true
     }
 
+    /// Has this record's deletion ENDED — did it settle on the terminal
+    /// [`ENTITY_SET_DELETED`] long enough ago that the CLOCK now owes its removal
+    /// ([`deleted_set_reaped`])?
+    ///
+    /// A deletion is accepted, then reported, then over: the record is kept while it
+    /// is being deleted and for the span that follows the terminal status
+    /// ([`DELETED_SET_RETENTION_MILLIS`]), and after it the store holds nothing for
+    /// that id at all — so the retention ends on the CLOCK rather than waiting for
+    /// some later delete to evict it ([`evict_deleted_entity_sets`] only bounds how
+    /// many records can pile up inside that span). The instant it settled is
+    /// [`Self::updated_at_millis`], which the settle records as the instant the move
+    /// was OWED and nothing moves on a deleted record afterwards.
+    pub fn delete_completed(&self, now: i64) -> bool {
+        self.status == ENTITY_SET_DELETED && deleted_set_reaped(self.updated_at_millis, now)
+    }
+
     /// Would [`Self::set_activation`] move anything — does `activate` ask for a
     /// status this set has neither settled on nor already started towards?
     ///
@@ -517,6 +542,10 @@ impl EntitySetRecord {
 /// records survive per family, and a delete past that drops the one deleted longest
 /// ago — the same oldest-first eviction [`Detector::evict_deleted_ip_sets`] performs
 /// for the IPSets, and for the same reason.
+///
+/// That bound is a CEILING on the churn, not what ends a deletion: each retained
+/// record is taken away by the clock a bounded span after it settles
+/// ([`settle_entity_sets`]), so a single delete finishes on its own.
 pub fn delete_entity_set(
     sets: &mut BTreeMap<String, EntitySetRecord>,
     id: &str,
@@ -557,15 +586,17 @@ fn evict_deleted_entity_sets(sets: &mut BTreeMap<String, EntitySetRecord>, keep:
 }
 
 /// Materialise the status change the CLOCK already owes each record in `sets`
-/// ([`EntitySetRecord::settle`]).
+/// ([`EntitySetRecord::settle`]), and take away every record whose deletion the clock
+/// has by now ENDED ([`EntitySetRecord::delete_completed`]).
 ///
 /// Each was due at its own instant whether or not anybody called, which is why a
 /// reporting operation may apply it: no two callers disagree about where a set has
-/// got to.
+/// got to, or about which ids the store still holds a record for.
 pub fn settle_entity_sets(sets: &mut BTreeMap<String, EntitySetRecord>, now: i64) {
     for set in sets.values_mut() {
         set.settle(now);
     }
+    sets.retain(|_, set| !set.delete_completed(now));
 }
 
 #[cfg(test)]

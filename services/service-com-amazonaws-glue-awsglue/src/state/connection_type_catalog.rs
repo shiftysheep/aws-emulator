@@ -562,6 +562,15 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         Some(profile) => profile.published_connection_properties(shared_properties),
         None => shared_properties,
     };
+    // A connector the catalog publishes BY THE PROTOCOL it speaks is reached by CALLING the
+    // provider's API, so the base address those calls go to is a property of every create of such
+    // a connection, whether or not the connector's own row records that address
+    // ([`with_rest_connector_base_address`]).
+    let connection_properties = if entry.rest_integration {
+        with_rest_connector_base_address(connection_properties)
+    } else {
+        connection_properties
+    };
     let environment_properties = |environment: &str| {
         environment_connection_properties(
             &capabilities,
@@ -1017,8 +1026,14 @@ impl ConnectionFamily {
                     optional_input("dbtable", "The table in the database to read or write."),
                     &[DATA_OPERATION_READ, DATA_OPERATION_WRITE],
                 ),
+                // RECORDED: the statement a READ of such a source runs is published as due of
+                // that read, while the table a job may name instead is published as optional.
+                // The two are not the same descriptor: the table is addressed for a write as
+                // well, and a read of it is a statement the driver composes, which is why the
+                // catalog records the statement as the option that read carries and the table
+                // as one it may carry.
                 scoped(
-                    optional_input("query", "The query whose result set is read."),
+                    required_input("query", "The query whose result set is read."),
                     &[DATA_OPERATION_READ],
                 ),
             ],
@@ -1082,14 +1097,21 @@ impl ConnectionFamily {
                 "The path on the endpoint that is read or written.",
             )],
             Self::AwsService | Self::RestSource => vec![
-                scoped(
+                // The entity a job works on is addressed by the name the source's own API gives
+                // it, and such a name has a FORM — so the option is published with the pattern a
+                // client matches the value against, exactly as a connector naming the entity of
+                // its own product publishes it ([`in_entity_name_form`]).
+                in_entity_name_form(scoped(
                     required_input(ENTITY_NAME_OPTION, ENTITY_NAME_DESCRIPTION),
                     &self
                         .supported_data_operations()
                         .iter()
                         .map(String::as_str)
                         .collect::<Vec<&str>>(),
-                ),
+                )),
+                // The version of the provider's API is published with the operations it applies
+                // to by the CONNECTOR that records the versions it reads through ([`api_version`]);
+                // a type whose row records none publishes the shared descriptor alone.
                 optional_input(
                     "API_VERSION",
                     "The version of the data source's API the entity is read through.",
@@ -1279,6 +1301,19 @@ fn sized_in_whole_megabytes(mut property: Property) -> Property {
         WHOLE_MEGABYTES_VALIDATION,
     )]);
     property
+}
+
+/// The same option, whose value is the NAME of an entity of the source's own API: the form such
+/// a name is written in, published as the pattern a client matches the value against before
+/// sending it. One form, wherever the document publishes that option — a connector naming the
+/// entity of its own product publishes the same one ([`entity_name`]), so the two cannot state
+/// different forms for one value.
+fn in_entity_name_form(mut option: Property) -> Property {
+    option.validations = Some(vec![regex_validation(
+        ENTITY_NAME_PATTERN,
+        ENTITY_NAME_VALIDATION,
+    )]);
+    option
 }
 
 /// The form a size published in whole megabytes is written in: a count of megabytes, which is a
@@ -1496,7 +1531,11 @@ fn secret_arn_property(
             } else {
                 SECRET_ARN_PATTERN
             },
-            description: ARN_VALIDATION_DESCRIPTION,
+            // The value this property holds is the ARN of a SECRETS MANAGER secret — that is
+            // what the pattern published beside it admits — so what the form requires of the
+            // value is stated as that service's own ARN and not as the ARN form of the role a
+            // connection is reached as ([`ARN_VALIDATION_DESCRIPTION`]).
+            description: SECRETS_MANAGER_ARN_VALIDATION,
         });
     property.validations = Some(vec![regex_validation(form.pattern, form.description)]);
     ordered(property, SECRET_ARN_ORDER)
@@ -1537,16 +1576,16 @@ const REST_CONNECTOR_SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 /// credentials that type calls for.
 const SECRET_ARN_ORDER: i32 = 3;
 
-/// What the validation of an ARN-valued property requires of the value: an IAM ARN, which is
-/// the form the catalog publishes for every ARN this document carries — the role a connection
-/// is reached as ([`role_arn_property`]) and the secret its credentials are held in
-/// ([`secret_arn_property`]) alike.
+/// What the validation of the ROLE a connection is reached as requires of the value: an IAM
+/// ARN, which is the form the catalog publishes for the one property of this document whose
+/// value names a resource of that service ([`role_arn_property`]).
 const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// What the validation of the stored secret requires of the value on a connector whose row
-/// records the SECRET's own form rather than the ARN form every ARN of this document carries
-/// ([`ConnectorProfile::secret_form`]): the ARN of a Secrets Manager secret, named after the
-/// service that holds it.
+/// What the validation of the STORED SECRET requires of the value: the ARN of a Secrets Manager
+/// secret, named after the service that holds it. Published for that property wherever the
+/// document reports it — the value is a secret of that service whichever connector the read
+/// answers, which is what the pattern beside it admits ([`SECRET_ARN_PATTERN`]) — and a row
+/// recording the form of its own states it over this one ([`ConnectorProfile::secret_form`]).
 pub(super) const SECRETS_MANAGER_ARN_VALIDATION: &str =
     "Entry must be in SecretsManager ARN format";
 
@@ -1740,10 +1779,14 @@ fn oauth2_properties(
         }
         // Several addresses: the caller states which environment of the product the connection
         // is created against, so the value is the caller's and the published addresses are the
-        // ones it admits.
+        // ones it admits. WHICH of them it states is read in the same exchange the one published
+        // address is read in — picking between a provider's regions or environments does not move
+        // the endpoint to another phase of the connection's life — so a published endpoint is
+        // reported at the phase of the exchange that uses it however many addresses the catalog
+        // publishes for it.
         let mut endpoint = supplied_at(
             property(name, description, false, PROPERTY_TYPE_USER_INPUT),
-            PHASE_CONNECTION_CREATION,
+            service_supplied_phase,
         );
         endpoint.allowed_values = Some(published.iter().map(published_allowed_value).collect());
         endpoint.default_value = Some(default.value.to_string());
@@ -1754,9 +1797,10 @@ fn oauth2_properties(
     // The grant this connector's own authorization flow obtains its token by: the grant the
     // conditional requirements of its credentials name, which is the authorization-code grant
     // unless the connector's catalog records another.
-    let connector_grants = [profile
-        .and_then(|profile| profile.grant)
-        .unwrap_or(OAUTH2_GRANT_AUTHORIZATION_CODE)];
+    let connector_grants = [profile.map_or(
+        OAUTH2_GRANT_AUTHORIZATION_CODE,
+        ConnectorProfile::obtained_by_the_grant,
+    )];
     // The grants a create of a connection of THIS type may state: a connector whose catalog
     // records the grant its own authorization flow obtains a token by is authorized by that
     // grant and by no other, so its grant property admits that value alone and takes it when a
@@ -1766,14 +1810,24 @@ fn oauth2_properties(
         Some(grant) => vec![grant],
         None => OAUTH2_GRANTS.to_vec(),
     };
-    // The scopes the connector asks its token for, where the catalog records them: the value
-    // the service supplies for the type, which is what makes the scope a property the caller
-    // reads rather than one it states. The label is the one composed from the member's own name
-    // ([`display_label`]), because the catalog records no label of its own for it.
+    // The scopes the token of a connection of this type is asked for: the access an OAuth2
+    // authorization asks the provider for, which the token exchange carries in the BODY of the
+    // request it posts and which a create may state for itself — so the descriptor is published
+    // as a value the CALLER supplies, taking the access the connector's own catalog records when
+    // a create states none. The label is the one the catalog publishes the scopes of an OAuth2
+    // authorization under ([`OAUTH_SCOPES_DISPLAY_NAME`]) and not the words of the member's own
+    // name, because the two name one value wherever this document reports it.
     let mut scope = required_for_grants(
-        read_only_property("Scope", SCOPE_DESCRIPTION),
+        labelled(
+            supplied_at(
+                optional_input("Scope", SCOPE_DESCRIPTION),
+                PHASE_AUTHENTICATION,
+            ),
+            OAUTH_SCOPES_DISPLAY_NAME,
+        ),
         &connector_grants,
     );
+    scope.property_location = Some(PROPERTY_LOCATION_BODY.to_string());
     scope.default_value = profile
         .and_then(|profile| profile.scope)
         .map(ToString::to_string);
@@ -1835,9 +1889,10 @@ fn oauth2_properties(
             "The URI the authorization server returns the user to with the authorization code, \
              used again when that code is exchanged for an access token.",
         ),
-        // The scopes a token is asked for are the ones the CONNECTOR asks for: the service
-        // publishes them for the type and the caller reads them, so the property is reported
-        // as one the service supplies, at the phase it is supplied at.
+        // The scopes a token is asked for, as the catalog publishes the descriptor of the OAuth2
+        // structure's own member: the access the connector asks for is the value it takes when a
+        // create states none, and the exchange carries the value in the body of the request it
+        // posts.
         scope,
         // The client application the CALLER manages: its id and its secret are due of a
         // create that states the authorization-code grant and does not authorize through the
@@ -2053,9 +2108,14 @@ const OAUTH_SCOPES_DESCRIPTION: &str = "The OAuth2 scopes the access token is re
 
 /// The label the catalog publishes the scopes a CREATE states under: what the value IS — the
 /// scopes an OAuth2 authorization asks for — rather than the words of that key's own name. The
-/// scopes of the OAuth2 STRUCTURE carry no label of their own, so that member is published
-/// under the label composed from its name ([`display_label`]).
+/// scopes of the OAuth2 STRUCTURE are published under the catalog's own label for them too
+/// ([`OAUTH_SCOPES_DISPLAY_NAME`]), because the two keys name one value.
 const OAUTH_SCOPES_CREATE_DISPLAY_NAME: &str = "OAuth2 Scopes";
+
+/// The label the catalog publishes the scopes of the OAuth2 STRUCTURE under: the access an
+/// OAuth2 authorization asks the provider for, named as that authorization names it rather than
+/// as the member's own name spells it ([`display_label`] would render the member's name).
+const OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
 
 /// What the scopes of an OAuth2 connection ARE, as the catalog publishes the descriptor: what
 /// a scope DOES — which protected resources the connected app may reach — and when the app is

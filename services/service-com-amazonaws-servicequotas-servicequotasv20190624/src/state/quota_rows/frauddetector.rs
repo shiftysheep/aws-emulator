@@ -58,7 +58,8 @@ fn size_plane(code: &str, quota_name: &str, measured: &str, limit: f64, unit: &s
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
 /// limit, the unit it is measured in, its adjustability and the sentences its classes are
 /// published with, in the order that listing publishes them. This service publishes every
-/// one of these planes as a quota that cannot be raised.
+/// one of its counted and size planes as a quota that cannot be raised, and the prediction
+/// RATE below as one that can.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The other quotas that
 /// listing carries — the ones under a code whose published name and limit no source
@@ -75,14 +76,32 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
         counted_plane("L-A8E1A12A", "Outcomes per account", 5000.0),
         counted_plane("L-EB925C6F", "Detectors per account", 100.0),
         counted_plane("L-6A39223B", "Variables per account", 5000.0),
-        // The VERSIONS of ONE model, counted on the model rather than on the account.
+        // The VERSIONS of ONE model, counted on the model rather than on the account, and
+        // the versions of ONE DETECTOR, counted on the detector.
         counted_plane("L-17F80A78", "Versions per model", 200.0),
+        counted_plane("L-10D6B82C", "Versions per detector", 100.0),
         counted_plane("L-4CB84A5D", "Rules per account", 5000.0),
-        // The TRAINING plane: how many model trainings run at once. The sentence AWS
-        // publishes under this code is not among the data available here — it is not the
-        // class's sentence around this row's own name — so the row carries that class form
-        // and is replaced the moment its own sentence can be sourced (see the module header).
-        counted_plane("L-9729D5BB", "Total concurrent training jobs", 3.0),
+        // The TRAINING planes: how many model trainings run at once for the whole account,
+        // and how many run at once for ONE model. The account plane's sentence states the
+        // plane its total is counted on, which is what the recorded listing publishes under
+        // its code, so the row states that sentence rather than the counted class's form
+        // around its own name.
+        quota("Total concurrent training jobs", 3.0)
+            .code("L-9729D5BB")
+            .fixed()
+            .describe("Maximum total number of concurrent training jobs per account."),
+        counted_plane("L-46EB4650", "Concurrent training jobs per model", 1.0),
+        // The PREDICTION rate: the requests of one operation a caller may make per second,
+        // at the limit a source available here states for this code, and published as
+        // ADJUSTABLE — the one row of this catalog that is, which is what that source states
+        // for it. This service publishes no SOURCED rate sentence, so the row carries its
+        // counted class's wording around the plane its own name states, marked here and
+        // replaced the moment its own sentence can be sourced (see the module header); the
+        // WINDOW AWS publishes the rate over is not among that data either, so the row
+        // publishes none rather than one named in this file.
+        quota("Rate of GetPrediction requests", 200.0)
+            .code("L-7D855745")
+            .describe("Maximum number of GetPrediction requests per second."),
         // The account's MODEL plane, and the models ONE detector version may hold.
         counted_plane("L-A499790A", "Models per account", 50.0),
         counted_plane(
@@ -91,12 +110,19 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
             10.0,
         ),
         // The two planes this service publishes as a SIZE rather than a count: the training
-        // data a model may take in, and the payload of one prediction request.
-        size_plane("L-FD6E2577", "Training data size", "training data", 5.0, "Gigabytes"),
+        // data a model may take in, and the payload of one prediction request — each
+        // described as the recorded listing words what its own size is OF.
+        size_plane(
+            "L-FD6E2577",
+            "Training data size",
+            "Fraud Detector model training data",
+            5.0,
+            "Gigabytes",
+        ),
         size_plane(
             "L-B866C3AA",
             "Size of GetPrediction requests",
-            "GetPrediction requests",
+            "payload per GetPrediction API call",
             256.0,
             "Kilobytes",
         ),

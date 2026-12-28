@@ -586,7 +586,7 @@ async fn each_add_against_one_document_appends_the_next_version() {
         &missing,
         404,
         NOT_FOUND,
-        &state::evidence::evidence_version_not_found_message(&evidence_id, 4),
+        &state::evidence::evidence_not_found_message(),
     );
     let again = get_ok(&emulator, "the read is repeated", &environment_arn, &evidence_id, None).await;
     assert_eq!(
@@ -709,7 +709,7 @@ async fn a_request_outside_the_rules_of_an_add_is_refused_and_stores_nothing() {
                 &read,
                 404,
                 NOT_FOUND,
-                &state::evidence::evidence_not_found_message(&derived),
+                &state::evidence::evidence_not_found_message(),
             );
         }
     }
@@ -770,7 +770,9 @@ async fn a_new_version_cannot_change_what_the_evidence_is_for() {
 }
 
 /// An environment, a project or an evidence id nothing was stored under is reported as not
-/// found by both evidence operations, rather than minted for the caller.
+/// found by both evidence operations, rather than minted for the caller — the ADD naming the
+/// container it cannot add to, and the READ naming the evidence its address resolves nothing
+/// under.
 #[tokio::test]
 async fn a_reference_to_something_nobody_created_is_not_found() {
     let emulator = Assurance::new();
@@ -819,34 +821,34 @@ async fn a_reference_to_something_nobody_created_is_not_found() {
             },
             404,
             NOT_FOUND,
-            state::evidence::evidence_not_found_message(unknown_id),
+            state::evidence::evidence_not_found_message(),
         ),
     ] {
         let refused = put_evidence(&emulator, &input).await;
         assert_failure(case, &refused, status, code, &message);
     }
 
-    for (case, environment, project, evidence_id, message) in [
+    // A READ reports on the evidence its whole address names, so every part of an address
+    // that resolves to no evidence is answered about the evidence rather than about the part
+    // that is missing.
+    for (case, environment, project, evidence_id) in [
         (
             "reading under an unknown environment",
             unknown_environment,
             PROJECT,
             unknown_id,
-            state::environment_not_found_message(unknown_environment),
         ),
         (
             "reading under an unknown project",
             environment_arn.as_str(),
             unknown_project,
             unknown_id,
-            state::project_not_found_message(unknown_project),
         ),
         (
             "reading evidence nobody added",
             environment_arn.as_str(),
             PROJECT,
             unknown_id,
-            state::evidence::evidence_not_found_message(unknown_id),
         ),
     ] {
         let read = emulator
@@ -861,7 +863,13 @@ async fn a_reference_to_something_nobody_created_is_not_found() {
                 },
             )
             .await;
-        assert_failure(case, &read, 404, NOT_FOUND, &message);
+        assert_failure(
+            case,
+            &read,
+            404,
+            NOT_FOUND,
+            &state::evidence::evidence_not_found_message(),
+        );
     }
 }
 
@@ -873,18 +881,13 @@ fn the_fixed_text_of_every_evidence_message_is_pinned() {
     for (case, worded, expected) in [
         (
             "evidence the project holds nothing under",
-            state::evidence::evidence_not_found_message("assurance://review.pdf"),
-            "Evidence not found: assurance://review.pdf".to_string(),
-        ),
-        (
-            "a version the evidence does not hold",
-            state::evidence::evidence_version_not_found_message("assurance://review.pdf", 4),
-            "Evidence not found: assurance://review.pdf version 4".to_string(),
+            state::evidence::evidence_not_found_message(),
+            "Evidence not found".to_string(),
         ),
         (
             "the document supplied both ways",
             state::evidence::content_and_reference_message(),
-            "You can't specify both content and reference.".to_string(),
+            "Cannot provide both content and reference".to_string(),
         ),
         (
             "the document supplied neither way",
@@ -1021,7 +1024,7 @@ async fn a_project_holds_a_bounded_number_of_documents() {
         &read,
         404,
         NOT_FOUND,
-        &state::evidence::evidence_not_found_message(&state::evidence::evidence_id_of_title(&past)),
+        &state::evidence::evidence_not_found_message(),
     );
     let held = put_ok(
         &emulator,

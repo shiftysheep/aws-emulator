@@ -116,6 +116,23 @@ impl Waf {
         (waf, engine)
     }
 
+    /// [`Self::mounting_iam`] with the TOKEN SERVICE mounted beside IAM and WAFv2 on the
+    /// same engine, as the assembled emulator mounts them.
+    ///
+    /// For a suite about a call signed by a credential that service MINTED: `AssumeRole`
+    /// answers the credential and the session ARN it reported for it, which is the principal
+    /// a refusal of that call blames (see
+    /// `crate::guardrails_role_passed_by_a_minted_session`).
+    pub(crate) fn mounting_iam_and_sts() -> Self {
+        let (mut waf, engine) = Self::mounting_iam();
+        waf.router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                engine,
+            ),
+        );
+        waf
+    }
+
     /// The access key id every call of this harness presents unless a case names another
     /// one: an id no IAM record holds, which is the account's own published credential.
     pub(crate) const DEFAULT_ACCESS_KEY_ID: &'static str = "AKIDEXAMPLEWAFV2";

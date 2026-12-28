@@ -48,10 +48,13 @@ use crate::ops::types::{
 use ::aws_smithy_types::{DateTime, Document};
 use ::smithy_server_runtime::{Violation, ViolationKind};
 
-/// The region every ARN this service mints is scoped to.
+/// The region an ARN this service mints falls back to.
 ///
-/// Registry records are region-scoped resources, and nothing in a discovery read
-/// names a region, so the store records the one it was seeded in.
+/// Registries and registry records are region-scoped resources, and the Region one lives in
+/// is a property of the resource, read off the registry the owning plane holds
+/// ([`owner::published_registry_arn`]). This is the Region an ARN naming a registry no
+/// store holds is minted in when the request named no Region either — the only case left
+/// where this service mints one.
 pub const DEFAULT_REGION: &str = "us-east-1";
 
 /// This service's ARN namespace (`arnNamespace` / sigv4 signing name in the model).

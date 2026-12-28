@@ -10,10 +10,10 @@
 //! atlas computed per request, and the PNG is drawn from those same
 //! rectangles, so the index always describes the sheet it is paired with. Both
 //! are served as STORED objects of the asset bucket, so both carry that
-//! bucket's object headers — see `crate::service::wire` — and each is delivered
-//! under the media type of the document it IS: the PNG media type for the
-//! sheet, the JSON one for the index
-//! ([`crate::state::AssetDeliveryRecord::sprite_content_type`]).
+//! bucket's object headers — see `crate::service::wire` — and both are
+//! delivered under that bucket's generic object media type
+//! ([`crate::state::AssetDeliveryRecord::object_content_type`]) rather than
+//! under the format of the document inside them.
 //!
 //! ## Shape of an operation
 //!
@@ -200,15 +200,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // Read the record and release the catalog: scaling the stored
             // sheet, drawing it and encoding it read nothing further from
-            // state. The media type is read in the same pass, for the kind of
-            // document the requested `FileName` names, because that is what
-            // this response announces.
+            // state. The media type is read in the same pass: a sprite file is
+            // an object of the asset bucket, so it is announced under that
+            // bucket's object media type.
             (
                 sheet.clone(),
-                catalog
-                    .asset_delivery
-                    .sprite_content_type(file.kind)
-                    .to_string(),
+                catalog.asset_delivery.object_content_type.clone(),
             )
         };
 
@@ -221,10 +218,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response": a sheet's two files are two different documents, so
-            // the `FileName` that chooses which document the body is chooses
-            // the format it is announced under with it — the PNG sheet or the
-            // JSON index, as `GetSpritesResponse$Blob` documents the pair.
+            // response", and the model pins no value for it: both files of a
+            // sheet are stored objects of the asset bucket, so either is
+            // announced under that bucket's generic object media type, whatever
+            // document the requested `FileName` names. The format itself stays
+            // in the body — the PNG signature for the sheet, the JSON object
+            // for the index.
             content_type: Some(delivered_as),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),

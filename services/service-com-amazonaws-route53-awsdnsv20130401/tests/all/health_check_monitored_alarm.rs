@@ -16,12 +16,17 @@
 //! alarms differing in metric, namespace, statistic, period, evaluation periods,
 //! threshold, comparison operator and dimension count (none, one, two), an alarm
 //! on an extended statistic and one comparing by an operator outside this
-//! service's own `ComparisonOperator` value list, a health check naming an alarm
-//! nobody created, and a health check of a type that monitors no alarm at all.
+//! service's own `ComparisonOperator` value list, and a health check of a type
+//! that monitors no alarm at all.
 //! Every row is asserted through `GetHealthCheck`, and through the create and the
 //! listing that report the same health check, so the three readers cannot
 //! disagree; `GetHealthCheck` is a report, so the table also asserts that reading
 //! it twice says the same thing and leaves the account as it was.
+//!
+//! A health check can only be configured with an alarm the account HOLDS, so a check
+//! naming one nobody created is no row of this table at all: the refusal that makes it
+//! so is asserted in the suite that owns that rule
+//! (`health_check_alarm_resolution`).
 //!
 //! Route 53 reads the alarm from the CloudWatch emulator's own store, so this
 //! suite mounts both services on ONE engine and writes each alarm through
@@ -55,7 +60,10 @@ const REGION: &str = "us-east-1";
 /// The alarm a health check monitors belongs to CloudWatch, so the rule under
 /// test is only observable with both services reachable through the same engine —
 /// which is how the router mounts them.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` so a sibling suite about the same alarm drives BOTH services
+/// through one router rather than growing a second copy of it.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -70,11 +78,16 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// Create one CloudWatch alarm named `name` out of `members`, requiring the call
-/// to succeed.
-async fn put_metric_alarm(router: &MultiServiceRouter, case: &str, name: &str, members: &Value) {
-    let mut body = members.clone();
-    body["AlarmName"] = json!(name);
+/// Send one CloudWatch request for `operation` with `body`, answering its status
+/// and body.
+///
+/// `pub(crate)` so a sibling suite reaches the SAME CloudWatch — the one mounted on
+/// this engine — through one request builder rather than a second copy of it.
+pub(crate) async fn cloudwatch_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, String) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -82,7 +95,7 @@ async fn put_metric_alarm(router: &MultiServiceRouter, case: &str, name: &str, m
         .header(http::header::CONTENT_TYPE, "application/x-amz-json-1.0")
         .header(
             "x-amz-target",
-            format!("{CLOUDWATCH_TARGET_PREFIX}.PutMetricAlarm"),
+            format!("{CLOUDWATCH_TARGET_PREFIX}.{operation}"),
         )
         // The SigV4 credential scope is what routes the request to the
         // `monitoring` signing name.
@@ -94,12 +107,30 @@ async fn put_metric_alarm(router: &MultiServiceRouter, case: &str, name: &str, m
             ),
         )
         .body(bytes::Bytes::from(
-            serde_json::to_vec(&body).expect("the alarm request serializes"),
+            serde_json::to_vec(body).expect("the CloudWatch request serializes"),
         ))
         .expect("the test request must build");
     let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let answered = String::from_utf8_lossy(response.body()).to_string();
+    (
+        response.status().as_u16(),
+        String::from_utf8_lossy(response.body()).to_string(),
+    )
+}
+
+/// Create one CloudWatch alarm named `name` out of `members`, requiring the call
+/// to succeed.
+///
+/// `pub(crate)` so a sibling suite creates the alarms it names through the same
+/// operation a client creates them with.
+pub(crate) async fn put_metric_alarm(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    members: &Value,
+) {
+    let mut body = members.clone();
+    body["AlarmName"] = json!(name);
+    let (status, answered) = cloudwatch_call(router, "PutMetricAlarm", &body).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected 200 from PutMetricAlarm for {name:?}, got {status} with body \
@@ -109,7 +140,7 @@ async fn put_metric_alarm(router: &MultiServiceRouter, case: &str, name: &str, m
 
 /// The `CloudWatchAlarmConfiguration` of a reported health check.
 #[derive(Debug, Clone, PartialEq)]
-struct Configuration {
+pub(crate) struct Configuration {
     evaluation_periods: i64,
     threshold: f64,
     comparison_operator: String,
@@ -134,7 +165,9 @@ const REQUIRED_MEMBERS: [&str; 7] = [
 ];
 
 /// The alarm configuration one reply reports, or `None` when it reports none.
-fn reported(reply: &Reply, case: &str) -> Option<Configuration> {
+///
+/// `pub(crate)` so a sibling suite reads the copy out of a reply the same way.
+pub(crate) fn reported(reply: &Reply, case: &str) -> Option<Configuration> {
     let text = |member: &str| {
         reply
             .first(&format!("CloudWatchAlarmConfiguration/{member}"))
@@ -205,7 +238,7 @@ fn reported(reply: &Reply, case: &str) -> Option<Configuration> {
 struct Row {
     case: &'static str,
     /// The `PutMetricAlarm` members the alarm is created with, or `None` for a
-    /// row whose health check names an alarm nobody creates.
+    /// row whose health check monitors no alarm at all.
     alarm: Option<Value>,
     /// The `HealthCheckConfig` members beyond the alarm this row's health check
     /// monitors, used as given when the row names no alarm at all.
@@ -352,12 +385,6 @@ fn rows() -> Vec<Row> {
             expected: None,
         },
         Row {
-            case: "a health check monitoring an alarm nobody created",
-            alarm: None,
-            config: None,
-            expected: None,
-        },
-        Row {
             case: "a health check that monitors no alarm at all",
             alarm: None,
             config: Some(
@@ -370,7 +397,9 @@ fn rows() -> Vec<Row> {
 }
 
 /// The `HealthCheckConfig` of a health check monitoring the alarm named `alarm`.
-fn alarm_reader(alarm: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite configures an alarm-reading check the same way.
+pub(crate) fn alarm_reader(alarm: &str) -> String {
     format!(
         "<Type>CLOUDWATCH_METRIC</Type>\
          <AlarmIdentifier><Region>{REGION}</Region><Name>{alarm}</Name></AlarmIdentifier>\
@@ -426,6 +455,19 @@ async fn a_health_check_reports_the_configuration_of_the_alarm_it_monitors() {
             "case {case:?}: GetHealthCheck must report the alarm's configuration; body {}",
             read.body
         );
+        // "A metric is uniquely defined by a name, a namespace, and zero or more
+        // dimensions", and `Dimensions` admits a list of none, so a reported
+        // configuration carries the metric's dimension SET whether or not the metric
+        // has any — an empty element rather than an absent one, which is a difference
+        // the dimension pairs above cannot see.
+        if row.expected.is_some() {
+            assert!(
+                read.body.contains("<Dimensions"),
+                "case {case:?}: a reported configuration must carry the metric's dimension \
+                 set, empty or not; body {}",
+                read.body
+            );
+        }
 
         // A report, so reading it again says the same thing.
         let again = get_health_check(&router, &id).await;
@@ -516,10 +558,12 @@ async fn an_update_reports_the_alarm_the_check_monitors_after_it() {
     );
 
     // Each row: the `AlarmIdentifier` the update names, and the configuration the
-    // health check must report after it.
-    let moves: [(&str, &str, Option<Configuration>); 3] = [
+    // health check must report after it. Every row names an alarm the account
+    // HOLDS, because configuring a check with an alarm resolves that alarm: an
+    // update naming one nobody created is refused rather than applied, which is
+    // what `health_check_alarm_resolution` asserts.
+    let moves: [(&str, &str, Option<Configuration>); 2] = [
         ("the second alarm", "update-second", second.expected.clone()),
-        ("an alarm nobody created", "update-missing", None),
         ("back to the first alarm", "update-first", first.expected.clone()),
     ];
     for (case, alarm, expected) in moves {

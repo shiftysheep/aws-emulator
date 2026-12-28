@@ -242,3 +242,46 @@ pub const KEY_NOT_ENABLED_MESSAGE: &str = "Key is not enabled.";
 /// restrictions, is not supported, or can't be used": FIXED text, interpolating nothing from
 /// the request.
 pub const INVALID_KEY_ID_MESSAGE: &str = "Invalid keyId.";
+
+/// How `StartStreamEncryption` states that the identifier the request carried resolved to no
+/// key: fixed text with the identifier echoed from the request as its one variable part, since
+/// that is the value that resolved to nothing.
+#[must_use]
+pub fn key_does_not_exist_message(key_id: &str) -> String {
+    format!("Key '{key_id}' does not exist")
+}
+
+/// The AWS service namespace a key identifier's ARN form carries, which is what an ARN has to
+/// name for its Region field to be a KEY's Region.
+const KEY_VENDOR: &str = "kms";
+
+/// The sentence refusing a `KeyId` the Region serving the call can resolve NOTHING from, read
+/// from the identifier alone and before any lookup — and `None` for one that could name a key
+/// of this Region, which is then resolved against KMS like any other.
+///
+/// A KMS key lives in ONE Region and an endpoint resolves keys of its own Region only, so an
+/// identifier naming another Region's key, or naming no key at all, has nothing to resolve
+/// here rather than a key that happens to be missing. Two faults, read in that order:
+///
+/// * the identifier is an ARN of the key service whose Region field is not the Region serving
+///   the call, which is the ARN that is wrong for this endpoint: the sentence states the fixed
+///   text and, as its one variable part, THAT ARN's Region field — neither the endpoint's
+///   Region nor the ARN itself;
+/// * the identifier is written in no form a key identifier takes at all — not a key id, not a
+///   key or alias ARN, and not an `alias/`-prefixed alias name
+///   ([`super::is_kms_key_identifier`], this crate's one reading of those forms, which the
+///   member itself catalogs: "a globally unique identifier, a fully specified Amazon Resource
+///   Name (ARN) to either an alias or a key, or an alias name prefixed by \"alias/\"") — so the
+///   sentence states the identifier as it was sent.
+///
+/// The CODE and the operation that answers either sentence stay with the caller, which owns
+/// the errors its own model declares.
+#[must_use]
+pub fn unresolvable_key_id_message(key_id: &str, region: &str) -> Option<String> {
+    if let Some(key_region) = ::service_common::arn::region_of(key_id, KEY_VENDOR) {
+        if key_region != region {
+            return Some(format!("Invalid arn {key_region}"));
+        }
+    }
+    (!super::is_kms_key_identifier(key_id)).then(|| format!("Invalid keyId '{key_id}'"))
+}

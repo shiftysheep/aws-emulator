@@ -328,6 +328,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The options for managing connection authorization for new client connections"
+        // (`$ClientConnectOptions`) name "the Lambda function used for connection
+        // authorization" (`ClientConnectOptions$LambdaFunctionArn`): the endpoint AUTHORIZES
+        // every new connection by invoking that function, so a handler naming a function the
+        // account does not hold is an authorization path that can never run. It is resolved by
+        // ASKING the service that owns functions, over the in-process callback and BEFORE this
+        // service's own store is locked, so no lock is held across the call — the reading
+        // `state::lambda_functions` states, including that a Lambda this emulator could not ask
+        // refuses nothing.
+        if let Some(refusal) = state::client_connect_handler_refusal(
+            ctx,
+            &region,
+            input.client_connect_options.as_ref(),
+        )
+        .await
+        {
+            return Err(refusal);
+        }
+
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
         // The clock-owed moves this call is allowed to apply: each was due at its instant

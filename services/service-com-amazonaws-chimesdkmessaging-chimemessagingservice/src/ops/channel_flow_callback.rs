@@ -315,6 +315,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE,
             ));
         }
+        // A REDACTION destroyed the message's `Content`, `Metadata` and `MessageAttributes`
+        // ([`crate::state::ChannelMessageRecord::redact`]), so a processor's answer that
+        // carries any of the three for a message already redacted asks for exactly what the
+        // redaction took away to be in the store again, which is a conflict in the current
+        // state of the resource rather than a processed message — the same verdict the
+        // sender's own edit of a redacted message gets. An answer that carries NONE of them —
+        // the "make no changes to the message" response — restores nothing, so it still
+        // settles the processing, and so does a DENIAL, which removes the message instead of
+        // writing to it.
+        if !input.delete_resource
+            && message.restores_redacted_payload(
+                callback.content.as_deref(),
+                callback.metadata.as_deref(),
+                callback.message_attributes.as_ref(),
+            )
+        {
+            return Err(conflict(crate::state::REDACTED_MESSAGE_PAYLOAD_MESSAGE));
+        }
         // The message the answer stores is held to the limits the same message stored by a
         // send is held to — its `Content` to the ceiling of the TYPE it was sent as, which is
         // the type it keeps, its `Metadata` admitted only on a type that carries metadata at

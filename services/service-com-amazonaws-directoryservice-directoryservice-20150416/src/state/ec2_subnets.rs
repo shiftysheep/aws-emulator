@@ -46,6 +46,12 @@ const SUBNET_IDS_PER_HOP: usize = 64;
 /// Shared with [`super::ec2_security_groups`], the other hop this service makes into the
 /// owner of VPC resources, so both ask the same way.
 ///
+/// `callback` is the emulator this service is running within, which a handler reaches through
+/// [`smithy_server_runtime::OperationContext::callback`] — taken as the callback rather than
+/// as the request's context because the hops a directory's BUILD owes are made after the call
+/// that started it has been answered ([`super::directory_network_provisioning`]), where there
+/// is no request left to borrow.
+///
 /// `region` is the request's own signing region, so the question is asked in the Region the
 /// caller addressed. The endpoint URL is only the address the callback's transport routes on
 /// IN PROCESS: no socket is opened, no name is resolved and nothing leaves this process. The
@@ -58,14 +64,14 @@ const SUBNET_IDS_PER_HOP: usize = 64;
 /// instead of being interpolated as given: `None` for a value that would name an authority
 /// the caller chose rather than the peer service this emulator asks.
 pub(super) fn ec2(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> Option<::aws_sdk_ec2::Client> {
     let region = ::service_common::arn::region_label(region)?;
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_ec2::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://ec2.{region}.amazonaws.com"))
         // The transport is in-process: there is nothing to retry, time out or watch for a
@@ -145,7 +151,7 @@ pub async fn vpc_absence(
     region: &str,
     vpc_id: &str,
 ) -> Option<&'static str> {
-    let client = ec2(ctx, region)?;
+    let client = ec2(ctx.callback(), region)?;
     match described_vpc(&client, region, vpc_id).await? {
         Some(_) => None,
         None => Some(super::INVALID_VPC_ID),
@@ -215,7 +221,7 @@ pub async fn resolve_subnet_networks(
     subnet_ids: &[String],
 ) -> SubnetResolution {
     let mut resolution = SubnetResolution::default();
-    let Some(client) = ec2(ctx, region) else {
+    let Some(client) = ec2(ctx.callback(), region) else {
         ::tracing::warn!("the request names no Region label, so EC2 cannot be asked");
         return resolution;
     };

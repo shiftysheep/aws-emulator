@@ -36,15 +36,10 @@ pub const KMS_KEY_ARN_MEMBER: &str = "kmsKeyArn";
 /// exactly that, and `reason` says a field failed validation: the request is what has to
 /// change.
 pub fn configuration_bundle_key_not_found(kms_key_arn: &str) -> ValidationException {
-    let message = format!("The KMS key was not found: {kms_key_arn} does not exist");
-    ValidationException {
-        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: KMS_KEY_ARN_MEMBER.to_string(),
-            message: message.clone(),
-        }]),
-        message,
-    }
+    super::key_validation(
+        KMS_KEY_ARN_MEMBER,
+        &super::key_not_found_message(kms_key_arn),
+    )
 }
 
 /// Whether KMS answered that this account and Region hold no key the commit's

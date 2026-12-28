@@ -288,6 +288,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let token = input.client_request_token;
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // guardrail acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]). The token itself is not among them — it
+        // is what the two requests have in common.
+        let bound_members = vec![
+            crate::state::token_member("name", &input.name),
+            crate::state::token_member("description", &input.description),
+            crate::state::token_member("topicPolicyConfig", &policies.topic),
+            crate::state::token_member("contentPolicyConfig", &policies.content),
+            crate::state::token_member("wordPolicyConfig", &policies.word),
+            crate::state::token_member(
+                "sensitiveInformationPolicyConfig",
+                &policies.sensitive_information,
+            ),
+            crate::state::token_member(
+                "contextualGroundingPolicyConfig",
+                &policies.contextual_grounding,
+            ),
+            crate::state::token_member(
+                "automatedReasoningPolicyConfig",
+                &policies.automated_reasoning,
+            ),
+            crate::state::token_member("crossRegionConfig", &policies.cross_region),
+            crate::state::token_member("blockedInputMessaging", &input.blocked_input_messaging),
+            crate::state::token_member(
+                "blockedOutputsMessaging",
+                &input.blocked_outputs_messaging,
+            ),
+            crate::state::token_member("kmsKeyId", &input.kms_key_id),
+            crate::state::token_member("tags", &input.tags),
+        ];
         // The key the guardrail reports, resolved before this service's own store is
         // locked: an alias is a question for AWS KMS, and one request holds one lock.
         let kms_key_arn =
@@ -300,12 +331,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let id = {
             let mut store = state.lock();
 
-            // `@idempotencyToken`: a replay answers with what the first request minted.
+            // `@idempotencyToken`: a replay of the request the token was bound to answers with
+            // what the first request minted. A token whose guardrail is gone names none, so it
+            // is bound to nothing and mints again.
             if let Some(minted) = token
                 .as_deref()
                 .and_then(|token| store.create_tokens.get(token))
             {
                 if let Some(existing) = store.guardrails.get(minted) {
+                    // A token already bound to ANOTHER request asks for a guardrail this token
+                    // has not been used for, so it is refused rather than answered with the
+                    // guardrail the first request minted. This store's own token index is keyed
+                    // by the token alone, since it models the one account this emulator serves,
+                    // so the binding is scoped the same way.
+                    if let Some(changed) = store.create_request_bindings.changed_members(
+                        Self::NAME,
+                        "",
+                        token.as_deref(),
+                        &bound_members,
+                    ) {
+                        return Err(CreateGuardrailErrorModeled::ConflictException(
+                            ConflictException {
+                                message: Some(
+                                    crate::state::token_bound_to_another_request_message(
+                                        Self::NAME,
+                                        &changed,
+                                    ),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
                     return Ok(CreateGuardrailOutput {
                         guardrail_id: existing.id.clone(),
                         guardrail_arn: existing.arn.clone(),
@@ -428,7 +484,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         store.guardrail_names.insert(input.name, id.clone());
         if let Some(key) = token {
-            store.create_tokens.insert(key, id.clone());
+            store.create_tokens.insert(key.clone(), id.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, "", Some(&key), bound_members);
         }
         store.guardrails.insert(id.clone(), guardrail);
 

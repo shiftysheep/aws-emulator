@@ -416,6 +416,33 @@ async fn only_a_caller_an_authority_in_force_reaches_is_served() {
     // A key whose policy carries only the account-root statement: the default one, which
     // delegates to the account's own identity policies.
     let (delegating_key, delegating_arn) = emulator.key(None).await;
+
+    // The principals the policies below name, created FIRST: KMS resolves every principal a
+    // key policy names against this account's records before it stores the document, so a
+    // policy naming a role is written once that role exists
+    // (`super::key_policy_principal_resolution`).
+    let (describe_only, describe_only_arn) = emulator.assumed_role("DescribeOnly", None).await;
+    let (named, named_session_arn) = emulator.assumed_role("Named", None).await;
+    let (denied, denied_session_arn) = emulator.assumed_role("Denied", None).await;
+    let (policied, policied_arn) = emulator
+        .assumed_role(
+            "Policied",
+            Some(&identity_allow(
+                json!(["kms:Encrypt", "kms:CreateGrant"]),
+                &delegating_arn,
+            )),
+        )
+        .await;
+    let (bare, bare_arn) = emulator.assumed_role("Bare", None).await;
+    let (user, user_arn) = emulator
+        .iam_user(
+            "Operator",
+            Some(&identity_allow(json!("kms:*"), &delegating_arn)),
+        )
+        .await;
+    let (bare_user, bare_user_arn) = emulator.iam_user("Nobody", None).await;
+    let ambient_arn = format!("arn:aws:iam::{account}:user/emulator");
+
     // A key whose policy names ONE role directly, for `kms:DescribeKey` alone — the
     // least-privilege policy a client writes to withhold grant issuance.
     let (describe_key_id, describe_arn) = emulator
@@ -448,27 +475,6 @@ async fn only_a_caller_an_authority_in_force_reaches_is_served() {
         ]))))
         .await;
 
-    let (describe_only, describe_only_arn) = emulator.assumed_role("DescribeOnly", None).await;
-    let (named, named_session_arn) = emulator.assumed_role("Named", None).await;
-    let (denied, denied_session_arn) = emulator.assumed_role("Denied", None).await;
-    let (policied, policied_arn) = emulator
-        .assumed_role(
-            "Policied",
-            Some(&identity_allow(
-                json!(["kms:Encrypt", "kms:CreateGrant"]),
-                &delegating_arn,
-            )),
-        )
-        .await;
-    let (bare, bare_arn) = emulator.assumed_role("Bare", None).await;
-    let (user, user_arn) = emulator
-        .iam_user(
-            "Operator",
-            Some(&identity_allow(json!("kms:*"), &delegating_arn)),
-        )
-        .await;
-    let (bare_user, bare_user_arn) = emulator.iam_user("Nobody", None).await;
-    let ambient_arn = format!("arn:aws:iam::{account}:user/emulator");
 
     // The grant the "Denied" role holds, which the key policy's explicit deny overrides.
     emulator
@@ -860,4 +866,171 @@ async fn retiring_a_grant_nothing_holds_discloses_nothing_about_it() {
         "case RevokeGrant on a grant nothing holds: expected HTTP 400 NotFoundException, \
          got {status} with {payload}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The administration of a key: who may replace its policy
+// ---------------------------------------------------------------------------
+
+/// Replacing a key's policy is a permission THAT POLICY grants: "Required permissions:
+/// kms:PutKeyPolicy (key policy)" (`smithy_query(query="doc",shape="PutKeyPolicy")`), so a
+/// caller the document in force neither names nor delegates to is refused
+/// `AccessDeniedException` and the key keeps the policy it had — and no grant can carry the
+/// permission, a grant covering only cryptographic operations.
+///
+/// The rows differ along what the rule generalises over: WHICH authority reaches the caller
+/// (the key policy naming the principal itself, the key policy delegating to the account and
+/// an identity policy taking that delegation up, neither), the kind of caller (the account's
+/// own published credential, an assumed-role session), and whether a grant on the key names
+/// the caller, which is no authority for this action at all.
+#[tokio::test]
+async fn only_a_caller_the_key_policy_reaches_may_replace_that_policy() {
+    let emulator = Emulator::new();
+    let account = engine::emulator_account_id();
+    let role_arn = |name: &str| format!("arn:aws:iam::{account}:role/{name}");
+
+    // The principals, created before the keys whose policies name them: KMS resolves every
+    // principal a key policy names before it stores the document.
+    let (named, named_session_arn) = emulator.assumed_role("PolicyAdministrator", None).await;
+    let (policied, policied_session_arn) = emulator
+        .assumed_role(
+            "PolicyAdministratorByIdentity",
+            Some(&identity_allow(json!("kms:PutKeyPolicy"), "*")),
+        )
+        .await;
+    let (bare, bare_session_arn) = emulator.assumed_role("NoPolicyAdministrator", None).await;
+    // The ARN a refusal names the account's own published credential by.
+    let ambient_arn = format!("arn:aws:iam::{account}:user/emulator");
+
+    // The document every served row attaches, and the one in force to begin with: it names
+    // the account root — the delegation the default key policy is built on — and the one
+    // role the key policy itself grants the action to, so every row's write leaves every
+    // caller exactly the path it had.
+    let document = policy(json!([
+        account_root_statement(),
+        allow_to(&role_arn("PolicyAdministrator"), json!("kms:PutKeyPolicy")),
+    ]));
+    let (delegating_key, delegating_arn) = emulator.key(Some(&document)).await;
+    // And a key whose policy reaches nobody but one role, so the account's delegation is
+    // gone: the document it carries is the one a bypassing write can leave behind.
+    let withheld = policy(json!([allow_to(
+        &role_arn("PolicyAdministrator"),
+        json!("kms:PutKeyPolicy")
+    )]));
+    let (withheld_key, withheld_arn) = emulator.key(Some(&withheld)).await;
+
+    // A grant to the bare role on the delegating key: a grant carries cryptographic
+    // operations, so it is no authority for administering the key.
+    emulator
+        .ok(
+            ACCOUNT_KEY,
+            "CreateGrant",
+            &json!({
+                "KeyId": delegating_key,
+                "GranteePrincipal": role_arn("NoPolicyAdministrator"),
+                "Operations": ["Encrypt", "Decrypt"],
+            }),
+        )
+        .await;
+
+    // (case, the caller's access key, the ARN a refusal names it by, the key, its ARN,
+    //  whether the write is served, and — when it is not — whether the key policy DELEGATES
+    //  to the account, which is what decides which document the refusal names)
+    let rows: Vec<(&str, &str, &str, &str, &str, bool, bool)> = vec![
+        (
+            "the account's own credential, which the delegation reaches",
+            ACCOUNT_KEY,
+            &ambient_arn,
+            &delegating_key,
+            &delegating_arn,
+            true,
+            true,
+        ),
+        (
+            "the role the key policy names",
+            &named,
+            &named_session_arn,
+            &delegating_key,
+            &delegating_arn,
+            true,
+            true,
+        ),
+        (
+            "a role whose identity policy allows the action, under the delegation",
+            &policied,
+            &policied_session_arn,
+            &delegating_key,
+            &delegating_arn,
+            true,
+            true,
+        ),
+        (
+            "a role nothing but a grant names",
+            &bare,
+            &bare_session_arn,
+            &delegating_key,
+            &delegating_arn,
+            false,
+            true,
+        ),
+        (
+            "the account's own credential, on a key whose policy delegates nothing",
+            ACCOUNT_KEY,
+            &ambient_arn,
+            &withheld_key,
+            &withheld_arn,
+            false,
+            false,
+        ),
+        (
+            "the role that key's policy names",
+            &named,
+            &named_session_arn,
+            &withheld_key,
+            &withheld_arn,
+            true,
+            false,
+        ),
+    ];
+
+    for (case, access_key, caller_arn, key_id, key_arn, served, delegates) in rows {
+        let before = emulator
+            .ok(ACCOUNT_KEY, "GetKeyPolicy", &json!({"KeyId": key_id}))
+            .await;
+        let (status, payload) = emulator
+            .call(
+                access_key,
+                "PutKeyPolicy",
+                &json!({"KeyId": key_id, "Policy": &document}),
+            )
+            .await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the write to be served, got {status} with {payload}"
+            );
+            continue;
+        }
+        // WHICH document has to change is what the two sentences say: a key policy that
+        // delegates to the account leaves the caller's own identity policies as the
+        // permission it is missing, and one that delegates nothing withholds the action
+        // itself.
+        let expected = if delegates {
+            denial(caller_arn, "PutKeyPolicy", key_arn)
+        } else {
+            format!(
+                "User: {caller_arn} is not authorized to perform: kms:PutKeyPolicy on \
+                 resource: {key_arn} because no resource-based policy allows the \
+                 kms:PutKeyPolicy action"
+            )
+        };
+        assert_denied(case, status, &payload, &expected);
+        let after = emulator
+            .ok(ACCOUNT_KEY, "GetKeyPolicy", &json!({"KeyId": key_id}))
+            .await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused write must leave the stored policy alone"
+        );
+    }
 }

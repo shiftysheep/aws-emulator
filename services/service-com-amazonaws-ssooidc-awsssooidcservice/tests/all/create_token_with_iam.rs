@@ -414,28 +414,28 @@ async fn an_unresolvable_grant_is_refused_with_the_error_for_why() {
 
     let rows: Vec<(&str, Value, u16, &str, &str)> = vec![
         // The grant type is settled before anything else, so a request naming a
-        // grant this API does not serve is refused as the malformed request it is
-        // whether or not the client it names is known.
+        // grant this API does not serve is turned away as a client this endpoint
+        // cannot issue a token to, whether or not the client it names is known.
         (
             "the device-code grant, which this API does not serve",
             json!({"clientId": "unknown", "grantType": GRANT_TYPE_DEVICE_CODE, "deviceCode": "x"}),
-            400,
-            "InvalidRequestException",
-            "invalid_request",
+            401,
+            "InvalidClientException",
+            "invalid_client",
         ),
         (
             "a grant type no OAuth profile of this service defines",
             json!({"clientId": holder.client_id, "grantType": "client_credentials"}),
-            400,
-            "InvalidRequestException",
-            "invalid_request",
+            401,
+            "InvalidClientException",
+            "invalid_client",
         ),
         (
             "an empty grant type",
             json!({"clientId": holder.client_id, "grantType": ""}),
-            400,
-            "InvalidRequestException",
-            "invalid_request",
+            401,
+            "InvalidClientException",
+            "invalid_client",
         ),
         (
             "a client this service has no OAuth grant configured for",

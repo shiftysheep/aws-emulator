@@ -206,11 +206,12 @@ async fn detail_of(
 /// `imageSizeInBytes` is the total of the distinct blobs the manifest references.
 ///
 /// The rows differ along what the rule generalises over: how many layers the manifest
-/// references (none, one, several), how big they are, whether the configuration blob is
-/// its own blob or the very blob a layer already names, which artifact the config
-/// descriptor names (a Docker image configuration, an OCI image configuration, an SBOM),
-/// whether there is a config descriptor at all, and whether every descriptor declares a
-/// usable size.
+/// references (one, several, the same one twice), how big they are, whether the
+/// configuration blob is its own blob or the very blob a layer already names, which artifact
+/// the config descriptor names (a Docker image configuration, an OCI image configuration, an
+/// SBOM), whether there is a config descriptor at all, and whether every descriptor declares a
+/// usable size. A manifest declaring no layer at all is not stored — `PutImage` refuses it
+/// (see `crate::pushed_manifest_declares_an_image`) — so no such image has a detail to report.
 #[tokio::test]
 async fn an_image_detail_reports_the_manifest_s_artifact_type_and_its_blob_total() {
     let router = emulator();
@@ -263,17 +264,6 @@ async fn an_image_detail_reports_the_manifest_s_artifact_type_and_its_blob_total
             layers: vec![("doc", 26, true)],
             artifact_media_type: Some(SBOM_CONFIG_MEDIA_TYPE),
             size: Some(66),
-        },
-        ManifestSpec {
-            // An EMPTY `layers` array is a statement, not a gap: the image's content is
-            // its configuration blob and nothing else.
-            case: "an image with no layers at all, just its configuration",
-            salt: "r6",
-            manifest_media_type: OCI_MANIFEST_MEDIA_TYPE,
-            config: SeededConfig::Present(OCI_CONFIG_MEDIA_TYPE, ("cfg", 70, true)),
-            layers: vec![],
-            artifact_media_type: Some(OCI_CONFIG_MEDIA_TYPE),
-            size: Some(70),
         },
         ManifestSpec {
             case: "a manifest carrying no config descriptor, so no artifact type",
@@ -474,12 +464,18 @@ async fn an_answer_carrying_a_manifest_advertises_its_byte_length() {
     let router = emulator();
     let repository = "manifest-sizes";
     given_repository(&router, repository, json!({})).await;
+    // An image has to have at least one layer (`PutImage`), so every row's manifest declares
+    // this one — the length each answer advertises is the length of the document, whatever it
+    // declares.
+    let layer_bytes = b"the layer every sized manifest declares".to_vec();
+    let layer = given_layer(&router, "manifest sizes", repository, &layer_bytes).await;
+    let layers = json!([{"digest": layer, "size": layer_bytes.len()}]);
 
     // case, manifest, tag
     let rows: Vec<(&str, String, &str)> = vec![
         (
-            "a one-member manifest",
-            r#"{"schemaVersion":2}"#.to_string(),
+            "a manifest declaring nothing but its layer",
+            json!({"schemaVersion": 2, "layers": layers}).to_string(),
             "tiny",
         ),
         (
@@ -487,19 +483,20 @@ async fn an_answer_carrying_a_manifest_advertises_its_byte_length() {
             json!({
                 "schemaVersion": 2,
                 "mediaType": DOCKER_MANIFEST_MEDIA_TYPE,
-                "layers": [],
+                "layers": layers,
             })
             .to_string(),
             "docker",
         ),
         (
             "a manifest padded past a kilobyte",
-            json!({"schemaVersion": 2, "history": "x".repeat(2048)}).to_string(),
+            json!({"schemaVersion": 2, "layers": layers, "history": "x".repeat(2048)}).to_string(),
             "padded",
         ),
         (
             "a manifest carrying multi-byte characters, counted in BYTES",
-            json!({"schemaVersion": 2, "annotation": "日本語のテキスト"}).to_string(),
+            json!({"schemaVersion": 2, "layers": layers, "annotation": "日本語のテキスト"})
+                .to_string(),
             "utf8",
         ),
     ];

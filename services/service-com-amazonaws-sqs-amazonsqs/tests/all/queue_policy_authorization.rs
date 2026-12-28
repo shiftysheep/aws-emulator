@@ -470,6 +470,48 @@ pub(super) fn policy(statements: Value) -> Value {
     json!({"Version": "2012-10-17", "Statement": statements})
 }
 
+/// A trust policy letting the ACCOUNT assume the role it is attached to — what a suite that
+/// needs a role the emulator's own credential can assume writes, held here so the suites of
+/// this crate that assume a role all write the same document.
+pub(super) fn trust_policy() -> Value {
+    policy(json!([{
+        "Effect": "Allow",
+        "Principal": {"AWS": format!("arn:aws:iam::{}:root", account())},
+        "Action": "sts:AssumeRole",
+    }]))
+}
+
+/// Every `AWS` principal value `document` names, in the order it names them — the reading a
+/// suite asserting what a stored `Principal` READS BACK AS compares against.
+///
+/// Both elements a principal can stand in are walked (`Principal` and its complement
+/// `NotPrincipal`), and both forms a value can take (one value, or a list of them), because
+/// what the rule is about is the VALUE rather than where in the document it stands.
+pub(super) fn principal_values(document: &str) -> Vec<String> {
+    let parsed: Value = serde_json::from_str(document).unwrap_or(Value::Null);
+    let mut named = Vec::new();
+    let statements = parsed
+        .get("Statement")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for statement in statements {
+        for element in ["Principal", "NotPrincipal"] {
+            let Some(aws) = statement.get(element).and_then(|value| value.get("AWS")) else {
+                continue;
+            };
+            match aws {
+                Value::String(value) => named.push(value.clone()),
+                Value::Array(values) => {
+                    named.extend(values.iter().filter_map(Value::as_str).map(str::to_string));
+                }
+                _ => {}
+            }
+        }
+    }
+    named
+}
+
 /// The refusal a request the policies in force do not allow carries, as IAM words it: the
 /// principal, the action in the lower case this service names it in, the resource, and
 /// `reason` — the fact about those policies that refused it, which names the document the

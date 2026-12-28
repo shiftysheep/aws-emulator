@@ -115,6 +115,20 @@ impl From<StartPartnerAvailabilitySearchErrorModeled> for StartPartnerAvailabili
     }
 }
 
+/// Which variant of this operation's error channel the idempotent-replay refusal travels
+/// in. WHICH branch a resolved `clientToken` takes, and so whether that refusal is called
+/// for at all, is `crate::state::judge_idempotent_replay`'s to say; the sentence it
+/// carries is this operation's own
+/// (`crate::state::partner_availability::search_token_reused_message`).
+impl crate::state::IdempotentReplayRefusal for StartPartnerAvailabilitySearchError {
+    fn client_token_reused(message: String) -> Self {
+        StartPartnerAvailabilitySearchErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `StartPartnerAvailabilitySearch` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -190,34 +204,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // replay it, and a token carrying anything else names a search other than the
         // one this call describes and is refused rather than answered with an unrelated
         // identifier.
-        if let Some(token) = input.client_token.as_deref() {
-            let replay = store.search_for_token(&region, token).map(|(id, stored)| {
-                (
-                    id.clone(),
-                    stored.address.clone(),
-                    crate::state::partner_availability::address_eq(&stored.address, &searched)
-                        && stored.bandwidth == input.bandwidth,
-                )
-            });
-            if let Some((id, address, same_request)) = replay {
-                if !same_request {
-                    return Err(
-                        StartPartnerAvailabilitySearchErrorModeled::InterconnectValidationException(
-                            InterconnectValidationException {
-                                message:
-                                    crate::state::partner_availability::search_token_reused_message(
-                                        token, &id,
-                                    ),
-                            },
-                        )
-                        .into(),
-                    );
-                }
-                return Ok(StartPartnerAvailabilitySearchOutput {
-                    id,
-                    canonical_address: address,
-                });
-            }
+        //
+        // The BRANCH over what the token resolved to — replay, refuse, or nothing
+        // resolved so go on and allocate — is the one judgement every
+        // `@idempotencyToken` of this crate is decided by
+        // (`crate::state::judge_idempotent_replay`), so this handler supplies only its
+        // own resolution, the members it compares a repeat on, the sentence a mismatch
+        // is worded with and which variant of its own channel that refusal travels in.
+        let replay = crate::state::judge_idempotent_replay::<StartPartnerAvailabilitySearchError, _>(
+            input.client_token.as_deref(),
+            |token| {
+                store
+                    .search_for_token(&region, token)
+                    .map(|(id, stored)| crate::state::TokenAllocation {
+                        allocated: id.clone(),
+                        same_request: crate::state::partner_availability::address_eq(
+                            &stored.address,
+                            &searched,
+                        ) && stored.bandwidth == input.bandwidth,
+                        replay: StartPartnerAvailabilitySearchOutput {
+                            id: id.clone(),
+                            canonical_address: stored.address.clone(),
+                        },
+                    })
+            },
+            crate::state::partner_availability::search_token_reused_message,
+        )?;
+        if let Some(replay) = replay {
+            return Ok(replay);
         }
 
         // The account's search quota, checked BEFORE anything is stored, so an accepted

@@ -29,6 +29,19 @@
 //!   so a name AT either published bound is served and a name one past the upper bound is
 //!   refused, again publishing nothing.
 //!
+//! One more rule of the same contract, over the BOUNDS the 2020-11-30 model declares on this
+//! legacy route's body: the elder envelope a legacy route answers a client error in states
+//! one sentence in a `Message` member and has no place for a member path, a rejected value
+//! or a limit, and the elder API declares no member-level bound on these bodies at all — so
+//! a value the BODY carries that no modelled bound admits is reported as the request body
+//! being unreadable ([`UNREADABLE_BODY_MESSAGE`]), naming nothing of the request, while a
+//! bound on a value the ROUTE carries keeps the constraint clause the framework states for
+//! it. The model's own bound still decides which values those are
+//! (`smithy_query(query="shape",shape="ConnectivityInfo")`: `portNumber` targets
+//! `PortNumberInt`, `range 0..65535`), so the rows below differ along which side of that
+//! range the value falls, how far past it, which endpoint of the list carries it and how
+//! many do — with each published bound, which is served, as the contrast.
+//!
 //! Every assertion drives the real `restJson1` front door through [`MultiServiceRouter`]
 //! and judges the HTTP status and the JSON body, so a refusal that nonetheless wrote to
 //! the store — or a write that was reported but never persisted — fails here.
@@ -39,8 +52,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // The harness and the one refusal sentence this surface words itself, from the sibling
 // suite that owns them, so the two suites cannot drift apart in how they address the route.
 use crate::connectivity_info_publication::{
-    call, emulator, published_version, read, reported, text, UNPARSABLE_LIST_MESSAGE,
-    UNREADABLE_BODY_MESSAGE,
+    assert_no_connectivity_info, call, emulator, publish, published_version, read, reported, text,
+    UNPARSABLE_LIST_MESSAGE, UNREADABLE_BODY_MESSAGE,
 };
 
 /// The status a request this surface cannot read is refused at: a client error the caller
@@ -433,4 +446,217 @@ async fn a_thing_name_outside_the_modelled_length_is_refused_and_publishes_nothi
         "case {case:?}: expected the name at the bound to keep being served, got \
          {status} {got}"
     );
+}
+
+/// The bounds `ConnectivityInfo$portNumber` is declared with
+/// (`smithy_query(query="shape",shape="ConnectivityInfo")`: `PortNumberInt`,
+/// `range 0..65535`) — the one bound this route's BODY carries.
+const PORT_MIN: i64 = 0;
+const PORT_MAX: i64 = 65_535;
+
+/// One endpoint on `port`, named so a row can be told apart in a report.
+fn endpoint_on(id: &str, port: i64) -> Value {
+    json!({ "Id": id, "HostAddress": "10.0.0.1", "PortNumber": port })
+}
+
+/// Endpoint lists carrying a port no modelled bound admits.
+///
+/// The rows differ along which side of the range the value falls, how far past it, which
+/// endpoint of the list carries it, how many do, and which other members that endpoint
+/// carries. The recorded case the rule was filed from — one past the upper bound, at the
+/// only endpoint — is the first of them.
+fn out_of_range_port_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "one past the highest port the model admits",
+            json!([endpoint_on("above", PORT_MAX + 1)]),
+        ),
+        (
+            "one below the lowest port the model admits",
+            json!([endpoint_on("below", PORT_MIN - 1)]),
+        ),
+        (
+            "far above the highest port the model admits",
+            json!([endpoint_on("far-above", 1_000_000)]),
+        ),
+        (
+            "far below the lowest port the model admits",
+            json!([endpoint_on("far-below", -1_000_000)]),
+        ),
+        (
+            "an out-of-range port at the second endpoint of the list",
+            json!([
+                endpoint_on("served", 8_883),
+                endpoint_on("above", PORT_MAX + 1),
+            ]),
+        ),
+        (
+            "an out-of-range port at the third endpoint of the list",
+            json!([
+                endpoint_on("served", 8_883),
+                endpoint_on("also-served", 443),
+                endpoint_on("below", PORT_MIN - 1),
+            ]),
+        ),
+        (
+            "every endpoint of the list out of range",
+            json!([
+                endpoint_on("above", PORT_MAX + 1),
+                endpoint_on("below", PORT_MIN - 1),
+            ]),
+        ),
+        (
+            "an out-of-range port on an endpoint carrying every member",
+            json!([{
+                "Id": "every-member",
+                "HostAddress": "core.example.internal",
+                "PortNumber": PORT_MAX + 1,
+                "Metadata": "the LAN interface",
+            }]),
+        ),
+    ]
+}
+
+/// Whatever of the request a refusal body quotes back, as one string: the sentence it states
+/// plus every other member it carries. A body naming the member path, the rejected value or
+/// the limit shows up here.
+fn quoted(body: &Value) -> String {
+    serde_json::to_string(body).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_body_value_no_modelled_bound_admits_is_refused_about_the_request_body() {
+    let router = emulator();
+    let thing_name = "laser-1";
+
+    // Nothing is published yet, so a refused write must leave this core device with no
+    // endpoints at all.
+    for (case, entries) in out_of_range_port_rows() {
+        let (status, refused) = publish(&router, thing_name, &entries).await;
+        assert_eq!(
+            (status, text(&refused, "Message").as_str()),
+            (CLIENT_REFUSAL_STATUS, UNREADABLE_BODY_MESSAGE),
+            "case {case:?}: expected the unreadable-body refusal, got {status} {refused}"
+        );
+        // The sentence is fixed text: this surface reports no member-level check, so nothing
+        // of the request — the member path, the rejected port, the limit it broke — is
+        // interpolated into the answer, and no error shape is named either.
+        let quoted = quoted(&refused);
+        for named in [
+            "portNumber",
+            "PortNumber",
+            "connectivityInfo",
+            "member",
+            "validation error",
+            "constraint",
+            "__type",
+            &PORT_MAX.to_string(),
+        ] {
+            assert!(
+                !quoted.contains(named),
+                "case {case:?}: expected a refusal naming nothing of the request, got \
+                 {named:?} in {quoted}"
+            );
+        }
+        assert_no_connectivity_info(
+            &router,
+            &format!("{case}: a refused write publishes nothing"),
+            thing_name,
+        )
+        .await;
+    }
+
+    // With endpoints published, a refused write leaves THAT list exactly as it was, and the
+    // refusals mint no version of their own: the next accepted write answers a fresh token,
+    // so the route still serves the operation it declares.
+    let held = json!([endpoint_on("held", 8_883)]);
+    let version = published_version(&router, "a published list", thing_name, &held).await;
+    for (case, entries) in out_of_range_port_rows() {
+        let (status, refused) = publish(&router, thing_name, &entries).await;
+        assert_eq!(
+            (status, text(&refused, "Message").as_str()),
+            (CLIENT_REFUSAL_STATUS, UNREADABLE_BODY_MESSAGE),
+            "case {case:?} over a published list: expected the unreadable-body refusal, got \
+             {status} {refused}"
+        );
+        let (status, got) = read(&router, thing_name).await;
+        assert_eq!(
+            (status, reported(&got)),
+            (200, held.as_array().cloned().unwrap_or_default()),
+            "case {case:?}: expected the published list untouched, got {status} {got}"
+        );
+    }
+    let again = published_version(&router, "a write after the refusals", thing_name, &held).await;
+    assert_ne!(
+        again, version,
+        "an accepted write mints a fresh version token, got {again:?} twice"
+    );
+}
+
+#[tokio::test]
+async fn a_port_inside_the_modelled_bound_is_published_and_read_back() {
+    let router = emulator();
+
+    // The contrast the rule rests on: a port the model admits is served, so the write stores
+    // the list and the read reports it. The lowest port the model admits is the `@default`
+    // 0, which an entry naming no port carries too, so it is the one value inside the bound
+    // this surface still cannot take as an endpoint — the sibling suite pins that refusal;
+    // these are the ports a broker can listen on, up to the published maximum.
+    for (case, thing_name, port) in [
+        ("the lowest port a broker can listen on", "laser-low", 1),
+        ("the port a Greengrass broker runs on", "laser-mqtt", 8_883),
+        ("the highest port the model admits", "laser-high", PORT_MAX),
+    ] {
+        let entries = json!([endpoint_on("served", port)]);
+        published_version(&router, case, thing_name, &entries).await;
+        let (status, got) = read(&router, thing_name).await;
+        assert_eq!(
+            (status, reported(&got)),
+            (200, entries.as_array().cloned().unwrap_or_default()),
+            "case {case:?}: expected the endpoints this core device published, got \
+             {status} {got}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bound_on_a_value_the_route_carries_keeps_the_modelled_clause() {
+    let router = emulator();
+
+    // `thingName` travels in the URI, not in the body, so a name past its modelled length is
+    // no statement about the request body: it keeps the clause the framework states for a
+    // value the model does not admit, which carries no legacy `Message` member at all. And a
+    // request that breaks BOTH at once keeps that clause too — a sentence naming nothing of
+    // the request must not stand in for one naming a value the caller has to correct
+    // elsewhere.
+    let thing_name = "c".repeat(THING_NAME_MAX + 1);
+    for (case, entries) in [
+        (
+            "a thing name past its modelled length, carrying a readable list",
+            json!([endpoint_on("served", 8_883)]),
+        ),
+        (
+            "a thing name past its modelled length and a port past the modelled range",
+            json!([endpoint_on("above", PORT_MAX + 1)]),
+        ),
+    ] {
+        let (status, refused) = publish(&router, &thing_name, &entries).await;
+        assert_eq!(
+            (status, text(&refused, "Message")),
+            (CLIENT_REFUSAL_STATUS, String::new()),
+            "case {case:?}: expected the modelled constraint clause, which carries no legacy \
+             Message member, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            VALIDATION_CODE,
+            "case {case:?}: expected the modelled {VALIDATION_CODE} for a value the model \
+             does not admit, got {refused}"
+        );
+        assert!(
+            quoted(&refused).contains("thingName"),
+            "case {case:?}: expected the clause to name the member the route carries, got \
+             {refused}"
+        );
+    }
 }

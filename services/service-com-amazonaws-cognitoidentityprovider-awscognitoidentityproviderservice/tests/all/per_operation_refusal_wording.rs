@@ -58,9 +58,9 @@ const APP_CLIENT_NOT_FOUND: &str = "User pool client does not exist.";
 /// configured with the domain they name, because another stored pool holds it.
 const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
 
-/// The sentence `CreateUserPoolDomain` answers for a name that is already in use, whichever
-/// pool holds it.
-const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
+/// The sentence `CreateUserPoolDomain` answers for a name ANOTHER stored pool holds (the
+/// pool that already holds the name itself is answered `Domain already exists.`).
+const DOMAIN_ALREADY_EXISTS: &str = "Domain already associated with another user pool.";
 
 /// The sentence `DeleteUserPoolDomain` answers for every pair that resolves to no
 /// LIVE domain at all.

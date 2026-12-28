@@ -18,7 +18,12 @@
 //! cannot both succeed: whichever arrives first replaces the revision, and the other is
 //! refused with the modelled `PreconditionFailedException` (412). That is what makes an
 //! alias safe to retarget concurrently, and it is the ONLY failure that error is
-//! modelled for.
+//! modelled for. The precondition is decided once the alias it is a conditional over AND
+//! the versions the request names have been resolved: a version the function never
+//! published is refused `ResourceNotFoundException` whatever revision the caller holds,
+//! because that fault is permanent and no reread of the alias corrects it, while a caller
+//! whose view of the alias is merely stale is told so rather than told about a value it
+//! derived from that stale view.
 //!
 //! ## Shape of an operation
 //!
@@ -283,8 +288,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The function version that the alias invokes" has to be one the function has:
-        // its unpublished version, or one it published.
-        if let Some(requested) = input.function_version.as_deref() {
+        // its unpublished version, or one it published. Resolved BEFORE the request's
+        // optional `RevisionId` precondition over the alias: a version the function never
+        // published is a permanent fault of the request that no reread of the alias can
+        // correct, so it is reported whatever revision the caller holds — the same answer a
+        // request carrying no revision at all earns. The versions a routing configuration
+        // NAMES are resolved with it, for the same reason.
+        for requested in input
+            .function_version
+            .as_deref()
+            .into_iter()
+            .chain(
+                input
+                    .routing_config
+                    .as_ref()
+                    .and_then(|routing| routing.additional_version_weights.as_ref())
+                    .into_iter()
+                    .flat_map(|weights| weights.keys().map(String::as_str)),
+            )
+        {
             if record.config_of(requested).is_none() {
                 return Err(not_found(format!(
                     "Function not found: {}",
@@ -293,8 +315,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Only update the alias if the revision ID matches the ID that's specified": the
+        // precondition is a conditional over the ALIAS, so it is decided once that alias and
+        // the versions the request names have been resolved — a caller holding a revision the
+        // alias has already moved past is told its view is stale rather than told about a
+        // value it derived from that stale view. It is also what makes one of two conflicting
+        // writes the winner. The refusal is the one sentence every operation taking a
+        // `RevisionId` precondition on a function or an alias states
+        // (`state::CONFIGURATION_REVISION_PRECONDITION_MESSAGE`).
+        if let Some(expected) = input.revision_id.as_deref() {
+            let held = record
+                .aliases
+                .get(&input.name)
+                .map(|alias| alias.revision_id.clone())
+                .unwrap_or_default();
+            if expected != held {
+                return Err(UpdateAliasErrorModeled::PreconditionFailedException(
+                    PreconditionFailedException {
+                        r#type: None,
+                        message: Some(
+                            crate::state::CONFIGURATION_REVISION_PRECONDITION_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
         // The version this alias will invoke once the call is applied: the one the
-        // request states, or the one it already invokes.
+        // request states, or the one it already invokes. Both were resolved above.
         let stored_version = record
             .aliases
             .get(&input.name)
@@ -380,29 +429,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Lambda lost the alias record between resolving it and updating it",
             ));
         };
-
-        // "Only update the alias if the revision ID matches the ID that's specified": the
-        // precondition is checked against the revision the alias HOLDS, and is what makes
-        // one of two conflicting writes the winner. Checked last, so a request that is
-        // invalid on its own terms is refused as invalid whichever revision it carried.
-        // The refusal is the one sentence every operation taking a `RevisionId`
-        // precondition on a function or an alias states
-        // (`state::CONFIGURATION_REVISION_PRECONDITION_MESSAGE`).
-        if input
-            .revision_id
-            .as_deref()
-            .is_some_and(|expected| expected != alias.revision_id)
-        {
-            return Err(UpdateAliasErrorModeled::PreconditionFailedException(
-                PreconditionFailedException {
-                    r#type: None,
-                    message: Some(
-                        crate::state::CONFIGURATION_REVISION_PRECONDITION_MESSAGE.to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
 
         // Every member the request states replaces the stored value; every member it
         // omits leaves the stored value alone.

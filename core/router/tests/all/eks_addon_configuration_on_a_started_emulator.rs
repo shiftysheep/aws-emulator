@@ -8,10 +8,12 @@
 //! workload reports and converges to, an `UpdateAddon` carrying another count moves both, and a
 //! `DeleteAddon` that preserves nothing takes the workload off the cluster — is driven over the
 //! SAME rows (the count the install asks for, the count the update then asks for, and whether
-//! the install pins a build of the catalogue) by
-//! [`crate::eks_addon_configuration_runs_in_the_dialled_cluster`], on the assembled emulator
-//! with every service mounted on one engine, and by the owning crate's own suite
-//! `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/addon_configuration_reaches_the_workload.rs`.
+//! the install pins a build of the catalogue) by the owning crate's own suite
+//! `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/addon_configuration_reaches_the_workload.rs`
+//! (the in-process driving beside this file,
+//! [`crate::eks_addon_configuration_runs_in_the_dialled_cluster`], has since been husked for the
+//! same link budget, and the nodes such a workload converges over stay pinned by
+//! [`crate::eks_nodegroup_nodes_join_the_cluster_api`]).
 //! What is DROPPED is the second driving of those rows on the started binary's front door: the
 //! signed front door, the TLS dial of the published Kubernetes address verified by the published
 //! authority alone, and the presigned kubeconfig token that dial carries are no longer read for

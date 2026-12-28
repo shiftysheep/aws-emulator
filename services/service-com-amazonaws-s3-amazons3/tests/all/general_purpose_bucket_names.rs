@@ -204,13 +204,16 @@ fn rows() -> Vec<Row> {
         Row::refused("an underscore alone", "under_score"),
         Row::unaddressable("a tilde", "tilde~name"),
         Row::unaddressable("a character outside the class", "br(acket)s"),
-        Row::unaddressable("a leading hyphen", "-leading-hyphen"),
+        Row::refused("a leading hyphen", "-leading-hyphen"),
         Row::refused("a trailing hyphen", "trailing-hyphen-"),
-        Row::unaddressable("a leading period", ".leading-period"),
+        Row::refused("a leading period", ".leading-period"),
         Row::refused("a trailing period", "trailing-period."),
         Row::refused("two adjacent periods", "two..periods"),
         Row::refused("a name formatted as an IP address", "192.168.5.4"),
-        Row::refused("a name formatted as an IP address of long octets", "255.255.255.255"),
+        Row::refused(
+            "a name formatted as an IP address of long octets",
+            "255.255.255.255",
+        ),
     ];
     for prefix in RESERVED_PREFIXES {
         // `sthree-` is Amazon S3's OWN internal namespace and `amzn-s3-demo-` the one AWS's
@@ -232,10 +235,19 @@ fn rows() -> Vec<Row> {
         // so no directory bucket can come into being under it either — it is refused for the
         // NAME. Every other published suffix belongs to a resource kind `CreateBucket` creates
         // none of.
-        rows.push(match suffix {
+        let mut row = match suffix {
             "--x-s3" => Row::reserved(&case, name, NOT_A_DIRECTORY_NAME),
             _ => Row::reserved(&case, name, RESERVED_SUFFIX),
-        });
+        };
+        // A name spelled as an ACCESS POINT's ALIAS is an ADDRESS rather than a bucket's name —
+        // the API documents that alias as standing in place of a bucket name — so a HEAD of one
+        // that reaches no access point is a request S3 cannot read as a HEAD of a bucket (400),
+        // not a bucket that is merely absent (`super::bucket_scoped_refusal_verdicts` pins the
+        // rule, and `crate::ops::head_bucket` in the crate under test carries it).
+        if suffix == "-s3alias" {
+            row.head_status = 400;
+        }
+        rows.push(row);
     }
     rows
 }

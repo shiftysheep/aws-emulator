@@ -190,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 "filters: {} is not a filterable attribute",
                                 filter.name
                             ),
-                            reason: "FieldValidationFailed".to_string(),
+                            reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
                             field_list: Some(vec![ValidationExceptionField {
                                 name: "filters".to_string(),
                                 message: format!("{} is not a filterable attribute", filter.name),
@@ -216,31 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The token is opaque on the wire; it carries the registry it was issued for and
             // the last record id the previous page returned, so this page resumes at the next
             // one. A token this service did not issue for this registry is refused rather
-            // than silently treated as a first page.
-            let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
-                None => None,
-                Some(token) => {
-                    let Some(record_id) = crate::state::decode_page_token(registry_id, token)
-                    else {
-                        return Err(ListRegistryRecordsErrorModeled::ValidationException(
-                            ValidationException {
-                                message: "nextToken is not a pagination token this service \
-                                          issued for this registry"
-                                    .to_string(),
-                                reason: "CannotParse".to_string(),
-                                field_list: Some(vec![ValidationExceptionField {
-                                    name: "nextToken".to_string(),
-                                    message: "not a pagination token this service issued for \
-                                              this registry"
-                                        .to_string(),
-                                }]),
-                            },
-                        )
-                        .into());
-                    };
-                    Some(record_id)
-                }
-            };
+            // than silently treated as a first page — by the one paging rule every list of
+            // this service shares.
+            let resume_after = crate::state::resume_after(
+                registry_id,
+                crate::state::REGISTRY_SCOPE_NOUN,
+                input.next_token.as_deref(),
+            )
+            .map_err(ListRegistryRecordsErrorModeled::ValidationException)?;
 
             // A filter selects the records whose attribute equals ANY of that filter's
             // `values` — `RegistryRecordFilter.values` is `@length(min: 1, max: 1)`, so the
@@ -261,33 +244,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             };
 
-            // Absent `maxResults` pages at the model's own maximum rather than serialising
-            // the whole registry into one response.
-            let page_size = input
-                .max_results
-                .map_or(crate::state::DEFAULT_PAGE_SIZE, |requested| {
-                    requested.max(1) as usize
-                });
             // `records` is keyed by record id, so iteration is in id order and "after the
-            // last id of the previous page" is a well-defined resume point.
-            let mut page: Vec<&crate::state::RegistryRecord> = registry
-                .records
-                .values()
-                .filter(|record| {
-                    resume_after
-                        .as_deref()
-                        .is_none_or(|after| record.record_id.as_str() > after)
-                })
-                .filter(|record| matches_filters(record))
-                .take(page_size.saturating_add(1))
-                .collect();
-            let next_token = if page.len() > page_size {
-                page.pop();
-                page.last()
-                    .map(|record| crate::state::encode_page_token(registry_id, &record.record_id))
-            } else {
-                None
-            };
+            // last id of the previous page" is a well-defined resume point. The page is cut
+            // to the `maxResults` the request asked for (the model's own maximum when it
+            // named none) with the token the records left over owe.
+            let (page, next_token) = crate::state::take_page(
+                registry_id,
+                crate::state::page_size(input.max_results),
+                registry
+                    .records
+                    .values()
+                    .filter(|record| {
+                        resume_after
+                            .as_deref()
+                            .is_none_or(|after| record.record_id.as_str() > after)
+                    })
+                    .filter(|record| matches_filters(record)),
+                |record: &&crate::state::RegistryRecord| record.record_id.as_str(),
+            );
 
             // The summaries, and beside each one the metadata its compliance verdict is
             // computed from. Both are CLONED out of the store here so the evaluation below

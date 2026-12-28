@@ -49,6 +49,15 @@
 //! stroke, and one drawn around two counters — an `8`, a `B` — is not read off ink that
 //! closes once.
 //!
+//! A counter the character closes and the mark does not enclose is detail a page's own rendering
+//! may have taken away, so it costs that character half of one ([`STROKE_LOST`]) — unless the
+//! mark's ink does not reach across that bowl at all. Ground running clear out of a letterform
+//! over bands of the mark's own height ([`profile_of`], [`PROFILE_OPEN`]) is no counter a
+//! rendering filled and no ring it broke, but a bowl the letterform is drawn OPEN, and the
+//! character drawn around a closed one is charged for the whole of it
+//! ([`Mark::counters_left_open`]): over a bank of a few dozen faces, SOME face's `O` meets the
+//! ink of a `C` whose own face draws its terminals long more closely than any face's `C` does.
+//!
 //! The one shape those counts cannot tell apart is a STEM from a stem with ONE STROKE ACROSS
 //! IT — a bare `l` from a `t` whose crossbar the page drew a pixel of its own raster either
 //! side of the stem — since both are one unbroken stroke around no counter, and the crossbar
@@ -161,6 +170,13 @@ mod figures_cut_from_letters;
 /// the character is drawn open.
 #[cfg(test)]
 mod notched_counters;
+
+/// The bowl a letterform leaves OPEN against the counter another letterform closes.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/open_bowls.rs`; see the note in it.
+#[cfg(test)]
+#[path = "zzz_thick_probe.rs"]
+mod open_bowls;
 
 /// Which of two characters the blurred grids left tied a mark is read as.
 #[cfg(test)]
@@ -375,6 +391,30 @@ const SIDES_APART: f32 = 0.15;
 /// much that a mark whose own height the page left short — a character whose thin stroke
 /// broke, an apex the anti-aliasing rounded off — is read as another character.
 const STANDS_APART: f32 = 0.15;
+
+/// How differently wide a mark's ink and a character's cut may stand in one band of their own
+/// height for free, in capital heights ([`Profile::apart`]).
+///
+/// A page's own rendering moves the ends of every row of ink it draws: anti-aliasing carries a
+/// stroke a fraction of a pixel past where the outline laid it, a resampling spreads it further,
+/// and a rasteriser rounds a stroke standing between two pixel columns out to both. A band or two
+/// of a stroke's width of difference is that rendering, and the same letterform cut by two faces
+/// differs by about as much again — so what is charged is the difference BEYOND it, which is a
+/// band one of the two closes its bowl in and the other does not.
+const PROFILE_ALIKE: f32 = 0.3;
+
+/// How far a mark's width profile has to stand from a character's cut ([`Profile::apart`]) for
+/// the mark's ink to stand CLEAR of a bowl that cut closes: about two bands of its own height at
+/// a letter's width.
+///
+/// What it is FOR: a counter a character closes and a mark does not enclose is detail a page's
+/// rendering may have taken away — a counter a pixel across fills in — and costs that character
+/// half ([`STROKE_LOST`]). It is NOT, where the mark's ink does not even reach across the bowl:
+/// the ground of such a mark runs clear out of the letterform over bands of its own height, which
+/// is no counter the rendering filled and no ring it broke ([`regions_of`] counts a ring broken
+/// over a notch as closed), but a bowl the letterform leaves OPEN. The character drawn around a
+/// closed one then has to account for the whole of it.
+const PROFILE_OPEN: f32 = 0.0625;
 
 /// How close two characters' agreements must stand for the BLURRED grids to have left which
 /// of them a mark is undecided, so that the ink as each of them draws it settles the answer
@@ -801,6 +841,10 @@ impl Shape {
     /// a mark that is one stroke or one counter SHORT of a character is that character as the
     /// page drew it as often as it is another character, while a mark carrying one MORE than a
     /// character has carries ink that character's own strokes do not account for.
+    ///
+    /// The counts alone cannot say whether the rendering really could have taken a counter away:
+    /// the ink of the mark says that, and the whole of such a counter is charged where it could
+    /// not ([`Mark::shape_apart`], [`Mark::counters_left_open`]).
     fn apart(&self, other: &Self) -> f32 {
         (self.gained_over(other) + STROKE_LOST * self.lost_against(other)).min(MOST_SHAPE_APART)
     }
@@ -860,6 +904,22 @@ struct Profile {
 }
 
 impl Profile {
+    /// How far this ink's own width profile stands from `other`'s, in capital heights: how
+    /// differently wide the two stand, band by band of their own height.
+    ///
+    /// Band by band of each ink's OWN height, which is how the bands are measured
+    /// ([`profile_of`]), so an ink drawn at any size is held against a cut of any other: what
+    /// is compared is WHERE down a letterform its ink widens, not how tall either stands.
+    fn apart(&self, other: &Self) -> f32 {
+        let apart: f32 = self
+            .bands
+            .iter()
+            .zip(other.bands.iter())
+            .map(|(ours, theirs)| ((ours - theirs).abs() - PROFILE_ALIKE).max(0.0))
+            .sum();
+        apart / PROFILE as f32
+    }
+
     /// How far past this ink's own upright the band `at` of `bands` reaches, in capital heights:
     /// the stroke the ink carries BESIDE its upright there, and zero where it carries none.
     fn spur(&self, bands: &[f32; PROFILE], at: usize) -> f32 {
@@ -1069,10 +1129,45 @@ impl Mark {
         self.fine.dice_above(&other.fine, floor)
     }
 
-    /// How far this mark's ink stands from `other`'s in what it is MADE of: see
-    /// [`shape_of`].
+    /// How far this mark's ink stands from `other`'s in what it is MADE of ([`shape_of`]), with
+    /// the rest of a counter `other` closes that this mark's ink stands CLEAR of
+    /// ([`counters_left_open`][Self::counters_left_open]).
+    ///
+    /// A counter the character closes and the mark does not enclose costs that character half
+    /// ([`STROKE_LOST`]), because a page's rendering can take one away; where the mark's ink does
+    /// not reach across that bowl at all, nothing took it and the character is charged for the
+    /// whole of it.
     fn shape_apart(&self, other: &Self) -> f32 {
-        self.shape.apart(&other.shape)
+        (self.shape.apart(&other.shape) + (1.0 - STROKE_LOST) * self.counters_left_open(other))
+            .min(MOST_SHAPE_APART)
+    }
+
+    /// What this mark's ink CARRIES that `other`'s does not, with the bowls `other` closes that
+    /// this mark's ink stands clear of ([`PROFILE_OPEN`]).
+    ///
+    /// What the ink AS DRAWN is measured against ([`carried_apart_of`]): the strokes `other`
+    /// carries and this mark does not are left out of it, since a page's rendering takes detail
+    /// away from the characters it draws — but a bowl this mark's ink does not reach across is
+    /// no detail of its own that a rendering took.
+    fn carried_shape_apart(&self, other: &Self) -> f32 {
+        (self.shape.gained_over(&other.shape) + self.counters_left_open(other))
+            .min(MOST_SHAPE_APART)
+    }
+
+    /// How many counters `other` closes that this mark's ink stands CLEAR of, rather than
+    /// leaving them to its own rendering: none at all where the two stand as wide as each other
+    /// band by band of their own height ([`PROFILE_OPEN`]).
+    fn counters_left_open(&self, other: &Self) -> f32 {
+        if self.profile_apart(other) < PROFILE_OPEN {
+            return 0.0;
+        }
+        (other.shape.holes.saturating_sub(self.shape.holes) as f32).min(MOST_SHAPE_APART)
+    }
+
+    /// How far this mark's ink stands from `other`'s in WHERE down its own height it widens:
+    /// see [`profile_of`] and [`Profile::apart`].
+    fn profile_apart(&self, other: &Self) -> f32 {
+        self.profile.apart(&other.profile)
     }
 
     /// How much more of its own ink than `other` this mark lays down CLEAR OF ITS OWN GROUND
@@ -2258,7 +2353,7 @@ fn apart_of(mark: &Mark, cut: &Mark) -> f32 {
 /// the ink the two share accounts for it, so a mark drawn around two counters is not the
 /// character drawn around one.
 fn carried_apart_of(mark: &Mark, cut: &Mark) -> f32 {
-    SHAPE_APART * mark.shape.gained_over(&cut.shape) + STANDS_APART * mark.stands_apart(cut)
+    SHAPE_APART * mark.carried_shape_apart(cut) + STANDS_APART * mark.stands_apart(cut)
 }
 
 /// How well `mark`'s ink agrees with the character `glyph`, by the measure the answer is

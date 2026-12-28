@@ -10,8 +10,10 @@
 //! RULE 1 — a refusal the CATALOG behind that front end answered states its text in both
 //! members a client can read it from, and each states a different thing: the modelled
 //! `Message` carries that catalog's own answer — for a refusal about an ENTITY (an identifier
-//! that resolves to nothing, a name already taken) the document `{"Message":"<sentence>"}`
-//! ([`crate::wire::catalog_refusal_document`]) — while the lowercase `message` the front end
+//! that resolves to nothing, a name already taken) the document `{"Message":"<sentence>"}` on
+//! the operations whose recordings show it and the sentence alone on the ones whose recordings
+//! show the text ([`crate::wire::catalog_refusal_message`] holds that per-operation reading) —
+//! while the lowercase `message` the front end
 //! adds carries the SENTENCE itself. An SDK reads a JSON error's text out of the lowercase
 //! member first (botocore fills `Error.Message` from `body.get("message",
 //! body.get("Message", ""))`), so whatever that member holds is the message every client is
@@ -39,7 +41,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, catalog_refusal_document, constraint_message, emulator, error_code, error_message, ok,
+    call, catalog_refusal_message, constraint_message, emulator, error_code, error_message, ok,
 };
 
 /// The member the front end reports the refusal's sentence in.
@@ -245,7 +247,7 @@ async fn every_business_metadata_refusal_states_its_sentence_itself() {
                 // A class about an entity is the catalog's own answer, carried out as the
                 // document it wrote; every other class is the front end's own wording.
                 let expected = if ENTITY_ERRORS.contains(&row.error) {
-                    catalog_refusal_document(sentence)
+                    catalog_refusal_message(row.operation, sentence)
                 } else {
                     sentence.clone()
                 };

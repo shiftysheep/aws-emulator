@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#SearchQueuesRequest")]
+// `skip_validation = ["InstanceId", "MaxResults"]`: the instance label and the page size, both
+// of which this operation refuses itself — the service states its own
+// `InvalidParameterException` naming the member and the bound it broke, where the boundary
+// would answer the framework `ValidationException` this operation does not model.
+// `skip_validation` drops only those members' constraint traits.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#SearchQueuesRequest",
+    skip_validation = ["InstanceId", "MaxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SearchQueuesInput {
     pub instance_id: String,

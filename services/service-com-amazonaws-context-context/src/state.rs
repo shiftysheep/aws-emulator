@@ -36,6 +36,12 @@ mod change_sets;
 
 pub use change_sets::*;
 
+/// The items a change set carries: the entity one operation names, and the rules
+/// every item of a write has to satisfy.
+mod change_set_operations;
+
+pub use change_set_operations::*;
+
 /// The task resource: the asynchronous import an agent context runs, the change sets
 /// it creates, and the derivations every read of one projects.
 mod tasks;
@@ -598,9 +604,13 @@ impl ComAmazonawsContextContextState {
     /// `connectionMappings`' doc on both the create and the update: "Each … must
     /// exist, be owned by your account, and be ACTIVE", and `ConnectionMapping.type`
     /// is read-only — "AWS Context sets it from the referenced connection's data
-    /// source type when you create or update the mapping." Both answers come from
-    /// the stored connection, so an agent context can only map connections this
-    /// account really holds, and one rule serves both operations.
+    /// source type when you create or update the mapping." `connectionId` names its
+    /// connection "by its ID (which starts with `conn-`) or its full ARN", and "AWS
+    /// Context resolves an ID to an ARN in your account and the current Region", so the
+    /// identifier is NORMALISED to that ARN here, on the one write path, rather than
+    /// stored as sent. All three answers come from the stored connection, so an agent
+    /// context can only map connections this account really holds, and one rule serves
+    /// both operations.
     ///
     /// `region` is the request's, which is the Region a mapped id resolves against
     /// ([`referenced_connection_unavailable`]).
@@ -628,6 +638,11 @@ impl ComAmazonawsContextContextState {
                 )));
             }
             resolved.push(ConnectionMapping {
+                // "AWS Context resolves an ID to an ARN in your account and the current
+                // Region", so what the store holds — and every read serves — is the
+                // resolved reference: the ARN the mapped connection reports as its own,
+                // whichever of the two forms the member accepts the caller sent.
+                connection_id: connection.arn.clone(),
                 r#type: Some(connection.data_source.r#type.clone()),
                 ..mapping.clone()
             });
@@ -771,20 +786,18 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsContextContextState>)
 }
 
-/// A stored instant as the modelled `Timestamp`, at the resolution this service
-/// reports an instant in: WHOLE epoch seconds.
+/// A stored instant as the modelled `Timestamp`: the instant the store holds, encoded as
+/// the protocol's own epoch timestamp, sub-second part and all.
 ///
-/// Every `Timestamp` member of this model is a second-resolution instant — the date and
-/// time something happened — so the value a response carries is the whole second it
-/// happened in, encoded as the protocol's epoch timestamp rather than as a number
-/// carrying a sub-second fraction this API publishes no resolution for. A client that
-/// reads the member as an integer epoch, or compares, hashes or round-trips it, then
-/// reads back exactly the instant the store holds.
+/// The instant is reported at the resolution it was TAKEN at rather than rounded down to
+/// the second it fell in, because `updatedAt` is "when the resource last changed" and
+/// "equal to createdAt until the first update": a write that happens in the same second as
+/// the one before it still moves the resource on, so an instant reported without its
+/// sub-second part would report two different changes as one and make the member's own
+/// ordering unreadable. Every reader of a `Timestamp` member decodes it against the
+/// modelled shape, so the resolution is the clock's and not the reader's.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = at
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs(i64::try_from(since_epoch.as_secs()).unwrap_or(0))
+    ::aws_smithy_types::DateTime::from(at)
 }
 
 /// The region this request was signed for, defaulting to [`DEFAULT_REGION`].
@@ -889,14 +902,14 @@ const CONNECTION_PAGE_TOKEN_PREFIX: &str = "connections:";
 /// its insertion sequence to break a tie.
 pub type PageCursor = (u128, u64);
 
-/// The cursor of one stored record.
+/// The cursor of one stored record: the instant its own listing orders by — the one
+/// that listing's `items` doc names — and its insertion sequence.
 ///
-/// Every listing of this service orders "most recently updated first", and the
-/// insertion sequence breaks a tie between two records that last changed in the same
-/// instant — which is what makes the order total and so a cursor over it sound.
-pub fn record_cursor(updated_at: SystemTime, seq: u64) -> PageCursor {
+/// The sequence breaks a tie between two records carrying the same instant, which is
+/// what makes the order total and so a cursor over it sound.
+pub fn record_cursor(at: SystemTime, seq: u64) -> PageCursor {
     (
-        updated_at
+        at
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos(),
@@ -969,9 +982,14 @@ fn decode_page_cursor(
 /// a handler runs, so the clamp is defensive: a page size of zero would be a silent
 /// dead end.
 pub fn page_size(requested: Option<i32>) -> usize {
-    let size = requested
-        .unwrap_or(DEFAULT_MAX_RESULTS)
-        .clamp(1, MAX_RESULTS_CEILING);
+    page_size_with_default(requested, DEFAULT_MAX_RESULTS)
+}
+
+/// The same rule for a listing whose own `maxResults` documents a different default
+/// from [`DEFAULT_MAX_RESULTS`]: the default belongs to the member, the clamp and the
+/// conversion to a page size are the same for every listing of this service.
+pub fn page_size_with_default(requested: Option<i32>, default: i32) -> usize {
+    let size = requested.unwrap_or(default).clamp(1, MAX_RESULTS_CEILING);
     usize::try_from(size).unwrap_or(1)
 }
 
@@ -1374,6 +1392,29 @@ pub fn field_validation(field: &str, message: impl Into<String>) -> ValidationEx
             message,
         }]),
     }
+}
+
+/// The modelled 400 for an idempotency token presented again with a request that is not
+/// the one it was recorded for.
+///
+/// Every operation of this service that takes a `clientToken` documents the same contract
+/// — a retry with an identical request replays the recorded answer, "a different request
+/// returns `ValidationException`" — so the refusal is one sentence stating the rule, with
+/// the member named and NOTHING of the caller's request in it: the token the caller sent
+/// is a value this service refuses, not part of the sentence that refuses it.
+///
+/// `new_token_does` is the only part that varies: what a NEW token would let this
+/// operation do (create a connection, start a task), which is the operation's own effect
+/// rather than anything the request carries.
+pub fn token_reused_with_other_request(new_token_does: &str) -> ValidationException {
+    field_validation(
+        "clientToken",
+        format!(
+            "Invalid value for `clientToken`: the clientToken was already used with a different \
+             request. Reuse a token only to retry an identical request; send a new token to \
+             {new_token_does}."
+        ),
+    )
 }
 
 /// The modelled 400 for a list member an operation requires entries in, which its own

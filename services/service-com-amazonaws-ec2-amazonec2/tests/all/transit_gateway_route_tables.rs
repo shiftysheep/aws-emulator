@@ -503,6 +503,55 @@ async fn each_filter_selects_the_tables_that_carry_its_value() {
             ]),
             Vec::new(),
         ),
+        // The tag family, which this operation's own list does not enumerate: a describe
+        // narrows on the MEMBERS of the record it reports, and a route table reports `tagSet`
+        // (`TransitGatewayRouteTable$Tags`). `tag:<key>` selects on one key's value, `tag-key`
+        // on the keys a table carries whatever their value, and `tag-value` on the values
+        // whatever their key.
+        (
+            "tag:Name on the value two tables carry",
+            filters(&[("tag:Name", &["north"])]),
+            vec![0, 5],
+        ),
+        (
+            "tag:Name on the value one table carries",
+            filters(&[("tag:Name", &["east"])]),
+            vec![6],
+        ),
+        (
+            "tag:Name with a wildcard over the values",
+            filters(&[("tag:Name", &["*st"])]),
+            vec![6],
+        ),
+        (
+            // "Filter names and values are case-sensitive" (`Filter$Values`).
+            "tag:Name in the wrong case",
+            filters(&[("tag:Name", &["NORTH"])]),
+            Vec::new(),
+        ),
+        (
+            "tag:Name for a key no table carries",
+            filters(&[("tag:Phase", &["north"])]),
+            Vec::new(),
+        ),
+        (
+            "tag-key on a key two tables carry",
+            filters(&[("tag-key", &["Team"])]),
+            vec![0, 3],
+        ),
+        (
+            "tag-value on a value two tables carry",
+            filters(&[("tag-value", &["network"])]),
+            vec![0, 3],
+        ),
+        (
+            "a tag filter and a documented filter joined with AND",
+            filters(&[
+                ("tag-key", &["Team"]),
+                ("state", &[table_state("available")]),
+            ]),
+            vec![0],
+        ),
     ];
 
     for (case, params, expected_positions) in cases {
@@ -698,10 +747,10 @@ async fn an_unknown_id_is_refused_not_found_and_a_value_that_is_no_id_malformed(
     }
 }
 
-/// A filter name this operation publishes none of is refused, naming the filter — never read
-/// as "no results". The rows span a misspelling, a filter of ANOTHER describe, the tag family
-/// this operation's own filter list does not publish, this operation's own names in the wrong
-/// case ("Filter names are case-sensitive"), and an empty name.
+/// A filter name this operation answers none of is refused, naming the filter — never read
+/// as "no results". The rows span a misspelling, a filter of ANOTHER describe, a tag name
+/// outside the family this read answers, this operation's own names in the wrong case
+/// ("Filter names are case-sensitive"), and an empty name.
 #[tokio::test]
 async fn a_filter_this_operation_does_not_publish_is_refused() {
     let (router, _engine, _ids) = seeded();
@@ -710,9 +759,9 @@ async fn a_filter_this_operation_does_not_publish_is_refused() {
         "transit-gateway-route-table-state",
         "owner-id",
         "creation-time",
-        "tag-key",
-        "tag:Name",
+        "tag-keys",
         "tag:",
+        "Tag:Name",
         "State",
         "Transit-Gateway-Id",
         "default_association_route_table",

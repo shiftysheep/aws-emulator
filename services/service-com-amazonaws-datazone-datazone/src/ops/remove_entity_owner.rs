@@ -146,12 +146,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, owner_from_properties, owner_key, ResourceKind,
+            acting_identity_arn, now_ms, owner_from_properties, owner_key, ResourceKind,
             OWNER_NOT_PRESENT_MESSAGE,
         };
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RemoveEntityOwnerErrorModeled::InternalServerException(InternalServerException {
@@ -192,7 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let removed_by = caller_user_id();
         // The entity has to be there before the owner it is asked about is resolved: a
         // call naming no entity of this domain has no owner list to judge the request
         // against.
@@ -221,6 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .stored_owner_of(&input.domain_identifier, &owner_from_properties(&input.owner))
             .as_ref()
             .map(owner_key);
+        // WHO this call attributes the change to: the profile the domain holds for the
+        // principal revoking the ownership, materialised now when it holds none for it yet.
+        // Read before the entity is taken mutably below.
+        let removed_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         let entity = store
             .owned_entity_mut(
                 &input.domain_identifier,

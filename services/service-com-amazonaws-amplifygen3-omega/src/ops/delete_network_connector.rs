@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteNetworkConnector
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteNetworkConnector`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteNetworkConnector::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes the network connector its `NetworkConnectorName` addresses out of
+//! [`crate::state::ComAmazonawsAmplifygen3OmegaState::network_connectors`] — it reports
+//! `DELETING` while it is being taken away and this account holds none under that name from
+//! then on, so every later read of it is the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +148,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteNetworkConnector` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteNetworkConnectorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteNetworkConnector"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let now = crate::state::now();
+        let mut store = state.lock();
+        // A write walks the connectors, so it is where the records of the deletes the clock
+        // has already settled are dropped; what remains afterwards is what this account
+        // still holds.
+        store.reclaim_deleted_network_connectors(now);
+
+        let Some(connector) = store.network_connector_mut(&input.network_connector_name, now)
+        else {
+            return Err(not_found(
+                crate::state::network_connector_not_found_message(&input.network_connector_name),
+            ));
+        };
+        // `@idempotent`: a repeat of this delete is a RETRY of the one request, not a second
+        // one, so it reports the deletion already under way rather than starting it again
+        // and pushing out the instant it completes.
+        if !connector.is_deleting() {
+            connector.delete(now);
+        }
+
+        // The status this call answers is the one the connector reports at the instant of
+        // the delete, read off the record it just wrote rather than stated twice.
+        Ok(DeleteNetworkConnectorOutput {
+            status: connector.reported_status(now),
+        })
     }
+}
+
+/// The 404 for a name this account holds no network connector under — never created, or
+/// taken away by an earlier delete.
+fn not_found(message: String) -> DeleteNetworkConnectorError {
+    DeleteNetworkConnectorErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> DeleteNetworkConnectorError {
+    DeleteNetworkConnectorErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

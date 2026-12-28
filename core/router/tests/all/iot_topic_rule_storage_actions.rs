@@ -1141,30 +1141,33 @@ fn object_rows() -> Vec<ObjectRow> {
         // What the action's own members and role decide.
         //
         // `cannedAcl` is "the Amazon S3 canned ACL that controls access to the object
-        // identified by the object key", so the object is stored with the ACL the action names:
-        // one row per value of `CannedAccessControlList`
-        // (smithy_query(query="shape",shape="CannedAccessControlList")) that a bucket left at
-        // its own default ownership setting takes, which is an ACL leaving the bucket owner in
-        // full control of the object and granting nobody else anything.
+        // identified by the object key", so the object is stored with the ACL the action names —
+        // where Amazon S3 takes that ACL at all. A bucket left at its own default ownership
+        // setting DISABLES ACLs, and such a bucket "only accept[s] PUT requests that don't
+        // specify an ACL or PUT requests that specify bucket owner full control ACLs, such as
+        // the bucket-owner-full-control canned ACL" (`PutObjectRequest$ACL`): one row per value
+        // of `CannedAccessControlList`
+        // (smithy_query(query="shape",shape="CannedAccessControlList")) that such a bucket takes,
+        // and one per value it does not, which Amazon S3 refuses and so stores nothing for.
         ObjectRow::new("an action naming the private canned ACL", LITERAL_KEY, LITERAL_KEY)
-            .with_acl("private"),
+            .with_acl("private")
+            .storing_nothing(),
         ObjectRow::new(
             "an action naming the bucket-owner-full-control canned ACL",
             LITERAL_KEY,
             LITERAL_KEY,
         )
         .with_acl("bucket-owner-full-control"),
-        // A bucket left at its own default ownership setting disables ACLs, and such a bucket
-        // "only accept[s] PUT requests that don't specify an ACL or PUT requests that specify
-        // bucket owner full control ACLs" — this value is one of them: it gives the object
-        // owner FULL_CONTROL and the bucket owner READ, and under that setting those are the
-        // same account, so it reaches nobody else and the object store takes the write.
+        // The one ACL that bucket takes is the canned ACL the sentence above names, so this
+        // value — which grants the bucket owner READ beside the object owner's FULL_CONTROL — is
+        // another ACL, and the write is refused.
         ObjectRow::new(
             "an action naming the bucket-owner-read canned ACL",
             LITERAL_KEY,
             LITERAL_KEY,
         )
-        .with_acl("bucket-owner-read"),
+        .with_acl("bucket-owner-read")
+        .storing_nothing(),
         ObjectRow::new(
             "an action whose role grants another action on the object",
             LITERAL_KEY,
@@ -1202,7 +1205,7 @@ fn object_rows() -> Vec<ObjectRow> {
 /// that rule's `s3` action names — the message its statement selected as the body, under the key
 /// the action renders from that same message — under the action's own role, and nothing is stored
 /// for a statement that does not select the message, a key this emulator cannot render, a role
-/// that does not admit the write, or a bucket Amazon S3 refuses the object for.
+/// that does not admit the write, or an ACL or a bucket Amazon S3 refuses the object for.
 #[tokio::test]
 async fn a_published_message_is_stored_as_the_object_of_every_rule_that_selects_it() {
     for row in object_rows() {

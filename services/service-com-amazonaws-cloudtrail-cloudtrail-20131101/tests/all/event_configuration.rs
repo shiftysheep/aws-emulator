@@ -647,13 +647,17 @@ async fn a_configuration_call_that_breaks_a_rule_is_refused_and_writes_nothing()
             "InvalidHomeRegionException",
         ),
         (
+            // A single-Region trail is no part of this Region's CloudTrail, so the
+            // identifier naming it names nothing here — the home-Region rule is for the
+            // shadow copy of the multi-Region trail above
+            // (`tests/all/trail_write_region_visibility.rs` holds the rule).
             "a single-Region trail homed in another Region",
             json!({
                 "TrailName": "single-region-elsewhere",
                 "AggregationConfigurations": aggregations,
             }),
-            400,
-            "InvalidHomeRegionException",
+            NOT_FOUND_STATUS,
+            "TrailNotFoundException",
         ),
         (
             "a trail name in IP-address format",

@@ -1014,20 +1014,6 @@ impl ComAmazonawsSsmAmazonssmState {
         mint_baseline_id(self.patch_baseline_sequence, at)
     }
 
-    /// The baseline `region` holds under the idempotency token `client_token`, or `None`
-    /// when no create carrying that token has run there.
-    pub fn patch_baseline_with_client_token(
-        &self,
-        region: &str,
-        client_token: &str,
-    ) -> Option<&PatchBaselineRecord> {
-        self.patch_baselines
-            .iter()
-            .filter(|((held, _), _)| held == region)
-            .map(|(_, record)| record)
-            .find(|record| record.client_token.as_deref() == Some(client_token))
-    }
-
     /// What the `BaselineId` `value` names through `region`'s endpoint: the baseline the
     /// account created under that id, or the one Systems Manager predefined
     /// ([`PREDEFINED_BASELINES`]).

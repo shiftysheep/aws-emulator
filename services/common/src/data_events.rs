@@ -325,22 +325,11 @@ impl<W: ErasedOperation, S: DataEventDelivery> ErasedOperation for DeliveringDat
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Whatever this thread may still hold belongs to no call this run serves: cleared
-            // before the slot is used, so a record cannot be named on another call's response.
-            forget_any_undelivered();
-            let resp = self.inner.run(svc, req, ctx).await;
-            let pending = taken_data_events();
-            let (resp, answered_as) = self.service.names_the_request(resp);
-            for (call, served_at) in pending {
-                // Every write is made OUTSIDE the log's lock, after the response the caller
-                // gets has been rendered, so it changes nothing about what this call answers.
-                for log_file in self.service.delivered(call, served_at, &answered_as) {
-                    log_file.deliver(ctx.callback()).await;
-                }
-            }
-            resp
-        })
+        // The body is [`delivering_run`], which names neither the wrapped operation's type nor
+        // the service's: this `run` is compiled once per operation wrapped for delivery, in
+        // every service crate, so a body held here would be one more state machine per
+        // operation in the binary that links every service of this workspace.
+        delivering_run(&self.inner, &*self.service, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -348,6 +337,36 @@ impl<W: ErasedOperation, S: DataEventDelivery> ErasedOperation for DeliveringDat
         // credentials sign a call — an anonymous data-plane call stays anonymous.
         self.inner.auth_schemes()
     }
+}
+
+/// Serve `inner` and deliver whatever data events its handler held, through `service`.
+///
+/// The whole of [`DeliveringDataEvents::run`], as ONE copy for this workspace: the wrapped
+/// operation arrives as the trait every layer of this framework already reaches it through and
+/// the service as its own trait object, so nothing in this body names an operation type.
+fn delivering_run<'r>(
+    inner: &'r dyn ErasedOperation,
+    service: &'r dyn DataEventDelivery,
+    svc: &'r dyn Service,
+    req: &'r RtRequest,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, RtResponse> {
+    Box::pin(async move {
+        // Whatever this thread may still hold belongs to no call this run serves: cleared
+        // before the slot is used, so a record cannot be named on another call's response.
+        forget_any_undelivered();
+        let resp = inner.run(svc, req, ctx).await;
+        let pending = taken_data_events();
+        let (resp, answered_as) = service.names_the_request(resp);
+        for (call, served_at) in pending {
+            // Every write is made OUTSIDE the log's lock, after the response the caller
+            // gets has been rendered, so it changes nothing about what this call answers.
+            for log_file in service.delivered(call, served_at, &answered_as) {
+                log_file.deliver(ctx.callback()).await;
+            }
+        }
+        resp
+    })
 }
 
 #[cfg(test)]

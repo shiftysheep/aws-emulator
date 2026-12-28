@@ -236,16 +236,16 @@ async fn a_defining_command_establishes_the_results_columns() {
             ],
         ),
         (
-            "a glob parse naming two fields, the second standing in for one run of the line",
+            "a glob parse naming two fields, the second standing in for the rest of the line",
             format!(
                 "filter @message like /{MARKER}/ | parse @message \"svc=* lat=*\" as svc, rest \
                  | sort @timestamp asc"
             ),
-            // A `*` covers the value standing at that place in the line, so the words written
-            // after it are no part of the field it extracts.
+            // The pattern writes nothing after its last `*`, so that one stands in for the whole
+            // tail of the line rather than for one run of it.
             vec![
-                vec![("svc", "alpha"), ("rest", "100")],
-                vec![("svc", "beta"), ("rest", "25")],
+                vec![("svc", "alpha"), ("rest", "100 status=200")],
+                vec![("svc", "beta"), ("rest", "25 status=404")],
                 vec![],
             ],
         ),

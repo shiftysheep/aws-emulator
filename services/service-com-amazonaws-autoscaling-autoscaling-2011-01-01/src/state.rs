@@ -423,7 +423,7 @@ pub mod refresh_alarms;
 pub mod refresh_plan;
 
 pub use refresh_plan::{
-    RefreshReplacement, RefreshStop, ReplacementPhase, ReplacementWindow, STEPS_PER_REPLACEMENT,
+    RefreshReplacement, RefreshStop, ReplacementWindow, STEPS_PER_REPLACEMENT,
 };
 
 /// The CHECKPOINTS an instance refresh reaches as it replaces a group's instances, and the
@@ -443,6 +443,13 @@ pub mod refresh_members;
 pub use refresh_members::{
     members_to_replace, MemberBehavior, MemberDisposition, WaitedCondition, MEMBER_CONDITION_WAIT,
 };
+
+/// The WARM POOL half of an instance refresh: the instances of a group's warm pool the
+/// refresh replaces once it has replaced the group's own, and the progress it reports over
+/// them.
+pub mod warm_pool_refresh;
+
+pub use warm_pool_refresh::warm_pool_members_to_replace;
 
 /// The scaling policies a CloudWatch ALARM drives: the notifications this service receives
 /// from the alarms whose actions name its policies, and what receiving one performs.
@@ -630,19 +637,20 @@ pub const HEALTH_STATUS_HEALTHY: &str = "Healthy";
 /// `Unhealthy` to have the instance be out of service."
 pub const HEALTH_STATUS_UNHEALTHY: &str = "Unhealthy";
 
-/// How long ONE instance replacement of an instance refresh takes to come due.
+/// How long ONE MOVE of an instance replacement takes to come due.
 ///
 /// A replacement is a COMPOSITE of the moves this service owes an instance: the old
-/// instance goes out of service, a new one is launched in its place, and the refresh moves
-/// on only once that replacement is itself in service. So it is owed the span this emulator
-/// gives a transition the clock — rather than a caller — brings about, which is longer than
-/// the single lifecycle span one of those moves takes ([`LIFECYCLE_TRANSITION`]): chosen,
-/// not documented, and never slept for. A refresh of a group holding several instances
-/// therefore takes one span per instance plus one for its own completion, which is what
-/// lets a caller polling it see it `InProgress` while it runs.
+/// instance goes out of service and a new one is launched in its place, in the order the
+/// refresh's window decides ([`refresh_plan`]). Each of those moves is owed the span this
+/// emulator gives a transition the clock — rather than a caller — brings about, which is
+/// longer than the single lifecycle span one instance's own move takes
+/// ([`LIFECYCLE_TRANSITION`]): chosen, not documented, and never slept for. A replacement is
+/// made in [`STEPS_PER_REPLACEMENT`] of them, so a refresh of a group holding several
+/// instances takes that many spans per instance plus one for its own completion, which is
+/// what lets a caller polling it see it `InProgress` while it runs.
 ///
-/// This is the span of the replacement ITSELF. What the refresh then waits before moving
-/// on is the warmup it runs under, which the model documents
+/// This is the span of one MOVE. What the refresh then waits before moving on to the next
+/// instance is the warmup it runs under, which the model documents
 /// ([`StoredInstanceRefresh::instance_warmup`]).
 pub const INSTANCE_REFRESH_REPLACEMENT: Duration = Duration::from_secs(3);
 
@@ -1914,16 +1922,47 @@ pub struct StoredInstanceRefresh {
     pub percentage_complete: i32,
     /// `InstancesToUpdate`.
     pub instances_to_update: i32,
+    /// The WARM POOL this refresh also replaces the instances of, for a group that had one
+    /// when the refresh started: what it set out to replace there, what it has left, and the
+    /// progress it has made — the three the warm pool's own half of `ProgressDetails` reports
+    /// ([`warm_pool_refresh`]).
+    ///
+    /// `None` for a refresh of a group with no warm pool, which has no second pool to replace
+    /// and reports no `ProgressDetails` at all: "reports progress on replacing instances in an
+    /// Auto Scaling group THAT HAS A WARM POOL"
+    /// (`smithy_query(query="shape",shape="InstanceRefreshProgressDetails")`).
+    pub warm_pool: Option<WarmPoolRefreshProgress>,
     /// The rollback of this refresh, once one has been asked for: `RollbackDetails`.
     pub rollback: Option<StoredRollback>,
-    /// The replacement it is part way through, and the phase that replacement has reached:
-    /// a refresh makes each replacement in two moves, with the window it runs under
-    /// deciding their order ([`refresh_plan`]).
+    /// The replacement it is part way through: a refresh makes each replacement in two
+    /// moves, with the window it runs under deciding their order ([`refresh_plan`]).
     pub in_flight: Option<RefreshReplacement>,
     /// When the next MOVE — the next half of a replacement, the first move of the next
     /// one, or the refresh's own completion — comes due;
     /// `None` once it has reached a terminal status.
     pub next_step_due: Option<SystemTime>,
+}
+
+/// The WARM POOL half of one instance refresh: the instances of the group's warm pool it set
+/// out to replace, the ones it has left, and the progress it has made over them.
+///
+/// Held beside the group's own instances rather than mixed in with them, because the two are
+/// reported apart — "this includes separate details for instances in the warm pool and
+/// instances in the Auto Scaling group (the live pool)"
+/// (`smithy_query(query="shape",shape="InstanceRefreshProgressDetails")`) — and replaced
+/// apart: the warm pool's instances are replaced only once the group's own are done
+/// ([`warm_pool_refresh`]).
+#[derive(Debug, Clone)]
+pub struct WarmPoolRefreshProgress {
+    /// How many instances of the pool the refresh set out to replace, which is what its
+    /// percentage complete is a percentage OF.
+    pub instances_at_start: i32,
+    /// The instances of the pool it has still to replace, in the order it replaces them.
+    pub pending_instance_ids: Vec<String>,
+    /// `InstanceRefreshWarmPoolProgress$PercentageComplete`.
+    pub percentage_complete: i32,
+    /// `InstanceRefreshWarmPoolProgress$InstancesToUpdate`.
+    pub instances_to_update: i32,
 }
 
 /// The rollback of an instance refresh — the `RollbackDetails` a refresh reports once

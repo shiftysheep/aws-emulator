@@ -1625,6 +1625,103 @@ async fn a_published_document_carries_its_members_in_the_published_order() {
     );
 }
 
+/// RULE: a device-action entry carries ITS WHOLE member set in the order the device-action
+/// schema of that action declares it — what the action is, then what a program for it may
+/// contain, then the constraint flags a program must respect, and the result types it may
+/// ask for last — so no member of an entry is published out of that order and none is
+/// published where the entry's own action schema does not declare one.
+///
+/// The published orders below are written out per program language from the Braket
+/// device-action schemas: the OpenQASM action schema declares the operations, the two pragma
+/// lists and the array limits a program is written against, then the constraint flags, then
+/// the result types; the legacy JAQCD action schema declares neither pragmas, array limits
+/// nor flags, because a legacy program carries none of them; and an action of any other
+/// family names no gates at all, so its entry states what the action is and stops there.
+///
+/// The table is the whole published inventory, whose rows differ in device type, provider,
+/// accepted action families and verbatim/noise support, and it walks EVERY action entry of
+/// every row — so an entry of any language whose members come out in another order fails
+/// here. Every assertion also states that the published order is not the sorted one.
+#[tokio::test]
+async fn an_action_entry_carries_its_members_in_its_action_schema_s_order() {
+    const OPENQASM_ENTRY: &[&str] = &[
+        "version",
+        "actionType",
+        "supportedOperations",
+        "supportedPragmas",
+        "forbiddenPragmas",
+        "maximumQubitArrays",
+        "maximumClassicalArrays",
+        "forbiddenArrayOperations",
+        "requiresAllQubitsMeasurement",
+        "supportPhysicalQubits",
+        "requiresContiguousQubitIndices",
+        "supportsPartialVerbatimBox",
+        "supportsUnassignedMeasurements",
+        "disabledQubitRewiringSupported",
+        "supportedResultTypes",
+    ];
+    const JAQCD_ENTRY: &[&str] = &[
+        "version",
+        "actionType",
+        "supportedOperations",
+        "supportedResultTypes",
+    ];
+    const OTHER_FAMILY_ENTRY: &[&str] = &["version", "actionType"];
+
+    let braket = Braket::new();
+    let mut languages: Vec<String> = Vec::new();
+    for summary in braket.inventory().await {
+        let arn = member(&summary, "deviceArn");
+        let device_case = format!("device {arn}");
+        let text = member(&braket.get_device(arn).await.body, "deviceCapabilities").to_string();
+        let document = Document::read(&text).unwrap_or_else(|error| {
+            panic!("case {device_case}: deviceCapabilities must be JSON ({error}): {text}")
+        });
+        let actions = declared_member(&document, "action", &device_case);
+        for action_type in declared(actions, &device_case) {
+            let case = format!("{device_case}, action {action_type}");
+            let entry = declared_member(actions, action_type, &case);
+            let published = match action_type {
+                ACTION_OPENQASM => OPENQASM_ENTRY,
+                ACTION_JAQCD => JAQCD_ENTRY,
+                _ => OTHER_FAMILY_ENTRY,
+            };
+            assert_published_order(
+                &declared(entry, &case),
+                published,
+                "the action entry's members",
+                &case,
+            );
+            // The result types close a gate-model entry: the schema declares them after
+            // every property a program is built against, so nothing follows them.
+            if published.contains(&"supportedResultTypes") {
+                assert_eq!(
+                    declared(entry, &case).last().copied(),
+                    Some("supportedResultTypes"),
+                    "case {case}: the result types a program may ask for close the entry, \
+                     got {entry}"
+                );
+            }
+            languages.push(action_type.to_string());
+        }
+    }
+
+    // The table really spans the classes: both gate-model program languages, whose schemas
+    // declare different member sets, and at least one action family that names no gates.
+    languages.sort_unstable();
+    languages.dedup();
+    assert!(
+        languages.iter().any(|action| action == ACTION_OPENQASM)
+            && languages.iter().any(|action| action == ACTION_JAQCD)
+            && languages
+                .iter()
+                .any(|action| !GATE_MODEL_ACTIONS.contains(&action.as_str())),
+        "case the published catalog: expected entries of both gate-model languages and of \
+         another action family, got {languages:?}"
+    );
+}
+
 /// Where `document`'s text frames its tokens otherwise than the published document does:
 /// one space after every member-name colon and every separating comma, and nothing else
 /// between the tokens. A space inside a string literal is that value's own and is never

@@ -17,7 +17,10 @@
 //! * a stopped job reports WHY it ended: the error information of a user stop;
 //! * a stop acts on exactly the one job its ids name, so no other job of that threat model,
 //!   of that agent space, or of any other is moved off the outcome its own start owed it;
-//! * a stop a job's current status leaves nothing to do conflicts with that status, and a
+//! * a stop of a job a stop has ALREADY taken effect on is accepted with the operation's
+//!   member-less body and leaves the job on the outcome the first stop owes it, however many
+//!   times it is repeated;
+//! * a stop a job's current status has nothing to do with conflicts with that status, and a
 //!   stop that resolves no agent space or no job of it is refused as a missing resource —
 //!   either way the stored job is left exactly as it was.
 
@@ -351,8 +354,132 @@ async fn a_stop_moves_only_the_job_it_names() {
     }
 }
 
+/// RULE: a stop of a job a stop has ALREADY taken effect on is IDEMPOTENT — the service
+/// accepts it with the operation's member-less body and writes nothing, so the job stays on
+/// the course the FIRST stop set it on however often the stop is repeated and whenever in
+/// that course the repeat falls.
+#[tokio::test]
+async fn a_repeated_stop_is_accepted_and_changes_nothing() {
+    let router = crate::support::emulator();
+    let agent_space_id = create_agent_space(&router, "threat-model-job-stop-repeat").await;
+    let one_model = create_threat_model(&router, &agent_space_id, "repeated-stops").await;
+    let other_model = create_threat_model(&router, &agent_space_id, "repeated-stops-sibling").await;
+
+    // The rows differ along WHERE in the stop's own course the repeat falls — while the
+    // teardown is still in flight, and once the job has settled in the status the stop ends it
+    // in — along how many times it is repeated, and along the threat model the job runs.
+    let rows: Vec<(&str, &String, bool, usize)> = vec![
+        (
+            "one repeat while the teardown is still in flight",
+            &one_model,
+            false,
+            1,
+        ),
+        (
+            "one repeat of a job that already settled in the stopped status",
+            &one_model,
+            true,
+            1,
+        ),
+        (
+            "a stop retried until the job reads terminal",
+            &other_model,
+            true,
+            4,
+        ),
+    ];
+
+    for (case, threat_model_id, settle_first, repeats) in rows {
+        let job_id = start_job(&router, &agent_space_id, threat_model_id).await;
+        let request = json!({"agentSpaceId": agent_space_id, "threatModelJobId": job_id});
+        ok(&router, "StopThreatModelJob", &request, case).await;
+        if settle_first {
+            poll_until_status(&router, &agent_space_id, &job_id, JOB_STATUS_STOPPED, case).await;
+        }
+
+        let before = read_job(&router, &agent_space_id, &job_id, case).await;
+        for repeat in 1..=repeats {
+            let answer = call(&router, "StopThreatModelJob", &request).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected repeat {repeat} of the stop to answer 200, got {} \
+                 ({}) with {}",
+                answer.status, answer.error_code, answer.body
+            );
+            assert!(
+                answer.error_code.is_empty(),
+                "case {case:?}: expected repeat {repeat} of the stop to carry no error code, \
+                 got {:?} with {}",
+                answer.error_code,
+                answer.body
+            );
+            // `StopThreatModelJobOutput` declares no members
+            // (`smithy_query(query="operation",operation="StopThreatModelJob")`), so an
+            // accepted repeat carries nothing beyond the success.
+            let empty = answer.body.is_null()
+                || answer
+                    .body
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty);
+            assert!(
+                empty,
+                "case {case:?}: expected repeat {repeat} of the stop to answer a member-less \
+                 body, got {}",
+                answer.body
+            );
+        }
+
+        let after = read_job(&router, &agent_space_id, &job_id, case).await;
+        if settle_first {
+            // A job already on its settled outcome has nothing left to move, so the whole
+            // record reads back exactly as it did before the repeats.
+            assert_eq!(
+                after, before,
+                "case {case:?}: expected a repeated stop to leave the stored job unchanged, \
+                 got {after}"
+            );
+        } else {
+            // A job whose teardown is in flight is the clock's to move, so only the course
+            // itself is compared: the repeat never put the job back to running and never
+            // let it reach the terminal status of a job that ran to the end of its own work.
+            let status = member(&after, "status").unwrap_or_default();
+            assert!(
+                status == JOB_STATUS_STOPPING || status == JOB_STATUS_STOPPED,
+                "case {case:?}: expected the job to stay on the course the first stop set, \
+                 got {after}"
+            );
+            for name in ["threatModelJobId", "threatModelId", "title", "createdAt"] {
+                assert_eq!(
+                    after.get(name),
+                    before.get(name),
+                    "case {case:?}: expected a repeated stop to leave the stored job's {name} \
+                     as it was, got {after}"
+                );
+            }
+        }
+
+        // And the outcome the FIRST stop owes the job is still the one it reaches: the status
+        // a user stop ends a job in, with the reason that stop reports.
+        let settled =
+            poll_until_status(&router, &agent_space_id, &job_id, JOB_STATUS_STOPPED, case).await;
+        let reason = settled.get("errorInformation").unwrap_or_else(|| {
+            panic!("case {case:?}: expected the stopped job to report why it ended, got {settled}")
+        });
+        assert_eq!(
+            member(reason, "code").as_deref(),
+            Some(STOPPED_BY_USER),
+            "case {case:?}: expected the user-stop error code, got {settled}"
+        );
+        assert_eq!(
+            member(reason, "message").as_deref(),
+            Some(STOPPED_MESSAGE),
+            "case {case:?}: expected the user-stop message, got {settled}"
+        );
+    }
+}
+
 /// RULE: a stop the service cannot act on is refused with the service's own error and leaves
-/// the stored job exactly as it was — a job whose status leaves nothing to stop conflicts
+/// the stored job exactly as it was — a job whose status no stop of it produced conflicts
 /// with that status, and an id that resolves to no agent space or no job of it is a missing
 /// resource.
 #[tokio::test]
@@ -362,30 +489,14 @@ async fn a_stop_the_job_has_no_room_for_is_refused() {
     let elsewhere = create_agent_space(&router, "threat-model-job-stop-elsewhere").await;
     let threat_model_id = create_threat_model(&router, &here, "refused-stops").await;
 
-    // A job already stopping, and a job that ran to the end of its own work: two statuses a
-    // stop has nothing left to do in.
-    let stopping = start_job(&router, &here, &threat_model_id).await;
-    ok(
-        &router,
-        "StopThreatModelJob",
-        &json!({"agentSpaceId": here, "threatModelJobId": stopping}),
-        "seed",
-    )
-    .await;
+    // A job that ran to the end of its own work: a status no stop of it produced.
     let completed = start_job(&router, &here, &threat_model_id).await;
     poll_until_status(&router, &here, &completed, JOB_STATUS_COMPLETED, "seed").await;
     let running = start_job(&router, &here, &threat_model_id).await;
 
-    // The rows differ along which member is at fault and how: a status with nothing to stop,
-    // an id nothing started, an id of another agent space, and an id that names nothing at
-    // all.
+    // The rows differ along which member is at fault and how: a status no stop produced, an
+    // id nothing started, an id of another agent space, and an id that names nothing at all.
     let rows: Vec<(&str, Value, u16, &str)> = vec![
-        (
-            "a job whose stop is already in flight",
-            json!({"agentSpaceId": here, "threatModelJobId": stopping}),
-            409,
-            "ConflictException",
-        ),
         (
             "a job that already finished its own work",
             json!({"agentSpaceId": here, "threatModelJobId": completed}),

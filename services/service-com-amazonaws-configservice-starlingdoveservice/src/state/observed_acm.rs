@@ -87,6 +87,7 @@ pub async fn observed_acm_certificates(
     region: &str,
     now: SystemTime,
     only: Option<&BTreeSet<String>>,
+    plan: &super::ObservationPlan,
 ) -> Option<ObservedResources> {
     let client = acm_client(callback, region);
 
@@ -146,6 +147,13 @@ pub async fn observed_acm_certificates(
         };
         // An observation narrowed to named resources speaks about those alone.
         if only.is_some_and(|wanted| !wanted.contains(&arn)) {
+            continue;
+        }
+        // And one about the whole type re-reads the certificates it already holds an item
+        // for in TURNS (`super::ObservationPlan`): one whose turn this is not is spoken
+        // about and not read, so its held item stands and it is not reported gone either.
+        if !plan.reads(&arn) {
+            unread.insert(arn);
             continue;
         }
 

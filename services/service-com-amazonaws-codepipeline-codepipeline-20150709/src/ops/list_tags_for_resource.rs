@@ -200,17 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
         let state = crate::state::require_state(&*self.engine)?;
-        let store = state.lock();
-
-        // The resource is resolved by the rule every ARN-addressed operation of this
-        // service shares, reached here through `resource_tags`.
-        let tags = store
-            .resource_tags(&input.resource_arn)
-            .map_err(|problem| arn_error(&problem))?;
 
         // Where this page starts: the first tag key at or after the one the caller's
         // cursor names (the cursor rule `state::encode_page_token` documents), else
         // the resource's first tag key.
+        //
+        // The cursor is resolved BEFORE the resource it pages through: a token this
+        // listing never issued describes no page of any resource, so it is refused
+        // whatever the ARN beside it names, and a caller that sent both a stale cursor
+        // and an ARN it cannot resolve learns about the cursor rather than being told
+        // the resource is gone.
         let start = match input.next_token.as_deref() {
             None => ::std::ops::Bound::Unbounded,
             Some(token) => {
@@ -230,6 +229,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::ops::Bound::Included(key)
             }
         };
+
+        let store = state.lock();
+
+        // The resource is resolved by the rule every ARN-addressed operation of this
+        // service shares, reached here through `resource_tags`.
+        let tags = store
+            .resource_tags(&input.resource_arn)
+            .map_err(|problem| arn_error(&problem))?;
 
         // `MaxResults` is modelled `@range(min: 1, max: 100)`, so the boundary
         // validator is what refuses an out-of-range request before this handler runs;

@@ -113,6 +113,10 @@ mod session_tracking;
 /// sign-in lineages of the tokens this service still holds for that user, and the
 /// browser sessions its hosted sign-ins established.
 mod user_sessions;
+/// What the request behind a session's most recent activity was made from: the
+/// device it names, the address it came from and the place that address resolves
+/// to, which a session listing reports beside the session's own ids.
+mod session_activity;
 /// Answering the `NEW_PASSWORD_REQUIRED` challenge: the password a user chooses
 /// for it and the attributes it asked for, checked and stored in one place for
 /// both of the operations that carry such a response.
@@ -244,6 +248,7 @@ pub use ses_sender_gate::*;
 pub use sessions::*;
 pub use session_tracking::*;
 pub use user_sessions::*;
+pub use session_activity::*;
 pub use software_tokens::*;
 pub use token_exchange::*;
 pub use token_validity::*;
@@ -278,7 +283,7 @@ use crate::ops::types::{
     RefreshTokenRotationType,
     ResourceServerScopeType, ResourceServerType, RiskConfigurationType,
     RiskExceptionConfigurationType, RoutingType,
-    SchemaAttributeType, SessionDescriptionType,
+    SchemaAttributeType, SessionDescriptionType, SessionLocationType,
     SignInPolicyType, SmsConfigurationType, SmsMfaConfigType,
     SoftwareTokenMfaConfigType, StringAttributeConstraintsType,
     TermsDescriptionType, TermsType, TokenValidityUnitsType, UserAttributeUpdateSettingsType,
@@ -665,8 +670,14 @@ pub fn completed_challenge_parameters() -> HashMap<String, String> {
 /// values they are reported under — "the possible values in this list are
 /// `SMS_MFA`, `EMAIL_OTP`, and `SOFTWARE_TOKEN_MFA`" (this service's model), which
 /// is the order they are listed in — beside the user the challenge belongs to,
-/// named exactly as every other challenge of these operations names it
-/// ([`new_password_required_challenge_parameters`]).
+/// named under `USER_ID_FOR_SRP` alone.
+///
+/// RECORDED: the parameters of this challenge carry the user under
+/// [`USER_ID_FOR_SRP`] and the methods beside it, and NO `USERNAME` entry: the name the
+/// request resolved is not echoed into the parameters of the challenge it earned, so a
+/// client reading the map as the set of inputs for its next `RespondToAuthChallenge` finds
+/// only what this challenge states. The entry belongs to the challenges whose own
+/// parameters carry it ([`named_user_challenge_parameters`]).
 ///
 /// Both `InitiateAuth` and `AdminInitiateAuth` start this challenge, and both read
 /// its parameters here, so the two cannot report it differently.
@@ -675,7 +686,9 @@ pub fn mfa_setup_challenge_parameters(
     username: &str,
     settings_can_setup: &[String],
 ) -> HashMap<String, String> {
-    challenge_parameters_listing(username, MFAS_CAN_SETUP, settings_can_setup)
+    let mut parameters = challenge_parameters_listing(username, MFAS_CAN_SETUP, settings_can_setup);
+    parameters.remove(CHALLENGE_USERNAME);
+    parameters
 }
 
 /// the user it is for, the attributes the challenge response must supply, and the
@@ -1479,18 +1492,30 @@ pub const DOMAIN_NOT_CONFIGURED_FOR_POOL_MESSAGE: &str =
 pub const POOL_ALREADY_HAS_DOMAIN_MESSAGE: &str = "User pool already has a domain configured.";
 
 /// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
-/// for is a name that is already in use — the same domain again on the pool the
-/// request names, or a name ANOTHER user pool holds.
+/// for is a name the pool it NAMES already holds.
 ///
-/// What the refusal reports is that the NAME is taken, which is why it is
-/// answered ahead of the one-domain-per-pool refusal
+/// What the refusal reports is that the name is already there, on the
+/// configuration the request is addressed to: the caller is asking for a domain
+/// it already has. Answered ahead of the one-domain-per-pool refusal
 /// ([`POOL_ALREADY_HAS_DOMAIN_MESSAGE`]) a pool already configured with a domain
-/// of that kind earns for any OTHER name: a request repeating a name is told the
-/// name exists whatever else the pool holds. One taken name is ONE class however
-/// the name came to be taken: the sentence is fixed text in full, with no
-/// variable part, so it reports neither the domain nor the pool — and so says
-/// nothing about a pool the caller may not own.
+/// of that kind earns for any OTHER name: a request repeating a name the pool
+/// holds is told the name exists whatever else the pool holds. Fixed text in
+/// full, with no variable part, so it reports neither the domain nor the pool —
+/// the request already carries both.
 pub const DOMAIN_ALREADY_EXISTS_MESSAGE: &str = "Domain already exists.";
+
+/// The message `CreateUserPoolDomain` carries when the `Domain` the request asks
+/// for is a name ANOTHER user pool holds.
+///
+/// A domain string names at most one pool (`DescribeUserPoolDomain` takes `Domain`
+/// alone and models no `UserPoolId`), so a name held
+/// elsewhere is not one this pool can be granted — and what the refusal reports is
+/// the ASSOCIATION the name already has, which is what tells the caller to pick
+/// another prefix rather than to look at its own configuration. Fixed text in
+/// full, with no variable part, so it says nothing about a pool the caller may not
+/// own: it names the association the name has rather than which pool holds it.
+pub const DOMAIN_OF_ANOTHER_POOL_MESSAGE: &str =
+    "Domain already associated with another user pool.";
 
 // ---------------------------------------------------------------------------
 // User pool replicas
@@ -2952,6 +2977,14 @@ pub struct TokenRecord {
     /// replaced token is answered as the reuse it is
     /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::rotate_out_refresh_token`]).
     pub rotated_out_at: Option<SystemTime>,
+    /// What the request that minted this token was made from ([`SessionActivity`]): the
+    /// device it names and the address it came from. The token session this token belongs
+    /// to reports the activity of its LATEST generation, so a sign-in, a refresh and a
+    /// rotation each overwrite what the session is reported as last active from, which is
+    /// what `SessionDescriptionType`'s device, address and location members carry. A token
+    /// issued to an app client belongs to no session and observed nothing
+    /// ([`SessionActivity::unobserved`]).
+    pub activity: SessionActivity,
 }
 
 impl TokenRecord {

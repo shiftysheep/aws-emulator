@@ -796,9 +796,7 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
         )
         .await;
 
-    let published = state::published_parameters(DOCDB_FAMILY)
-        .expect("a docdb family publishes a catalog")
-        .len();
+    let published = state::docdb_family_parameters(DOCDB_FAMILY).len();
     // (case, Source, parameters expected, the Source each carries). Both names of each
     // source are rows: the request vocabulary the model documents (`customer`, `engine`,
     // `service`) and the one a response reports (`user`, `engine-default`, `system`).
@@ -922,9 +920,7 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
             &[("DBClusterParameterGroupName", &default_group)],
         )
         .await;
-    let published = state::published_parameters(DOCDB_FAMILY)
-        .expect("a docdb family publishes a catalog")
-        .len();
+    let published = state::docdb_family_parameters(DOCDB_FAMILY).len();
     assert_eq!(
         count(&reported, "Parameter"),
         published,
@@ -1104,16 +1100,20 @@ async fn a_group_a_cluster_carries_cannot_be_deleted() {
 /// group itself holds, with `Source` naming who set the value: `user` for the caller's own
 /// value, `engine-default` for the family's published one.
 ///
-/// The table IS the published catalog (`state::DOCDB_CLUSTER_PARAMETERS`), so every entry is
-/// a row rather than only the one a recorded request happened to set: one case per entry for
-/// the group's own projection, and one case over the whole catalog, in catalog order, for the
-/// engine-default projection. A row's value is the entry's own published default, which its
-/// `AllowedValues` admits whatever the entry's data type is.
+/// The table IS the published catalog of the group's FAMILY
+/// (`state::docdb_family_parameters`, the entries that family's own release line carries), so
+/// every entry is a row rather than only the one a recorded request happened to set: one case
+/// per entry for the group's own projection, and one case over the whole catalog, in catalog
+/// order, for the engine-default projection. A row's value is the entry's own published
+/// default, which its `AllowedValues` admits whatever the entry's data type is.
 #[tokio::test]
 async fn a_reported_parameter_carries_the_metadata_its_family_publishes() {
     let docdb = Docdb::new();
-    let published =
-        state::published_parameters(DOCDB_FAMILY).expect("a docdb family publishes a catalog");
+    let published = state::docdb_family_parameters(DOCDB_FAMILY);
+    assert!(
+        !published.is_empty(),
+        "a docdb family publishes a catalog"
+    );
 
     for (row, spec) in published.iter().enumerate() {
         let case = spec.name;
@@ -1263,7 +1263,7 @@ async fn a_reported_parameter_carries_the_metadata_its_family_publishes() {
             "Source",
             published
                 .iter()
-                .map(|_| state::DOCDB_PUBLISHED_PARAMETER_SOURCE.to_string())
+                .map(|spec| state::docdb_published_parameter_source(spec.name).to_string())
                 .collect(),
         ),
     ];

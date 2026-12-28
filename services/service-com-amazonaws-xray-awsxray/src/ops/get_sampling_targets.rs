@@ -26,14 +26,18 @@
 //!   what the division left UNCLAIMED
 //!   ([`crate::state::SamplingStatisticsStore::unclaimed`]), the pool being
 //!   zero-sum, which is nothing once it is fully claimed. A share that comes to
-//!   NOTHING is no allocation, so the document reports no quota at all rather
-//!   than a quota of zero;
+//!   NOTHING is still that service's share of a pool that HAS been divided, so
+//!   the document reports it as a quota of zero: an ABSENT quota says no cycle
+//!   has divided the pool yet, and a reporting service reads that as licence to
+//!   keep borrowing from the reservoir, while a quota of zero tells it the
+//!   division allocated it none and it is to sample at the rule's fixed rate
+//!   alone. The two states are not served as one wire shape;
 //! * when that share expires, and when to come back for the next one.
 //!
-//! `Interval` goes WITH the share a document grants: a service that was given
-//! one is told when to ask again, and a document that grants none assigns no
-//! cadence at all, so it carries no interval and the reporting service keeps
-//! the one it came with.
+//! `Interval` goes WITH the share a document REPORTS: a service that was told
+//! its share is told when to ask again, and a document that reports no share at
+//! all assigns no cadence either, so it carries no interval and the reporting
+//! service keeps the one it came with.
 //!
 //! The target computation is keyed by rule NAME — that is what a
 //! `SamplingTargetDocument` identifies what it allocates by — and runs off the
@@ -319,12 +323,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 );
             }
-            // The quota a document REPORTS is one the cycle actually
-            // allocated: a share of nothing is no allocation at all, so the
-            // document carries no quota, no expiry for one and no cadence to
-            // come back for the next — the reporting service is left at the
-            // rule's fixed rate, which is what a target with no reservoir is.
-            let reservoir_quota = entry.share.filter(|share| *share > 0);
+            // The quota a document REPORTS is the share the division gave the
+            // reporting service, nothing included: once a pool has been
+            // divided every service reporting for the rule is told its share,
+            // and a share of nothing is told as a quota of ZERO. Leaving the
+            // member out instead would serve 'the pool is not divided yet' —
+            // under which a service keeps borrowing one request per second from
+            // the reservoir, so the pool is exceeded — for 'the division
+            // allocated you none', under which it samples at the rule's fixed
+            // rate alone. The member is absent only before the first cycle,
+            // where there is no share to report at all.
+            let reservoir_quota = entry.share;
             targets.push(AnsweredTarget {
                 priority,
                 rule_name: entry.rule_name.clone(),
@@ -335,13 +344,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     reservoir_quota_ttl: reservoir_quota.map(|_| quota_ttl),
                     // `Interval` is "the number of seconds for the service to
                     // wait before getting sampling targets again": the cadence
-                    // the share this document GRANTS comes with — come back for
-                    // the next share when the one just granted expires. A
-                    // document that grants no share assigns no cadence either,
-                    // so it carries no interval and the reporting service keeps
-                    // the one it came with, whose statistics are then "for the
-                    // last 10 seconds unless the service has been assigned a
-                    // longer reporting interval after a previous call".
+                    // the share this document REPORTS comes with — come back
+                    // for the next share when the one just reported expires. A
+                    // document that reports no share at all assigns no cadence
+                    // either, so it carries no interval and the reporting
+                    // service keeps the one it came with, whose statistics are
+                    // then "for the last 10 seconds unless the service has been
+                    // assigned a longer reporting interval after a previous
+                    // call".
                     interval: reservoir_quota
                         .map(|_| crate::state::SAMPLING_TARGET_INTERVAL_SECONDS),
                     sampling_boost: None,
@@ -410,12 +420,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     document: SamplingTargetDocument {
                         rule_name: Some(document.rule_name.clone()),
                         fixed_rate: stored.rule.fixed_rate,
-                        // No sampling statistics were reported for this rule, so
-                        // this service has claimed no share of its reservoir.
+                        // No sampling statistics were reported for this rule,
+                        // so there is no reporting service to tell a share of
+                        // its reservoir to — a boost statistics document names
+                        // its reporter by `ServiceName`, which no division of a
+                        // pool is keyed by — and so no share to report at all.
                         reservoir_quota: None,
                         reservoir_quota_ttl: None,
-                        // No share of the reservoir is granted here, so no cadence
-                        // is assigned with one; see above.
+                        // No share of the reservoir is reported here, so no
+                        // cadence is assigned with one; see above.
                         interval: None,
                         sampling_boost: Some(boost),
                     },
@@ -483,8 +496,9 @@ struct ReportedRule {
     /// which is what a rule the account no longer holds is answered out of.
     /// `None` before any cycle has divided it.
     pool: Option<crate::state::SamplingPool>,
-    /// The share of that division this report is answered. `None` before any
-    /// cycle has divided the pool, there being no share to report.
+    /// The share of that division this report is answered, which is zero for a
+    /// service the division allocated nothing. `None` before any cycle has
+    /// divided the pool, there being no share to report.
     share: Option<i32>,
 }
 

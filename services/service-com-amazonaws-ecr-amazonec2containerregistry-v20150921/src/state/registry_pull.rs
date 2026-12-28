@@ -698,15 +698,16 @@ pub fn withheld_registry_authorization<Eng: Send + Sync + 'static>(
     PullPlane::of(engine).withheld_registry_authorization(principal)
 }
 
-/// The refusal the repository's own policy answers the MANIFEST read of a pull with — the
-/// `ecr:BatchGetImage` a `docker pull` begins with — in AWS's own words, and `None` when that
-/// policy refuses it nothing.
+/// The refusal the repository's own policy answers ONE call made against it with — `action`,
+/// the operation name of the AWS API call the request IS (`BatchGetImage` for the manifest
+/// read a `docker pull` begins with, `GetDownloadUrlForLayer` for the layer fetch that
+/// follows it) — in AWS's own words, and `None` when that policy refuses it nothing.
 ///
-/// A repository policy is what a repository SHARES itself with, and what it decides for a
-/// pull is above all whether it REFUSES one: "even if multiple statements allow the operation
-/// on the resource, if only one statement denies that operation, then the explicit deny
-/// overrides any allow". So a repository carrying no policy, and one whose policy says
-/// nothing about this principal, refuse nothing — and an explicit deny refuses the pull
+/// A repository policy is what a repository SHARES itself with, and what it decides for such
+/// a call is above all whether it REFUSES one: "even if multiple statements allow the
+/// operation on the resource, if only one statement denies that operation, then the explicit
+/// deny overrides any allow". So a repository carrying no policy, and one whose policy says
+/// nothing about this principal, refuse nothing — and an explicit deny refuses the call
 /// whatever else is in force, which is what makes the registry endpoint no way around the
 /// policy the API is held to.
 ///
@@ -714,14 +715,15 @@ pub fn withheld_registry_authorization<Eng: Send + Sync + 'static>(
 /// presents is MINTED (`GetAuthorizationToken` is itself an authorized call), so it is not
 /// asked again per request here.
 ///
-/// A READ: the stores are only consulted, so deciding a pull changes nothing a later caller
+/// A READ: the stores are only consulted, so deciding a call changes nothing a later caller
 /// sees. Called with no guard of this store held: it takes the lock itself.
 #[must_use]
-pub fn denied_manifest_pull<Eng: Send + Sync + 'static>(
+pub fn denied_on_repository_by_its_policy<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     repository_name: &str,
     principal: &PullPrincipal<'_>,
+    action: &str,
 ) -> Option<String> {
     let state = service_state(engine)?;
     // The document, read and released again: nothing else of this store is needed, and the
@@ -734,7 +736,7 @@ pub fn denied_manifest_pull<Eng: Send + Sync + 'static>(
             .and_then(|repository| repository.policy_text.clone())
     }?;
     let repository = repository_arn(region, repository_name);
-    let action = super::authorization::action_for(BATCH_GET_IMAGE_ACTION);
+    let action = super::authorization::action_for(action);
     // Every spelling the policy may name this pull's principal by: the session it is made
     // in, the entity whose permissions it holds, and the account each belongs to — read the
     // way every other service in this tree reads them.
@@ -759,7 +761,7 @@ pub fn denied_manifest_pull<Eng: Send + Sync + 'static>(
         action = %action,
         resource = %repository,
         explicit_deny = true,
-        "this repository's policy denies this principal the pull"
+        "this repository's policy denies this principal the call"
     );
     Some(iam::not_authorized_by_identity_policy(
         principal.reported_arn(),

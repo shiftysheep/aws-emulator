@@ -1169,12 +1169,39 @@ impl ComAmazonawsSsooidcAwsssooidcserviceState {
         true
     }
 
+    /// The region of the endpoint that issued the refresh grant `refresh_token` names,
+    /// when that is NOT the endpoint of `region` — and `None` for a grant this endpoint
+    /// did issue, or for a value that names no grant at all.
+    ///
+    /// The one statement, for every arm that spends a refresh grant, of the rule a token
+    /// record carries its issuing region for ([`RefreshGrant::region`]): a token "was
+    /// issued by and is only usable by calling IAM Identity Center endpoints" in one
+    /// region, so a grant presented to another region's endpoint is not a grant THERE.
+    /// What each caller answers with is its own, because the refusals the two token
+    /// operations model differ.
+    pub fn refresh_grant_issued_elsewhere(
+        &self,
+        refresh_token: &str,
+        region: &str,
+    ) -> Option<&str> {
+        self.refresh_tokens
+            .get(refresh_token)
+            .map(|grant| grant.region.as_str())
+            .filter(|issuing_region| *issuing_region != region)
+    }
+
     /// Rotates `refresh_token`: the refresh token is spent, the access token it
     /// was issued with is superseded (and dropped, so a refresh loop leaves
     /// nothing resident), and a new access and refresh token pair carrying the
     /// same scopes takes their place. The refresh token is resolved through its
     /// OWN record, so a client whose access token has already expired can still
     /// refresh.
+    ///
+    /// `region` is the endpoint the rotation is made at, and the pair this mints is
+    /// recorded as issued by it. The grant being spent must therefore already have been
+    /// settled as a grant of THAT endpoint ([`Self::refresh_grant_issued_elsewhere`]):
+    /// that is what keeps the region binding of a token chain from migrating to whichever
+    /// endpoint its holder last presented it to.
     pub fn rotate_refresh_token(
         &mut self,
         refresh_token: &str,

@@ -31,6 +31,12 @@
 //! on the resource it names ([`authorize_resource_arn`]), both decided from the request
 //! alone.
 //!
+//! The two rules the stored kinds share are stated once each, over a trait the kinds
+//! implement rather than per kind: a resource's name identifies it within its parent
+//! ([`holds_name_in_parent`] over [`NamedInParent`]), and the records a parent scopes are
+//! listed in creation order ([`in_creation_order`] over [`CreatedInScope`]) — the one
+//! projection every list operation of this service pages through.
+//!
 //! [`routing_controls`]: Store::routing_controls
 
 /// The Amazon Route 53 health checks that FOLLOW a routing control stored here. They are
@@ -44,6 +50,15 @@ pub mod associated_health_checks;
 pub mod request_fingerprint;
 
 pub use request_fingerprint::RequestFingerprint;
+
+/// How a page of a list operation carries its position from one call to the next: the
+/// opaque, authenticated `NextToken` every list operation of this service mints and
+/// resolves, and the cut of one page out of an ordered projection.
+pub mod page_cursor;
+
+pub use page_cursor::{
+    creation_position, page_scope, page_token, paginate, paginate_records, Page,
+};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -728,6 +743,110 @@ pub fn holds_name_in_parent(
         && except_arn.is_none_or(|arn| record.record_arn() != arn)
 }
 
+/// A stored record the store handed a CREATION-ORDER number, inside the scope that holds
+/// it: a cluster in the account, a control panel in its cluster, a routing control in its
+/// control panel, a safety rule in its control panel.
+///
+/// The four kinds state ONE rule about the order they are listed in, so they answer it
+/// through the one projection [`in_creation_order`] rather than each carrying a copy of
+/// it; this trait is what lets that projection read the two members the rule is about —
+/// the creation-order number and the scope — off any of them.
+pub trait CreatedInScope {
+    /// The creation-order number [`Store::next_seq`] handed this record when it was
+    /// stored.
+    fn creation_seq(&self) -> u64;
+
+    /// The ARN of the parent that scopes this record, or `None` for a record the account
+    /// alone scopes.
+    fn scope_arn(&self) -> Option<&str>;
+}
+
+impl CreatedInScope for ClusterRecord {
+    fn creation_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// A cluster has no parent resource: the account alone scopes it.
+    fn scope_arn(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl CreatedInScope for ControlPanelRecord {
+    fn creation_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// A control panel is scoped by its cluster.
+    fn scope_arn(&self) -> Option<&str> {
+        Some(&self.cluster_arn)
+    }
+}
+
+impl CreatedInScope for RoutingControlRecord {
+    fn creation_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// A routing control is scoped by its control panel, not by the cluster above it.
+    fn scope_arn(&self) -> Option<&str> {
+        Some(&self.control_panel_arn)
+    }
+}
+
+impl CreatedInScope for SafetyRuleRecord {
+    fn creation_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// A safety rule is scoped by the control panel whose routing controls it guards.
+    fn scope_arn(&self) -> Option<&str> {
+        Some(&self.control_panel_arn)
+    }
+}
+
+/// Whether `record` belongs to the scope `scope_arn` names — every record when the scope
+/// is `None`, which is how an account-wide read asks.
+///
+/// The ONE reading of "a record belongs to the parent that scopes it" this service has.
+/// Written against [`CreatedInScope`] as a trait OBJECT, so the kinds share one compiled
+/// predicate and cannot drift apart on how a record is matched against its parent.
+pub fn belongs_to_scope(record: &dyn CreatedInScope, scope_arn: Option<&str>) -> bool {
+    scope_arn.is_none_or(|arn| record.scope_arn() == Some(arn))
+}
+
+/// The records of `scope_arn` among `records`, in the order the store holds them — the
+/// in-place scan a COUNT or an existence test asks, which orders nothing and allocates
+/// nothing.
+///
+/// Membership is [`belongs_to_scope`], the same reading the ordered projection
+/// ([`in_creation_order`]) walks, so a count can never disagree with the page it counts.
+pub fn in_scope<'a, R: CreatedInScope + 'a>(
+    records: impl Iterator<Item = &'a R>,
+    scope_arn: Option<&'a str>,
+) -> impl Iterator<Item = &'a R> {
+    records.filter(move |record| belongs_to_scope(*record, scope_arn))
+}
+
+/// The records of `scope_arn` among `records`, in CREATION order — the one projection
+/// every list operation of this service pages through ([`paginate`]).
+///
+/// Stated once for every kind of record here, so the kinds cannot drift apart on what a
+/// list page holds or on the order it holds it in: the records that belong to the parent
+/// ([`belongs_to_scope`]), ordered by the creation-order number the store handed each of
+/// them ([`Store::next_seq`]). The key a record is keyed by in the store is an opaque
+/// minted id and carries no order, so the ordering has to come from that number.
+pub fn in_creation_order<'a, R: CreatedInScope + 'a>(
+    records: impl Iterator<Item = &'a R>,
+    scope_arn: Option<&str>,
+) -> Vec<&'a R> {
+    let mut found: Vec<&'a R> = records
+        .filter(|record| belongs_to_scope(*record, scope_arn))
+        .collect();
+    found.sort_by_key(|record| record.creation_seq());
+    found
+}
+
 /// What a `ClientToken` the store has already seen means for the call replaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenOutcome {
@@ -779,6 +898,11 @@ pub struct ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigS
     id_seed: u64,
     /// Advanced once per created resource, giving each record its creation order.
     seq_counter: u64,
+    /// The secret this store's page tokens are authenticated under, drawn from the
+    /// system's randomness when the store is created and never reported
+    /// ([`page_cursor`]), so a continuation token names a position only in the store
+    /// that issued it.
+    page_token_key: ::service_common::page_tokens::PageTokenKey,
 }
 
 /// A convenient alias for this service's store, which the handlers name a lot.
@@ -853,11 +977,10 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     }
 
     /// How many safety rules are stored under `control_panel_arn`.
+    ///
+    /// Scanned in place ([`in_scope`]): a count needs no ordering.
     pub fn safety_rule_count(&self, control_panel_arn: &str) -> usize {
-        self.safety_rules
-            .values()
-            .filter(|rule| rule.control_panel_arn == control_panel_arn)
-            .count()
+        in_scope(self.safety_rules.values(), Some(control_panel_arn)).count()
     }
 
     /// How many safety rules are stored under ANY control panel of the cluster
@@ -929,24 +1052,20 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
 
     /// `control_panel_arn`'s safety rules in creation order — the order a list page walks,
     /// with both kinds interleaved as they were created.
+    ///
+    /// The projection itself is [`in_creation_order`], the one reading of that order every
+    /// kind of record here shares.
     pub fn ordered_safety_rules(&self, control_panel_arn: &str) -> Vec<&SafetyRuleRecord> {
-        let mut found: Vec<&SafetyRuleRecord> = self
-            .safety_rules
-            .values()
-            .filter(|rule| rule.control_panel_arn == control_panel_arn)
-            .collect();
-        found.sort_by_key(|rule| rule.seq);
-        found
+        in_creation_order(self.safety_rules.values(), Some(control_panel_arn))
     }
 
     /// How many routing controls are stored under `control_panel_arn`.
     ///
     /// This is what `ControlPanel$RoutingControlCount` reports, so the count can never
-    /// drift from the routing controls a list call returns.
+    /// drift from the routing controls a list call returns. Scanned in place ([`in_scope`]):
+    /// a count needs no ordering.
     pub fn routing_control_count(&self, control_panel_arn: &str) -> i32 {
-        self.routing_controls
-            .values()
-            .filter(|rc| rc.control_panel_arn == control_panel_arn)
+        in_scope(self.routing_controls.values(), Some(control_panel_arn))
             .count()
             .try_into()
             .unwrap_or(i32::MAX)
@@ -971,38 +1090,41 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
             .find(|rc| holds_name_in_parent(*rc, control_panel_arn, name, except_arn))
     }
 
-    /// `control_panel_arn`'s routing controls in creation order.
+    /// `control_panel_arn`'s routing controls in creation order ([`in_creation_order`]).
     pub fn ordered_routing_controls(&self, control_panel_arn: &str) -> Vec<&RoutingControlRecord> {
-        let mut found: Vec<&RoutingControlRecord> = self
-            .routing_controls
-            .values()
-            .filter(|rc| rc.control_panel_arn == control_panel_arn)
-            .collect();
-        found.sort_by_key(|rc| rc.seq);
-        found
+        in_creation_order(self.routing_controls.values(), Some(control_panel_arn))
     }
 
     /// Every stored cluster, in creation order — the order an account-wide list pages
-    /// through.
+    /// through ([`in_creation_order`], asked with no parent because the account alone
+    /// scopes a cluster).
     pub fn ordered_clusters(&self) -> Vec<&ClusterRecord> {
-        let mut found: Vec<&ClusterRecord> = self.clusters.values().collect();
-        found.sort_by_key(|cluster| cluster.seq);
-        found
+        in_creation_order(self.clusters.values(), None)
     }
 
     /// The stored control panels in creation order: those of one cluster when
     /// `cluster_arn` names one, otherwise every panel in the account.
     ///
     /// `ListControlPanels` scopes its page with the optional filter; the operations that
-    /// work on one cluster pass `Some(..)`.
+    /// work on one cluster pass `Some(..)`. The projection is [`in_creation_order`], which
+    /// reads an absent scope as the account-wide one.
     pub fn ordered_control_panels(&self, cluster_arn: Option<&str>) -> Vec<&ControlPanelRecord> {
-        let mut found: Vec<&ControlPanelRecord> = self
-            .control_panels
-            .values()
-            .filter(|cp| cluster_arn.is_none_or(|arn| cp.cluster_arn == arn))
-            .collect();
-        found.sort_by_key(|cp| cp.seq);
-        found
+        in_creation_order(self.control_panels.values(), cluster_arn)
+    }
+
+    /// The control panels stored under the cluster `cluster_arn` names, in the order the
+    /// store holds them.
+    ///
+    /// The in-place scan ([`in_scope`]) for a caller that only has to COUNT or test the
+    /// cluster's panels — the delete of a cluster, which refuses while the cluster still
+    /// owns a panel the caller created — so it neither allocates nor orders a projection it
+    /// would throw away. [`Self::ordered_control_panels`] is the same records in creation
+    /// order, for a page that publishes them.
+    pub fn control_panels_in_cluster<'a>(
+        &'a self,
+        cluster_arn: &'a str,
+    ) -> impl Iterator<Item = &'a ControlPanelRecord> {
+        in_scope(self.control_panels.values(), Some(cluster_arn))
     }
 
     /// What a create call carrying `token` for `operation` should do, given the request
@@ -1074,6 +1196,16 @@ impl ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState {
     /// How many `ClientToken` records the ledger currently holds.
     pub fn idempotency_len(&self) -> usize {
         self.idempotency.len()
+    }
+
+    /// The secret this store's page tokens are authenticated under, for a list operation
+    /// about to mint one or to read one back ([`page_cursor`]).
+    ///
+    /// Handed back as a COPY, so a read takes the key off the store and goes on to borrow
+    /// the records it is about to report in the same call. The key itself is never
+    /// reported: it leaves this store only as the authenticator over a cursor.
+    pub fn page_token_key(&self) -> ::service_common::page_tokens::PageTokenKey {
+        self.page_token_key
     }
 
     /// Whether this store holds a resource of ANY kind under `arn`.
@@ -1174,45 +1306,6 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsRoute53recoverycontrolconfigRoute53recoverycontrolconfigState>)
-}
-
-/// One page of a list operation: the items to return and the `NextToken` that resumes
-/// after them (`None` when this page is the last one).
-#[derive(Debug)]
-pub struct Page<'a, T> {
-    pub items: Vec<&'a T>,
-    pub next_token: Option<String>,
-}
-
-/// Cut the page `next_token` and `max_results` select out of `ordered`.
-///
-/// The cursor is the KEY of the first item of the next page, not an index, so it needs
-/// no server-side bookkeeping — a list call stays a pure read — and an item created or
-/// deleted between two pages never shifts an already-returned item into view twice.
-/// `None` when `next_token` names no item in `ordered`, which the caller answers with
-/// the list operation's modelled client error.
-pub fn paginate<'a, T, K>(
-    ordered: &[&'a T],
-    key: K,
-    next_token: Option<&str>,
-    max_results: Option<i32>,
-) -> Option<Page<'a, T>>
-where
-    K: Fn(&T) -> &str,
-{
-    let start = match next_token {
-        None => 0,
-        Some(token) => ordered.iter().position(|item| key(item) == token)?,
-    };
-    let page_size = match max_results {
-        Some(n) if n > 0 => n as usize,
-        _ => DEFAULT_PAGE_SIZE,
-    };
-    let end = start.saturating_add(page_size).min(ordered.len());
-    Some(Page {
-        items: ordered[start..end].to_vec(),
-        next_token: ordered.get(end).map(|item| key(item).to_string()),
-    })
 }
 
 /// The noun a cluster is named by in a not-found diagnosis ([`not_found_message`]).

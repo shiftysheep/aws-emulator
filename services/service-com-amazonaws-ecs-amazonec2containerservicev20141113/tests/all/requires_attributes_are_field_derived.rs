@@ -12,16 +12,15 @@
 //! > Amazon EC2 instances") is derived from the FIELDS the registration submitted and from
 //! > nothing else: every entry is the container-agent capability a declared feature needs, or
 //! > the container-runtime API version a declared field is carried by, or one the network
-//! > stack the task's containers are created on asks for — beside the single attribute a
-//! > revision requires for being run on a container instance at all, the API version that
-//! > instance's agent makes the container-create call at. So dropping the field an entry is
+//! > stack the task's containers are created on asks for — and nothing is required of a
+//! > revision for the CAPACITY it may be placed on. So dropping the field an entry is
 //! > derived from drops that entry and leaves the rest of the list as it was, and a revision
-//! > whose fields need nothing requires that create version alone.
+//! > whose fields need nothing requires no attribute at all.
 //!
 //! The first table reads the rule as a DIFFERENCE: each row registers the same revision with
 //! and without one field and names the attributes that field contributes, so an entry the
-//! emulator carries for a revision that declares nothing — anything beyond the create version
-//! above — fails every row it is not derived from. The rows span what the rule generalises
+//! emulator carries for a revision that declares nothing fails every row it is not derived
+//! from. The rows span what the rule generalises
 //! over: which field is declared
 //! (a container's own members, a member of its log configuration, a task-level member, the
 //! network mode), the KIND of field (a number, a string, a list, a map, a structure, a
@@ -318,10 +317,10 @@ const DIFFERENCE_ROWS: &[DifferenceRow] = &[
         contributes: &[DOCKER_1_24],
     },
     DifferenceRow {
-        case: "hosts-file entries appended to one container, which need no capability",
+        case: "hosts-file entries appended to one container",
         declared: with_extra_hosts,
         dropped: plain_bridge,
-        contributes: &[],
+        contributes: &[DOCKER_1_21],
     },
     DifferenceRow {
         case: "a namespaced kernel parameter",
@@ -387,7 +386,7 @@ const DIFFERENCE_ROWS: &[DifferenceRow] = &[
         case: "fault-injection requests accepted from the task's containers",
         declared: with_fault_injection,
         dropped: host_mode,
-        contributes: &[FAULT_INJECTION],
+        contributes: &[DOCKER_1_21, FAULT_INJECTION],
     },
     DifferenceRow {
         case: "the role the task's containers assume",
@@ -546,7 +545,12 @@ const LIST_ROWS: &[ListRow] = &[
     ListRow {
         case: "an awsvpc revision pulling an image as its execution role",
         request: awsvpc_ecr_image_with_execution_role,
-        expected: &[ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_18, TASK_ENI],
+        expected: &[
+            ECR_AUTH,
+            EXECUTION_ROLE_ECR_PULL,
+            DOCKER_1_18,
+            TASK_ENI,
+        ],
     },
     ListRow {
         case: "an awsvpc revision shipping one container's output with awslogs",
@@ -573,23 +577,22 @@ const LIST_ROWS: &[ListRow] = &[
     ListRow {
         case: "an awsvpc revision pinned to the caller's own capacity",
         request: awsvpc_pinned_to_ec2,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     ListRow {
         case: "a bridge revision whose only feature is a probe",
         request: with_health_check,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_21, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ListRow {
         case: "a bridge revision declaring nothing at all",
         request: plain_bridge,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
 ];
 
 /// RULE, read as the WHOLE list: each attribute is reported at the position the derivation
 /// puts it — the capabilities each container's own fields need first, container by container,
-/// then the API version the containers are created at where an instance can run the revision,
 /// then the revision's own, the network stack its containers are created on, and last the
 /// runtime API version a probe and the startup-ordering feature are carried by.
 #[tokio::test]

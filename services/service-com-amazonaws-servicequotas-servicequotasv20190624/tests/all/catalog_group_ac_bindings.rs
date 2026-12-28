@@ -112,8 +112,12 @@ const ROWS: &[PublishedRow] = &[
     published_row(
         "apigateway",
         "L-E8693075",
-        "Edge-optimized APIs per account",
-        120.0,
+        "WebSocket APIs per account per Region",
+        600.0,
+    )
+    .describe(
+        "The maximum number of WebSocket APIs that you can create in this account in the \
+         current region",
     ),
     // appconfig — the account's APPLICATION plane, whose sentence runs past its first full
     // stop: the clause that names what an application is, and then the threshold an increase

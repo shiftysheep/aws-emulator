@@ -546,36 +546,34 @@ const COHERE_EMBED_MULTILINGUAL_V3: FoundationModel = embedding_model(
 /// The published row of Meta's Llama 3.1 70B Instruct model, named so the catalog can publish
 /// it under the CONTEXT-QUALIFIED id of the same model too ([`under_qualified_id`]), which is
 /// the id reserved capacity over it is bought under.
-const LLAMA_3_1_70B: FoundationModel = deprecated(
-    text_model(
-        "meta.llama3-1-70b-instruct-v1:0",
-        "Llama 3.1 70B",
-        "Meta",
-        "Llama 3.1",
-        IN_TEXT,
-        NO_FEATURES,
-        "2024-07-23T00:00:00Z",
-    ),
-    PUBLISHED_LEGACY_WINDOW,
+///
+/// The generation is offered ON DEMAND under its own base id and is still in life, so the row
+/// is the plain available one ([`text_model`]): no deprecation is announced for it, and the
+/// catalog offers batch inference over this id in the Region it is offered in
+/// ([`BATCH_INFERENCE_FEATURE_IN_REGION`]) — a job a client submits by naming the model id
+/// itself, which is an offering of the id and not of a profile over it.
+const LLAMA_3_1_70B: FoundationModel = text_model(
+    "meta.llama3-1-70b-instruct-v1:0",
+    "Llama 3.1 70B",
+    "Meta",
+    "Llama 3.1",
+    IN_TEXT,
+    NO_FEATURES,
+    "2024-07-23T00:00:00Z",
 );
 
 /// The published row of Meta's Llama 3.1 8B Instruct model, named for the reason
-/// [`LLAMA_3_1_70B`] is. The model itself is reached through a cross-region inference profile
-/// ([`inference_profile_only`]), while reserved capacity over it is bought under its
-/// context-qualified id — two ids of one model, each published under its own offering. It is
-/// deprecated with the rest of its generation, so it takes no new customization job and
-/// publishes no customization under either id ([`deprecated`]).
-const LLAMA_3_1_8B: FoundationModel = deprecated(
-    inference_profile_only(text_model(
-        "meta.llama3-1-8b-instruct-v1:0",
-        "Llama 3.1 8B",
-        "Meta",
-        "Llama 3.1",
-        IN_TEXT,
-        NO_FEATURES,
-        "2024-07-23T00:00:00Z",
-    )),
-    PUBLISHED_LEGACY_WINDOW,
+/// [`LLAMA_3_1_70B`] is, and offered the same way: on demand under its own base id, with
+/// reserved capacity over it bought under its context-qualified id — two ids of one model,
+/// each published under its own offering.
+const LLAMA_3_1_8B: FoundationModel = text_model(
+    "meta.llama3-1-8b-instruct-v1:0",
+    "Llama 3.1 8B",
+    "Meta",
+    "Llama 3.1",
+    IN_TEXT,
+    NO_FEATURES,
+    "2024-07-23T00:00:00Z",
 );
 
 /// The published row of Meta's Llama 3.3 70B Instruct model, named for the reason
@@ -833,7 +831,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-fable-5",
         "Claude Fable 5",
         "Anthropic",
-        "Claude Fable",
+        FABLE_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-05-05T00:00:00Z",
@@ -842,7 +840,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-fable-5-1",
         "Claude Fable 5.1",
         "Anthropic",
-        "Claude Fable",
+        FABLE_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-08-11T00:00:00Z",
@@ -851,7 +849,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-fable-5-2",
         "Claude Fable 5.2",
         "Anthropic",
-        "Claude Fable",
+        FABLE_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-11-03T17:00:00Z",
@@ -860,7 +858,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-haiku-4-5-20251001-v1:0",
         "Claude Haiku 4.5",
         "Anthropic",
-        "Claude Haiku",
+        BRANDED_HAIKU_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2025-10-15T17:00:00Z",
@@ -869,7 +867,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-haiku-5-5",
         "Claude Haiku 5.5",
         "Anthropic",
-        "Claude Haiku",
+        HAIKU_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-11-17T17:00:00Z",
@@ -879,7 +877,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "anthropic.claude-opus-4-1-20250805-v1:0",
             "Claude Opus 4.1",
             "Anthropic",
-            "Claude Opus",
+            BRANDED_OPUS_FAMILY,
             IN_TEXT_AND_IMAGE,
             CACHING_ONLY,
             "2025-08-05T00:00:00Z",
@@ -900,7 +898,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "anthropic.claude-opus-4-5-20251101-v1:0",
             "Claude Opus 4.5",
             "Anthropic",
-            "Claude Opus",
+            BRANDED_OPUS_FAMILY,
             IN_TEXT_AND_IMAGE,
             CACHING_ONLY,
             "2025-11-01T00:00:00Z",
@@ -911,7 +909,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-6-v1",
         "Claude Opus 4.6",
         "Anthropic",
-        "Claude Opus",
+        BRANDED_OPUS_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-02-05T00:00:00Z",
@@ -920,7 +918,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-7",
         "Claude Opus 4.7",
         "Anthropic",
-        "Claude Opus",
+        OPUS_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-04-14T00:00:00Z",
@@ -929,7 +927,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-4-8",
         "Claude Opus 4.8",
         "Anthropic",
-        "Claude Opus",
+        OPUS_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-06-16T00:00:00Z",
@@ -938,7 +936,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-5",
         "Claude Opus 5",
         "Anthropic",
-        "Claude Opus",
+        OPUS_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-08-25T00:00:00Z",
@@ -947,7 +945,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-opus-5-5",
         "Claude Opus 5.5",
         "Anthropic",
-        "Claude Opus",
+        OPUS_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-10-20T00:00:00Z",
@@ -957,7 +955,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
             "anthropic.claude-sonnet-4-5-20250929-v1:0",
             "Claude Sonnet 4.5",
             "Anthropic",
-            "Claude Sonnet",
+            BRANDED_SONNET_FAMILY,
             IN_TEXT_AND_IMAGE,
             CACHING_ONLY,
             "2025-09-29T00:00:00Z",
@@ -968,7 +966,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-4-6",
         "Claude Sonnet 4.6",
         "Anthropic",
-        "Claude Sonnet",
+        BRANDED_SONNET_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-02-24T00:00:00Z",
@@ -977,7 +975,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-5",
         "Claude Sonnet 5",
         "Anthropic",
-        "Claude Sonnet",
+        SONNET_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-07-14T00:00:00Z",
@@ -986,7 +984,7 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
         "anthropic.claude-sonnet-5-5",
         "Claude Sonnet 5.5",
         "Anthropic",
-        "Claude Sonnet",
+        SONNET_LINE_FAMILY,
         IN_TEXT_AND_IMAGE,
         CACHING_ONLY,
         "2026-09-29T00:00:00Z",
@@ -1594,12 +1592,12 @@ pub const FOUNDATION_MODELS: &[FoundationModel] = &[
     // Qwen.
     text_model(
         "qwen.qwen3-235b-a22b-2507-v1:0",
-        "Qwen3 235B A22B",
+        "Qwen3 235B A22B 2507",
         "Qwen",
         "Qwen3",
         IN_TEXT,
         NO_FEATURES,
-        "2025-07-29T00:00:00Z",
+        "2025-09-15T00:00:00Z",
     ),
     text_model(
         "qwen.qwen3-32b-v1:0",
@@ -3354,6 +3352,51 @@ pub const CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS: &[&str] = &[
 /// In `modelId` order, so a row is looked up where a reader expects it.
 pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
     ("amazon.nova-2-lite-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    (
+        "anthropic.claude-fable-5",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-fable-5-1",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-fable-5-2",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-haiku-5-5",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-opus-4-6-v1",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-opus-4-7",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-opus-4-8",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    ("anthropic.claude-opus-5", CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA),
+    (
+        "anthropic.claude-opus-5-5",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-sonnet-4-6",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-sonnet-5",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "anthropic.claude-sonnet-5-5",
+        CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA,
+    ),
     ("deepseek.v3-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
     ("mistral.devstral-2-123b", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
     (
@@ -3395,16 +3438,27 @@ pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
     ("openai.gpt-6.1-sol", REASONING_EFFORT_REQUEST_FIELDS_SCHEMA),
     (
         "qwen.qwen3-235b-a22b-2507-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
     ),
-    ("qwen.qwen3-32b-v1:0", NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA),
+    (
+        "qwen.qwen3-32b-v1:0",
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
     (
         "qwen.qwen3-coder-30b-a3b-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
     ),
     (
         "qwen.qwen3-coder-480b-a35b-v1:0",
-        NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "qwen.qwen3-next-80b-a3b",
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
+    ),
+    (
+        "qwen.qwen3-vl-235b-a22b",
+        UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA,
     ),
     (
         "writer.palmyra-vision-7b",
@@ -3416,6 +3470,29 @@ pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] = &[
 /// an object with no property in it, which says the model takes no field of its provider's
 /// own beside what the Converse request itself declares.
 pub(super) const NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA: &str = "{}";
+
+/// The schema a published entry that states NO schema document at all carries: the empty
+/// string.
+///
+/// A distinct published value from the empty object [`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]:
+/// the empty object is a schema that admits no property, while the empty string is the absence
+/// of a schema document on an entry that still reports the member — which is what the recorded
+/// catalog carries for the Qwen line, and why two entries that both take no provider-specific
+/// field can report two different strings here.
+pub(super) const UNSPECIFIED_ADDITIONAL_REQUEST_FIELDS_SCHEMA: &str = "";
+
+/// The provider-specific request fields the Claude generation published with an EFFORT control
+/// accepts, as the JSON-encoded schema the Converse record reports.
+///
+/// A generation whose answer is produced under a chosen amount of effort publishes that control
+/// INSTEAD of the sampling cut-off and reasoning budget its earlier generations publish
+/// ([`anthropic_additional_request_fields_schema`]), and says so in the schema: the effort is an
+/// enum-valued property of an output-configuration object, and the entry marks the line's
+/// sampling parameter as one a client is not to present.
+pub(super) const CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA: &str = concat!(
+    r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+    r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
+);
 
 /// The schema of the reasoning-effort field a line that lets a caller CHOOSE how much the
 /// model reasons accepts: one enum-valued property, whose default is the effort the model
@@ -3492,17 +3569,27 @@ fn provider_max_output_tokens(provider_name: &str) -> Option<i32> {
 }
 
 /// The size of the answer `model` generates when a Converse request asks for none —
-/// `maxTokensDefault` — or `None` for a model whose line publishes no such figure.
+/// `maxTokensDefault` — or `None` for a model whose entry and whose line publish no such
+/// figure.
 ///
-/// Published for the model's LINE ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING`]), like
-/// the ceiling beside it ([`model_max_output_tokens`]): the default answer size belongs to the
-/// line a provider serves its models under, and the Claude line this catalog carries publishes
-/// it as the model's OWN ceiling — a request that names no size is answered up to as much as
-/// the model may be asked for — so a model of that line whose ceiling differs reports its own
-/// figure rather than a sibling's. A model of a line that publishes no default reports none
-/// rather than a figure derived from the ceiling.
+/// Read per MODEL first ([`CONVERSE_MAX_TOKENS_DEFAULT`]) and per provider LINE second, the way
+/// the ceiling beside it is ([`model_max_output_tokens`]): the default answer size is published
+/// with the model's own entry wherever that entry departs from its line — the Claude generation
+/// published with an effort control answers at a small default under a far larger ceiling — and
+/// the line a model's entry does not depart from publishes it for every model it serves. The
+/// Claude line this catalog carries publishes the figure AT the model's own ceiling
+/// ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING`]): a request that names no size is
+/// answered up to as much as the model may be asked for. A model of a line that publishes no
+/// default, and whose own entry states none, reports none rather than a figure derived from the
+/// ceiling.
 #[must_use]
 pub fn model_max_tokens_default(model: &FoundationModel) -> Option<i32> {
+    if let Some((_, published)) = CONVERSE_MAX_TOKENS_DEFAULT
+        .iter()
+        .find(|(model_id, _)| *model_id == model.model_id)
+    {
+        return Some(*published);
+    }
     if !CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING.contains(&model.provider_name) {
         return None;
     }
@@ -3526,7 +3613,19 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     ("anthropic.claude-3-5-sonnet-20241022-v2:0", 8192),
     ("anthropic.claude-3-haiku-20240307-v1:0", 4096),
     ("anthropic.claude-3-sonnet-20240229-v1:0", 4096),
+    ("anthropic.claude-fable-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-fable-5-1", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-fable-5-2", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-haiku-5-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
     ("anthropic.claude-opus-4-1-20250805-v1:0", 32_000),
+    ("anthropic.claude-opus-4-6-v1", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-opus-4-7", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-opus-4-8", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-opus-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-opus-5-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-sonnet-4-6", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-sonnet-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
+    ("anthropic.claude-sonnet-5-5", CLAUDE_EFFORT_MAX_OUTPUT_TOKENS),
     ("cohere.command-light-text-v14", 4096),
     ("cohere.command-text-v14", 4096),
     ("meta.llama3-1-70b-instruct-v1:0", 2048),
@@ -3544,6 +3643,65 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     ("qwen.qwen3-235b-a22b-2507-v1:0", 262_144),
 ];
 
+/// The generation ceiling published for the Claude generation whose entry carries an EFFORT
+/// control ([`CLAUDE_EFFORT_REQUEST_FIELDS_SCHEMA`]), as the recorded catalog reports it: the
+/// generation that spends a chosen amount of effort on an answer is published at a larger
+/// ceiling than the one before it, and every line of the generation is published at the same
+/// figure.
+pub(super) const CLAUDE_EFFORT_MAX_OUTPUT_TOKENS: i32 = 128_000;
+
+/// The default answer size published for that same generation: the size a Converse request
+/// that names none is answered at.
+///
+/// A generation whose answer size is chosen by its effort control publishes a SMALL default
+/// rather than its own ceiling — a request that names no size gets a short answer and raises
+/// the effort to ask for a longer one — which is why a model of it reports its own figure here
+/// instead of the figure at the line's ceiling
+/// ([`CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING`]).
+pub(super) const CLAUDE_EFFORT_MAX_TOKENS_DEFAULT: i32 = 4096;
+
+/// The default answer size each model's published entry states, by `modelId`, for a model
+/// whose entry states one of its OWN rather than the figure its provider line publishes.
+///
+/// Read before the per-line figure ([`model_max_tokens_default`]) for the reason the per-model
+/// generation ceiling is read before its line's ([`CONVERSE_MAX_OUTPUT_TOKENS`]): the size a
+/// request that asks for none is answered at is published with the model's own entry wherever
+/// that entry departs from its line, and only a model in no row reads what the line publishes.
+///
+/// In `modelId` order, so a row is looked up where a reader expects it.
+pub(super) const CONVERSE_MAX_TOKENS_DEFAULT: &[(&str, i32)] = &[
+    ("anthropic.claude-fable-5", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    (
+        "anthropic.claude-fable-5-1",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+    (
+        "anthropic.claude-fable-5-2",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+    (
+        "anthropic.claude-haiku-5-5",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+    (
+        "anthropic.claude-opus-4-6-v1",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+    ("anthropic.claude-opus-4-7", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    ("anthropic.claude-opus-4-8", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    ("anthropic.claude-opus-5", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    ("anthropic.claude-opus-5-5", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    (
+        "anthropic.claude-sonnet-4-6",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+    ("anthropic.claude-sonnet-5", CLAUDE_EFFORT_MAX_TOKENS_DEFAULT),
+    (
+        "anthropic.claude-sonnet-5-5",
+        CLAUDE_EFFORT_MAX_TOKENS_DEFAULT,
+    ),
+];
+
 /// The ceiling on generated tokens each provider publishes for the LINE this catalog
 /// carries its models under, by `providerName`: the largest `maxTokens` a Converse request
 /// may ask of a model of that line whose own figure [`CONVERSE_MAX_OUTPUT_TOKENS`] does not
@@ -3553,14 +3711,15 @@ pub(super) const CONVERSE_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
 /// model ("Inference parameters for foundation models" in the Amazon Bedrock User Guide
 /// states a ceiling per provider line, and names a model of its own only where that model
 /// departs from the line) — which is why a row this table covers needs no row of its own.
-/// The Claude line is published at a 64,000-token generation ceiling and the other two at
-/// 128K, as the recorded catalog reports for them.
+/// The Claude line is published at a 64,000-token generation ceiling, the Kimi line at 256K and
+/// the other two at 128K, as the recorded catalog reports for them.
 ///
 /// A provider that publishes a figure per model and none for the line is in no row, and a
 /// model of its line the per-model table does not name reports no ceiling rather than one
 /// borrowed from a sibling.
 pub(super) const CONVERSE_PROVIDER_MAX_OUTPUT_TOKENS: &[(&str, i32)] = &[
     (ANTHROPIC_MODEL_PROVIDER, 64_000),
+    (MOONSHOT_MODEL_PROVIDER, 262_144),
     (NEMOTRON_MODEL_PROVIDER, 131_072),
     (OPENAI_MODEL_PROVIDER, 131_072),
 ];
@@ -3582,6 +3741,42 @@ pub(super) const CONVERSE_PROVIDER_MAX_TOKENS_DEFAULT_AT_CEILING: &[&str] =
 
 /// The `providerName` of the Claude lines this catalog carries.
 pub(super) const ANTHROPIC_MODEL_PROVIDER: &str = "Anthropic";
+
+/// The `providerName` of the Kimi lines this catalog carries.
+pub(super) const MOONSHOT_MODEL_PROVIDER: &str = "Moonshot AI";
+
+/// The `modelFamily` the Opus line's later entries publish.
+///
+/// A family is BRANDED data carried by the model's own published ENTRY rather than anything
+/// derived from the model id or from what the entry's Converse record states: the Claude lines
+/// are published as `Claude <line>` up to and including their `4.6` entries
+/// (`anthropic.claude-opus-4-6-v1`, `anthropic.claude-sonnet-4-6` and every entry before them,
+/// which keep [`BRANDED_OPUS_FAMILY`] and its siblings) and under the LINE NAME ALONE from the
+/// entries published after them, which is how the recorded catalog reports each of the two
+/// groups. So the family is read per entry, and an entry's Converse record does not decide it:
+/// two entries that publish the same effort control sit on either side of that change.
+pub(super) const OPUS_LINE_FAMILY: &str = "Opus";
+
+/// The `modelFamily` the Sonnet line's later entries publish ([`OPUS_LINE_FAMILY`]).
+pub(super) const SONNET_LINE_FAMILY: &str = "Sonnet";
+
+/// The `modelFamily` the Haiku line's later entries publish ([`OPUS_LINE_FAMILY`]).
+pub(super) const HAIKU_LINE_FAMILY: &str = "Haiku";
+
+/// The `modelFamily` the Fable line's later entries publish ([`OPUS_LINE_FAMILY`]). The Fable
+/// line is published entirely after that change, so it carries no branded constant of its own.
+pub(super) const FABLE_LINE_FAMILY: &str = "Fable";
+
+/// The `modelFamily` the Opus line's EARLIER entries publish: the line name behind the
+/// provider's brand, which is what the recorded catalog reports for every Opus entry up to
+/// `4.6` ([`OPUS_LINE_FAMILY`] states the change).
+pub(super) const BRANDED_OPUS_FAMILY: &str = "Claude Opus";
+
+/// The `modelFamily` the Sonnet line's earlier entries publish ([`BRANDED_OPUS_FAMILY`]).
+pub(super) const BRANDED_SONNET_FAMILY: &str = "Claude Sonnet";
+
+/// The `modelFamily` the Haiku line's earlier entries publish ([`BRANDED_OPUS_FAMILY`]).
+pub(super) const BRANDED_HAIKU_FAMILY: &str = "Claude Haiku";
 
 /// The `providerName` of the Nemotron lines this catalog carries.
 pub(super) const NEMOTRON_MODEL_PROVIDER: &str = "NVIDIA";

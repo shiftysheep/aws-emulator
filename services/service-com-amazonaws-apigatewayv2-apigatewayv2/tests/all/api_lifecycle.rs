@@ -569,12 +569,17 @@ pub(crate) fn as_str(body: &Value, member: &str) -> String {
         .to_string()
 }
 
-/// The CORS configuration an api CARRIES for the one `written` describes: the document as
-/// written, with the credentials flag stated — `false` where the document left it unsaid,
-/// because a configuration that does not allow credentialed requests allows them not at
-/// all. The rule written once, so every suite that stores a configuration expects the same
-/// document back; `crate::cors_credentials_flag` is where it is asserted over a table.
-pub(crate) fn carried_cors(written: &Value) -> Value {
+/// The CORS configuration an exported definition STATES for the one `written` describes: the
+/// document as written, with the credentials flag supplied — `false` where the document left
+/// it unsaid, because a definition writes the policy out in full and a configuration that
+/// does not allow credentialed requests allows them not at all. It is also the configuration
+/// a reader of that definition rebuilds, since the document states the member. The rule
+/// written once, so every suite that exports or re-imports a configuration expects the same
+/// document; `crate::cors_credentials_flag` is where it is asserted over a table.
+///
+/// The api's own record carries no such member: a configuration is STORED exactly as it was
+/// configured, which is what the readers of the resource report.
+pub(crate) fn exported_cors(written: &Value) -> Value {
     let mut document = written.clone();
     let object = document
         .as_object_mut()

@@ -3515,16 +3515,18 @@ fn rfc3339_unix_seconds(raw: &str) -> String {
 }
 
 /// Mint the `Id` of a query logging configuration from the id sequence. AWS names
-/// one `rqlc-<hex>`. Every result fits `ResourceId` (length 1..64).
+/// one `rqlc-<hex>`, [`CONFIGURATION_ID_HEX_DIGITS`] wide. Every result fits
+/// `ResourceId` (length 1..64).
 pub fn mint_query_log_config_id(seq: u64) -> String {
-    format!("rqlc-{}", minted_id_hex(seq))
+    format!("rqlc-{}", configuration_id_hex(seq))
 }
 
 /// Mint the `Id` of one VPC-to-configuration association from the id sequence.
 /// AWS names one `rqlca-<hex>`, the association form of the configuration's own
-/// `rqlc-` prefix. Every result fits `ResourceId` (length 1..64).
+/// `rqlc-` prefix and as wide as it ([`CONFIGURATION_ID_HEX_DIGITS`]). Every
+/// result fits `ResourceId` (length 1..64).
 pub fn mint_query_log_config_association_id(seq: u64) -> String {
-    format!("rqlca-{}", minted_id_hex(seq))
+    format!("rqlca-{}", configuration_id_hex(seq))
 }
 
 /// Per-service state for com-amazonaws-route53resolver-route53resolver. A handler reaches it through [`service_state`].
@@ -4345,6 +4347,19 @@ pub const MINTED_ID_HEX_DIGITS: usize = 17;
 /// `ResourceId` (length 1..64).
 pub const FIREWALL_ID_HEX_DIGITS: usize = 16;
 
+/// How many lowercase hex digits a CONFIGURATION id this service mints carries
+/// after its `<kind>-` prefix: a query logging configuration's, the association
+/// that attaches one to a VPC, and a VPC's own Resolver behavior configuration.
+///
+/// The width is per resource family, exactly as [`FIREWALL_ID_HEX_DIGITS`] is,
+/// and the configuration families are a digit narrower than the endpoint family
+/// ([`MINTED_ID_HEX_DIGITS`]): the ids AWS reports for a query logging
+/// configuration — in the `Id` member and in its ARN's resource field alike —
+/// and for a VPC's Resolver configuration carry this many digits, the same width
+/// as the DNS Firewall configuration of a VPC ([`firewall_config_id`]). Every
+/// result fits `ResourceId` (length 1..64).
+pub const CONFIGURATION_ID_HEX_DIGITS: usize = 16;
+
 /// The hex digits of an id minted from the id sequence: `digits` of them (at
 /// most 17), a pure function of the counter.
 ///
@@ -4371,6 +4386,12 @@ fn minted_id_hex(seq: u64) -> String {
 /// [`FIREWALL_ID_HEX_DIGITS`] of them.
 fn firewall_id_hex(seq: u64) -> String {
     minted_id_hex_of_width(seq, FIREWALL_ID_HEX_DIGITS)
+}
+
+/// The hex digits of a configuration id minted from the id sequence:
+/// [`CONFIGURATION_ID_HEX_DIGITS`] of them.
+fn configuration_id_hex(seq: u64) -> String {
+    minted_id_hex_of_width(seq, CONFIGURATION_ID_HEX_DIGITS)
 }
 
 /// The hex digits of an id DERIVED from the identity of the resource it belongs
@@ -4484,7 +4505,8 @@ pub fn firewall_config_id(resource_id: &str) -> String {
 }
 
 /// The `Id` of a VPC's Resolver behavior configuration. AWS names one
-/// `rslvr-rc-<hex>`; every result fits `ResourceId` (length 1..64).
+/// `rslvr-rc-<hex>`, [`CONFIGURATION_ID_HEX_DIGITS`] wide; every result fits
+/// `ResourceId` (length 1..64).
 ///
 /// Derived from the VPC id rather than taken from the id sequence, for the same
 /// reason as [`firewall_config_id`]: no operation creates a Resolver
@@ -4496,7 +4518,10 @@ pub fn resolver_config_id(resource_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"route53resolver/resolver-config/v1");
     feed_field(&mut hasher, resource_id.as_bytes());
-    format!("rslvr-rc-{}", derived_id_hex(hasher))
+    format!(
+        "rslvr-rc-{}",
+        derived_id_hex_of_width(hasher, CONFIGURATION_ID_HEX_DIGITS)
+    )
 }
 
 /// Feed a length-prefixed field into a digest, so two different sequences of

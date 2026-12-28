@@ -11,9 +11,9 @@
 //! `ValidationExceptionReason` for a member whose value failed validation
 //! (`smithy_query(query="shape", shape="ValidationExceptionReason")`).
 //! `fieldList`
-//! is left unset only where no single input member is at fault. Two refusals of
-//! the same member are told apart by their message, not by whether the member is
-//! named or by the reason reported.
+//! is left unset only where no single input member is at fault. Where one member
+//! can fail in more than one way, each way reports the member and the reason the
+//! same, and the message states which fact about the value was refused.
 //!
 //! The table spans what the rule generalises over rather than one request: the
 //! member at fault (`RegionName`, `CountryCode`, `StateOrRegion`, `NextToken`,
@@ -293,11 +293,12 @@ async fn a_refusal_of_one_input_member_names_that_member() {
     }
 }
 
-/// The two refusals of ONE member report it alike: the message differs, the named
-/// member and the reason do not. Both Region-opt calls are checked, since they
-/// decide by one shared rule.
+/// The two ways a `RegionName` can fail report it alike: the same named member,
+/// the same reason, and — since neither names something the opt path can act on
+/// — the same sentence, differing only in the Region code the request carried.
+/// Both Region-opt calls are checked, since they decide by one shared rule.
 #[tokio::test]
-async fn the_two_refusals_of_the_region_member_name_it_alike() {
+async fn the_two_ways_the_region_member_fails_are_reported_alike() {
     let router = emulator();
 
     for uri in ["/enableRegion", "/disableRegion"] {
@@ -319,21 +320,23 @@ async fn the_two_refusals_of_the_region_member_name_it_alike() {
                 "case {case:?}: fieldList must name RegionName, got {:?}",
                 answer.body
             );
-            answers.push((case, answer));
+            answers.push((case, region_name, answer));
         }
 
-        // The two refusals are told apart by their message, not by whether the
-        // member at fault is reported or by the reason they carry.
-        let (ref first_case, ref first) = answers[0];
-        let (ref second_case, ref second) = answers[1];
-        assert_ne!(
+        // Neither value names something an opt call can act on, which is the one
+        // thing the sentence states — so masking the Region code each request
+        // carried leaves the two refusals the same string.
+        let (ref first_case, first_region, ref first) = answers[0];
+        let (ref second_case, second_region, ref second) = answers[1];
+        assert_eq!(
+            first.member("message").replace(first_region, "\u{0}"),
+            second.member("message").replace(second_region, "\u{0}"),
+            "case {first_case:?} vs {second_case:?}: both refusals state that the Region named \
+             is no opt target, so only the Region code may differ; got {:?} and {:?}",
             first.member("message"),
-            second.member("message"),
-            "case {first_case:?} vs {second_case:?}: the two refusals must differ in message, \
-             both reported {:?}",
-            first.member("message")
+            second.member("message")
         );
-        for (case, answer) in [(first_case, first), (second_case, second)] {
+        for (case, _, answer) in &answers {
             assert_eq!(
                 answer.member("reason"),
                 FIELD_VALIDATION_FAILED,

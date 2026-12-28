@@ -181,7 +181,9 @@ async fn an_accepted_resize_runs_exactly_the_number_of_controllers_asked_for() {
         resize(&router, &directory_id, desired, case).await;
 
         // The controllers the directory was already running are the ones it keeps: a
-        // resize acts on the difference, not on the whole set.
+        // resize acts on the difference, not on the whole set. The listing reports the
+        // newest-placed controller first, so the ones it was already running are at the
+        // END of the page and the ones the resize added are at its head.
         let after = listed(&router, &directory_id, case).await;
         let after_ids = ids_of(&after, case);
         assert_eq!(
@@ -189,15 +191,16 @@ async fn an_accepted_resize_runs_exactly_the_number_of_controllers_asked_for() {
             desired,
             "case {case:?}: expected {desired} controllers, got {after_ids:?}"
         );
+        let added = after_ids.len() - before.len();
         assert_eq!(
-            after_ids[..before.len()],
+            after_ids[added..],
             before[..],
             "case {case:?}: expected the running controllers to be kept, got {after_ids:?}"
         );
 
         // A controller the resize added is not in service the instant the call answers,
         // and resides in a subnet of the directory, like one a create placed.
-        for controller in &after[before.len()..] {
+        for controller in &after[..added] {
             assert_eq!(
                 controller["Status"],
                 json!(STATUS_CREATING),
@@ -365,7 +368,9 @@ async fn a_resize_down_retires_the_controllers_placed_last() {
     resize(&router, &directory_id, MODELLED_MINIMUM + 1, case).await;
 
     // The controllers on their way out are still reported, in the transient status the
-    // modelled enum carries for exactly that, until their removal falls due.
+    // modelled enum carries for exactly that, until their removal falls due. The listing
+    // reports the newest-placed controller FIRST, so the two the resize retires — the ones
+    // placed last — are at the head of the page.
     let retiring = listed(&router, &directory_id, case).await;
     assert_eq!(
         ids_of(&retiring, case),
@@ -374,10 +379,10 @@ async fn a_resize_down_retires_the_controllers_placed_last() {
          {retiring:?}"
     );
     for (index, controller) in retiring.iter().enumerate() {
-        let expected = if index < 3 {
-            STATUS_ACTIVE
-        } else {
+        let expected = if index < 2 {
             STATUS_DELETING
+        } else {
+            STATUS_ACTIVE
         };
         assert_eq!(
             controller["Status"],
@@ -387,11 +392,11 @@ async fn a_resize_down_retires_the_controllers_placed_last() {
     }
 
     // Once the removal falls due the directory runs the number it was asked for, and the
-    // ones it kept are the ones it placed FIRST.
+    // ones it kept are the ones it placed FIRST — the tail of the newest-first listing.
     let kept = poll_until_settled(&router, &directory_id, 3, case).await;
     assert_eq!(
         ids_of(&kept, case),
-        grown[..3].to_vec(),
+        grown[2..].to_vec(),
         "case {case:?}: expected the three controllers placed first, got {kept:?}"
     );
     for controller in &kept {

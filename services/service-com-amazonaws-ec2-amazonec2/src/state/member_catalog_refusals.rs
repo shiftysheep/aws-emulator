@@ -37,16 +37,19 @@
 //! through ([`super::echoed_resource_id`]).
 
 use crate::ops::types::{
-    AFFINITY_VALUES, HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES,
-    INSTANCE_AUTO_RECOVERY_STATE_VALUES, INSTANCE_METADATA_ENDPOINT_STATE_VALUES,
-    INSTANCE_METADATA_PROTOCOL_STATE_VALUES, INSTANCE_METADATA_TAGS_STATE_VALUES,
-    PLACEMENT_STRATEGY_VALUES, SPREAD_LEVEL_VALUES, TENANCY_VALUES, VOLUME_TYPE_VALUES,
+    AFFINITY_VALUES, AGGREGATION_STATUS_ENUM_VALUES, CAPACITY_UNIT_VALUES,
+    COPY_TAGS_FROM_SOURCE_VALUES, DNS_RECORD_IP_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES,
+    HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES,
+    INSTANCE_METADATA_ENDPOINT_STATE_VALUES, INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
+    INSTANCE_METADATA_TAGS_STATE_VALUES, IP_SCOPE_ENUM_VALUES, IP_VERSION_ENUM_VALUES,
+    NETWORK_PROTOCOL_ENUM_VALUES, PLACEMENT_STRATEGY_VALUES, PROTOCOL_VALUES,
+    SECONDARY_NETWORK_TYPE_VALUES, SPREAD_LEVEL_VALUES, TENANCY_VALUES, VOLUME_TYPE_VALUES,
 };
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    INVALID_PARAMETER_VALUE, echoed_resource_id, invalid_parameter_value, is_modelled_catalog,
-    unpublished_word_message,
+    COPY_TAGS_FROM_SOURCE_VOLUME, INVALID_PARAMETER_VALUE, SECONDARY_NETWORK_TYPE_RDMA,
+    echoed_resource_id, invalid_parameter_value, is_modelled_catalog, unpublished_word_message,
 };
 
 /// The member an IMDS token requirement is named by, on every shape that carries one
@@ -257,6 +260,164 @@ pub fn exclusion_state_refusal_message(member: &str, value: &str) -> String {
     )
 }
 
+/// The members of the APPLICATION STATUS CHECK surface that take a word from a catalog, each
+/// with the catalog it publishes and the words EC2's own sentence OFFERS for it: the members
+/// that surface refuses a value for in ONE wording
+/// ([`application_status_check_refusal_message`]).
+///
+/// The offered words are part of EC2's fixed text rather than a rendering of the catalog — the
+/// sentence offers them in the order the MODEL declares them
+/// (`smithy_query(query="shape",shape="AggregationStatusEnum")` reports `included` then
+/// `excluded`), which is not the order codegen sorts the generated catalog into — so they are
+/// written out here and held to the member's own catalog by this module's own test rather than
+/// rendered from it.
+const APPLICATION_STATUS_CHECK_MEMBERS: [(&str, &[&str], &str); 4] = [
+    (
+        "Aggregation",
+        AGGREGATION_STATUS_ENUM_VALUES,
+        "included, excluded",
+    ),
+    ("Protocol", NETWORK_PROTOCOL_ENUM_VALUES, "http, https"),
+    ("IpVersion", IP_VERSION_ENUM_VALUES, "ipv4, ipv6"),
+    ("IpScope", IP_SCOPE_ENUM_VALUES, "private"),
+];
+
+/// How the application status check surface states a value outside the catalog one of its
+/// members publishes: `Invalid value '<value>' for parameter <Member>. Allowed values:
+/// [<words>].`
+///
+/// One wording for every word-valued member of that surface, with the member named as the API
+/// spells it, the words EC2 offers for it ([`APPLICATION_STATUS_CHECK_MEMBERS`]) and the value
+/// the caller sent, bounded by the one echo every refusal of this crate quotes a request value
+/// through.
+pub fn application_status_check_refusal_message(
+    member: &str,
+    offered: &str,
+    value: &str,
+) -> String {
+    format!(
+        "Invalid value '{value}' for parameter {member}. Allowed values: [{offered}].",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member the UNIT a supportability score's capacity is asked in is named by
+/// (`GetCapacityManagerSupportabilityScoresRequest$CapacityUnit`).
+pub const CAPACITY_UNIT_MEMBER: &str = "CapacityUnit";
+
+/// The words EC2's sentence offers for a capacity unit, as that sentence lists them: the order
+/// the model declares the `CapacityUnit` catalog in
+/// (`smithy_query(query="shape",shape="CapacityUnit")` reports `vcpus` then `instances`), which
+/// is not the order codegen sorts the generated catalog into. Fixed text, held to the member's
+/// own catalog by this module's own test.
+pub const CAPACITY_UNIT_OFFERED_WORDS: &str = "vcpus, instances";
+
+/// How EC2 states a `CapacityUnit` outside the catalog the member publishes: `The value
+/// '<value>' for CapacityUnit isn't valid. Valid values: vcpus, instances.`
+pub fn capacity_unit_refusal_message(value: &str) -> String {
+    format!(
+        "The value '{value}' for {CAPACITY_UNIT_MEMBER} isn't valid. Valid values: \
+         {CAPACITY_UNIT_OFFERED_WORDS}.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member a capacity-manager report is NARROWED by one dimension of
+/// (`DimensionCondition$Dimension`), which is what names that parameter beside the catalog it
+/// publishes: the member that GROUPS a report publishes the same value set
+/// ([`crate::ops::types::GROUP_BY_VALUES`]) and is refused as its own parameter.
+pub const FILTER_BY_DIMENSION_MEMBER: &str = "Dimension";
+
+/// How EC2 states a `FilterBy` dimension outside the catalog the member publishes: `The
+/// FilterBy dimension(s) '<value>' aren't valid.`
+///
+/// The sentence names the REQUEST member the condition arrived under rather than the dimension
+/// member itself, and states no value set at all, so only the value the caller sent is
+/// interpolated — bounded by the one echo every refusal of this crate quotes a request value
+/// through.
+pub fn filter_by_dimension_refusal_message(value: &str) -> String {
+    format!(
+        "The FilterBy dimension(s) '{value}' aren't valid.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// The member the TYPE of a secondary network is named by
+/// (`CreateSecondaryNetworkRequest$NetworkType`).
+pub const SECONDARY_NETWORK_TYPE_MEMBER: &str = "NetworkType";
+
+/// The secondary network types EC2 OFFERS a caller in the sentence below, in the order it
+/// offers them.
+///
+/// RECORDED: the refusal AWS answers for a type it cannot read offers `rdma` alone — not the
+/// whole modelled catalog ([`crate::ops::types::SECONDARY_NETWORK_TYPE_VALUES`], which also
+/// publishes the virtual-edge type this emulator serves) — so the set is stated the way the
+/// service states it, and each entry names a catalog member so a regenerated catalog that
+/// renamed one fails this module's own test rather than offering a spelling the service does
+/// not accept.
+pub const SECONDARY_NETWORK_TYPES_OFFERED: &[&str] = &[SECONDARY_NETWORK_TYPE_RDMA];
+
+/// How EC2 states a secondary network type it cannot read: `Invalid secondary network type
+/// <value>. The secondary network type must be one of the following: [rdma]`.
+///
+/// The value the request sent is named UNQUOTED, as that sentence writes it, and echoed through
+/// the one echo every refusal of this crate quotes a caller-chosen value through.
+pub fn secondary_network_type_refusal_message(value: &str) -> String {
+    format!(
+        "Invalid secondary network type {}. The secondary network type must be one of the \
+         following: [{}]",
+        echoed_resource_id(value),
+        SECONDARY_NETWORK_TYPES_OFFERED.join(", "),
+    )
+}
+
+/// The member the SOURCE a multi-volume snapshot copies its tags from is named by
+/// (`CreateSnapshotsRequest$CopyTagsFromSource`).
+pub const COPY_TAGS_FROM_SOURCE_MEMBER: &str = "CopyTagsFromSource";
+
+/// How EC2 states a `CopyTagsFromSource` outside the catalog the member publishes:
+/// `CopyTagsFromSource parameter must be volume.`
+///
+/// The catalog holds ONE word (`smithy_query(query="shape",shape="CopyTagsFromSource")`), and
+/// the sentence states that word rather than a value set; nothing of the request is echoed into
+/// it.
+pub fn copy_tags_from_source_refusal_message() -> String {
+    format!("{COPY_TAGS_FROM_SOURCE_MEMBER} parameter must be {COPY_TAGS_FROM_SOURCE_VOLUME}.")
+}
+
+/// The member the DNS records an endpoint's addresses are published as is named by
+/// (`DnsOptionsSpecification$DnsRecordIpType`).
+pub const DNS_RECORD_IP_TYPE_MEMBER: &str = "DnsRecordIpType";
+
+/// EC2's own error code for a DNS record IP type it cannot read, the code a client branches on
+/// for that refusal rather than a generic model-constraint one.
+pub const INVALID_DNS_RECORD_IP_TYPE: &str = "InvalidDnsRecordIpType";
+
+/// The record types EC2 OFFERS a caller in the sentence below, in the order it offers them —
+/// neither the order codegen sorts the generated catalog into
+/// ([`crate::ops::types::DNS_RECORD_IP_TYPE_VALUES`]) nor the order the model declares it in.
+/// Fixed text, held to the member's own catalog by this module's own test.
+pub const DNS_RECORD_IP_TYPES_OFFERED: &str = "ipv4, ipv6, dualstack, service-defined";
+
+/// How EC2 states a `DnsRecordIpType` it cannot read: HTTP 400 [`INVALID_DNS_RECORD_IP_TYPE`]
+/// with the value the request sent and the record types it accepts — `Unrecognized VPC Endpoint
+/// Dns Record IP Type <value>, expected one of [ipv4, ipv6, dualstack, service-defined]`.
+///
+/// The sibling of the sentence EC2 words an unreadable endpoint TYPE with
+/// ([`super::unrecognized_vpc_endpoint_type_message`]): the same surface, the same shape of
+/// sentence, each under the code EC2 publishes for its own member.
+pub fn unrecognized_dns_record_ip_type_message(value: &str) -> String {
+    format!(
+        "Unrecognized VPC Endpoint Dns Record IP Type {}, expected one of \
+         [{DNS_RECORD_IP_TYPES_OFFERED}]",
+        echoed_resource_id(value),
+    )
+}
+
+/// The member the PROTOCOL a Reachability Analyzer path is analyzed for is named by
+/// (`CreateNetworkInsightsPathRequest$Protocol`), as the API spells it.
+pub const NETWORK_INSIGHTS_PROTOCOL_MEMBER: &str = "Protocol";
+
 /// EC2's code and sentence for `value` outside the catalog `member` publishes, or `None` for
 /// a parameter whose EC2 wording this service has not recorded.
 ///
@@ -279,6 +440,19 @@ pub fn member_catalog_refusal(
         return Some((
             INVALID_PARAMETER_VALUE,
             metadata_option_refusal_message(named, offered, value),
+        ));
+    }
+
+    // The word-valued members of the application status check surface, refused in ONE wording
+    // across the surface, so they are read as the family they are rather than as four arms
+    // below.
+    if let Some((named, _published, offered)) = APPLICATION_STATUS_CHECK_MEMBERS
+        .iter()
+        .find(|(named, published, _)| *named == member && is_modelled_catalog(catalog, published))
+    {
+        return Some((
+            INVALID_PARAMETER_VALUE,
+            application_status_check_refusal_message(named, offered, value),
         ));
     }
 
@@ -325,6 +499,57 @@ pub fn member_catalog_refusal(
             UNKNOWN_VOLUME_TYPE,
             unknown_volume_type_message(value),
         )),
+        // The unit a supportability score's capacity is asked in, and the dimension a
+        // capacity-manager report is narrowed by: the two word-valued members of the capacity
+        // manager's read surface whose refusal AWS was recorded wording, each in its own
+        // sentence.
+        CAPACITY_UNIT_MEMBER if is_modelled_catalog(catalog, CAPACITY_UNIT_VALUES) => Some((
+            INVALID_PARAMETER_VALUE,
+            capacity_unit_refusal_message(value),
+        )),
+        FILTER_BY_DIMENSION_MEMBER if is_modelled_catalog(catalog, FILTER_BY_DIMENSION_VALUES) => {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                filter_by_dimension_refusal_message(value),
+            ))
+        }
+        SECONDARY_NETWORK_TYPE_MEMBER
+            if is_modelled_catalog(catalog, SECONDARY_NETWORK_TYPE_VALUES) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                secondary_network_type_refusal_message(value),
+            ))
+        }
+        COPY_TAGS_FROM_SOURCE_MEMBER
+            if is_modelled_catalog(catalog, COPY_TAGS_FROM_SOURCE_VALUES) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                copy_tags_from_source_refusal_message(),
+            ))
+        }
+        // The DNS record type of an endpoint is the second member of the VPC endpoint surface
+        // EC2 answers a code of its OWN for, beside the endpoint type itself.
+        DNS_RECORD_IP_TYPE_MEMBER if is_modelled_catalog(catalog, DNS_RECORD_IP_TYPE_VALUES) => {
+            Some((
+                INVALID_DNS_RECORD_IP_TYPE,
+                unrecognized_dns_record_ip_type_message(value),
+            ))
+        }
+        // The protocol a Reachability Analyzer path is analyzed for: that surface states every
+        // member whose value it cannot read in ONE sentence
+        // ([`super::network_insights_invalid_member_message`]), which is what its address and id
+        // members are refused with too, so the protocol is refused in it as well.
+        NETWORK_INSIGHTS_PROTOCOL_MEMBER if is_modelled_catalog(catalog, PROTOCOL_VALUES) => {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                super::network_insights_invalid_member_message(
+                    NETWORK_INSIGHTS_PROTOCOL_MEMBER,
+                    value,
+                ),
+            ))
+        }
         // The exclusions of the VPC Encryption Control surface, whose members are the ones
         // SUFFIXED `Exclusion`: each says whether one resource type's traffic is excluded from
         // encryption enforcement, and they publish the one catalog
@@ -374,7 +599,7 @@ mod tests {
     #[test]
     fn each_recorded_member_is_refused_in_ec2s_own_words() {
         // (the member, its catalog, a value outside it, the code, the sentence)
-        let rows: [(&str, &[&str], &str, &str, &str); 11] = [
+        let rows: [(&str, &[&str], &str, &str, &str); 21] = [
             (
                 HTTP_TOKENS_MEMBER,
                 HTTP_TOKENS_STATE_VALUES,
@@ -457,6 +682,79 @@ mod tests {
                 INVALID_PARAMETER_VALUE,
                 "Value (maybe) for parameter egressOnlyInternetGatewayExclusion is invalid. \
                  Valid values are enable, disable",
+            ),
+            (
+                "Aggregation",
+                AGGREGATION_STATUS_ENUM_VALUES,
+                "partial",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'partial' for parameter Aggregation. Allowed values: [included, \
+                 excluded].",
+            ),
+            (
+                "IpScope",
+                IP_SCOPE_ENUM_VALUES,
+                "public",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'public' for parameter IpScope. Allowed values: [private].",
+            ),
+            (
+                "IpVersion",
+                IP_VERSION_ENUM_VALUES,
+                "ipv5",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'ipv5' for parameter IpVersion. Allowed values: [ipv4, ipv6].",
+            ),
+            (
+                "Protocol",
+                NETWORK_PROTOCOL_ENUM_VALUES,
+                "HTTP2",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'HTTP2' for parameter Protocol. Allowed values: [http, https].",
+            ),
+            (
+                CAPACITY_UNIT_MEMBER,
+                CAPACITY_UNIT_VALUES,
+                "cores",
+                INVALID_PARAMETER_VALUE,
+                "The value 'cores' for CapacityUnit isn't valid. Valid values: vcpus, instances.",
+            ),
+            (
+                FILTER_BY_DIMENSION_MEMBER,
+                FILTER_BY_DIMENSION_VALUES,
+                "instance-size",
+                INVALID_PARAMETER_VALUE,
+                "The FilterBy dimension(s) 'instance-size' aren't valid.",
+            ),
+            (
+                SECONDARY_NETWORK_TYPE_MEMBER,
+                SECONDARY_NETWORK_TYPE_VALUES,
+                "efa",
+                INVALID_PARAMETER_VALUE,
+                "Invalid secondary network type efa. The secondary network type must be one of \
+                 the following: [rdma]",
+            ),
+            (
+                COPY_TAGS_FROM_SOURCE_MEMBER,
+                COPY_TAGS_FROM_SOURCE_VALUES,
+                "snapshot",
+                INVALID_PARAMETER_VALUE,
+                "CopyTagsFromSource parameter must be volume.",
+            ),
+            (
+                DNS_RECORD_IP_TYPE_MEMBER,
+                DNS_RECORD_IP_TYPE_VALUES,
+                "ipv7",
+                INVALID_DNS_RECORD_IP_TYPE,
+                "Unrecognized VPC Endpoint Dns Record IP Type ipv7, expected one of [ipv4, ipv6, \
+                 dualstack, service-defined]",
+            ),
+            (
+                NETWORK_INSIGHTS_PROTOCOL_MEMBER,
+                PROTOCOL_VALUES,
+                "icmp",
+                INVALID_PARAMETER_VALUE,
+                "Protocol (icmp) is not valid",
             ),
         ];
 
@@ -553,6 +851,62 @@ mod tests {
             stated, published,
             "the sentence offers {EXCLUSION_STATE_OFFERED_WORDS:?}, which is not the catalog \
              {published:?}"
+        );
+    }
+
+    /// The same rule for the surfaces whose sentence offers its words comma-separated: every
+    /// word each sentence states is one the member's own catalog publishes, and every word of
+    /// that catalog is stated.
+    #[test]
+    fn every_comma_separated_offered_word_is_one_the_catalog_publishes() {
+        // (what the sentence belongs to, its catalog, the words it offers)
+        let mut rows: Vec<(&str, &[&str], &str)> = APPLICATION_STATUS_CHECK_MEMBERS
+            .iter()
+            .map(|(member, catalog, offered)| (*member, *catalog, *offered))
+            .collect();
+        rows.push((
+            CAPACITY_UNIT_MEMBER,
+            CAPACITY_UNIT_VALUES,
+            CAPACITY_UNIT_OFFERED_WORDS,
+        ));
+        rows.push((
+            DNS_RECORD_IP_TYPE_MEMBER,
+            DNS_RECORD_IP_TYPE_VALUES,
+            DNS_RECORD_IP_TYPES_OFFERED,
+        ));
+
+        for (member, catalog, offered) in rows {
+            let stated: ::std::collections::BTreeSet<&str> = offered.split(", ").collect();
+            let published: ::std::collections::BTreeSet<&str> = catalog.iter().copied().collect();
+            assert_eq!(
+                stated, published,
+                "case {member}: the sentence offers {offered:?}, which is not the catalog \
+                 {catalog:?}"
+            );
+        }
+    }
+
+    /// The two sentences that offer a SUBSET of the catalog their member publishes — the
+    /// secondary network types AWS offers, and the one word a multi-volume snapshot copies its
+    /// tags from — state only words that catalog holds.
+    ///
+    /// The converse does NOT hold for these two: AWS offers one secondary network type where
+    /// the model publishes two, so this is what ties the written-out words to the model — a
+    /// catalog that renamed the word fails here rather than leaving a sentence offering a
+    /// spelling the service does not accept.
+    #[test]
+    fn every_offered_subset_word_is_one_the_catalog_publishes() {
+        for offered in SECONDARY_NETWORK_TYPES_OFFERED {
+            assert!(
+                SECONDARY_NETWORK_TYPE_VALUES.contains(offered),
+                "case {offered}: the sentence offers a secondary network type the catalog \
+                 {SECONDARY_NETWORK_TYPE_VALUES:?} does not publish"
+            );
+        }
+        assert!(
+            COPY_TAGS_FROM_SOURCE_VALUES.contains(&COPY_TAGS_FROM_SOURCE_VOLUME),
+            "the sentence states {COPY_TAGS_FROM_SOURCE_VOLUME:?}, which the catalog \
+             {COPY_TAGS_FROM_SOURCE_VALUES:?} does not publish"
         );
     }
 }

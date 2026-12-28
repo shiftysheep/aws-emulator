@@ -25,7 +25,8 @@
 //!    after a create, `Active` once `CUSTOM_MODEL_ACTIVE_AFTER` has passed — and the settle
 //!    is owed by the clock, not by the read.
 //! 5. **A model name is unique per account per region** while the model is live, and a
-//!    replayed `clientRequestToken` mints nothing a second time.
+//!    replayed `clientRequestToken` mints nothing a second time, and a token already bound to
+//!    another request is refused.
 //!
 //! Every expectation is derived from the model, cited per row
 //! (`smithy_query(query="operation",operation="CreateCustomModel,GetCustomModel,ListCustomModels")`
@@ -956,14 +957,17 @@ async fn a_model_name_is_unique_and_a_replayed_token_mints_nothing() {
         minted,
         "a replayed token must answer with the ARN the first request minted"
     );
-    // Even when the replay names another model: the token, not the body, decides.
+    // And a replay carrying ANOTHER request is refused: the token is bound to the request it
+    // was first used with, so it cannot answer for a create of another model.
     let mut other = s3_body("cm-token-other");
     other["clientRequestToken"] = json!("TokenOne1");
     let second_replay = create(&emu, other).await;
     assert_eq!(
-        second_replay.text("modelArn"),
-        minted,
-        "a replayed token mints nothing a second time"
+        (second_replay.status, second_replay.error.as_deref()),
+        (400, Some("ConflictException")),
+        "a token already bound to another request must be refused, got {} {:?}",
+        second_replay.status,
+        second_replay.body
     );
     assert_eq!(
         listed_arns("after the token replays", &list(&emu, "").await),

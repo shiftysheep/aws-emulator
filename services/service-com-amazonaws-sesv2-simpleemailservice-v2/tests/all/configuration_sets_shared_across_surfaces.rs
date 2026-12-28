@@ -1073,11 +1073,17 @@ struct DeliveryRow {
     /// The write that configures its delivery options after the create, or `None` for a row
     /// that writes none.
     written: Option<DeliveryWrite>,
-    /// Whether the set CONFIGURES delivery options of its own once that setup is done, which
-    /// is what every read of it must report the member for: a set that configures none —
-    /// whichever surface recorded it, and whether it carries the sub-resource or not —
-    /// overrides no delivery behaviour and is read back with no member at all.
+    /// Whether the set CONFIGURES delivery options of its own once that setup is done, which is
+    /// what the CLASSIC describe reports the block for: a set that configures none overrides no
+    /// delivery behaviour, so the account's registry carries no block for it and that read
+    /// reports none. The v2 read reports the structure for every set it holds, the shared-pool
+    /// delivery mode inside it being the mode the set is delivered under.
     carries_before: bool,
+    /// The members of its own the set is left with once a CLASSIC put has cleared the block:
+    /// the classic model carries the TLS policy alone, so a put of that surface can clear that
+    /// member and nothing else — the delivery window and the shared-pool delivery mode a v2
+    /// write stored are this surface's own and survive it.
+    v2_after_clear: Value,
     /// The TLS policy both reads must report inside it, each in its own API's spelling, or
     /// `None` for a set whose delivery options pin none.
     pinned: Option<Policy>,
@@ -1096,6 +1102,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: None,
             carries_before: false,
             pinned: None,
+            v2_after_clear: json!({}),
         },
         DeliveryRow {
             case: "a classic-API set pinned to Require with the classic put",
@@ -1105,6 +1112,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: Some(DeliveryWrite::Classic(Policy::Require)),
             carries_before: true,
             pinned: Some(Policy::Require),
+            v2_after_clear: json!({}),
         },
         DeliveryRow {
             case: "a classic-API set pinned to Optional with the classic put",
@@ -1114,6 +1122,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: Some(DeliveryWrite::Classic(Policy::Optional)),
             carries_before: true,
             pinned: Some(Policy::Optional),
+            v2_after_clear: json!({}),
         },
         DeliveryRow {
             case: "a classic-API set written through the v2 put, delivery window and all",
@@ -1125,6 +1134,8 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             )),
             carries_before: true,
             pinned: Some(Policy::Require),
+            // The delivery window that v2 put stored is this surface's own member.
+            v2_after_clear: json!({"MaxDeliverySeconds": 900}),
         },
         DeliveryRow {
             case: "a v2-API set whose create stated no delivery options",
@@ -1134,6 +1145,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: None,
             carries_before: false,
             pinned: None,
+            v2_after_clear: json!({}),
         },
         DeliveryRow {
             case: "a v2-API set whose create stated a delivery object configuring nothing",
@@ -1143,6 +1155,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: None,
             carries_before: false,
             pinned: None,
+            v2_after_clear: json!({}),
         },
         DeliveryRow {
             case: "a v2-API set whose create pinned Optional beside its own members",
@@ -1152,6 +1165,8 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: None,
             carries_before: true,
             pinned: Some(Policy::Optional),
+            // The shared-pool delivery mode that create stated is this surface's own member.
+            v2_after_clear: json!({"SharedPoolDeliveryMode": "REGIONAL"}),
         },
         DeliveryRow {
             case: "a v2-API set pinned to Require with the classic put",
@@ -1161,6 +1176,7 @@ fn delivery_rows() -> Vec<DeliveryRow> {
             written: Some(DeliveryWrite::Classic(Policy::Require)),
             carries_before: true,
             pinned: Some(Policy::Require),
+            v2_after_clear: json!({}),
         },
     ]
 }
@@ -1238,17 +1254,18 @@ async fn read_delivery_options(
     (got.get("DeliveryOptions").cloned(), described.text)
 }
 
-/// A configuration set's delivery options are a SUB-RESOURCE the set either CONFIGURES or does
-/// not, and a read of the set reports the `DeliveryOptions` member exactly while it configures
-/// one — a set that carries the structure while configuring nothing in it overrides no delivery
-/// behaviour, so neither read reports the member for it.
+/// A configuration set's delivery options are a SUB-RESOURCE every set this surface holds
+/// carries, so the v2 read reports the `DeliveryOptions` member for every set, while the
+/// account's registry — and so the CLASSIC describe — carries a block exactly while the set
+/// CONFIGURES delivery of its own.
 ///
 /// `PutConfigurationSetDeliveryOptions` on the classic API takes the whole `DeliveryOptions`
 /// structure as an OPTIONAL member, so a put that states none states that the set has no
-/// delivery options at all: the block is REMOVED, and neither the v2 `GetConfigurationSet`
-/// nor the classic `DescribeConfigurationSet` reports the member afterwards — whatever the
-/// block held, and whichever surface recorded the set or wrote it. A later put gives the set
-/// delivery options again, carrying only what that put states.
+/// delivery options at all: the block is REMOVED from the registry, the classic
+/// `DescribeConfigurationSet` reports no member afterwards, and the v2 read reports the set
+/// with the member that put could clear — the TLS policy, the one member both models carry —
+/// gone, whatever this surface's own members the block held. A later put gives the set a policy
+/// again, carrying only what that put states beside those members.
 #[tokio::test]
 async fn a_classic_put_stating_no_delivery_options_removes_the_block_from_both_surfaces() {
     let router = router();
@@ -1282,15 +1299,15 @@ async fn a_classic_put_stating_no_delivery_options_removes_the_block_from_both_s
             None => {}
         }
 
-        // Before the clearing put: the member is reported exactly while the set configures the
-        // sub-resource, and the policy inside it — where the row pinned one — is reported by
-        // each API in its own spelling.
+        // Before the clearing put: the v2 read reports the sub-resource every set it holds
+        // carries, the classic describe reports a block exactly while the set configures
+        // delivery of its own, and the policy inside it — where the row pinned one — is
+        // reported by each API in its own spelling.
         let (reported, described) = read_delivery_options(&router, case, row.set).await;
-        assert_eq!(
+        assert!(
             reported.is_some(),
-            row.carries_before,
-            "case {case:?}: expected the v2 read to report DeliveryOptions={}, got {reported:?}",
-            row.carries_before
+            "case {case:?}: expected the v2 read to report the DeliveryOptions every set \
+             carries, got {reported:?}"
         );
         assert_eq!(
             described.contains("<DeliveryOptions"),
@@ -1318,14 +1335,16 @@ async fn a_classic_put_stating_no_delivery_options_removes_the_block_from_both_s
             row.pinned.map(Policy::v1)
         );
 
-        // The clearing put, then both reads: the set is still the account's, and it carries
-        // no delivery options at all, so neither API reports the member.
+        // The clearing put, then both reads: the set is still the account's, the classic API
+        // reports no block for it, and the v2 read reports it without the member that put could
+        // clear.
         clear_delivery_options(&router, case, row.set).await;
         let (cleared, described) = read_delivery_options(&router, case, row.set).await;
         assert_eq!(
-            cleared, None,
-            "case {case:?}: a put stating no DeliveryOptions must leave the set with none, so \
-             the v2 read reports no member, got {cleared:?}"
+            cleared,
+            Some(reported_delivery_options(row.v2_after_clear.clone())),
+            "case {case:?}: a put stating no DeliveryOptions must clear the policy it carries \
+             and leave this surface's own members, got {cleared:?}"
         );
         assert!(
             !described.contains("<DeliveryOptions"),
@@ -1347,13 +1366,13 @@ async fn a_classic_put_stating_no_delivery_options_removes_the_block_from_both_s
         )
         .await;
         let (restored, described) = read_delivery_options(&router, case, row.set).await;
+        let mut expected = row.v2_after_clear.clone();
+        expected["TlsPolicy"] = json!(Policy::Require.v2());
         assert_eq!(
             restored,
-            Some(reported_delivery_options(
-                json!({"TlsPolicy": Policy::Require.v2()})
-            )),
-            "case {case:?}: expected the restored block to carry only the policy that put \
-             stated, got {restored:?}"
+            Some(reported_delivery_options(expected)),
+            "case {case:?}: expected the restored block to carry the policy that put stated \
+             beside this surface's own members, got {restored:?}"
         );
         assert_eq!(
             block_of(&described, "DeliveryOptions")

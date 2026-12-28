@@ -227,14 +227,6 @@ pub enum CorsConfigurationRejection {
         /// refusal's sentence that comes from the document.
         id: String,
     },
-    /// A `MaxAgeSeconds` below zero, which is no cache time: the member is "the time in
-    /// seconds that your browser is to cache the preflight response".
-    NegativeMaxAgeSeconds {
-        /// Which rule carries it, counted from 1.
-        rule: usize,
-        /// The value that is not a time in seconds.
-        seconds: i32,
-    },
     /// A configuration whose document could not fit in
     /// [`MAX_CORS_CONFIGURATION_BYTES`]. See [`cors_configuration_bytes`].
     DocumentTooLarge {
@@ -264,7 +256,6 @@ impl CorsConfigurationRejection {
             | Self::WildcardInExposeHeader { .. }
             | Self::IdTooLong { .. }
             | Self::DuplicateRuleId { .. }
-            | Self::NegativeMaxAgeSeconds { .. }
             | Self::DocumentTooLarge { .. } => INVALID_REQUEST_CODE,
         }
     }
@@ -371,9 +362,6 @@ impl std::fmt::Display for CorsConfigurationRejection {
                 f,
                 "CORS rule ID \"{id}\" is not unique. Each CORS rule ID must be unique."
             ),
-            Self::NegativeMaxAgeSeconds { .. } => {
-                write!(f, "The MaxAgeSeconds of a CORS rule should not be negative.")
-            }
             Self::DocumentTooLarge { .. } => write!(
                 f,
                 "The CORS configuration should not exceed allowed limit of \
@@ -480,14 +468,12 @@ pub fn validate_cors_configuration(
                 });
             }
         }
-        if let Some(seconds) = rule.max_age_seconds {
-            if seconds < 0 {
-                return Err(CorsConfigurationRejection::NegativeMaxAgeSeconds {
-                    rule: position,
-                    seconds,
-                });
-            }
-        }
+        // Nothing is judged of `MaxAgeSeconds`: "the time in seconds that your browser is to
+        // cache the preflight response for the specified resource" (`CORSRule$MaxAgeSeconds`)
+        // is an `Integer` the model bounds at neither end, and S3 stores whatever a rule
+        // states for it — a negative cache time included, which a browser reads as no caching
+        // at all — so there is no refusal to make here (recorded behaviour of such a put: 200
+        // with an empty body, and a read reports the value back).
     }
 
     Ok(())
@@ -555,6 +541,7 @@ const CORS_DOCUMENT: DocumentSchema = DocumentSchema {
     required: CORS_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: CORS_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Why S3 refuses the cors document `document`, read from the DOCUMENT itself rather than

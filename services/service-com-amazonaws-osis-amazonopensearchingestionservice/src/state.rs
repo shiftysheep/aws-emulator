@@ -43,8 +43,8 @@ pub use ingest_delivery::{
 };
 pub use ingest_endpoint::{
     addressed_pipeline, addresses_endpoint, addresses_published_socket, announced_endpoint,
-    dialable_endpoint, emulator_authority, ingest_address_shaped, ingest_endpoint,
-    ingest_endpoint_host, published_endpoint, IngestEndpoint, DATA_PLANE_SEGMENT,
+    emulator_authority, ingest_address_shaped, ingest_endpoint, ingest_endpoint_host,
+    published_endpoint, IngestEndpoint, DATA_PLANE_SEGMENT,
 };
 pub use ingest_socket::{open_ingest_socket, IngestSocket};
 pub use pipeline_configuration::{
@@ -228,17 +228,19 @@ pub struct StoredPipeline {
     pub pending: Option<PendingTransition>,
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
+    /// `Pipeline$IngestEndpointUrls`: the ONE address this emulator answers this pipeline's
+    /// ingestion endpoint at, resolved by the create ([`ingest_endpoint()`]) and stored, so
+    /// every reporter answers the address the client was handed.
     pub ingest_endpoint_urls: Vec<String>,
-    /// The HOST of this pipeline's ingestion endpoint ([`ingest_endpoint_host`]), which is
-    /// what the published value above names and what the plane resolves a request addressed
-    /// to it by — resolved once with that value, so the two cannot drift apart.
+    /// The HOST this service's own form gives this pipeline ([`ingest_endpoint_host`]), which
+    /// the endpoint is also served at and which the plane resolves a request carrying it by —
+    /// resolved once with the published value, so the two cannot drift apart.
     pub ingest_endpoint_host: String,
     /// The `host:port` of the SOCKET this emulator opened for the pipeline
-    /// ([`ingest_socket`]), or `None` where it could open none. It is published in no modelled
-    /// member — the member names the pipeline ([`ingest_endpoint()`]) — and is held here
-    /// because the plane serves what arrives at that address too
-    /// ([`addresses_published_socket`]), which it can answer only against the address the
-    /// socket really answers at.
+    /// ([`ingest_socket`]), or `None` where it could open none. It is what the pipeline
+    /// PUBLISHES ([`ingest_endpoint()`]) and is held here as well because the plane answers
+    /// what arrives at that address by it ([`addresses_published_socket`]), which it can do
+    /// only against the address the socket really answers at.
     pub ingest_socket_authority: Option<String>,
     pub log_publishing_options: Option<LogPublishingOptions>,
     /// The VPC interface endpoints that have access to the pipeline — one, minted by the

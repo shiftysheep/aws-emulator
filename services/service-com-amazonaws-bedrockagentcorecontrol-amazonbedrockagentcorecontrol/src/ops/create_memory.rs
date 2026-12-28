@@ -326,8 +326,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &region,
             input.encryption_key_arn.as_deref(),
-            &memory_id,
-            &arn,
+            crate::state::memory_encryption_key::GrantFor {
+                name: &memory_id,
+                resource_arn: &arn,
+                context_key: crate::state::memory_encryption_key::MEMORY_ARN_CONTEXT_KEY,
+                // This service's own regional endpoint name at the key's Region, which the call
+                // resolves: a memory's key may live in another Region than the request.
+                grantee_service_principal: None,
+            },
         )
         .await
         {

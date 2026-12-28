@@ -921,9 +921,9 @@ async fn a_replayed_client_request_token_mints_nothing_new() {
     let emu = emulator();
     let source = foundation_model_source(REGION, CATALOG_MODEL);
 
-    // The rows differ in what the REPLAY carries beside the token: the same body, and a
-    // body whose other members changed — `@idempotencyToken` means the token decides,
-    // so both answer with the profile the token already minted.
+    // The rows differ in what the REPLAY carries beside the token: the request the token was
+    // bound to, which it answers with, and a body whose other members changed, which asks for
+    // a profile the token has not been used for and is refused.
     let first = create(&emu, {
         let mut body = create_body("token-one", &source);
         body["clientRequestToken"] = json!("Token0001");
@@ -937,9 +937,9 @@ async fn a_replayed_client_request_token_mints_nothing_new() {
     );
     let minted = first.text("inferenceProfileArn");
 
-    for (case, name) in [
-        ("the same body", "token-one"),
-        ("a body with another name", "token-one-again"),
+    for (case, name, admitted) in [
+        ("the same body", "token-one", true),
+        ("a body with another name", "token-one-again", false),
     ] {
         let replay = create(&emu, {
             let mut body = create_body(name, &source);
@@ -947,16 +947,26 @@ async fn a_replayed_client_request_token_mints_nothing_new() {
             body
         })
         .await;
-        assert_eq!(
-            replay.status, 201,
-            "case {case:?}: a replayed token must be accepted, got {} {:?}",
-            replay.status, replay.body
-        );
-        assert_eq!(
-            replay.text("inferenceProfileArn"),
-            minted,
-            "case {case:?}: a replayed token must answer with the profile it already minted"
-        );
+        if admitted {
+            assert_eq!(
+                replay.status, 201,
+                "case {case:?}: a replayed token must be accepted, got {} {:?}",
+                replay.status, replay.body
+            );
+            assert_eq!(
+                replay.text("inferenceProfileArn"),
+                minted,
+                "case {case:?}: a replayed token must answer with the profile it already minted"
+            );
+        } else {
+            assert_eq!(
+                (replay.status, replay.error.as_deref()),
+                (400, Some("ConflictException")),
+                "case {case:?}: a token bound to another request must be refused, got {} {:?}",
+                replay.status,
+                replay.body
+            );
+        }
         let read = get(&emu, &minted).await;
         assert_eq!(
             read.text("inferenceProfileName"),

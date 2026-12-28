@@ -412,6 +412,17 @@ impl Owner {
             // list is the point's, and CloudFormation propagates none of the stack's tags to
             // it ([`s3_access_point::create`]).
             Self::S3AccessPoint => s3_access_point::create(ctx, region, resource).await,
+            // A Storage Lens group and the three Access Grants resources are each taggable:
+            // the `Tags` list their creates take is the `Tags` property each type publishes,
+            // so the resource a stack creates carries the tags CloudFormation gives it beside
+            // the declared ones. A Multi-Region Access Point and the POLICY on one take none:
+            // neither create carries a tag at all ([`s3control_resources::create`]).
+            Self::S3ControlResource(kind) => {
+                Box::pin(s3control_resources::create(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
             // All three Studio types are taggable: each publishes a `Tags` property and its
             // create takes that list, so the domain, the user profile and the space a stack
             // creates carry the tags CloudFormation gives them beside the declared ones
@@ -521,6 +532,13 @@ impl Owner {
                 s3files_resources::readiness(ctx, region, kind, physical_resource_id).await
             }
             Self::S3AccessPoint => Ok(s3_access_point::readiness()),
+            // A Multi-Region Access Point comes up `CREATING` and a policy put is PROPOSED
+            // until that service establishes it, so those two arms ask; the other four exist
+            // from the moment their own create answers
+            // ([`s3control_resources::readiness`]).
+            Self::S3ControlResource(kind) => {
+                s3control_resources::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // A provisioning template and a role alias each EXIST from the moment their
             // create answers ([`iot_provisioning_resources::ready`]).
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::ready()),
@@ -844,6 +862,14 @@ impl Owner {
             // An access point's alias, ARN and network origin are the ones its own create read
             // back, so there is nothing left to read once it is up.
             Self::S3AccessPoint => Ok(BTreeMap::new()),
+            // A POLICY's `PolicyStatus` is computed over the document that service has
+            // ESTABLISHED, so that one value is read once the policy is in force; every other
+            // type's published values are the ones its own create answered or read back
+            // ([`s3control_resources::ready_attributes`]).
+            Self::S3ControlResource(kind) => {
+                s3control_resources::ready_attributes(ctx, region, kind, physical_resource_id)
+                    .await
+            }
             // A provisioning template's `TemplateArn` and a role alias's `RoleAliasArn` are
             // the ones their own creates answered with, so there is nothing left to read once
             // either is up.
@@ -1121,6 +1147,12 @@ impl Owner {
             // anything ([`s3files_resources::removal`]).
             Self::S3FilesResource(_) => Ok(s3files_resources::removal()),
             Self::S3AccessPoint => Ok(s3_access_point::removal()),
+            // A Multi-Region Access Point is reported `DELETING` while its delete propagates,
+            // which that arm waits out; every other delete there takes the resource away as it
+            // answers ([`s3control_resources::removal`]).
+            Self::S3ControlResource(kind) => {
+                s3control_resources::removal(ctx, region, kind, physical_resource_id).await
+            }
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::removal()),
             // `DeleteThing` takes the thing's record away as it answers too
             // ([`iot_thing::removal`]).
@@ -1457,6 +1489,13 @@ impl Owner {
             // that service changes, so a changed declaration is reported as not applied and the
             // algorithm above replaces the point instead.
             Self::S3AccessPoint => Ok(None),
+            // Every property of these types is one its create takes and no call of that
+            // service changes in place — a Multi-Region Access Point's buckets are the set it
+            // was created over, an Access Grants location's scope and role are create-only,
+            // and a POLICY's whole configuration is the document its put established, which
+            // the put below re-applies by replacing the resource — so a changed declaration is
+            // reported as not applied and the algorithm above replaces the resource instead.
+            Self::S3ControlResource(_) => Ok(None),
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::update(ctx, region, kind, resource, declared).await
             }
@@ -1858,6 +1897,10 @@ impl Owner {
             // CloudFormation propagates no tag to an access point, so nothing is asked about
             // its tags.
             Self::S3AccessPoint => Ok(()),
+            // The tags of a Storage Lens group and of the Access Grants resources that already
+            // exist are reconciled by no arm here yet, and a Multi-Region Access Point and the
+            // policy on one are not taggable at all, so nothing is asked about any of them.
+            Self::S3ControlResource(_) => Ok(()),
             // The tags of a provisioning template and of a role alias that already exist are
             // reconciled by no arm here yet either, so nothing is asked about them.
             Self::IotProvisioningResource(_) => Ok(()),
@@ -2227,6 +2270,12 @@ impl Owner {
             // no such call, so a `Snapshot` deletion policy on this type takes the point off
             // with no snapshot invented for it.
             Self::S3AccessPoint => s3_access_point::delete(ctx, region, resource).await,
+            // Amazon S3 Control takes no snapshot of any of these on the way out either: there
+            // is no such call, so a `Snapshot` deletion policy on one of them deletes the
+            // resource with no snapshot invented for it ([`s3control_resources::delete`]).
+            Self::S3ControlResource(kind) => {
+                s3control_resources::delete(ctx, region, kind, resource).await
+            }
             // Nor of a provisioning template or a role alias, for the same reason.
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::delete(ctx, region, kind, resource).await
@@ -2549,6 +2598,10 @@ impl Owner {
             Self::S3AccessPoint => {
                 s3_access_point::actual_configuration(ctx, region, resource).await?
             }
+            // No read of these types' configuration is served here: every property of each is
+            // one its create carried and no call of that service edits
+            // ([`s3control_resources::actual_configuration`]).
+            Self::S3ControlResource(_) => s3control_resources::actual_configuration(),
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::actual_configuration(ctx, region, kind, resource)
                     .await?
@@ -2887,7 +2940,12 @@ impl Owner {
             // And so do S3 Files' four providers.
             Self::S3FilesResource(_) => message.to_string(),
             // Amazon S3 Control's provider reports that service's own message as it came too.
-            Self::S3AccessPoint => message.to_string(),
+            // Amazon S3 Control's own providers report that service's message as it came too.
+            // The one refusal these raise THEMSELVES — a declared bucket the object store
+            // answered it holds none of — is already worded as the plugin's invalid-request
+            // exception where it is raised ([`s3control_resources::absent_bucket_refusal`]), so
+            // nothing of that wording is added a second time here.
+            Self::S3AccessPoint | Self::S3ControlResource(_) => message.to_string(),
             // And so do Amazon SageMaker AI's three Studio providers.
             Self::SageMakerStudio(_) => message.to_string(),
             // And so do its providers for the entities beside them.
@@ -3387,6 +3445,11 @@ pub(in crate::state) enum Owner {
     /// whose alias and ARN that service answers with and whose network origin it sets from the
     /// VPC configuration the create carried.
     S3AccessPoint,
+    /// One of the six other `AWS::S3::*` types [`s3control_resources`] creates in Amazon S3
+    /// Control: the Multi-Region Access Point and the policy on one, the Storage Lens group,
+    /// and the S3 Access Grants instance, location and grant. Which of them it is travels with
+    /// the owner, so the algorithm resolves the type once.
+    S3ControlResource(s3control_resources::Kind),
 }
 
 /// The owner of a template resource type, or `None` for a type this emulator leaves
@@ -3561,6 +3624,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if resource_type == s3_access_point::S3_ACCESS_POINT {
         return Some(Owner::S3AccessPoint);
+    }
+    if let Some(kind) = s3control_resources::kind_of(resource_type) {
+        return Some(Owner::S3ControlResource(kind));
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));

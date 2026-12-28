@@ -195,6 +195,16 @@ pub struct MpaConfigurationRequest {
     /// `None` for a `DeleteMpaConfiguration`, which asks for no team — which is
     /// exactly the configuration each leaves behind once it is approved.
     pub requested_team: Option<MpaTeam>,
+    /// The `RequesterComment` the request carried, and `None` when the caller
+    /// supplied none.
+    ///
+    /// Held for one reason only: it is one of the request's PARAMETERS, so a
+    /// retry that changes it is a different request and not a replay
+    /// ([`MpaConfigurationRequest::replays`]), and nothing can tell the two
+    /// apart unless the record keeps what was asked for. It is `@sensitive` and
+    /// never leaves the store — no response and no log carries it, and the
+    /// report `GetMpaConfiguration` answers models no member for it.
+    pub requester_comment: Option<String>,
     /// The approval session started for the team that was associated when the
     /// request started, absent when there was none (a put that ENABLES
     /// multi-party approval).
@@ -226,6 +236,7 @@ impl MpaConfigurationRequest {
         requested_team: MpaTeam,
         current_team: Option<&MpaTeam>,
         client_token: Option<String>,
+        requester_comment: Option<String>,
         now: SystemTime,
     ) -> Self {
         Self {
@@ -234,6 +245,7 @@ impl MpaConfigurationRequest {
             new_team_session_arn: Some(requested_team.new_session_arn()),
             current_team_session_arn: current_team.map(MpaTeam::new_session_arn),
             requested_team: Some(requested_team),
+            requester_comment,
             status: PENDING_REQUEST_STATUS.to_string(),
             started_at: now,
             completed_at: None,
@@ -247,6 +259,7 @@ impl MpaConfigurationRequest {
     pub fn delete(
         current_team: &MpaTeam,
         client_token: Option<String>,
+        requester_comment: Option<String>,
         now: SystemTime,
     ) -> Self {
         Self {
@@ -255,6 +268,7 @@ impl MpaConfigurationRequest {
             new_team_session_arn: None,
             current_team_session_arn: Some(current_team.new_session_arn()),
             requested_team: None,
+            requester_comment,
             status: PENDING_REQUEST_STATUS.to_string(),
             started_at: now,
             completed_at: None,
@@ -274,9 +288,16 @@ impl MpaConfigurationRequest {
         self.decides_at.filter(|due| now >= *due)
     }
 
-    /// Whether a request for `operation` carrying `client_token` and asking for
-    /// `requested_team` is the SAME request as this one — a retry, which replays
-    /// this record rather than starting further approval sessions.
+    /// Whether a request for `operation` carrying `client_token`, asking for
+    /// `requested_team` and explained by `requester_comment` is the SAME request
+    /// as this one — a retry, which replays this record rather than starting
+    /// further approval sessions.
+    ///
+    /// EVERY parameter the request carries beside the token takes part: a retry
+    /// is "the same client token and the same parameters", so a call that
+    /// differs in any one of them — the operation, the team it asks for, or the
+    /// comment the approvers are shown — is a different request reusing the
+    /// token, which both operations document as a `ConflictException`.
     ///
     /// A token is only ever compared when the caller supplied one: with no
     /// `ClientToken` there is nothing to recognise a retry by, so every such
@@ -286,10 +307,12 @@ impl MpaConfigurationRequest {
         operation: &str,
         client_token: &str,
         requested_team: Option<&MpaTeam>,
+        requester_comment: Option<&str>,
     ) -> bool {
         self.client_token.as_deref() == Some(client_token)
             && self.operation == operation
             && self.requested_team.as_ref() == requested_team
+            && self.requester_comment.as_deref() == requester_comment
     }
 
     /// Whether this request was made with `client_token`, whatever else it

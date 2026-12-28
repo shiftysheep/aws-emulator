@@ -29,7 +29,10 @@
 
 use std::sync::Arc;
 
-use service_com_amazonaws_s3_amazons3::state::MALFORMED_XML_MESSAGE;
+use service_com_amazonaws_s3_amazons3::state::{
+    ILLEGAL_ACCELERATE_CONFIGURATION_CODE, ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE,
+    MALFORMED_XML_CODE, MALFORMED_XML_MESSAGE,
+};
 use service_com_amazonaws_s3_amazons3::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -116,6 +119,10 @@ fn payload(status: Option<&str>) -> String {
         status.unwrap_or_default()
     )
 }
+
+/// One payload this operation refuses: what to call the case, the document it puts, and the
+/// error code and the sentence S3 answers it with.
+type Refusal = (&'static str, String, &'static str, &'static str);
 
 /// Create `bucket`, failing the test if the create did not succeed.
 async fn create_bucket(router: &MultiServiceRouter, bucket: &str) {
@@ -228,60 +235,64 @@ async fn an_accelerate_payload_naming_no_settable_state_is_refused() {
         accepted.status, accepted.body
     );
 
-    // Payloads that name no state the service can set, differing in HOW: an empty
-    // container, a status just outside the published pair, one differing from a published
-    // value only in case (the enum's values are exact), and the empty string.
+    // Payloads that name no state the service can set, differing in HOW: a container that
+    // names no `Status` at all, one whose `Status` is opened and closed around nothing, one
+    // naming a status just outside the published pair, and one differing from a published
+    // value only in case (the enum's values are exact).
     //
-    // The third column is the error code this OPERATION owns: the container naming no
-    // state at all is the row the handler judges, and it is answered the code S3 answers
-    // a document that does not validate against its published schema with. A value
-    // outside the enum never reaches the handler — the boundary validator refuses it, and
-    // this operation does not reword that refusal — so those rows pin only the 400 and
-    // that nothing was recorded.
-    let refused: &[(&str, String, Option<&str>)] = &[
-        ("an empty container", payload(None), Some("MalformedXML")),
+    // The last two columns are the code and the sentence each earns, and the rows split into
+    // the TWO refusals S3 answers this document with. A document that states no state — the
+    // element absent, and the element carrying nothing — asks for none at all, which S3 reports
+    // by naming the element that must be specified. A document that DOES state one and names a
+    // value outside the published pair carries text outside the vocabulary the schema declares
+    // for the element, so what did not validate is the document itself.
+    let refused: &[Refusal] = &[
+        (
+            "a container naming no Status at all",
+            payload(None),
+            ILLEGAL_ACCELERATE_CONFIGURATION_CODE,
+            ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE,
+        ),
+        (
+            "a Status opened and closed around nothing",
+            payload(Some("")),
+            ILLEGAL_ACCELERATE_CONFIGURATION_CODE,
+            ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE,
+        ),
         (
             "a Status outside the published pair",
             payload(Some("Paused")),
-            None,
+            MALFORMED_XML_CODE,
+            MALFORMED_XML_MESSAGE,
         ),
         (
             "a Status differing only in case",
             payload(Some("enabled")),
-            None,
-        ),
-        (
-            "a Status that is the empty string",
-            payload(Some("")),
-            None,
+            MALFORMED_XML_CODE,
+            MALFORMED_XML_MESSAGE,
         ),
     ];
-    for (label, body, code) in refused {
+    for (label, body, code, message) in refused {
         let answer = send(&router, "PUT", &format!("/{bucket}?accelerate"), body, &[]).await;
         assert_eq!(
             answer.status, 400,
             "case {label:?}: expected HTTP 400, got {} with body {}",
             answer.status, answer.body
         );
-
-        if let Some(code) = code {
-            assert_eq!(
-                answer.error_code(),
-                *code,
-                "case {label:?}: expected {code}, got {:?}",
-                answer.error_code()
-            );
-            // That code's own FIXED published sentence, whole and alone: it says the
-            // document did not validate against the published schema, and that schema is
-            // the same for every document, so the message carries nothing about this
-            // request.
-            assert_eq!(
-                answer.element("Message").as_deref(),
-                Some(MALFORMED_XML_MESSAGE),
-                "case {label:?}: expected the published MalformedXML sentence, got {:?}",
-                answer.element("Message")
-            );
-        }
+        assert_eq!(
+            answer.error_code(),
+            *code,
+            "case {label:?}: expected {code}, got {:?}",
+            answer.error_code()
+        );
+        // That code's own FIXED published sentence, whole and alone: nothing of this
+        // request is interpolated into it.
+        assert_eq!(
+            answer.element("Message").as_deref(),
+            Some(*message),
+            "case {label:?}: expected {message:?}, got {:?}",
+            answer.element("Message")
+        );
 
         // And nothing was recorded: the baseline state is still what a read reports.
         let read = send(&router, "GET", &format!("/{bucket}?accelerate"), "", &[]).await;

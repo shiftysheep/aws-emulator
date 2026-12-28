@@ -115,7 +115,7 @@ const AGENT_RESERVED_UDP_PORTS: [&str; 0] = [];
 const CPU_UNITS_PER_VCPU: i32 = 1024;
 
 /// The built-in attribute naming the instance type the agent runs on.
-const ATTRIBUTE_INSTANCE_TYPE: &str = "ecs.instance-type";
+pub const ATTRIBUTE_INSTANCE_TYPE: &str = "ecs.instance-type";
 
 /// The built-in attribute naming the AMI the instance booted.
 const ATTRIBUTE_AMI_ID: &str = "ecs.ami-id";

@@ -164,27 +164,57 @@ impl From<StartRecommendationErrorModeled> for StartRecommendationError {
     }
 }
 
-/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under, naming that
-/// member both in the message and in the `fieldList` a client reads programmatically.
+/// How THIS operation states a key the key service holds in a state that admits no cryptographic
+/// operation: the key the request named, quoted, the state it is in, and what to provide instead.
 ///
-/// ONE class for every way the key cannot be used — a key in a state that admits no
-/// cryptographic operation, and a key the authorities in force on it do not let this job's
-/// configuration be encrypted under: what failed is the `kmsKeyArn` the request carried, which is
-/// the member a caller has to correct, so both are the invalid parameter this operation reports
-/// as `ValidationException` ([`crate::state::KeyUnusable`]).
+/// Its own sentence rather than the batch-evaluation plane's
+/// ([`crate::state::not_enabled_message`]): the two operations are worded differently, and each
+/// answers as the service answers IT. The variable parts are the key ARN from the request and the
+/// `KeyState` the key service reported.
+fn not_enabled_message(key_arn: &str, key_state: &str) -> String {
+    format!(
+        "The KMS key '{key_arn}' is not enabled (current state: {key_state}). Provide an \
+         enabled KMS key."
+    )
+}
+
+/// Refuse a start whose `kmsKeyArn` names a key this job may not be started under.
+///
+/// WHOSE permission is missing is what the answer differs by ([`crate::state::KeyUnusable`]). A
+/// key in a state that admits no cryptographic operation, and one whose own authorities withhold
+/// the encryption from THIS SERVICE, are a `kmsKeyArn` no job could be run under: the invalid
+/// parameter this operation reports as `ValidationException`, naming that member both in the
+/// message and in the `fieldList` a client reads programmatically. A key the CALLER itself may
+/// not have this service use is this request's own authorization failing, which is
+/// `AccessDeniedException` (HTTP 403) and names no member: the parameter is not what has to
+/// change.
 ///
 /// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source: smithy_query
 /// query="shape" shape="ValidationExceptionReason"), which is the member-level failure this is.
 fn key_refusal(unusable: &crate::state::KeyUnusable) -> StartRecommendationError {
-    let message = unusable.message().to_string();
-    StartRecommendationErrorModeled::ValidationException(ValidationException {
-        message: message.clone(),
-        reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "kmsKeyArn".to_string(),
-            message,
-        }]),
-    })
+    let invalid_parameter = |message: String| {
+        StartRecommendationErrorModeled::ValidationException(ValidationException {
+            message: message.clone(),
+            reason: crate::service::validation::FIELD_VALIDATION_FAILED.to_string(),
+            field_list: Some(vec![ValidationExceptionField {
+                name: "kmsKeyArn".to_string(),
+                message,
+            }]),
+        })
+    };
+    match unusable {
+        crate::state::KeyUnusable::NotEnabled { key_arn, key_state } => {
+            invalid_parameter(not_enabled_message(key_arn, key_state))
+        }
+        crate::state::KeyUnusable::ServiceCannotEncrypt { key_arn } => {
+            invalid_parameter(crate::state::cannot_encrypt_message(key_arn))
+        }
+        crate::state::KeyUnusable::CallerCannotUse { key_arn } => {
+            StartRecommendationErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(crate::state::key_use_denied_message(key_arn)),
+            })
+        }
+    }
     .into()
 }
 

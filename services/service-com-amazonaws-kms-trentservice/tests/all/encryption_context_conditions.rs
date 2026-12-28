@@ -621,12 +621,15 @@ async fn the_refusal_of_a_key_scoped_action_names_the_document_that_withholds_it
     }
     // The withholding key's only grant names another principal, so this caller's
     // `kms:Decrypt` is withheld by the key policy itself; the delegating key keeps the
-    // default policy, which leaves the decision to the account's identity policies.
+    // default policy, which leaves the decision to the account's identity policies. The
+    // principal is an identity of ANOTHER account, whose records this emulator does not
+    // hold, so the document is one KMS resolves and stores
+    // (`super::key_policy_principal_resolution`).
     put_policy(
         &router,
         "withholding key",
         &withholding_id,
-        &policy(vec![allow_to(&principal("role/SomeoneElse"))]),
+        &policy(vec![allow_to("arn:aws:iam::999999999999:role/SomeoneElse")]),
     )
     .await;
 

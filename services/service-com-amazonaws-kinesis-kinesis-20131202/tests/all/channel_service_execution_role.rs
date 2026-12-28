@@ -14,10 +14,10 @@
 //! leaves NO channel behind. Where nothing is KNOWN about the role the create is SERVED — an
 //! emulator with no IAM mounted to ask is the complement the last test pins.
 //!
-//! SECOND RULE: the role is resolved BEFORE the resources the request NAMES are, so a create
-//! whose role IAM answered about as unassumable is refused for THAT role whatever the state of
-//! the streams beside it — a source stream this account and Region hold nothing for included —
-//! and a missing source stream refuses only a create whose role this service can assume. What
+//! SECOND RULE: the resources the request NAMES are resolved BEFORE the role is, so a create
+//! naming a source stream this account and Region hold nothing for is refused for THAT resource
+//! whatever the standing of the role beside it, and an unassumable role refuses only a create
+//! whose source stream this account and Region do hold. What
 //! the request says ON ITS OWN is judged ahead of both, so a create naming no destination
 //! configuration or both of them is refused for that.
 //!
@@ -491,17 +491,17 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     }
 }
 
-/// The role is resolved BEFORE the source streams are: a create whose role IAM answered about
-/// as unassumable — one this account's IAM holds nothing under, one whose trust policy admits
-/// another service only — is refused for THAT role whichever state the stream it names is in,
-/// a stream nothing ever created included, while a create whose role this service CAN assume is
-/// refused for the source stream this account and Region hold nothing for.
+/// The source streams are resolved BEFORE the role is: a create naming a source stream this
+/// account and Region hold nothing for is refused for THAT resource whichever standing the role
+/// beside it has — one this account's IAM holds nothing under, one whose trust policy admits
+/// another service only, one it can assume — while a create whose source stream this account does
+/// hold is then refused for a role IAM answered about as unassumable.
 ///
 /// The rows span both halves at once: the standing of the role (absent from IAM, held and
 /// untrusting, held and trusted) against the state of the source stream (ACTIVE, still inside
 /// the `CREATING` -> `ACTIVE` transition its own create armed, and one nothing ever created).
 #[tokio::test]
-async fn the_role_is_resolved_before_the_source_streams() {
+async fn the_source_streams_are_resolved_before_the_role() {
     let emulator = Emulator::new();
     // Two roles IAM ANSWERED about, differing in WHY the answer refuses: one this account's
     // IAM holds nothing under, and one it holds whose trust policy admits another service only.
@@ -532,23 +532,23 @@ async fn the_role_is_resolved_before_the_source_streams() {
     let absent_stream = stream_arn(REGION, "channel-role-no-such-source");
     let stream_missing = stream_not_found_message(&absent_stream);
 
-    // (case, role, source stream, the error code and sentence the pairing earns). A role IAM
-    // answered about refuses the create whatever the stream beside it is; the stream nothing
-    // holds is reached only under the role this service can assume.
+    // (case, role, source stream, the error code and sentence the pairing earns). A stream
+    // nothing holds refuses the create whatever the role beside it is; a role IAM answered about
+    // is reached only over a stream this account holds.
     let rows: [(&str, &String, &String, &str, &str); 7] = [
         (
             "an absent role over a stream nothing holds",
             &absent_role,
             &absent_stream,
-            "ValidationException",
-            UNASSUMABLE_ROLE_SENTENCE,
+            "ResourceNotFoundException",
+            stream_missing.as_str(),
         ),
         (
             "an untrusting role over a stream nothing holds",
             &untrusting_role,
             &absent_stream,
-            "ValidationException",
-            UNASSUMABLE_ROLE_SENTENCE,
+            "ResourceNotFoundException",
+            stream_missing.as_str(),
         ),
         (
             "a trusted role over a stream nothing holds",

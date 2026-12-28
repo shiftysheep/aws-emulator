@@ -245,8 +245,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::configuration_id_fault`]) is not an id at all, so it addresses no
         // configuration this bucket could ever have carried: refused against the id itself,
         // ahead of the per-id removal below, by the one reading every delete of an id-addressed
-        // configuration shares ([`crate::service::configuration_id::removal_refusal`]).
-        if let Some(refusal) = crate::service::configuration_id::removal_refusal(&input.id) {
+        // configuration shares ([`crate::service::configuration_id::removal_refusal`]). This
+        // family judges the WHOLE of that rule before it looks anything up — an id spelled
+        // outside the published character class included (recorded behaviour, which the
+        // analytics and metrics deletes look up instead).
+        if let Some(refusal) = crate::service::configuration_id::removal_refusal(
+            &input.id,
+            crate::service::configuration_id::SpelledId::RefusedAgainstTheId,
+        ) {
             return Err(refusal);
         }
 

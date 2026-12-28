@@ -23,8 +23,8 @@
 //!   model's `^ws-[0-9a-z]{8,63}$`.
 //! * A batch reports ONLY the items that failed, whatever the count and the order the
 //!   failing items sit in, and the items that succeeded take effect.
-//! * A create element that cannot be placed is blamed on the CONTAINER first: an element
-//!   whose `DirectoryId` names no registered directory is reported as
+//! * A create element that cannot be satisfied is blamed on its CONTAINER first: an
+//!   element whose `DirectoryId` names no registered directory is reported as
 //!   `ResourceNotFound.Directory` whatever else it names, and the bundle is diagnosed
 //!   only for an element whose directory resolved.
 //! * An input the model's own constraints refuse (a `WorkspaceId` past the pattern's
@@ -303,14 +303,15 @@ async fn every_per_item_failure_condition_reports_a_per_item_code() {
     }
 }
 
-/// The per-item values a `CreateWorkspaces` element is refused with when the directory
-/// it would live in is not registered, as LITERALS: both are fixed text for this error
-/// class, carrying no identifier from the request or from state.
+/// The per-item values a `CreateWorkspaces` element is refused with when the directory it
+/// would live in is not registered, as LITERALS: both are fixed text for this error class,
+/// carrying no identifier from the request or from state.
 const RECORDED_DIRECTORY_NOT_FOUND: (&str, &str) = (
     "ResourceNotFound.Directory",
     "The specified directory could not be found in the specified region.",
 );
-/// The same pair for an element whose directory resolved but whose bundle did not.
+/// The same pair for an element whose directory resolved and whose `BundleId` names no
+/// bundle this store holds.
 const RECORDED_BUNDLE_NOT_FOUND: (&str, &str) = (
     "ResourceNotFound.Bundle",
     "The specified bundle could not be found in the specified region.",
@@ -351,14 +352,14 @@ struct PrecedenceCase<'a> {
     expected: Option<(&'a str, &'a str)>,
 }
 
-/// A `CreateWorkspaces` element that names no registered directory is refused against
-/// the DIRECTORY, whatever else it names.
+/// A `CreateWorkspaces` element that names no registered directory is refused against the
+/// DIRECTORY, whatever else it names.
 ///
-/// The rule: the container the WorkSpace would live in is resolved before anything it
-/// would be built from or configured with, so an element whose `DirectoryId` names no
-/// directory registered with WorkSpaces is reported as `ResourceNotFound.Directory`
-/// with its fixed message regardless of whether its `BundleId` (or its persona
-/// configuration) resolves; the bundle is diagnosed only for an element whose directory
+/// The rule: the directory the WorkSpace would live in is the container every other
+/// reference on the element is scoped to, so it is resolved before them — an element whose
+/// `DirectoryId` names no directory registered with WorkSpaces is reported as
+/// `ResourceNotFound.Directory` with its fixed message regardless of whether its
+/// `BundleId` resolves, and the bundle is diagnosed only for an element whose directory
 /// did resolve.
 ///
 /// The rows span both forms the model's `DirectoryId` pattern
@@ -405,18 +406,25 @@ async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
             expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
         },
         PrecedenceCase {
-            case: "a wsd- directory that is not registered, bundle stored",
+            case: "neither resolves, a wsd- directory",
             directory_id: &unregistered_wsd,
-            bundle_id: &stored_bundle,
+            bundle_id: &unknown_bundle_short,
             persona: None,
             expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
         },
         PrecedenceCase {
-            case: "an unregistered directory on an element that also names a persona",
+            case: "neither resolves on an element that also names a persona",
             directory_id: &unregistered_short,
-            bundle_id: &stored_bundle,
+            bundle_id: &unknown_bundle_short,
             persona: Some("wsapc-aaaaaaaa"),
             expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "an unknown bundle on an element that also names a persona",
+            directory_id: registered,
+            bundle_id: &unknown_bundle_short,
+            persona: Some("wsapc-aaaaaaaa"),
+            expected: Some(RECORDED_BUNDLE_NOT_FOUND),
         },
         PrecedenceCase {
             case: "the directory resolves, the bundle does not (lower-bound id)",
@@ -431,6 +439,27 @@ async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
             bundle_id: &unknown_bundle_long,
             persona: None,
             expected: Some(RECORDED_BUNDLE_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "the bundle resolves, the directory does not (lower-bound id)",
+            directory_id: &unregistered_short,
+            bundle_id: &stored_bundle,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "the bundle resolves, the directory does not (upper-bound id)",
+            directory_id: &unregistered_long,
+            bundle_id: &stored_bundle,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
+        },
+        PrecedenceCase {
+            case: "the bundle resolves, a wsd- directory that is not registered",
+            directory_id: &unregistered_wsd,
+            bundle_id: &stored_bundle,
+            persona: None,
+            expected: Some(RECORDED_DIRECTORY_NOT_FOUND),
         },
         PrecedenceCase {
             case: "both resolve",
@@ -529,8 +558,10 @@ async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
     }
 
     // In one batch, each element is diagnosed against its OWN resources, in the
-    // position it was submitted in: an element missing both resources is blamed on the
-    // directory, the one beside it, whose directory resolves, on the bundle.
+    // position it was submitted in: an element whose bundle resolves but whose directory
+    // does not is blamed on the directory, the one beside it — whose directory resolves
+    // and whose bundle does not — on the bundle, and a third missing both resources on
+    // the directory again.
     let (status, body) = call(
         &router,
         "CreateWorkspaces",
@@ -538,12 +569,17 @@ async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
             {
                 "DirectoryId": unregistered_short,
                 "UserName": "mixed-directory",
-                "BundleId": unknown_bundle_short,
+                "BundleId": stored_bundle,
             },
             {
                 "DirectoryId": registered,
                 "UserName": "mixed-bundle",
                 "BundleId": unknown_bundle_long,
+            },
+            {
+                "DirectoryId": unregistered_wsd,
+                "UserName": "mixed-neither",
+                "BundleId": unknown_bundle_short,
             },
         ] }),
     )
@@ -562,7 +598,11 @@ async fn a_create_element_is_judged_against_its_directory_before_its_bundle() {
         .collect();
     assert_eq!(
         pairs,
-        vec![RECORDED_DIRECTORY_NOT_FOUND, RECORDED_BUNDLE_NOT_FOUND],
+        vec![
+            RECORDED_DIRECTORY_NOT_FOUND,
+            RECORDED_BUNDLE_NOT_FOUND,
+            RECORDED_DIRECTORY_NOT_FOUND
+        ],
         "case mixed batch: each element is blamed on its own unresolved resource, got {body:?}"
     );
 }

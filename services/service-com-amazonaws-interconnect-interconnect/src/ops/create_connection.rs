@@ -153,6 +153,19 @@ impl crate::state::direct_connect::AttachPointRefusal for CreateConnectionError 
     }
 }
 
+/// Which variant of this operation's error channel the idempotent-replay refusal travels
+/// in. WHICH branch a resolved `clientToken` takes, and so whether that refusal is called
+/// for at all, is `crate::state::judge_idempotent_replay`'s to say; the sentence it
+/// carries is this operation's own (`crate::state::client_token_reused_message`).
+impl crate::state::IdempotentReplayRefusal for CreateConnectionError {
+    fn client_token_reused(message: String) -> Self {
+        CreateConnectionErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// Which variant of this operation's error channel the unresolvable-environment refusal
 /// travels in. WHICH refusal that verdict calls for, and how it is worded, is
 /// `crate::state::environment_in_region_or_refuse`'s to say.
@@ -299,21 +312,27 @@ fn judge_against_store(
     // it reads as, which is also the answer it gets once the deleted record's
     // retention has elapsed — so what this well-formed request is answered with does
     // not depend on how long the caller took to make it.
-    if let Some(token) = input.client_token.as_deref() {
-        if let Some((created, stored)) = store.idempotent_create_in(region, token) {
-            if !created.matches(input) {
-                return Err(CreateConnectionErrorModeled::InterconnectValidationException(
-                    InterconnectValidationException {
-                        message: crate::state::client_token_reused_message(
-                            token,
-                            &created.connection_id,
-                        ),
-                    },
-                )
-                .into());
-            }
-            return Ok(StoreVerdict::Replay(stored.connection.clone()));
-        }
+    //
+    // The BRANCH over what the token resolved to — replay, refuse, or nothing resolved
+    // so go on and allocate — is the one judgement every `@idempotencyToken` of this
+    // crate is decided by (`crate::state::judge_idempotent_replay`), so this handler
+    // supplies only its own resolution, the members it compares a repeat on, the
+    // sentence a mismatch is worded with and which variant of its own channel that
+    // refusal travels in.
+    if let Some(connection) = crate::state::judge_idempotent_replay::<CreateConnectionError, _>(
+        input.client_token.as_deref(),
+        |token| {
+            store
+                .idempotent_create_in(region, token)
+                .map(|(created, stored)| crate::state::TokenAllocation {
+                    allocated: created.connection_id.clone(),
+                    same_request: created.matches(input),
+                    replay: stored.connection.clone(),
+                })
+        },
+        crate::state::client_token_reused_message,
+    )? {
+        return Ok(StoreVerdict::Replay(connection));
     }
 
     // The Environment dictates the partner, the location and the product type,

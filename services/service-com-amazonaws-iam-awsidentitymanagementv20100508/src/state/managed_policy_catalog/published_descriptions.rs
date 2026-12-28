@@ -70,6 +70,11 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
         "Provides full access to AWS services and resources.",
     ),
     (
+        "AmazonAthenaFullAccess",
+        "Provide full access to Amazon Athena and scoped access to the dependencies needed to \
+         enable querying, writing results, and data management.",
+    ),
+    (
         "AmazonDynamoDBFullAccess",
         "Provides full access to Amazon DynamoDB via the AWS Management Console.",
     ),

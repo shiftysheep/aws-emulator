@@ -337,6 +337,11 @@ pub struct DeployedArtifact {
     pub role_arn: String,
     /// The model data location, as the model's container names it.
     pub uri: String,
+    /// Whether the download needs an object to BE at that location, which follows how the
+    /// container hosts its models ([`model_data_locations`]): a multi-model container loads
+    /// each model out of the location on demand, so a prefix holding nothing does not fail
+    /// the deployment.
+    pub must_hold_an_object: bool,
 }
 
 /// Every model artifact the fleet of `variants` has to download, in the order the
@@ -364,12 +369,19 @@ pub fn deployed_model_artifacts<'variants>(
             let mut locations =
                 model_data_locations(model.primary_container.as_ref(), model.containers.as_deref());
             if locations.is_empty() {
-                locations.extend(served_model_data(store, model).map(|data| data.uri));
+                locations.extend(served_model_data(store, model).map(|data| DeclaredModelData {
+                    uri: data.uri,
+                    // A model deployed out of the registry has its artifact where the
+                    // package's inference specification names it: one artifact, which the
+                    // deployment downloads.
+                    must_hold_an_object: true,
+                }));
             }
-            locations.into_iter().map(move |uri| DeployedArtifact {
+            locations.into_iter().map(move |declared| DeployedArtifact {
                 model_name: model.name.clone(),
                 role_arn: role_arn.clone(),
-                uri,
+                uri: declared.uri,
+                must_hold_an_object: declared.must_hold_an_object,
             })
         })
         .take(MAX_DEPLOYMENT_ARTIFACTS)
@@ -445,11 +457,14 @@ pub async fn model_data_deployment_failure(
     artifacts: &[DeployedArtifact],
 ) -> Option<String> {
     for artifact in artifacts {
-        let unreadable = first_unreadable_location_as_role(
+        let unreadable = first_unreadable_required_location_as_role(
             ctx,
             region,
             &artifact.role_arn,
-            [artifact.uri.as_str()],
+            [RequiredLocation {
+                uri: artifact.uri.as_str(),
+                must_hold_an_object: artifact.must_hold_an_object,
+            }],
         )
         .await;
         // A location that reading answers about is one it could take a bucket and a key off —

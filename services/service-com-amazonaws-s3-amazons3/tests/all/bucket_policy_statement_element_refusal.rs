@@ -12,9 +12,9 @@
 //! names nothing of the submitted document at all — which is why the refusal LOCATES the
 //! offending statement in the `<Detail>` of the same error document, the member every
 //! policy-document refusal of this service says what it is about in, in the shape a refusal
-//! about a statement is located by there: the action the statement carries and the `Sid` it is
-//! named by, as [`super::bucket_policy_action_applicability`] pins for the sibling refusal of
-//! an action that applies to no resource the statement names.
+//! about a statement that OWES AN ELEMENT is located by there: the statement — by the `Sid` it
+//! states, or by the `NO_ID-<index>` placeholder S3 mints from its position for a statement
+//! stating none — and the element it does not state.
 //!
 //! What the rule generalises over, and what the rows below therefore differ along: whether the
 //! element is left out of the statement or carried and spelled empty (the empty string, the
@@ -50,11 +50,14 @@ const BUCKET: &str = "statement-element-bucket";
 /// bucket-policy statement with, written out here rather than taken from the code under test.
 const STATEMENT_MISSING_ELEMENT: &str = "Statement is missing required element";
 
-/// The `<Detail>` such a refusal locates the statement in: the action the statement carries
-/// and the `Sid` it is named by, as the submitted document spells them — the shape every
-/// policy-document refusal ABOUT a statement is located by.
-fn detail(action: &str, sid: &str) -> Option<String> {
-    Some(format!("Action \"{action}\" in Statement \"{sid}\""))
+/// The `<Detail>` such a refusal locates the statement in: the statement — by the `Sid` it
+/// states, or by the `NO_ID-<index>` placeholder S3 mints from its position for a statement
+/// stating none — and the element it does not state, written out here rather than taken from
+/// the code under test.
+fn located(statement: &str) -> Option<String> {
+    Some(format!(
+        "Statement \"{statement}\" is missing \"Resource\" element"
+    ))
 }
 
 /// The ARN of the objects of [`BUCKET`] — what a statement that DOES name resources names.
@@ -139,7 +142,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 }],
             })
             .to_string(),
-            detail("s3:GetObject", "AllowCloudFrontServicePrincipal"),
+            located("AllowCloudFrontServicePrincipal"),
         ),
         (
             "the element carried and spelled as the empty string",
@@ -153,7 +156,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 }],
             })
             .to_string(),
-            detail("s3:GetObject", "EmptyResource"),
+            located("EmptyResource"),
         ),
         (
             "the element carried and naming an empty list",
@@ -167,7 +170,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 }],
             })
             .to_string(),
-            detail("s3:GetObject", "NoResources"),
+            located("NoResources"),
         ),
         (
             "the complement carried and naming nothing",
@@ -181,7 +184,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 }],
             })
             .to_string(),
-            detail("s3:DeleteObject", "EmptyComplement"),
+            located("EmptyComplement"),
         ),
         (
             "a statement stating no Sid",
@@ -193,7 +196,27 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 }],
             })
             .to_string(),
-            detail("s3:GetObject", ""),
+            located("NO_ID-0"),
+        ),
+        (
+            "the SECOND statement stating no Sid, named by its own position",
+            serde_json::json!({
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Principal": "*",
+                        "Action": "s3:GetObject",
+                        "Resource": object_arn(),
+                    },
+                    {
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:DeleteObject",
+                    },
+                ],
+            })
+            .to_string(),
+            located("NO_ID-1"),
         ),
         (
             "the SECOND statement of a document owes the element",
@@ -215,7 +238,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 ],
             })
             .to_string(),
-            detail("s3:DeleteObject", "Second"),
+            located("Second"),
         ),
         (
             "the Statement element written as ONE object rather than a list",
@@ -228,7 +251,7 @@ fn rows_naming_no_resource() -> Vec<(&'static str, String, Option<String>)> {
                 },
             })
             .to_string(),
-            detail("s3:ListBucket", "LoneObject"),
+            located("LoneObject"),
         ),
     ]
 }

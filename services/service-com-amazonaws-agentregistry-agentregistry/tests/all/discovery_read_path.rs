@@ -185,14 +185,30 @@ impl Seeded {
 /// creating that registry there if it is absent, and deriving both ARNs from the stored
 /// ids exactly as `CreateRegistry` and `CreateRegistryRecord` do, so a discovery read and
 /// a control-plane read report the same ARNs for the same resource.
+///
+/// The registry is created in [`REGION`], the Region the calls of these suites sign for;
+/// [`seed_record_in_region`] is the same for a registry created in another one.
 pub(crate) fn seed_record(
     engine: &Arc<engine::InMemoryEngine>,
     registry_id: &str,
     record: Seeded,
 ) {
+    seed_record_in_region(engine, REGION, registry_id, record);
+}
+
+/// The same, for a registry CREATED in `region`: a registry is a regional resource and the
+/// ARNs the owning plane mints for it and for its records carry the Region its
+/// `CreateRegistry` signed for, so a suite about Regions states that Region here and reads
+/// every ARN of the registry back from it.
+pub(crate) fn seed_record_in_region(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    registry_id: &str,
+    record: Seeded,
+) {
     let state = engine.state::<owner::ComAmazonawsAgentregistrycontrolAgentregistrycontrolState>();
     let mut state = state.lock();
-    let registry_arn = owner::registry_arn(REGION, registry_id);
+    let registry_arn = owner::registry_arn(region, registry_id);
     let mut record = record.0;
     record.registry_arn = registry_arn.clone();
     record.record_arn = owner::record_arn(&registry_arn, &record.record_id);

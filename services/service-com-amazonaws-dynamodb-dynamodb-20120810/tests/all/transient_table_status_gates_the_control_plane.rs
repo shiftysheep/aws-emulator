@@ -17,10 +17,11 @@
 //! > backup path at all, so both backup-path calls report no table under that name:
 //! > `UpdateContinuousBackups` declares only `TableNotFoundException` and
 //! > `ContinuousBackupsUnavailableException` in any case
-//! > (`tests/all/backup_path_table_state.rs` pins both sentences). `DeleteTable` is the one
-//! > call that is not a change to the table: it DISCARDS the table, so a creation still in
-//! > flight is no conflict for it and it is served, while a deletion already under way is
-//! > (`tests/all/delete_table_admits_a_table_being_created.rs` holds that rule).
+//! > (`tests/all/backup_path_table_state.rs` pins both sentences). `DeleteTable` answers the
+//! > `ResourceInUseException` it declares in BOTH spans: "You tried to delete a table
+//! > currently in the CREATING state" is one of the conditions that shape publishes, and a
+//! > deletion already under way is the other
+//! > (`tests/all/delete_table_admits_a_table_being_created.rs` holds the sentences).
 //!
 //! So a client that serialises its control-plane work by catching the in-use class gets
 //! backpressure from the calls whose model has that class, rather than a success or a
@@ -68,12 +69,10 @@ impl Transient {
 /// One control-plane call this service refuses while a table is not settled: the operation,
 /// the body it is sent with, and the error code its own model declares for the conflict in
 /// each of the two statuses.
-/// `while_creating` is `None` for the one call a creation in flight is no conflict for: the
-/// delete, which is served rather than refused.
 struct Gated {
     operation: &'static str,
     body: Value,
-    while_creating: Option<&'static str>,
+    while_creating: &'static str,
     while_deleting: &'static str,
 }
 
@@ -87,7 +86,7 @@ fn gated_calls(table: &str) -> Vec<Gated> {
             // path, so there is nothing under that name to copy; one whose deletion has
             // started is the in-use conflict this operation models for exactly that state:
             // "A target table with the specified name is either being created or deleted".
-            while_creating: Some("TableNotFoundException"),
+            while_creating: "TableNotFoundException",
             while_deleting: "TableInUseException",
         },
         Gated {
@@ -98,13 +97,13 @@ fn gated_calls(table: &str) -> Vec<Gated> {
             }),
             // This one declares no in-use error at all, so it reports no settled table
             // under that name (`tests/all/backup_path_table_state.rs` pins the sentence).
-            while_creating: Some("TableNotFoundException"),
+            while_creating: "TableNotFoundException",
             while_deleting: "TableNotFoundException",
         },
         Gated {
             operation: "UpdateTable",
             body: json!({"TableName": table, "DeletionProtectionEnabled": true}),
-            while_creating: Some("ResourceInUseException"),
+            while_creating: "ResourceInUseException",
             // A table whose removal the clock already owes is no table to change, which is
             // the other error `UpdateTable` declares.
             while_deleting: "ResourceNotFoundException",
@@ -112,9 +111,10 @@ fn gated_calls(table: &str) -> Vec<Gated> {
         Gated {
             operation: "DeleteTable",
             body: json!({"TableName": table}),
-            // The delete discards the table rather than changing it, so a creation still in
-            // flight is no conflict for it; a deletion already accepted is.
-            while_creating: None,
+            // A creation still in flight is the in-use conflict this operation's own model
+            // publishes for it ("You tried to delete a table currently in the CREATING
+            // state"); a deletion already accepted is the same conflict.
+            while_creating: "ResourceInUseException",
             while_deleting: "ResourceInUseException",
         },
     ]
@@ -171,9 +171,8 @@ fn create_body(shape: &Shape, table: &str) -> Value {
 }
 
 /// One answered gated call: the operation, the error code its own model declares for the
-/// status the row is about (`None` where the status is no conflict for that call), and the
-/// HTTP status and body it actually answered.
-type Answered = (&'static str, Option<&'static str>, u16, Value);
+/// status the row is about, and the HTTP status and body it actually answered.
+type Answered = (&'static str, &'static str, u16, Value);
 
 #[tokio::test]
 async fn every_gated_control_plane_call_is_refused_while_the_span_holds() {
@@ -207,7 +206,7 @@ async fn every_gated_control_plane_call_is_refused_while_the_span_holds() {
                 for gated in gated_calls(&table) {
                     let expected = match transient {
                         Transient::Creating => gated.while_creating,
-                        Transient::Deleting => Some(gated.while_deleting),
+                        Transient::Deleting => gated.while_deleting,
                     };
                     let (code, body) = call(&router, gated.operation, gated.body.clone()).await;
                     collected.push((gated.operation, expected, code, body));
@@ -227,23 +226,12 @@ async fn every_gated_control_plane_call_is_refused_while_the_span_holds() {
                 )
             });
             for (operation, expected, status, body) in answers {
-                match expected {
-                    Some(code) => assert_eq!(
-                        (status, error_code(&body).as_str()),
-                        (400, code),
-                        "case {case} / {transient:?}: {operation} must be refused with the \
-                         error its model declares for the conflict, got {status} with {body}"
-                    ),
-                    // The one call the span is no conflict for: a delete discards the table
-                    // rather than changing it, so it is served and reports the table on its
-                    // way out.
-                    None => assert_eq!(
-                        (status, body["TableDescription"]["TableStatus"].clone()),
-                        (200, json!("DELETING")),
-                        "case {case} / {transient:?}: {operation} must be served inside the \
-                         span, got {status} with {body}"
-                    ),
-                }
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (400, expected),
+                    "case {case} / {transient:?}: {operation} must be refused with the \
+                     error its model declares for the conflict, got {status} with {body}"
+                );
             }
         }
     }
@@ -263,13 +251,9 @@ async fn the_refusals_inside_a_creating_span_leave_the_table_untouched() {
             let table = format!("Untouched{attempt}");
             ok(&router, "CreateTable", create_body(&shape, &table)).await;
             let span_opened = std::time::Instant::now();
-            // Only the calls the creating span REFUSES: the delete it serves is what
-            // `tests/all/delete_table_admits_a_table_being_created.rs` is about, and it
-            // would leave no table to read back here.
-            for gated in gated_calls(&table)
-                .into_iter()
-                .filter(|gated| gated.while_creating.is_some())
-            {
+            // Every gated call, the delete included: each is refused inside the span, so
+            // the table it named is still there to read back below.
+            for gated in gated_calls(&table) {
                 let (status, body) = call(&router, gated.operation, gated.body.clone()).await;
                 assert_eq!(
                     status, 400,

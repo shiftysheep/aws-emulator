@@ -8,12 +8,15 @@
 //!
 //! RULE 1 — a refusal this surface words about an ENTITY (`EntityNotFoundException`, an
 //! identifier that resolves to nothing, and `AlreadyExistsException`, a name already taken)
-//! carries the CATALOG's own refusal body in the modelled `Message`: the JSON document
-//! `{"Message":"<sentence>"}` ([`crate::wire::catalog_refusal_document`]), because the
+//! carries the CATALOG's own answer in the modelled `Message`, which for most of this
+//! surface's operations is the JSON document `{"Message":"<sentence>"}` and for the rest is
+//! the sentence alone ([`crate::wire::catalog_refusal_message`] holds that per-operation
+//! reading), because the
 //! business-metadata resources are served by a catalog behind this API's front end and that
 //! front end carries the catalog's whole answer out as the text of that member. RECORDED: the
 //! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses and of
-//! the taken glossary name all carry `$.Message` = that document. A refusal the front end
+//! the taken glossary name carry `$.Message` = that document, while the recorded 400 of the
+//! glossary updates and of the asset disassociation carry the sentence. A refusal the front end
 //! words ITSELF — `InvalidInputException` over a reference the request named — carries its
 //! sentence, which is the row that shows the rule is keyed on the class and not on the surface
 //! alone.
@@ -41,7 +44,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, catalog_refusal_document, emulator, error_code, error_message, ok};
+use crate::wire::{call, catalog_refusal_message, emulator, error_code, error_message, ok};
 
 /// The `Id` of a created record, which every row addresses the record by afterwards.
 fn id_of(operation: &str, body: &Value) -> String {
@@ -250,9 +253,12 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             error_code(&body)
         );
         // A class about an entity is the catalog's own answer, carried out as the document it
-        // wrote; every other class is the front end's own wording, which is the sentence.
+        // wrote by every operation of the surface whose recordings show that document, and as
+        // the sentence alone by the ones whose recordings show the text
+        // ([`crate::wire::catalog_refusal_message`]); every other class is the front end's own
+        // wording, which is the sentence.
         let expected = if ENTITY_ERRORS.contains(error) {
-            catalog_refusal_document(sentence)
+            catalog_refusal_message(operation, sentence)
         } else {
             sentence.clone()
         };

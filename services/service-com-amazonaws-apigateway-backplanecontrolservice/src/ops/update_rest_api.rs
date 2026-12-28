@@ -266,10 +266,35 @@ fn apply_endpoint_patch(entry: &mut RestApiEntry, patch: &Patch) -> Result<(), P
 /// * `add` and `remove` write ONE entry of the set, as they do for every string collection of
 ///   this service ([`patch_string_set`]).
 ///
-/// Unlike a custom domain name's own migration, `PRIVATE` is among the types an API moves to
-/// and from: an API is addressed by the id the create minted for it whichever endpoint serves
-/// it, so changing its endpoint type leaves it the same record.
+/// Whatever the op, the set the patch leaves behind has to name an endpoint type the API can
+/// reach from the one it is served at, which is the configuration's own rule
+/// ([`crate::state::migrates_between_edge_and_private`]).
 fn apply_endpoint_type_patch(
+    configuration: &mut EndpointConfiguration,
+    patch: &Patch,
+    nested: &Patch,
+) -> Result<(), PatchFailure> {
+    let held = configuration.types.clone().unwrap_or_default();
+    write_endpoint_types(configuration, patch, nested)?;
+    // An edge-optimized API is served by a CloudFront distribution in front of the Region's
+    // endpoint and a private API only through the interface VPC endpoints its configuration
+    // names, so there is no endpoint one of them could become the other at: the move goes
+    // through the regional endpoint type, which both of them migrate to and from. Read off the
+    // set the patch LEAVES BEHIND rather than off the op, so every spelling that could make
+    // that move — the migration's own `replace`, an `add` of the other type, a `remove` of the
+    // one the API is served at — is held to the same rule.
+    let now = configuration.types.as_deref().unwrap_or_default();
+    if let Some((from, to)) = crate::state::migrates_between_edge_and_private(&held, now) {
+        return Err(PatchFailure::BadRequest(
+            crate::state::cannot_update_endpoint(from, to),
+        ));
+    }
+    Ok(())
+}
+
+/// The write half of [`apply_endpoint_type_patch`]: the set the patch's own op leaves behind,
+/// before the endpoint types it names are weighed against each other.
+fn write_endpoint_types(
     configuration: &mut EndpointConfiguration,
     patch: &Patch,
     nested: &Patch,

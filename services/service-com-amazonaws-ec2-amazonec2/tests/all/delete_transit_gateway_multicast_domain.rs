@@ -8,8 +8,10 @@
 //! The rule under test is the one every EC2 delete of a resource whose own state catalog
 //! publishes a `deleting` and a `deleted` member follows: the call RECORDS the deletion in the
 //! store and answers the stored record in the transient `deleting`, with every other member
-//! exactly as the store held it, and the clock then owes that record the terminal `deleted`
-//! without anybody asking again — while a request it cannot serve (an id that resolves to no
+//! exactly as the store held it, and the clock then FINISHES that deletion without anybody
+//! asking again — after which the domain is one the account no longer holds, so every request
+//! naming it, the describe included, is refused with this family's not-found sentence — while a
+//! request it cannot serve (an id that resolves to no
 //! domain of the account, a value that is no multicast domain id at all, a request that leaves
 //! the id out, a domain subnets are still associated with, a domain whose delete has already
 //! been asked for, and a dry run) is refused with the code that names what is wrong and
@@ -242,6 +244,37 @@ async fn poll_until_state(case: &str, router: &MultiServiceRouter, domain_id: &s
     }
 }
 
+/// Look again until the describe of `domain_id` REFUSES it as a domain the account does not
+/// hold, or a generous deadline passes — the answer a domain whose deletion the clock has
+/// finished gets, in the sentence this family words it in.
+///
+/// The CONDITION is what is waited for, never a span of the clock.
+async fn poll_until_absent(case: &str, router: &MultiServiceRouter, domain_id: &str) {
+    let deadline = tokio::time::Instant::now() + MOVE_DEADLINE;
+    loop {
+        let (status, body) = describe(router, domain_id).await;
+        if status == REFUSAL_STATUS {
+            assert_eq!(
+                error_code(&body),
+                INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_NOT_FOUND,
+                "case {case:?}: expected the domain's own not-found code, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("Transit Gateway Multicast Domain {domain_id} was deleted or does not exist."),
+                "case {case:?}: expected the not-found refusal to name the domain, got {body}"
+            );
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "case {case:?}: {domain_id} must stop being reported once the deletion the clock \
+             owes it has finished, last read HTTP {status} with body {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// `count` distinct tags, for the row that asks for as many as EC2 documents per resource.
 fn many_tags(count: usize) -> Vec<(String, String)> {
     (1..=count)
@@ -311,12 +344,12 @@ struct Case {
 }
 
 /// Deleting a multicast domain answers the stored domain in `deleting` — every other member as
-/// the create recorded it — and the clock then moves that record to the terminal `deleted`,
+/// the create recorded it — and the clock then finishes the deletion, after which the domain is
+/// one the account no longer holds,
 /// while every other domain of the account is left exactly where it was.
 #[tokio::test]
 async fn a_delete_records_the_deletion_and_the_clock_finishes_it() {
     let deleting = domain_state("deleting");
-    let deleted = domain_state("deleted");
     let available = domain_state("available");
     let pending = domain_state("pending");
 
@@ -420,49 +453,33 @@ async fn a_delete_records_the_deletion_and_the_clock_finishes_it() {
         );
 
         // A read right after the delete corroborates what the delete answered: either the
-        // domain is still reported in the state the delete put it into, or the move the clock
-        // owed it has already fallen due and it is reported in the terminal one. Which of the
-        // two it is depends on the clock, so the row asserts each alternative rather than the
-        // timing.
-        let straight_after = described_state(name, &router, &created.domain_id).await;
-        assert!(
-            straight_after == deleting || straight_after == deleted,
-            "case {name:?}: a domain whose delete is under way must be reported in the state \
-             of a delete or in the terminal one, got {straight_after:?}"
-        );
-
-        // A second delete of the same domain has nothing left to ask for, whichever of those
-        // two states it is in: the domain was deleted, which is what the family's not-found
-        // sentence says of it, and the store is not touched again.
-        let before = snapshot(&engine);
-        let (status, body) = invoke(&router, ACTION, &domain_param(&created.domain_id)).await;
-        assert_eq!(
-            status, REFUSAL_STATUS,
-            "case {name:?}: a repeated delete must be refused, got {status} with body {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_NOT_FOUND,
-            "case {name:?}: a repeated delete must answer the domain's own not-found code, got \
-             {body}"
-        );
-        assert_eq!(
-            error_message(&body),
-            format!(
-                "Transit Gateway Multicast Domain {domain_id} was deleted or does not exist.",
-                domain_id = created.domain_id,
-            ),
-            "case {name:?}: expected the not-found refusal to name the domain, got {body}"
-        );
-        assert_eq!(
-            snapshot(&engine),
-            before,
-            "case {name:?}: a refused delete must change nothing in the store"
-        );
+        // domain is still reported in the state the delete put it into, or the deletion the
+        // clock owed it has already finished and the domain is one the account no longer holds,
+        // which this family answers with its own not-found. Which of the two it is depends on
+        // the clock, so the row asserts each alternative rather than the timing.
+        let (status, body) = describe(&router, &created.domain_id).await;
+        if status == 200 {
+            assert_eq!(
+                required(name, &body, "state"),
+                deleting,
+                "case {name:?}: a domain whose delete is under way must be reported in the \
+                 state of a delete, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, REFUSAL_STATUS,
+                "case {name:?}: a domain whose deletion has finished must be refused, got \
+                 {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_NOT_FOUND,
+                "case {name:?}: expected the domain's own not-found code, got {body}"
+            );
+        }
 
         // Every operation that ACTS on that domain refuses it too, so the deletion is not just
-        // the answer of one call — while the describe, which REPORTS what the store holds,
-        // keeps answering with it until the terminal state the clock owes it has landed.
+        // the answer of one call.
         let (status, body) = invoke(
             &router,
             "AssociateTransitGatewayMulticastDomain",
@@ -489,10 +506,39 @@ async fn a_delete_records_the_deletion_and_the_clock_finishes_it() {
              {body}"
         );
 
-        // The terminal state lands without anybody asking again, and the record stays readable
-        // in it: `deleted` is a state the modelled catalog publishes for a domain to be
-        // REPORTED in.
-        poll_until_state(name, &router, &created.domain_id, deleted).await;
+        // The deletion finishes without anybody asking again, and the domain is then one the
+        // account does not hold: the describe stops reporting it and refuses the id with the
+        // sentence this family words a domain that was deleted or never existed in.
+        poll_until_absent(name, &router, &created.domain_id).await;
+
+        // A second delete of the same domain has nothing left to ask for: the domain was
+        // deleted, which is what the family's not-found sentence says of it, and the store is
+        // not touched again.
+        let before = snapshot(&engine);
+        let (status, body) = invoke(&router, ACTION, &domain_param(&created.domain_id)).await;
+        assert_eq!(
+            status, REFUSAL_STATUS,
+            "case {name:?}: a repeated delete must be refused, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_NOT_FOUND,
+            "case {name:?}: a repeated delete must answer the domain's own not-found code, got \
+             {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!(
+                "Transit Gateway Multicast Domain {domain_id} was deleted or does not exist.",
+                domain_id = created.domain_id,
+            ),
+            "case {name:?}: expected the not-found refusal to name the domain, got {body}"
+        );
+        assert_eq!(
+            snapshot(&engine),
+            before,
+            "case {name:?}: a refused delete must change nothing in the store"
+        );
 
         // Every other domain of the same gateway is untouched.
         for other in &untouched {

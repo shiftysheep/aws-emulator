@@ -234,9 +234,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The delete itself: the model is dropped from the store HERE, so the next read of the
+        // models this store holds no longer lists it, and the same call opens the window before an
+        // alarm that cites the metric's band creates a model for it again
+        // ([`crate::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State::delete_anomaly_detector`])
+        // — the re-creation is the alarm's own, on its own schedule, and not part of this call.
         if detector_key
-            .and_then(|key| store.anomaly_detectors.remove(&key))
-            .is_none()
+            .is_none_or(|key| !store.delete_anomaly_detector(&key, crate::state::now_secs()))
         {
             // "The named resource does not exist." (`ResourceNotFoundException`) — what a
             // caller deleting a model no write of theirs created is told, whether they named

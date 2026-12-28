@@ -169,6 +169,9 @@ const MAX_COMMAND_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 pub struct RuntimeCommandRun {
     pub stdout: String,
     pub stderr: String,
+    /// The status this run ended with: the program's own where it reached its own end, and
+    /// [`PLATFORM_ENDED_EXIT_CODE`] where the RUNTIME ended it for passing the time the
+    /// invocation allowed it, because no program of it chose a status then.
     pub exit_code: i32,
     /// The program the COMMAND LINE itself named that the runtime provides nothing for, and
     /// `None` for a line whose own commands all named a program the session provides.
@@ -274,6 +277,16 @@ const NO_SUCH_PROGRAM: &str = "No such file or directory";
 /// this code — the runtime reports the failure of its own attempt to run the line rather than a
 /// shell's command-search status.
 const EXEC_FAILED_EXIT_CODE: i32 = 1;
+
+/// The exit code a command the RUNTIME ended reports.
+///
+/// `ContentStopEvent$exitCode` is documented as "an exit code of 0 indicates successful
+/// execution, -1 indicates a platform error, and values greater than 0 indicate
+/// command-specific errors" (source: `smithy_query(query="shape", shape="ContentStopEvent")`),
+/// so a command the platform itself cut short for passing the time the invocation allowed it
+/// reports this value rather than any status of the program's own: nothing of the program
+/// chose a status, and the negative value is what says so.
+pub const PLATFORM_ENDED_EXIT_CODE: i32 = -1;
 
 /// The WORDS `command` names, as POSIX quoting spells an argument vector — and `None` for a
 /// line whose quoting does not close, out of which no vector can be read.
@@ -431,8 +444,15 @@ pub fn run_runtime_command(
     }
 
     let status = session.run(&line);
-    let exit_code = session.exit_status().unwrap_or(status);
     let timed_out = session.ended_for_time();
+    // A command the RUNTIME ended chose no status of its own: what the shell was left holding
+    // for a process its signal stopped is not the program's answer, so the run reports the
+    // platform's own value instead ([`PLATFORM_ENDED_EXIT_CODE`]).
+    let exit_code = if timed_out {
+        PLATFORM_ENDED_EXIT_CODE
+    } else {
+        session.exit_status().unwrap_or(status)
+    };
 
     // The filesystem as the command left it, back into the session's own: the files it holds
     // and the directories it has, so the next command of the session finds both.

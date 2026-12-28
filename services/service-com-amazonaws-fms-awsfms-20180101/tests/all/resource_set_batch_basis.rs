@@ -31,7 +31,7 @@ use service_com_amazonaws_fms_awsfms_20180101::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::administrator_gated_operations::associate_admin;
-use crate::policy_lifecycle::{call, emulator_with_engine, error_code, ACCOUNT, REGION};
+use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 use crate::resource_set_membership_last_update_time::reported_membership;
 
 // The other half of what a batch membership call weighs its items against: the
@@ -47,8 +47,20 @@ use crate::resource_set_membership_last_update_time::reported_membership;
 #[path = "resource_set_batch_basis/membership_bound.rs"]
 mod membership_bound;
 
+// The Region half of what a batch membership call weighs its items against: the
+// Region the stored resource set BELONGS TO, which is the Region this suite's
+// rows and the request they are sent in happen to share. It is declared by this
+// suite for the reason `membership_bound` is — it drives the same stored set
+// through the same seam (`create_set_in`, `instance`, `reported_failures`) and
+// only varies the Region the set and the call are in.
+#[path = "resource_set_batch_basis/region_scope.rs"]
+mod region_scope;
 
-/// A second Region, for an item whose ARN names another Region than the request.
+
+/// A second Region, for an item whose ARN names another Region than the resource
+/// set it is offered to. The rows here sign their calls in the set's own Region;
+/// that the set's Region, not the caller's, is what such an item is weighed
+/// against is the `region_scope` suite's subject.
 const OTHER_REGION: &str = "eu-central-1";
 
 /// An account that is in no organization this emulator knows.
@@ -265,7 +277,19 @@ async fn create_set(
     case_name: &str,
     resource_types: &[&str],
 ) -> (String, String) {
-    let (status, created) = call(
+    create_set_in(router, case_name, resource_types, REGION).await
+}
+
+/// [`create_set`], signed for an explicit Region — the Region the stored record
+/// carries and its ARN names, since `PutResourceSet` records the Region the
+/// creating request addressed.
+async fn create_set_in(
+    router: &MultiServiceRouter,
+    case_name: &str,
+    resource_types: &[&str],
+    region: &str,
+) -> (String, String) {
+    let (status, created) = call_in(
         router,
         "PutResourceSet",
         &json!({
@@ -274,6 +298,7 @@ async fn create_set(
                 "ResourceTypeList": resource_types,
             },
         }),
+        region,
     )
     .await;
     assert_eq!(

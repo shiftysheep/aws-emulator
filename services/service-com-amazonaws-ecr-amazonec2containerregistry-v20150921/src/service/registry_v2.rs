@@ -38,14 +38,21 @@
 //! for a window that has closed, and no credential at all each reach no repository — a
 //! private registry's contents stay private, and nothing here is served anonymously.
 //!
+//! An authenticated request is then the repository's own to refuse: each route beneath a
+//! repository name is served by an operation of this service over the same state, so the
+//! policy the repository shares itself with decides that operation here exactly as it does
+//! through the API ([`authorized_action`]).
+//!
 //! # What a pull changes
 //!
 //! A manifest GET is the pull, and ECR records two things about one: the image's
 //! `lastRecordedPullTime` and the `AWS/ECR` `RepositoryPullCount` datapoint for the
-//! repository (`crate::state::pull_metrics`). A `HEAD` of the same address is a client
-//! checking whether the manifest is there — containerd's existence probe — and transfers no
-//! image, so it records neither. A blob fetch is part of the pull the manifest already
-//! counted, so it records nothing of its own.
+//! repository (`crate::state::pull_metrics`). The datapoint is published as the pull is
+//! served; the pull time is refreshed asynchronously, so it appears on the image only once
+//! the clock makes that refresh due (`crate::state::PULL_TIME_RECORDING_DELAY`). A `HEAD` of
+//! the same address is a client checking whether the manifest is there — containerd's
+//! existence probe — and transfers no image, so it records neither. A blob fetch is part of
+//! the pull the manifest already counted, so it records nothing of its own.
 //!
 //! # What a push changes
 //!
@@ -64,7 +71,8 @@
 //! credential at all: ECR answers that with its own plain sentence
 //! ([`NOT_AUTHORIZED_BODY`]). A credential this registry cannot read as one of its own is a
 //! request to CORRECT rather than to authenticate, so it is refused as the bad request it is
-//! while a credential of its own whose window has closed is challenged again.
+//! — and told so in its own words ([`DENIED_MESSAGE`]), which is not the no-credential
+//! refusal's — while a credential of its own whose window has closed is challenged again.
 
 use super::*;
 
@@ -159,6 +167,61 @@ fn served_methods(target: &RegistryV2Target) -> &'static str {
         RegistryV2Target::Manifest { .. } => manifest_push::MANIFEST_METHODS,
         RegistryV2Target::BlobUploads { .. } => blob_push::UPLOADS_METHODS,
         RegistryV2Target::BlobUploadSession { .. } => blob_push::SESSION_METHODS,
+    }
+}
+
+/// The repository a request to `target` addresses, as the path spelled its name, and `None`
+/// for an endpoint that names no repository at all.
+fn addressed_repository_name(target: &RegistryV2Target) -> Option<&str> {
+    match target {
+        RegistryV2Target::Version | RegistryV2Target::Unserved => None,
+        RegistryV2Target::Manifest {
+            repository_name, ..
+        }
+        | RegistryV2Target::Blob {
+            repository_name, ..
+        }
+        | RegistryV2Target::Tags { repository_name }
+        | RegistryV2Target::BlobUploads { repository_name }
+        | RegistryV2Target::BlobUploadSession {
+            repository_name, ..
+        } => Some(repository_name),
+    }
+}
+
+/// The AWS API call a request to `target` with method `method` IS, named by the operation
+/// that serves it — which is what the repository's own policy decides the request by
+/// ([`EmulatedService::serve_registry_v2`]) — and `None` for a request that addresses no
+/// repository, so that no repository's policy is the document for it.
+///
+/// "This operation is used by the Amazon ECR proxy and is not generally used by customers"
+/// (`CompleteLayerUpload`): every route of this plane is served by an operation of this
+/// service over the same state, so each one is decided as that operation. The registry-level
+/// routes are not among them — the version check addresses the registry, which a repository
+/// policy is not the document for, and an endpoint this registry does not serve reaches no
+/// repository either.
+fn authorized_action(target: &RegistryV2Target, method: &str) -> Option<&'static str> {
+    match target {
+        RegistryV2Target::Version | RegistryV2Target::Unserved => None,
+        // A manifest is READ by the call a pull begins with and WRITTEN by the one that
+        // completes a push.
+        RegistryV2Target::Manifest { .. } => Some(match method {
+            "PUT" => "PutImage",
+            _ => crate::state::registry_pull::BATCH_GET_IMAGE_ACTION,
+        }),
+        // A blob read is the layer fetch a pull makes once it holds the manifest, which the
+        // API answers by handing out that layer's download URL.
+        RegistryV2Target::Blob { .. } => {
+            Some(crate::state::registry_pull::GET_DOWNLOAD_URL_FOR_LAYER_ACTION)
+        }
+        // The tag listing enumerates the repository's images, which is what `ListImages`
+        // answers from the same index.
+        RegistryV2Target::Tags { .. } => Some("ListImages"),
+        RegistryV2Target::BlobUploads { .. } => Some("InitiateLayerUpload"),
+        RegistryV2Target::BlobUploadSession { .. } => Some(match method {
+            "PATCH" => "UploadLayerPart",
+            _ => "CompleteLayerUpload",
+        }),
     }
 }
 
@@ -413,12 +476,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             .split(METHOD_SEPARATOR)
             .any(|served| served == req.method())
         {
-            // Upload CANCELLATION is not an endpoint this registry serves at all: a `DELETE`
-            // of an upload session finds nothing to cancel rather than a method the session
-            // declines, so the session is left exactly as it stood and its bytes become no
-            // blob of the repository.
-            if req.method() == "DELETE" && matches!(target, RegistryV2Target::BlobUploadSession { .. })
-            {
+            // An upload SESSION serves the two requests that carry a push on: appending the
+            // blob's next bytes and closing it. Nothing else is registered at that address —
+            // upload STATUS (a `GET` of the session) and upload CANCELLATION (a `DELETE` of
+            // it) are endpoints the registry API defines and ECR does not implement — so such
+            // a request finds no route rather than a method the session declines, and the
+            // session is left exactly as it stood with its bytes becoming no blob of the
+            // repository.
+            if matches!(target, RegistryV2Target::BlobUploadSession { .. }) {
                 return not_found();
             }
             return registry_unsupported(served_methods);
@@ -475,6 +540,31 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 None => return malformed_credential(),
             }
         };
+
+        // WHETHER the request is served at all is the addressed repository's own question:
+        // every route beneath a repository name is served by an operation of this service
+        // over the same state ([`authorized_action`]), so a policy the repository shares
+        // itself with that explicitly DENIES this principal that operation refuses the
+        // request here exactly as it does through the API
+        // (`crate::state::registry_pull::denied_on_repository_by_its_policy`) — a registry
+        // endpoint that served what the repository's policy denies would be a way around
+        // that policy. Decided before this store is locked, because the decision reads the
+        // policy the repository shares itself with.
+        if let (Some(action), Some(path_name)) = (
+            authorized_action(target, req.method()),
+            addressed_repository_name(target),
+        ) {
+            let (region, name) = addressed_repository(region.clone(), path_name);
+            if let Some(denied) = crate::state::registry_pull::denied_on_repository_by_its_policy(
+                &*self.engine,
+                &region,
+                &name,
+                &principal.pulling(),
+                action,
+            ) {
+                return registry_error(403, "DENIED", &denied);
+            }
+        }
 
         match target {
             RegistryV2Target::Version => version_check(),
@@ -579,12 +669,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// makes for the same stored image (`crate::state::negotiated_manifest`), so the API
     /// and the registry endpoint cannot answer two different documents for one pull.
     ///
-    /// WHETHER the pull is served at all is the repository's own question: a manifest read
-    /// is `ecr:BatchGetImage` on that repository, so a policy the repository shares itself
-    /// with that explicitly DENIES this principal refuses the pull here exactly as it does
-    /// through the API (`crate::state::registry_pull::denied_manifest_pull`) — a registry
-    /// endpoint that served what the repository's policy denies would be a way around that
-    /// policy.
+    /// WHETHER the pull is served at all is the repository's own question, decided before
+    /// this is reached ([`Self::serve_registry_v2`]): a manifest read is `ecr:BatchGetImage`
+    /// on that repository, so a policy that explicitly denies this principal that call
+    /// refuses the pull.
     ///
     /// A `GET` of a reference under a registered pull through cache rule's prefix is the
     /// pull that CACHES the upstream image, through the one import this registry makes
@@ -603,16 +691,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         principal: &CredentialPrincipal,
         now: ::std::time::SystemTime,
     ) -> RtResponse {
-        // Decided before this store is locked, because the decision reads the policy the
-        // repository shares itself with.
-        if let Some(denied) = crate::state::registry_pull::denied_manifest_pull(
-            &*self.engine,
-            repository.region,
-            repository.name,
-            &principal.pulling(),
-        ) {
-            return registry_error(403, "DENIED", &denied);
-        }
         let identifier = addressed_image(reference);
         let accepted = accepted_media_types(req);
         let served = {
@@ -1147,10 +1225,15 @@ const NOT_FOUND_BODY: &str = "404 page not found\n";
 const NOT_AUTHORIZED_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The message a refusal of a credential this registry cannot read as one of its own
-/// carries: the same words ECR refuses an unauthenticated request with
-/// ([`NOT_AUTHORIZED_BODY`]), stated about the credential that WAS presented — this registry
-/// says only that it will not authorise the request, never what is wrong with the token.
-const DENIED_MESSAGE: &str = "Not Authorized";
+/// carries.
+///
+/// RECORDED: a well-formed Basic credential carrying a password this registry never minted
+/// is refused with exactly this sentence — fixed text with no variable parts — which is
+/// DISTINCT from the body of the no-credential refusal ([`NOT_AUTHORIZED_BODY`]): a client
+/// is told the token it presented is not one that authorises it, which is the signal to
+/// fetch another through `GetAuthorizationToken` rather than to configure a credential. This
+/// registry says only that much, never what is wrong with the token.
+const DENIED_MESSAGE: &str = "Your Authorization Token is invalid.";
 
 /// The challenge a request presenting no credential this registry honours is refused with: a
 /// `401` naming the scheme and the realm a client fetches a credential from, which is how

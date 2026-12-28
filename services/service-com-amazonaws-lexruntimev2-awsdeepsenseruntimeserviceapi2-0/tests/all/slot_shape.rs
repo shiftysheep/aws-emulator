@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The `shape` every reported slot carries: which of the slot's members the
-//! value a reader is after is IN.
+//! The `shape` a reported slot carries: the member it MARKS a reader's value as
+//! being in, where that is not the slot's own `value`.
 //!
-//! RULE: a slot this service reports a value for names the shape of that value —
-//! "when the `shape` value is `List`, it indicates that the `values` field
-//! contains a list of slot values. When the value is `Scalar`, it indicates that
-//! the `value` field contains a single value" (`Slot$shape`, whose target enum
-//! is `smithy_query(query="shape",shape="Shape")`: Scalar | List | Composite).
-//! So a slot holding a single value is `Scalar` beside the `value` that holds
-//! it, a slot holding a list of values is `List` beside the `values` that hold
-//! them, and each entry of such a list is itself a slot holding one value and so
-//! `Scalar` with its own `value`. A slot nothing has filled holds no value for a
-//! shape to describe and is the documented `null` of `Intent$slots`.
+//! RULE: `shape` points a reader after a slot's value past `value` — "when the
+//! `shape` value is `List`, it indicates that the `values` field contains a list
+//! of slot values" (`Slot$shape`, whose target enum is
+//! `smithy_query(query="shape",shape="Shape")`: Scalar | List | Composite) — so
+//! this service names the shape of exactly the slots whose value is NOT the
+//! single one in `value`: `List` beside the `values` of a slot holding a list of
+//! values. A slot holding one value carries that `value` ALONE, no shape and no
+//! list beside it, and so does each entry of a list, which is a slot holding one
+//! value of its own. A slot nothing has filled holds no value at all and is the
+//! documented `null` of `Intent$slots`.
 //!
 //! The rows span what the rule generalises over: the ARITY the bot authored for
 //! the slot (one slot of the intent single-valued, its sibling multi-valued),
@@ -62,9 +62,8 @@ const TOPPINGS_PROMPT: &str = "Which toppings?";
 /// may fill a slot by a word that is not the value it ends up holding.
 const TOP_RESOLUTION: &str = "TopResolution";
 
-/// The members of the modelled `Shape` enum this service reports a value under.
-const SCALAR: &str = "Scalar";
-/// See [`SCALAR`].
+/// The member of the modelled `Shape` enum this service marks a slot's values
+/// with, the slots holding them in `values` rather than in `value`.
 const LIST: &str = "List";
 
 /// One slot type of the fixture: its name and its declared values, each with the
@@ -264,15 +263,9 @@ fn members(entry: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Assert `entry` is a slot holding ONE value: the shape `Scalar`, the `value`
-/// that holds it, and no list of values.
+/// Assert `entry` is a slot holding ONE value: the `value` that holds it, and no
+/// member beside it — no shape and no list of values.
 fn assert_scalar(case: &str, where_: &str, entry: &Value, expected: &str) {
-    assert_eq!(
-        entry.pointer("/shape").and_then(Value::as_str),
-        Some(SCALAR),
-        "case {case:?} at {where_}: a slot holding one value is reported under the shape that \
-         says the value is in `value`, got {entry}"
-    );
     assert_eq!(
         entry
             .pointer("/value/interpretedValue")
@@ -282,17 +275,17 @@ fn assert_scalar(case: &str, where_: &str, entry: &Value, expected: &str) {
     );
     assert_eq!(
         members(entry),
-        ["shape".to_string(), "value".to_string()]
+        ["value".to_string()]
             .into_iter()
             .collect::<BTreeSet<String>>(),
-        "case {case:?} at {where_}: the value is in `value`, so the entry carries no list of \
-         values, got {entry}"
+        "case {case:?} at {where_}: the value is the single one in `value`, so the entry \
+         carries nothing beside it — no shape and no list of values, got {entry}"
     );
 }
 
-/// Assert `entry` is a slot holding a LIST of values: the shape `List`, the
-/// `values` that hold them, and each of those entries a `Scalar` slot of its
-/// own.
+/// Assert `entry` is a slot holding a LIST of values: the shape `List` that says
+/// where they are, the `values` that hold them, and each of those entries a slot
+/// holding its one value in its own `value`.
 fn assert_list(case: &str, where_: &str, entry: &Value, expected: &[&str]) {
     assert_eq!(
         entry.pointer("/shape").and_then(Value::as_str),
@@ -316,18 +309,12 @@ fn assert_list(case: &str, where_: &str, entry: &Value, expected: &[&str]) {
     );
     for (index, held) in values.iter().enumerate() {
         assert_eq!(
-            held.pointer("/shape").and_then(Value::as_str),
-            Some(SCALAR),
-            "case {case:?} at {where_}: entry {index} of the list holds one value, so it is \
-             itself Scalar, got {held}"
-        );
-        assert_eq!(
             members(held),
-            ["shape".to_string(), "value".to_string()]
+            ["value".to_string()]
                 .into_iter()
                 .collect::<BTreeSet<String>>(),
             "case {case:?} at {where_}: entry {index} of the list holds its one value in \
-             `value`, got {held}"
+             `value` and names no shape beside it, got {held}"
         );
     }
 }
@@ -348,11 +335,12 @@ async fn stored(emulator: &Emulator, bot: &Bot, session: &str, case: &str) -> Va
         .unwrap_or_else(|| panic!("case {case:?}: GetSession reports the session state"))
 }
 
-/// Every filled slot names the shape its value is in — `Scalar` for the one the
-/// bot authored single-valued, `List` for its multi-valued sibling and `Scalar`
-/// for each entry of that list — whatever filled it, and in the state read back.
+/// A filled slot names a shape exactly where its value is not the single one in
+/// `value` — nothing for the slot the bot authored single-valued, `List` for its
+/// multi-valued sibling and nothing for each entry of that list — whatever filled
+/// it, and in the state read back.
 #[tokio::test]
-async fn a_filled_slot_names_the_shape_its_value_is_in() {
+async fn a_filled_slot_names_a_shape_only_where_its_value_is_not_in_value() {
     let emulator = Emulator::new();
     let bot = flatbread_bot(&emulator).await;
 

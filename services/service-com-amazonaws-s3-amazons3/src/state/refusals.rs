@@ -68,6 +68,23 @@ pub fn no_such_upload_message(bucket: &str) -> &'static str {
     surface_worded_message(NO_SUCH_UPLOAD_CODE, Some(bucket)).unwrap_or(NO_SUCH_UPLOAD_MESSAGE)
 }
 
+/// [`NO_SUCH_UPLOAD_MESSAGE`] as a PART-SCOPED read words it: the same condition about the same
+/// id, ending "aborted or deleted" where every other multipart call ends "aborted or completed".
+///
+/// Recorded behaviour of that one read: the general purpose endpoint words this class per
+/// operation, and the model can say nothing about it (the shape declares no members and carries
+/// the Zonal prose, [`DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE`]). Fixed text in full, like the
+/// sentence above: no bucket, key, upload id or part number is interpolated into it. The handler
+/// that answers it is what words it, because the sentence belongs to the OPERATION and the
+/// serializer sees only the code.
+pub const PART_READ_NO_SUCH_UPLOAD_MESSAGE: &str = "The specified upload does not exist. The \
+                                                    upload ID may be invalid, or the upload may \
+                                                    have been aborted or deleted.";
+
+/// The status every entry of the `NoSuchUpload` class is answered under — HTTP 404, the
+/// `httpError` the shape itself declares.
+pub const NO_SUCH_UPLOAD_STATUS: u16 = 404;
+
 /// The wire codes whose sentence the DIRECTORY bucket surface words differently from the
 /// general purpose one, each paired with the directory-bucket wording. The general purpose
 /// wording is the one documented for the code
@@ -512,6 +529,27 @@ pub fn invalid_header_value_message(header: &str) -> String {
     format!("Value for {header} header is invalid.")
 }
 
+/// The `<Message>` S3 sends for a request HEADER bound to a SIZE whose value is no count at
+/// all, and the one it sends for a count BELOW ZERO.
+///
+/// One sentence each for every such header, naming the HEADER the caller has to change and the
+/// text it carried — which is what tells a caller with several of them which value to re-spell,
+/// the size headers carrying no `<ArgumentName>` pair. Recorded behaviour for the size a
+/// completion declares the assembled object with ([`crate::state::MP_OBJECT_SIZE_HEADER`]);
+/// stated here, beside [`invalid_header_value_message`], so a header's two faults cannot be
+/// worded in two places.
+pub fn unreadable_size_header_message(header: &str, value: &str) -> String {
+    format!("Value for {header} header is invalid: '{value}'")
+}
+
+/// See [`unreadable_size_header_message`] — a size "is the expected total object size"
+/// (`CompleteMultipartUploadRequest$MpuObjectSize`), a count of bytes, so a negative one
+/// describes no object and the sentence says so rather than reporting a mismatch against what
+/// the parts came to.
+pub fn negative_size_header_message(header: &str, value: &str) -> String {
+    format!("Value for {header} header is less than zero: '{value}'")
+}
+
 /// The `<Message>` the PART-SCOPED read sends — with [`INVALID_ARGUMENT_CODE`] rather than
 /// [`INVALID_REQUEST_CODE`] — for a request HEADER whose value it cannot use at all.
 ///
@@ -569,7 +607,15 @@ pub const BOOLEAN_ARGUMENT_MESSAGE: &str = "Value should be either 'true' or 'fa
 /// size-valued conditional header with and whether the operation refuses it, so the two can
 /// never disagree; the same role [`states_a_boolean`] plays for a boolean-valued one.
 pub fn states_an_object_size(value: &str) -> bool {
-    value.parse::<i64>().is_ok()
+    stated_object_size(value).is_some()
+}
+
+/// The SIZE in bytes `value` states, or `None` for text that states none — the one place that
+/// text is read, so the judgement [`states_an_object_size`] makes and the one a handler makes of
+/// the same header (`crate::ops::complete_multipart_upload`, which also reports a count BELOW
+/// ZERO) read it once and identically.
+pub fn stated_object_size(value: &str) -> Option<i64> {
+    value.parse::<i64>().ok()
 }
 
 /// Whether `value` states a PAGE BOUND larger than the member it is bound to can hold.
@@ -1334,6 +1380,61 @@ pub const MALFORMED_XML_MESSAGE: &str =
     "The XML you provided was not well-formed or did not validate against our published \
      schema";
 
+/// The code S3 answers an `AccelerateConfiguration` that states no transfer acceleration
+/// state with: `IllegalAccelerateConfigurationException`, under HTTP 400 (recorded behaviour
+/// of such a put; S3's published error list carries no entry for it).
+///
+/// Distinct from [`MALFORMED_XML_CODE`]: `AccelerateConfiguration$Status` is OPTIONAL
+/// (`smithy_query(query="shape",shape="AccelerateConfiguration")`), so a container naming no
+/// state validates against the published schema and what is wrong with it is that it asks for
+/// no state at all — which S3 reports by naming the element the configuration owes rather than
+/// by reporting the document as one that does not validate.
+pub const ILLEGAL_ACCELERATE_CONFIGURATION_CODE: &str = "IllegalAccelerateConfigurationException";
+
+/// The `<Message>` S3 sends with [`ILLEGAL_ACCELERATE_CONFIGURATION_CODE`]: fixed text naming
+/// the element the configuration has to state, with nothing of the request in it.
+pub const ILLEGAL_ACCELERATE_CONFIGURATION_MESSAGE: &str =
+    "The Accelerate element must be specified";
+
+/// The HTTP status [`ILLEGAL_ACCELERATE_CONFIGURATION_CODE`] is rendered with: 400, the status
+/// every refusal of a configuration S3 cannot apply carries.
+pub const ILLEGAL_ACCELERATE_CONFIGURATION_STATUS: u16 = 400;
+
+/// The `<ArgumentName>` S3 names the class a bucket's DEFAULT storage class configuration
+/// states by: `StorageClass` (recorded behaviour of a put naming a class outside the pair that
+/// configuration accepts).
+///
+/// The sentence beside it states the RULE alone ([`INVALID_DEFAULT_STORAGE_CLASS_MESSAGE`]), so
+/// this pair — with the class as the document spelled it — is the only part of the refusal that
+/// says which value the caller must change.
+pub const DEFAULT_STORAGE_CLASS_ARGUMENT: &str = "StorageClass";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a default storage class outside
+/// the pair that configuration accepts (`BucketDefaultStorageClass`, whose values are
+/// `STANDARD` and `INTELLIGENT_TIERING` — the wider `StorageClass` vocabulary is not this
+/// member's): fixed text about the KIND of value that is not valid, the class itself travelling
+/// in the `<ArgumentValue>` beside it.
+pub const INVALID_DEFAULT_STORAGE_CLASS_MESSAGE: &str =
+    "The storage class specified is not valid for default storage class configuration.";
+
+/// Whether `class` is refused as the ARGUMENT it is rather than as a document that does not
+/// validate, for the class a bucket's DEFAULT storage class configuration states.
+///
+/// Two faults wear one element. A value naming a storage class this service HAS
+/// (`StorageClass`, whose vocabulary is wider than this configuration's) that this
+/// configuration does not accept is a class the caller must CHANGE: the document validates as a
+/// document and it is the class that is not one this subresource takes, which S3 reports as an
+/// invalid argument under [`INVALID_DEFAULT_STORAGE_CLASS_MESSAGE`]. Text naming no storage
+/// class of this service at all is outside the vocabulary the published schema declares for the
+/// element, so what did not validate is the DOCUMENT, which is [`MALFORMED_XML_CODE`] — the same
+/// split S3 makes for the target class of a lifecycle transition, and recorded behaviour of both
+/// puts.
+#[must_use]
+pub fn default_storage_class_is_unaccepted(class: &str) -> bool {
+    !crate::ops::types::BUCKET_DEFAULT_STORAGE_CLASS_VALUES.contains(&class)
+        && crate::ops::types::STORAGE_CLASS_VALUES.contains(&class)
+}
+
 /// The code S3 answers an analytics configuration document that names no storage class
 /// analysis with: `MissingStorageClassAnalysis`, under HTTP 400.
 ///
@@ -1974,11 +2075,32 @@ pub fn withholds_part_number(value: &str) -> bool {
 pub const RANGE_AND_PART_NUMBER_MESSAGE: &str =
     "Cannot specify both Range header and partNumber query parameter";
 
-/// The request field a `Range` header refused on a COPY is reported against — the header as
-/// HTTP spells it, which is how S3's `InvalidArgument` document names it: no member of a copy
-/// binds it (`smithy_query(query="operation",operation="CopyObject")` binds no `Range`), so
-/// the header's own name is the whole of what the caller has to drop.
+/// The request field a `Range` header S3 refuses is reported against — the header as HTTP
+/// spells it, which is how S3's `InvalidArgument` document names it: on a COPY no member binds
+/// it at all (`smithy_query(query="operation",operation="CopyObject")` binds no `Range`), so
+/// the header's own name is the whole of what that refusal can point at.
 pub const RANGE_ARGUMENT: &str = "Range";
+
+/// The same field as a PART-SCOPED read reports it: the header name in the LOWER CASE spelling,
+/// which is how S3's `InvalidArgument` document names it for that one read (recorded
+/// behaviour), where the whole-object surfaces name it as [`RANGE_ARGUMENT`] spells it.
+///
+/// The two spellings are the same header — the `@httpHeader` the read binds its range from
+/// (`smithy_query(query="operation",operation="GetPart")` reports
+/// `Range: {httpHeader: "Range"}`) — named as each surface's own document names it; a caller
+/// re-spells the same header either way, field names being case-insensitive in HTTP.
+pub const PART_READ_RANGE_ARGUMENT: &str = "range";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a `Range` header that states no
+/// ONE span of what the read addresses: several ranges at once, or a specifier that is no range
+/// at all.
+///
+/// Fixed text stating that the range asked for is not a valid one, with nothing of the request
+/// in it — the header and the value it carried travel in the `<ArgumentName>` /
+/// `<ArgumentValue>` pair of the same document. It is not [`INVALID_RANGE_MESSAGE`], which is
+/// about a well-formed range the representation cannot satisfy: this one is about a value that
+/// states no range to satisfy.
+pub const UNREADABLE_RANGE_MESSAGE: &str = "The requested range is not valid.";
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a COPY that carries a `Range`
 /// header.
@@ -2872,12 +2994,14 @@ pub const INVALID_CONFIG_ID_PATTERN_MESSAGE: &str =
 /// the wire refusal states it, and [`configuration_id_fault`] is the one reading of it.
 pub const CONFIGURATION_ID_PATTERN: &str = r"^[a-zA-Z0-9\-_.]+$";
 
-/// The code S3 answers a call on a bucket configuration that states NO id it could identify
-/// one by: `InvalidConfigurationId`, under HTTP 400.
+/// The code S3 answers a call on a bucket configuration whose id it could identify none by:
+/// `InvalidConfigurationId`, under HTTP 400.
 ///
-/// Distinct from [`INVALID_CONFIG_ID_CODE`], which reports an id that WAS stated and broke a
-/// rule about its spelling: with no id at all there is no configuration to report a rule
-/// against, so S3 names the id itself as the thing that is not one.
+/// Distinct from [`INVALID_CONFIG_ID_CODE`], which is what a PUT of such a configuration reports
+/// an id that WAS stated and broke a rule about its spelling against: a put states the id a
+/// configuration is RECORDED under, so S3 names the rule that id broke, where a call that
+/// ADDRESSES one by an id outside the rule names no configuration at all and is told the id
+/// itself is not one (`crate::service::configuration_id` is where that reading lives).
 pub const INVALID_CONFIGURATION_ID_CODE: &str = "InvalidConfigurationId";
 
 /// See [`INVALID_CONFIGURATION_ID_CODE`] — the fixed text S3 sends for that condition,

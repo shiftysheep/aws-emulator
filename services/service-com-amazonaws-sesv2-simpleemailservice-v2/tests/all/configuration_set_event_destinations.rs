@@ -77,6 +77,35 @@ impl EventDestinations for Ses {
     }
 }
 
+/// `definition` with a destination object added where it names none.
+///
+/// An `EventDestinationDefinition` names exactly ONE place the configuration set's events
+/// are delivered to, so a definition naming none is refused
+/// ([`crate::event_destination_target_count`] pins that rule): a case whose subject is
+/// something else — a name, an event type, which set holds what — states the smallest
+/// destination object this service accepts, a CloudWatch destination declaring one legal
+/// dimension, and says nothing more about it.
+///
+/// Shared with the sibling suites of this test target, so every such case carries the same
+/// one.
+pub(crate) fn with_destination(definition: Value) -> Value {
+    let mut members = definition
+        .as_object()
+        .expect("an event-destination definition is a JSON object")
+        .clone();
+    if !members.keys().any(|member| member.ends_with("Destination")) {
+        members.insert(
+            "CloudWatchDestination".to_string(),
+            json!({"DimensionConfigurations": [{
+                "DimensionName": "campaign",
+                "DimensionValueSource": "MESSAGE_TAG",
+                "DefaultDimensionValue": "none",
+            }]}),
+        );
+    }
+    Value::Object(members)
+}
+
 /// The reported destinations of `set`, which must be a 200.
 ///
 /// Shared with the sibling suites of this test target, so every case reads a set's
@@ -424,7 +453,7 @@ async fn destinations_accumulate_under_one_set_and_a_duplicate_name_is_refused()
     // The destination name identifies the destination WITHIN the set, so the second
     // create of a name the set already holds is the modelled duplicate refusal.
     let duplicate = ses
-        .create_destination(set, expected_names[0], json!({"Enabled": true}))
+        .create_destination(set, expected_names[0], with_destination(json!({"Enabled": true})))
         .await;
     assert_eq!(
         duplicate.status,
@@ -553,7 +582,7 @@ async fn a_set_the_account_does_not_hold_is_refused_as_not_found() {
         for (case, reply) in [
             (
                 "CreateConfigurationSetEventDestination",
-                ses.create_destination(missing, "d", json!({"Enabled": true}))
+                ses.create_destination(missing, "d", with_destination(json!({"Enabled": true})))
                     .await,
             ),
             (
@@ -622,7 +651,7 @@ async fn a_name_or_enum_value_outside_its_documented_rule_is_refused() {
         for (case, reply) in [
             (
                 "CreateConfigurationSetEventDestination",
-                ses.create_destination(&name, "d", json!({"Enabled": true}))
+                ses.create_destination(&name, "d", with_destination(json!({"Enabled": true})))
                     .await,
             ),
             (
@@ -653,15 +682,15 @@ async fn a_name_or_enum_value_outside_its_documented_rule_is_refused() {
     for (case, definition) in [
         (
             "an event type that is not a modelled value",
-            json!({"MatchingEventTypes": ["SENT"]}),
+            with_destination(json!({"MatchingEventTypes": ["SENT"]})),
         ),
         (
             "a modelled event type in the wrong case",
-            json!({"MatchingEventTypes": ["send"]}),
+            with_destination(json!({"MatchingEventTypes": ["send"]})),
         ),
         (
             "one bad event type beside good ones",
-            json!({"MatchingEventTypes": ["SEND", "DELIVERED", "BOUNCE"]}),
+            with_destination(json!({"MatchingEventTypes": ["SEND", "DELIVERED", "BOUNCE"]})),
         ),
         (
             "a dimension value source that is not a modelled value",
@@ -849,7 +878,7 @@ async fn a_destination_the_set_does_not_hold_is_refused_as_not_found() {
     create_set(&ses, empty_set).await;
     let present = "kept";
     assert_eq!(
-        ses.create_destination(set, present, json!({"Enabled": true}))
+        ses.create_destination(set, present, with_destination(json!({"Enabled": true})))
             .await
             .status,
         200,
@@ -859,7 +888,7 @@ async fn a_destination_the_set_does_not_hold_is_refused_as_not_found() {
     // about the operation refusing everything.
     let removed = "removed";
     assert_eq!(
-        ses.create_destination(set, removed, json!({"Enabled": false}))
+        ses.create_destination(set, removed, with_destination(json!({"Enabled": false})))
             .await
             .status,
         200,

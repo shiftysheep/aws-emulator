@@ -724,7 +724,12 @@ async fn a_privileged_build_action_pushes_the_image_its_commands_built() {
         "PutImage",
         &json!({
             "repositoryName": "pdi-source",
-            "imageManifest": json!({"schemaVersion": 2, "marker": "pdi"}).to_string(),
+            "imageManifest": json!({
+                "schemaVersion": 2,
+                "layers": [{"size": 1}],
+                "marker": "pdi",
+            })
+            .to_string(),
             "imageTag": "latest",
         }),
     )

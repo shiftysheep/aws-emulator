@@ -18,8 +18,8 @@
 //!   either out is refused naming the missing member;
 //! * a resource-policy statement renders a principal the way the policy language
 //!   writes it: the wildcard as the bare string `"*"`, a named account as an
-//!   Amazon Web Services principal under `AWS`, spelled as that account's root
-//!   ARN.
+//!   Amazon Web Services principal under `AWS`, spelled as the bare account id
+//!   the grant carried.
 //!
 //! Each table spans the class rather than one case: the rows differ along which
 //! operation addresses the resource and which member of the body is wrong, along
@@ -329,19 +329,19 @@ async fn a_policy_statement_renders_the_principal_the_policy_language_writes() {
     // (case, the Principal granted, the member the statement must render).
     // `PutPermission$Principal`'s modelled pattern is `^(\d{12}|\*)$`, so the
     // rows are the wildcard and account ids — including one the issue did not
-    // cite. An account is named by its root ARN, the spelling a policy store
-    // holds a whole account in; the wildcard stays the bare string.
+    // cite. An account is named by the bare id the grant carried; the wildcard
+    // stays the bare string.
     let rows: Vec<(&str, &str, Value)> = vec![
         ("every account", "*", json!("*")),
         (
             "this account",
             engine::emulator_account_id(),
-            json!({ "AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id()) }),
+            json!({ "AWS": engine::emulator_account_id() }),
         ),
         (
             "another account",
             "210987654321",
-            json!({ "AWS": "arn:aws:iam::210987654321:root" }),
+            json!({ "AWS": "210987654321" }),
         ),
     ];
 

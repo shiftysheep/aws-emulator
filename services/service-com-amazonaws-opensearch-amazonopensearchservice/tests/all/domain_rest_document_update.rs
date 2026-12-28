@@ -475,8 +475,8 @@ async fn the_update_route_refuses_what_the_engine_refuses_and_stores_nothing_for
             "illegal_argument_exception",
         ),
         (
-            "a scripted update, which this cluster runs no code for",
-            json!({ "script": { "source": "ctx._source.attempts += 1" } }),
+            "a scripted update whose language this cluster registers no engine for",
+            json!({ "script": { "source": "ctx._source.attempts += 1", "lang": "expression" } }),
             400,
             "illegal_argument_exception",
         ),

@@ -27,9 +27,9 @@
 
 use serde_json::json;
 
-use super::emulator::{code, message, text, Emulator};
+use super::emulator::{code, message, progress, text, Emulator, STATUS_FAILED};
 use super::refusal_wording::{
-    assert_handler_not_found, generic_not_found, handler_failure, relayed_call,
+    assert_handler_not_found, generic_not_found, handler_failure, inert_patch, relayed_call,
 };
 
 /// The type whose handler reports an absence as its own bare diagnosis.
@@ -40,6 +40,15 @@ const KEY_PAIR_DIAGNOSIS: &str = "NotFound";
 
 /// The type whose handler relays Amazon API Gateway's own answer.
 const REST_API: &str = "AWS::ApiGateway::RestApi";
+
+/// A second type whose handler relays an owning service's own answer: an AWS AppConfig
+/// application, which that service addresses by the id it minted and the account the lookup was
+/// scoped to.
+const APPLICATION: &str = "AWS::AppConfig::Application";
+
+/// The name that service's SDK client carries, which its rendering of an exception names the
+/// service by.
+const APPCONFIG_CLIENT: &str = "AppConfig";
 
 /// The name that service's SDK client carries, which its rendering of an exception names the
 /// service by.
@@ -197,6 +206,132 @@ async fn a_handler_that_relays_its_clients_rendering_carries_the_owning_services
     assert_eq!(
         status, 200,
         "the api that exists must read, got {status} with body {body:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_absent_application_relays_the_owning_services_own_sentence_about_it() {
+    let emulator = Emulator::with_appconfig();
+    let held = emulator
+        .provision(APPLICATION, &json!({ "Name": "diagnosis-held-application" }))
+        .await;
+    // One application removed by its PRIMARY identifier, and one removed by the NAME its schema
+    // publishes as a secondary identifier — so the rows cover both references a delete may name
+    // the application by, and the read that follows each names the id that service minted.
+    let removed = emulator
+        .provision(APPLICATION, &json!({ "Name": "diagnosis-removed-application" }))
+        .await;
+    emulator.delete_and_settle(APPLICATION, &removed).await;
+    let removed_by_name = emulator
+        .provision(APPLICATION, &json!({ "Name": "diagnosis-named-application" }))
+        .await;
+    emulator
+        .delete_and_settle(
+            APPLICATION,
+            &json!({ "Name": "diagnosis-named-application" }).to_string(),
+        )
+        .await;
+
+    // The account the relayed sentence scopes the lookup to, read from the one place every
+    // answer of this emulator reads it from.
+    let account = engine::emulator_account_id();
+    // The status the OWNING service's own API answers a read of a record it does not hold with,
+    // read THERE rather than stated as a number of this suite's own.
+    let (downstream_status, _) = emulator
+        .appconfig("GET", &format!("/applications/{removed}"), None)
+        .await;
+
+    // (case, the reference the request carries)
+    let rows: Vec<(&str, String)> = vec![
+        ("the id of an application this case deleted", removed.clone()),
+        (
+            "the id of an application this case deleted by its name",
+            removed_by_name.clone(),
+        ),
+        ("an id nothing was ever minted for", "zzzzzzz".to_string()),
+    ];
+    for (row, reference) in rows {
+        // Every surface that reports a handler verdict about this resource: the two
+        // SYNCHRONOUS operations, which carry the whole verdict in the exception's `Message`,
+        // and the ASYNCHRONOUS delete, which carries the handler's own diagnostic in
+        // `StatusMessage`.
+        let mut stated = Vec::new();
+        for (operation, (status, body)) in [
+            ("GetResource", emulator.get(APPLICATION, &reference).await),
+            (
+                "UpdateResource",
+                emulator
+                    .update(APPLICATION, &reference, &inert_patch(), None)
+                    .await,
+            ),
+        ] {
+            let case = format!("{row} ({operation})");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+            );
+            assert_eq!(
+                code(&body),
+                "ResourceNotFoundException",
+                "case {case:?}: expected a ResourceNotFoundException, got {:?}",
+                code(&body)
+            );
+            let (detail, handler_error_code, _) =
+                handler_failure(&message(&body), APPLICATION, &case);
+            assert_eq!(
+                handler_error_code, "NotFound",
+                "case {case:?}: expected the NotFound handler error code, got \
+                 {handler_error_code:?}"
+            );
+            stated.push((case, detail));
+        }
+        let case = format!("{row} (DeleteResource)");
+        let (status, body) = emulator.delete(APPLICATION, &reference).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body:?}"
+        );
+        let failed = emulator
+            .terminal(&text(&progress(&body), "RequestToken"))
+            .await;
+        assert_eq!(
+            text(&failed, "OperationStatus"),
+            STATUS_FAILED,
+            "case {case:?}: the delete of an absent application must fail, got {failed:?}"
+        );
+        stated.push((case, text(&failed, "StatusMessage")));
+
+        for (case, detail) in stated {
+            let relayed = relayed_call(&detail, &case);
+            assert_eq!(
+                (
+                    relayed.sentence.as_str(),
+                    relayed.service.as_str(),
+                    relayed.status,
+                    relayed.attempts,
+                ),
+                (
+                    format!(
+                        "Application with Id {reference} could not be found for account \
+                         {account}."
+                    )
+                    .as_str(),
+                    APPCONFIG_CLIENT,
+                    downstream_status,
+                    1,
+                ),
+                "case {case:?}: expected the owning service's own answer inside its client's \
+                 account of the refused call, got {detail:?}"
+            );
+        }
+    }
+
+    // The control: the application that IS there reads under the id that service minted, so
+    // each refusal above is a lookup's answer rather than a blanket one.
+    let (status, body) = emulator.get(APPLICATION, &held).await;
+    assert_eq!(
+        status, 200,
+        "the application that exists must read, got {status} with body {body:?}"
     );
 }
 

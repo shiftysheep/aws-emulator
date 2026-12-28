@@ -18,13 +18,14 @@
 //! every later read of the job report the destination in force rather than echoing the
 //! request or leaving the member unset.
 //!
-//! A job's `status` is read off the CLOCK rather than stored:
+//! A job's `status` is read off the CLOCK and its own RUN rather than stored:
 //! `StartBatchEvaluation` answers 202 Accepted, so a job that was just started is still
 //! `PENDING`, is `IN_PROGRESS` once [`BATCH_EVALUATION_TRANSITION_SPAN`] has passed and
-//! has run to its end one [`BATCH_EVALUATION_RUN_SPAN`] after the start, with no call needed
-//! to make it so ([`BatchEvaluationRecord::status_as_of`]). Nothing is slept for and nothing is
+//! has run to its end once [`BATCH_EVALUATION_RUN_SPAN`] has passed AND the run that evaluates
+//! its sessions has finished, with no call needed to make it so
+//! ([`BatchEvaluationRecord::status_as_of`]). Nothing is slept for and nothing is
 //! written by a read: the instants a transition falls due follow from the instant the
-//! job was started.
+//! job was started and from what its run has got through.
 //!
 //! WHAT THE JOB ACTUALLY DOES is carried out by its own run ([`super::run_batch_evaluation`]),
 //! which the start sets going: the agent sessions the data source holds are read out of the log
@@ -409,6 +410,17 @@ pub struct BatchEvaluationRecord {
     /// this one ([`super::decrypt_denial`]).
     pub data_key_ciphertext: Option<Vec<u8>>,
     pub created_at: SystemTime,
+    /// The instant this job's own RUN finished — the run that discovers the sessions, rates
+    /// them, writes the results where the output configuration says they go and records what it
+    /// evaluated on the job ([`super::run_batch_evaluation`]) — and `None` while that run is
+    /// still going.
+    ///
+    /// It is what the job's SETTLING waits for beside the clock ([`Self::finished_at`]): a job
+    /// reports a terminal status only once the work it accepted has really been carried out, so
+    /// a client that polls for that status and then reads the counters or the destination log
+    /// group finds the sessions counted and the results written rather than a finished job with
+    /// nothing behind it.
+    pub run_finished_at: Option<SystemTime>,
     /// The instant a `StopBatchEvaluation` asked for this job to stop, or `None` while
     /// none has: the stop is what takes the job off the run's own clock
     /// ([`Self::status_as_of`]).
@@ -459,6 +471,7 @@ impl BatchEvaluationRecord {
             kms_key_arn,
             data_key_ciphertext: None,
             created_at,
+            run_finished_at: None,
             stop_requested_at: None,
             seq,
         }
@@ -472,9 +485,32 @@ impl BatchEvaluationRecord {
 
     /// The instant this job has run to its end, read the same way as
     /// [`Self::running_at`]: one whole run span after it was started, which is one more
-    /// transition span after it started running.
+    /// transition span after it started running — and never before the job's own RUN has
+    /// finished ([`Self::run_finished_at`]), however long that takes.
+    ///
+    /// BOTH have to have happened. The span is what the clock OWES a job this emulator accepted
+    /// 202 Accepted (so a caller reading the job straight back still sees it on its way), and the
+    /// run is the work the job was accepted FOR: a job whose run is still discovering sessions,
+    /// rating them or writing its results has not run to its end, and reporting it as finished
+    /// would let a client that polled for that status read counters and a destination log group
+    /// the run has not filled in yet.
+    ///
+    /// A run that has not reported at all is waited for only as long as a run can last: it is
+    /// bounded by its own ceiling ([`super::BATCH_EVALUATION_RUN_CEILING`]), so once the span and
+    /// that ceiling have both passed the run is over however it ended, and the job settles rather
+    /// than reporting work in progress for ever.
     pub fn finished_at(&self) -> Option<SystemTime> {
-        self.created_at.checked_add(BATCH_EVALUATION_RUN_SPAN)
+        let owed = self.created_at.checked_add(BATCH_EVALUATION_RUN_SPAN)?;
+        let Some(run_finished_at) = self.run_finished_at else {
+            return owed.checked_add(super::BATCH_EVALUATION_RUN_CEILING);
+        };
+        Some(owed.max(run_finished_at))
+    }
+
+    /// Record that this job's own run finished at `now`, which is what lets the job settle
+    /// ([`Self::finished_at`]).
+    pub fn record_run_finished(&mut self, now: SystemTime) {
+        self.run_finished_at = Some(now);
     }
 
     /// The instant this job has stopped, read the same way as [`Self::running_at`]: one
@@ -485,9 +521,10 @@ impl BatchEvaluationRecord {
     }
 
     /// This job's `BatchEvaluationStatus` at `now`: `PENDING` until it starts running,
-    /// `IN_PROGRESS` while it is, and `COMPLETED` once it has run to its end. Read off
-    /// the stored start instant and the clock, so a report of the job states the
-    /// transition that was already due without writing anything.
+    /// `IN_PROGRESS` while it is, and `COMPLETED` once it has run to its end
+    /// ([`Self::finished_at`], which is the clock's span AND the job's own run). Read off the
+    /// stored start instant, the run's own record and the clock, so a report of the job states
+    /// the transition that was already due without writing anything.
     ///
     /// A job a stop was asked for is on the STOP's clock instead, from the instant that
     /// call was served: `STOPPING` until one span has passed and `STOPPED` after it. The
@@ -827,5 +864,173 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         self.batch_evaluation_idempotency
             .retain(|_, held| held != &removed.batch_evaluation_id);
         Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::ops::types::{CloudWatchLogsSource, Evaluator};
+
+    /// A job started at `created_at`, as `StartBatchEvaluation` leaves one: accepted, with its
+    /// run still to be carried out.
+    fn started_job(created_at: SystemTime) -> BatchEvaluationRecord {
+        BatchEvaluationRecord::started(
+            1,
+            "us-east-1",
+            "nightly".to_string(),
+            None,
+            DataSourceConfig::cloudWatchLogs(CloudWatchLogsSource {
+                service_names: vec!["checkout-agent".to_string()],
+                log_group_names: Some(vec!["/acme/agents".to_string()]),
+                log_group_name_prefixes: None,
+                filter_config: None,
+            }),
+            Some(vec![Evaluator {
+                evaluator_id: "Builtin.TrajectoryExactOrderMatch".to_string(),
+            }]),
+            None,
+            None,
+            None,
+            None,
+            0,
+            None,
+            None,
+            created_at,
+        )
+    }
+
+    /// An instant well clear of the epoch, so a case can read a job before and after its start.
+    fn at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+    }
+
+    /// RULE: a job settles only once BOTH the span the clock owes its acceptance has passed and
+    /// the run it was accepted for is over — so the status is `PENDING` until it starts running,
+    /// `IN_PROGRESS` for as long as either is still owed, and terminal from the later of the two
+    /// instants; a run that reports nothing at all is waited for no longer than a run can last
+    /// ([`crate::state::BATCH_EVALUATION_RUN_CEILING`]).
+    #[test]
+    fn a_job_settles_once_the_span_has_passed_and_its_run_is_over() {
+        let started_at = at();
+        // How long a job whose run reports nothing is `IN_PROGRESS` for at the outside: the span
+        // plus the ceiling a run is bounded by.
+        let outside_millis = u64::try_from(
+            (BATCH_EVALUATION_RUN_SPAN + crate::state::BATCH_EVALUATION_RUN_CEILING).as_millis(),
+        )
+        .expect("a span of milliseconds");
+        // (case, how far past the start the job is read, how far past the start its run
+        // finished — `None` for a run that is still going — and the status that reads as)
+        let rows: &[(&str, u64, Option<u64>, &str)] = &[
+            ("just started, nothing run yet", 0, None, BATCH_EVALUATION_STATUS_PENDING),
+            (
+                "just started, with a run that is already over",
+                0,
+                Some(0),
+                BATCH_EVALUATION_STATUS_PENDING,
+            ),
+            (
+                "at the first span, with its run over",
+                1_500,
+                Some(10),
+                BATCH_EVALUATION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "at the end of the span, with its run over",
+                3_000,
+                Some(10),
+                BATCH_EVALUATION_STATUS_COMPLETED,
+            ),
+            (
+                "at the end of the span, with its run still going",
+                3_000,
+                None,
+                BATCH_EVALUATION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "inside the ceiling a run is bounded by, with its run still going",
+                outside_millis - 1,
+                None,
+                BATCH_EVALUATION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "past that ceiling, with a run that reported nothing",
+                outside_millis,
+                None,
+                BATCH_EVALUATION_STATUS_COMPLETED,
+            ),
+            (
+                "past the span, with a run that finished after it",
+                4_000,
+                Some(10_000),
+                BATCH_EVALUATION_STATUS_IN_PROGRESS,
+            ),
+            (
+                "past a run that finished after the span",
+                10_000,
+                Some(10_000),
+                BATCH_EVALUATION_STATUS_COMPLETED,
+            ),
+        ];
+        for (case, read_at_millis, run_over_millis, expected) in rows {
+            let mut job = started_job(started_at);
+            if let Some(over) = run_over_millis {
+                job.record_run_finished(started_at + Duration::from_millis(*over));
+            }
+            let now = started_at + Duration::from_millis(*read_at_millis);
+            let status = job.status_as_of(now);
+            assert_eq!(
+                status, *expected,
+                "case {case:?}: expected the status {expected:?} at {read_at_millis}ms past the \
+                 start, got {status:?}"
+            );
+        }
+    }
+
+    /// RULE: a job that reports a terminal status reports the sessions its run evaluated as
+    /// completed, and one whose run has not finished reports none of them completed — the two
+    /// halves of one report cannot disagree about whether the work is done.
+    #[test]
+    fn a_settled_job_reports_the_sessions_its_run_evaluated() {
+        let started_at = at();
+        let evaluated = ["sess-a".to_string(), "sess-b".to_string()];
+        // (case, how far past the start the job is read, whether its run is over)
+        let rows: &[(&str, u64, bool)] = &[
+            ("read while the run is still going", 3_000, false),
+            ("read once the run is over", 3_000, true),
+        ];
+        for (case, read_at_millis, run_over) in rows {
+            let mut job = started_job(started_at);
+            job.evaluated_sessions = evaluated.to_vec();
+            if *run_over {
+                job.record_run_finished(started_at + Duration::from_millis(10));
+            }
+            let now = started_at + Duration::from_millis(*read_at_millis);
+            let results = job.evaluation_results_as_of(now);
+            let terminal = batch_evaluation_status_is_terminal(job.status_as_of(now));
+            assert_eq!(
+                terminal, *run_over,
+                "case {case:?}: expected a terminal status only for a job whose run is over, \
+                 got {:?}",
+                job.status_as_of(now)
+            );
+            let completed = if *run_over {
+                i32::try_from(evaluated.len()).ok()
+            } else {
+                Some(0)
+            };
+            assert_eq!(
+                results.number_of_sessions_completed, completed,
+                "case {case:?}: expected {completed:?} of the job's sessions completed, got \
+                 {results:?}"
+            );
+            assert_eq!(
+                results.total_number_of_sessions,
+                i32::try_from(evaluated.len()).ok(),
+                "case {case:?}: expected the sessions the run evaluated to be this job's total, \
+                 got {results:?}"
+            );
+        }
     }
 }

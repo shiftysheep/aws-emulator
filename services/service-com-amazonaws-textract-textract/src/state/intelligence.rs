@@ -37,7 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    BlueprintFilter, BlueprintItem, BlueprintSummary, CustomConfiguration,
+    AccessDeniedException, BlueprintFilter, BlueprintItem, BlueprintSummary, CustomConfiguration,
     EncryptionConfiguration, ExtractionConfiguration, GenerativeConfiguration, ProjectFilter,
     ProjectSummary, ResourceNotFoundException, SensitiveDataConfiguration, SplitterConfiguration,
     ValidationException,
@@ -158,6 +158,20 @@ pub const BLUEPRINT_NOT_FOUND_MESSAGE: &str = "The requested blueprint was not f
 /// that is the resource the sentence names.
 pub const BLUEPRINT_VERSION_NOT_FOUND_MESSAGE: &str =
     "The requested blueprint version was not found.";
+
+/// The `AccessDeniedException` message a job SUBMIT answers for a blueprint it cannot run
+/// under.
+///
+/// Asking for work to be done under a blueprint is asking to USE one, and a caller is told
+/// whether it may: a blueprint reference such a submit cannot resolve to a blueprint this
+/// caller may use is an authorization failure rather than a report that the resource is
+/// absent, and the one sentence that failure is stated with names neither the blueprint nor
+/// which of the two it was — so a submit cannot be used to find out which blueprints exist.
+/// An operation that ADDRESSES a blueprint the caller already holds the ARN of — a read, an
+/// update, a delete — discloses nothing by answering that the requested blueprint was not
+/// found ([`BLUEPRINT_NOT_FOUND_MESSAGE`]), and answers that instead.
+pub const BLUEPRINT_NOT_USABLE_MESSAGE: &str =
+    "Not authorized to use the blueprint or it does not exist.";
 
 /// The `ConflictException` message a create answers when the name it asks for is already
 /// another project's.
@@ -335,6 +349,16 @@ pub fn blueprint_not_found() -> ResourceNotFoundException {
 pub fn blueprint_version_not_found() -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(BLUEPRINT_VERSION_NOT_FOUND_MESSAGE.to_string()),
+        code: None,
+    }
+}
+
+/// The modelled refusal for a blueprint a job SUBMIT cannot run under: see
+/// [`BLUEPRINT_NOT_USABLE_MESSAGE`].
+#[must_use]
+pub fn blueprint_not_usable() -> AccessDeniedException {
+    AccessDeniedException {
+        message: Some(BLUEPRINT_NOT_USABLE_MESSAGE.to_string()),
         code: None,
     }
 }
@@ -606,6 +630,49 @@ impl BlueprintRecord {
                 self.last_modified_at,
             )),
         }
+    }
+
+    /// One immutable version of this blueprint as the modelled `BlueprintSummary`.
+    ///
+    /// The row describes the blueprint AT that cut, which is what a read pinning the same
+    /// version reports (`GetBlueprint`): the blueprint's own `CreationTime`, the number of the
+    /// cut, and the instant the cut was taken as `LastModifiedTime` — a version is immutable,
+    /// so nothing moves it afterwards.
+    #[must_use]
+    fn version_summary(&self, version: &BlueprintVersionRecord) -> BlueprintSummary {
+        BlueprintSummary {
+            blueprint_arn: self.blueprint_arn.clone(),
+            blueprint_name: Some(self.blueprint_name.clone()),
+            blueprint_version: Some(version.wire_version()),
+            resource_owner: Some(self.resource_owner().to_string()),
+            creation_time: super::reported_instants::reported_instant(self.created_at),
+            last_modified_time: Some(super::reported_instants::reported_instant(
+                version.created_at,
+            )),
+        }
+    }
+
+    /// Every `BlueprintSummary` this blueprint contributes to a listing that names its own
+    /// `BlueprintArn` — the immutable versions cut from it, oldest first.
+    ///
+    /// This service enumerates a blueprint's versions through no other operation (it declares
+    /// `ListAdapterVersions` for adapters and nothing of the kind for blueprints), and
+    /// `BlueprintSummary$BlueprintVersion` is what carries the number, so a listing narrowed
+    /// to one blueprint reports that blueprint's versions. A blueprint no version has been cut
+    /// from therefore contributes no row.
+    ///
+    /// A published blueprint is the exception, because nothing in any account can cut a
+    /// version from one: Amazon Textract publishes it as it stands, so the catalogue entry is
+    /// itself the one immutable form that ARN offers and is reported as that single row.
+    #[must_use]
+    pub fn listed_versions(&self) -> Vec<BlueprintSummary> {
+        if self.resource_owner() == RESOURCE_OWNER_SERVICE {
+            return vec![self.summary()];
+        }
+        self.versions
+            .values()
+            .map(|version| self.version_summary(version))
+            .collect()
     }
 
     /// The schema a document insights job extracts with when it pins `version` of this
@@ -1317,11 +1384,18 @@ impl ComAmazonawsTextractTextractState {
     /// which orders the published catalogue by name, every entry of it having been published
     /// at one instant.
     ///
-    /// A blueprint is listed for as long as the store holds it: a record enters the listing
-    /// when the create stores it and leaves it when the delete removes it, whether or not any
-    /// immutable version has been cut from it. `BlueprintSummary$BlueprintVersion` is an
-    /// OPTIONAL member, so an unversioned blueprint is reported with that member absent
-    /// rather than suppressed, and the listing never contradicts a read of the same ARN.
+    /// WHAT each admitted blueprint contributes depends on whether the request named one
+    /// blueprint's ARN:
+    ///
+    /// * a listing that names no `BlueprintArn` enumerates BLUEPRINTS, so each admitted
+    ///   record is reported once ([`BlueprintRecord::summary`]) from the moment the create
+    ///   stores it until the delete removes it, whether or not a version has been cut from it
+    ///   — `BlueprintSummary$BlueprintVersion` is optional, so an unversioned blueprint is
+    ///   reported with that member absent rather than suppressed;
+    /// * a listing narrowed to one `BlueprintArn` enumerates that blueprint's immutable
+    ///   VERSIONS ([`BlueprintRecord::listed_versions`]), which no other operation of this
+    ///   service reports, so a blueprint no version has been cut from contributes no row and
+    ///   the listing is an empty page.
     #[must_use]
     pub fn listed_blueprints(
         &self,
@@ -1363,10 +1437,16 @@ impl ComAmazonawsTextractTextractState {
                 .cmp(&right.created_at)
                 .then_with(|| left.blueprint_id.cmp(&right.blueprint_id))
         });
-        selected
-            .iter()
-            .map(|blueprint| blueprint.summary())
-            .collect()
+        match blueprint_arn {
+            Some(_) => selected
+                .iter()
+                .flat_map(|blueprint| blueprint.listed_versions())
+                .collect(),
+            None => selected
+                .iter()
+                .map(|blueprint| blueprint.summary())
+                .collect(),
+        }
     }
 }
 

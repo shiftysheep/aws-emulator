@@ -18,6 +18,12 @@
 //! whichever of them a client happened to call, and a copy of the branch per handler is a
 //! copy that can gain a case or swap the two steps on its own. The payloads these refusals
 //! carry are already stated once in [`super`]; the ORDER they are chosen in is stated here.
+//!
+//! WHICH KEYS a caller may mutate at all is stated here for the same reason
+//! ([`system_tag_mutation_refusal`]): the tags of a meeting are one directory whichever route
+//! wrote them — a create's `Tags` land in it exactly as `TagResource`'s pairs do — so the
+//! reserved namespace has to be closed to every one of those routes, or the same key under the
+//! same ARN earns two answers depending on which one a client happened to call.
 
 use super::*;
 
@@ -69,16 +75,49 @@ pub fn lock_store_and_tag_directory<'stores>(
     (store, tags)
 }
 
+/// `None` when every key in `keys` is a caller's own to write or remove, or the modelled
+/// `BadRequestException` when any of them names a tag in the namespace the platform reserves
+/// for the tags it sets ITSELF.
+///
+/// The namespace, the casing it is matched in and the sentence are the family's one statement
+/// of that rule (`::service_common::chime_tags::mutates_a_system_tag`); only the SHAPE and the
+/// `Code` are this model's. ANY reserved key refuses the call as a WHOLE, so an ordinary key
+/// sent in the same list is not applied either — which is why the whole key set is asked about
+/// BEFORE anything is minted or written.
+///
+/// It is the tag KEYS a request supplies that decide, never the route that supplied them: the
+/// tags a create carries are written into the same ARN-keyed directory
+/// ([`::service_common::chime_tags::ChimeTagDirectory`]) the generic tagging routes read and
+/// write, so every operation of this service that writes or removes a caller's tag pairs —
+/// both creates, `TagResource` and `UntagResource` — asks this one question and serves this
+/// one refusal.
+#[must_use]
+pub fn system_tag_mutation_refusal<'keys>(
+    keys: impl IntoIterator<Item = &'keys str>,
+) -> Option<BadRequestException> {
+    ::service_common::chime_tags::mutates_a_system_tag(keys)
+        .then(|| bad_request(::service_common::chime_tags::SYSTEM_TAG_MUTATION_REFUSED))
+}
+
+/// The same question asked of the `Tags` list a CREATE carries, projected onto the `Tag`
+/// shape this model declares: a create that names no list asks to write nothing, which names
+/// no reserved key.
+#[must_use]
+pub fn create_time_tag_refusal(tags: Option<&[Tag]>) -> Option<BadRequestException> {
+    system_tag_mutation_refusal(tags.unwrap_or_default().iter().map(|tag| tag.key.as_str()))
+}
+
 /// What THIS service publishes in the family's shared directory about an ARN of its own
 /// resource type that names none of the meetings it holds: the refusal it serves for a
 /// tagging call naming such an ARN.
 ///
-/// ONE value for the two halves of that publication, because it answers one question — this
-/// service holds no meeting under this ARN — however the ARN came to name none: a create
-/// publishes it beside the live ARNs of the meeting type
-/// ([`::service_common::chime_tags::ChimeTagDirectory::publish_live_resource`]), so an ARN of
-/// the type that was NEVER minted earns it, and a delete records it for the ARN it has just
-/// stopped holding
+/// ONE value for every part of that publication, because it answers one question — this
+/// service holds no meeting under this ARN — however the ARN came to name none: the service
+/// states it for the meeting resource type as it is MOUNTED
+/// ([`publish_owned_resource_kinds`]), so an ARN of the type that was NEVER minted earns it
+/// from the first call onwards, a create restates it beside the live ARN it publishes
+/// ([`::service_common::chime_tags::ChimeTagDirectory::publish_live_resource`]), and a delete
+/// records it for the ARN it has just stopped holding
 /// ([`::service_common::chime_tags::ChimeTagDirectory::withdraw`]).
 ///
 /// The class, the `Code` and the sentence are the ones [`invalid_meeting_id`] carries — the
@@ -98,6 +137,33 @@ pub fn absent_meeting_refusal(_resource_arn: &str) -> ::service_common::chime_ta
         BAD_REQUEST_CODE,
         INVALID_MEETING_ID_MESSAGE,
     )
+}
+
+/// State in `directory` that this service MINTS the meeting resource type
+/// ([`MEETING_RESOURCE_TYPE`]), with the refusal it serves for an ARN of that type naming none
+/// of the meetings it holds ([`absent_meeting_refusal`]) — the half of the owner-side
+/// publication the service states as it is MOUNTED.
+///
+/// Which resource types a service mints is a fact about the SERVICE, not about what a caller has
+/// done with it, so it cannot be left to the first create: a publication made only by a create
+/// speaks for an absent ARN of its type only once some OTHER resource of that type exists, so
+/// until then the family member serving the shared tagging routes — which cannot read this store
+/// — takes every ARN of the type at its word and reports a meeting nothing ever created as a
+/// live, untagged resource, while this service's own endpoint refuses the very same ARN.
+/// Stating the type here is what makes "this service holds no meeting under that ARN" an answer
+/// the serving member can give from the first call onwards rather than from the first create
+/// onwards.
+///
+/// Stating a type neither empties it nor publishes any ARN as live, so this is idempotent and
+/// orders freely against the creates and deletes that publish and release the ARNs themselves
+/// ([`::service_common::chime_tags::ChimeTagDirectory::publish_live_resource`],
+/// [`::service_common::chime_tags::ChimeTagDirectory::withdraw`]).
+pub fn publish_owned_resource_kinds(
+    directory: &::engine::ServiceState<::service_common::chime_tags::ChimeTagDirectory>,
+) {
+    directory
+        .lock()
+        .publish_resource_kind(MEETING_RESOURCE_TYPE, absent_meeting_refusal);
 }
 
 /// The refusal a tagging call naming `resource_arn` earns, or `None` when the call may be

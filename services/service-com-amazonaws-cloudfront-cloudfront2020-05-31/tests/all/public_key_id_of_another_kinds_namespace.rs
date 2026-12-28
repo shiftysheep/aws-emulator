@@ -12,15 +12,15 @@
 //! between them. TWO things say a public key was never issued the value: it CLAIMS a namespace of
 //! this service's LETTER mint that a public key does not own — another kind's namespace letter, at
 //! any width, or the public key's own letter over a body of a width no identifier is issued at —
-//! or this account really HOLDS another kind's record under it, whichever mint that kind's
-//! identifiers are drawn from, which NAMES that record;
-//! each is the identifier the route reports it cannot READ. EVERY other value is carried
+//! or it is written as the UUID the kinds keyed OUTSIDE that mint carry their identifier in,
+//! whether or not a record of such a kind is held under it; each is the identifier the route
+//! reports it cannot READ. EVERY other value is carried
 //! through to the STORE, and the key the account holds none under is the key reported ABSENT,
 //! because WHICH identifier of a form this kind IS issued in was ever issued is a property of the
-//! store, and a value under a namespaced label, drawn as the UUID the kinds keyed outside that
-//! mint carry their identifier in with no record held under it, under a letter no kind of this
-//! service issues an identifier under, or outside both forms claims no namespace of that mint for
-//! a route to read.
+//! store, and a value under a namespaced label,
+//! under a letter no kind of this
+//! service issues an identifier under, or outside every form this service issues an identifier in
+//! was written as an identifier of no other kind for a route to read.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
@@ -129,9 +129,9 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             UNREADABLE_IDENTIFIER,
         ),
         // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
-        // which claims no namespace of the letter mint for these routes to read — so what rules a
-        // public key out is the RECORD this account holds under it, and a group it really holds
-        // was issued that identifier.
+        // the fully specified form that mint keys its records by — so the value was written as an
+        // identifier issued for one of those kinds and never as a key's, whatever record this
+        // account holds under it.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,

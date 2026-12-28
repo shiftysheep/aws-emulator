@@ -11,14 +11,16 @@
 //! nonexistent; and a plane left with no code of its own is published under no row rather
 //! than under a code minted for it.
 //!
-//! The codes pinned here are `elasticloadbalancing`'s and `workspaces`': the `glue` catalog
+//! The codes pinned here are `apigateway`'s and `workspaces`': the `glue` catalog
 //! this suite was first written for has none left, because the quota its last such code
 //! publishes is now sourced (`L-2E9FB93F`, the concurrent observations generation runs of an
 //! account), so the whole-catalog half of the rule is still asserted over `glue` below while
 //! the per-row half is asserted on codes that still carry a displaced plane. The two `fsx`
 //! codes it pinned before are sourced bindings now (`L-0CD18A5D` and `L-7D5FDD38` publish the
 //! Lustre Persistent Intelligent-Tiering throughput capacity and the per-file-system OpenZFS
-//! SSD capacity), so the per-row half moved to codes whose own quota is still unsourced.
+//! SSD capacity), and so is the `elasticloadbalancing` code it pinned after them
+//! (`L-CE3125E5` publishes the registered instances of one Classic Load Balancer), so the
+//! per-row half moved to codes whose own quota is still unsourced.
 //!
 //! The converse half — a quota whose own code no source states is published under NO code —
 //! is asserted by `glue_default_rows_under_their_published_codes.rs` and
@@ -26,7 +28,7 @@
 //! half above, so each invariant lives in one place.
 //!
 //! The table spans what the rule generalises over rather than repeating one row: two codes
-//! of two different services, carrying a METERED per-target-group plane and a COUNTED
+//! of two different services, carrying a COUNTED per-Region plane and a COUNTED
 //! account-wide plane that two different sourced bindings displaced, read through BOTH
 //! listings and BOTH code-keyed single reads and driven through the increase path, because
 //! the code is what a client acts on.
@@ -56,29 +58,31 @@ struct Vacated {
 
 /// The codes this suite pins.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of `elasticloadbalancing` and
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of `apigateway` and
 /// of `workspaces` carry a row for each code below while naming no quota for it, and state
-/// the quota published under `L-0BB7B635` (the reserved capacity of one Application Load
-/// Balancer) and `L-34D55C89` (the account's `Graphics.g6f.4xlarge` WorkSpaces); each row below
+/// the quota published under `L-B97207D0` (the account's edge-optimized APIs) and
+/// `L-34D55C89` (the account's `Graphics.g6f.4xlarge` WorkSpaces); each row below
 /// is the
-/// plane one of those bindings displaced, at the limit and with the sentence this catalog has
+/// plane one of those bindings left without a code, at the limit and with the sentence this
+/// catalog has
 /// carried it under. So the row is not a claim that AWS publishes that plane under that code
 /// — what is asserted here is that the code keeps resolving, and that the plane it carries is
 /// published under exactly one code.
 const VACATED: &[Vacated] = &[
-    // A METERED plane counted inside one target group, under a code whose own quota no
-    // source states, carrying the plane the sourced `L-0BB7B635` binding displaced.
+    // A COUNTED plane of a Region, under a code whose own quota no
+    // source states, carrying a plane the sourced `L-B97207D0` binding left without a code of
+    // its own.
     Vacated {
-        service_code: "elasticloadbalancing",
-        quota_code: "L-CE3125E5",
-        quota_name: "Targets per target group per Network Load Balancer",
-        value: 1000.0,
+        service_code: "apigateway",
+        quota_code: "L-E8693075",
+        quota_name: "WebSocket APIs per account per Region",
+        value: 600.0,
         description: Some(
-            "The maximum number of targets per target group per Network Load Balancer",
+            "The maximum number of WebSocket APIs that you can create in this account in the \
+             current region",
         ),
-        took_by: "L-0BB7B635",
-        took_by_quota_name: "Reserved Application Load Balancer Capacity Units (LCU) per \
-                             Application Load Balancer",
+        took_by: "L-B97207D0",
+        took_by_quota_name: "Edge-optimized APIs",
     },
     // A per-API RATE row of another service, the other direction of the same fault: the plane
     // the sourced `L-34D55C89` binding displaced. The recording reports a row carrying BOTH a

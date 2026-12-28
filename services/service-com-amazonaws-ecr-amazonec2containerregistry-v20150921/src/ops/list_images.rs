@@ -230,6 +230,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // A name is held to the part of `RepositoryName`'s expression that decides whether it
+        // names a repository PATH at all — every `/`-separated segment bounded by something
+        // other than a separator — and that judgement is the input-validation failure it is,
+        // taken BEFORE the registry is asked whether it holds such a repository: a name no
+        // repository could ever carry is not a repository that is missing
+        // (`crate::state::repository_name`, which states why this read and no other judges it
+        // here).
+        crate::state::check_repository_name_segments(&input.repository_name)
+            .map_err(fault_error)?;
         let mut store = state.lock();
         let repo = store
             .repository_mut(&region, &input.repository_name)

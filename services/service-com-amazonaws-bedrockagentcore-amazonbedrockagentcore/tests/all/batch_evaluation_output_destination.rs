@@ -165,6 +165,10 @@ fn start_request(name: &str, output: Option<Value>) -> Value {
 /// and, when a stop has been asked for, the instant that stop was served — so a case can reach
 /// the far side of a lifecycle span without sleeping for it. This is the test reaching into
 /// the store the handlers share, not an emulator behaviour.
+///
+/// The job's own RUN is placed in the past with it: a job settles once the span has passed AND
+/// its run is over, and this harness mounts no trace source for a run to read, so a job aged
+/// `by` is one whose run finished `by` ago rather than one still reading log groups.
 fn age_batch_evaluation(engine: &engine::InMemoryEngine, id: &str, by: Duration) {
     let state = agentcore::state::service_state(engine).expect("the service state");
     let mut store = state.lock();
@@ -173,6 +177,7 @@ fn age_batch_evaluation(engine: &engine::InMemoryEngine, id: &str, by: Duration)
         .get_mut(id)
         .expect("the batch evaluation that was just started");
     job.created_at -= by;
+    job.record_run_finished(job.created_at);
     if let Some(stop_requested_at) = job.stop_requested_at {
         job.stop_requested_at = Some(stop_requested_at - by);
     }

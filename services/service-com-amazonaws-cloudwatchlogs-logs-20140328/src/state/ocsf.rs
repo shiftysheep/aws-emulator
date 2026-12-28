@@ -70,6 +70,14 @@ const ACTION_ALLOWED: (&str, i64) = ("Allowed", 1);
 const ACTION_DENIED: (&str, i64) = ("Denied", 2);
 const ACTION_UNKNOWN: (&str, i64) = ("Unknown", 0);
 
+/// What the control that observed the connection DID with it, as the OCSF `disposition`
+/// vocabulary of the security control profile names it — the same outcome the record's own
+/// action states, under that vocabulary's own words: traffic the control permitted is
+/// "Allowed", traffic it did not is "Blocked", and a record that states no action states no
+/// disposition either ([`UNKNOWN_VALUE`]).
+const DISPOSITION_ALLOWED: &str = "Allowed";
+const DISPOSITION_BLOCKED: &str = "Blocked";
+
 /// The value OCSF carries for a coordinate of the connection a flow log record does not state:
 /// the direction it was observed in and the boundary it crossed are not fields of the record.
 ///
@@ -157,57 +165,24 @@ fn vpc_flow_network_activity(record: &str, schema_version: &str) -> Option<Map<S
         Some(ACTION_REJECT) => ACTION_DENIED,
         _ => ACTION_UNKNOWN,
     };
+    let disposition = match text("action").as_deref() {
+        Some(ACTION_ACCEPT) => DISPOSITION_ALLOWED,
+        Some(ACTION_REJECT) => DISPOSITION_BLOCKED,
+        _ => UNKNOWN_VALUE,
+    };
     // The record's window is in epoch seconds; an OCSF instant is in epoch milliseconds, and
     // the event's own `time` is when the capture window CLOSED.
     let start_time = number("start").map(|seconds| seconds.saturating_mul(MILLIS_PER_SECOND));
     let end_time = number("end").map(|seconds| seconds.saturating_mul(MILLIS_PER_SECOND));
     let time = end_time.or(start_time);
 
-    // Written in the order the mapping states the event's members in, which is the order they
-    // are read: where the event came from, the cloud it was observed in, the connection and
-    // what it carried, then when it happened and what class of event it is
-    // (`serde_json` keeps the order the members are written in here).
+    // Written in the order the mapping states the event's members in: what class of event it is,
+    // where it came from, the connection and what it carried, when it happened and what was done
+    // with it (`serde_json` keeps the order the members are written in here).
     let mut event = Map::new();
     event.insert(
         "metadata".to_string(),
         metadata(text("version"), schema_version),
-    );
-    event.insert("cloud".to_string(), cloud(text("accountId")));
-    event.insert(
-        "src_endpoint".to_string(),
-        endpoint(source_address.clone(), number("srcPort"), &interface),
-    );
-    event.insert(
-        "dst_endpoint".to_string(),
-        endpoint(destination_address.clone(), number("dstPort"), &interface),
-    );
-    event.insert(
-        "connection_info".to_string(),
-        connection_info(number("protocol")),
-    );
-    event.insert(
-        "traffic".to_string(),
-        traffic(number("packets"), number("bytes")),
-    );
-    insert_instant(&mut event, "time", time);
-    insert_instant(&mut event, "start_time", start_time);
-    insert_instant(&mut event, "end_time", end_time);
-    if let (Some(start), Some(end)) = (start_time, end_time) {
-        event.insert(
-            "duration".to_string(),
-            json!(end.saturating_sub(start).max(0)),
-        );
-    } else {
-        event.insert("duration".to_string(), UNMAPPED_VALUE);
-    }
-    event.insert(
-        "status_code".to_string(),
-        text("logStatus").map_or(UNMAPPED_VALUE, |status| json!(status)),
-    );
-    event.insert("severity".to_string(), json!(INFORMATIONAL_SEVERITY));
-    event.insert(
-        "severity_id".to_string(),
-        json!(INFORMATIONAL_SEVERITY_ID),
     );
     event.insert("class_name".to_string(), json!(NETWORK_ACTIVITY_CLASS_NAME));
     event.insert("class_uid".to_string(), json!(NETWORK_ACTIVITY_CLASS_UID));
@@ -219,15 +194,12 @@ fn vpc_flow_network_activity(record: &str, schema_version: &str) -> Option<Map<S
         "category_uid".to_string(),
         json!(NETWORK_ACTIVITY_CATEGORY_UID),
     );
-    event.insert("activity_name".to_string(), json!(TRAFFIC_ACTIVITY_NAME));
-    event.insert("activity_id".to_string(), json!(TRAFFIC_ACTIVITY_ID));
     event.insert(
-        "type_name".to_string(),
-        json!(format!("{NETWORK_ACTIVITY_CLASS_NAME}: {TRAFFIC_ACTIVITY_NAME}")),
+        "severity_id".to_string(),
+        json!(INFORMATIONAL_SEVERITY_ID),
     );
-    event.insert("type_uid".to_string(), json!(TRAFFIC_TYPE_UID));
-    event.insert("action".to_string(), json!(action));
-    event.insert("action_id".to_string(), json!(action_id));
+    event.insert("severity".to_string(), json!(INFORMATIONAL_SEVERITY));
+    event.insert("cloud".to_string(), cloud(text("accountId")));
     event.insert(
         "observables".to_string(),
         Value::Array(observables(
@@ -235,6 +207,46 @@ fn vpc_flow_network_activity(record: &str, schema_version: &str) -> Option<Map<S
             destination_address.as_deref(),
         )),
     );
+    // The network interface the record names is the interface the traffic was CAPTURED on, which
+    // belongs to the end the flow was observed at — the source — so only that endpoint carries
+    // it and the remote end's is the explicit null: the record names no interface of the far
+    // side, and attributing this one to it would claim the remote end is on an interface of this
+    // account.
+    event.insert(
+        "src_endpoint".to_string(),
+        endpoint(source_address.clone(), number("srcPort"), interface),
+    );
+    event.insert(
+        "dst_endpoint".to_string(),
+        endpoint(destination_address.clone(), number("dstPort"), None),
+    );
+    event.insert(
+        "connection_info".to_string(),
+        connection_info(number("protocol")),
+    );
+    event.insert(
+        "status_code".to_string(),
+        text("logStatus").map_or(UNMAPPED_VALUE, |status| json!(status)),
+    );
+    event.insert(
+        "traffic".to_string(),
+        traffic(number("packets"), number("bytes")),
+    );
+    insert_instant(&mut event, "time", time);
+    insert_instant(&mut event, "start_time", start_time);
+    // The window's close is stated date-time first, which is the order the mapping writes that
+    // one instant's pair in.
+    insert_instant_rendered_first(&mut event, "end_time", end_time);
+    event.insert("activity_name".to_string(), json!(TRAFFIC_ACTIVITY_NAME));
+    event.insert("activity_id".to_string(), json!(TRAFFIC_ACTIVITY_ID));
+    event.insert("action".to_string(), json!(action));
+    event.insert("action_id".to_string(), json!(action_id));
+    event.insert("disposition".to_string(), json!(disposition));
+    event.insert(
+        "type_name".to_string(),
+        json!(format!("{NETWORK_ACTIVITY_CLASS_NAME}: {TRAFFIC_ACTIVITY_NAME}")),
+    );
+    event.insert("type_uid".to_string(), json!(TRAFFIC_TYPE_UID));
     // "unmapped": what the source stated and the class has no member for. The default record
     // format states nothing outside the mapping, so the member is the explicit null rather
     // than an object of leftovers.
@@ -282,32 +294,34 @@ fn connection_info(protocol: Option<i64>) -> Value {
     Value::Object(info)
 }
 
-/// One end of the connection: the network interface the traffic crossed, the address the record
-/// states for that end, and the port it ran over.
+/// One end of the connection: the port it ran over, the service behind it, its own address, the
+/// address the record states for that end and the network interface the traffic crossed there.
 ///
 /// The address the record states is the one the traffic was seen at on the interface, which is
 /// an INTERMEDIATE address of the connection: the end's own `ip` is the packet-level address of
 /// the original source or final destination, a field the default record format does not carry,
 /// so `ip` is the explicit null and the address the record does state travels as the one
 /// intermediate address observed. The service behind the end is no field of the record either.
-fn endpoint(address: Option<String>, port: Option<i64>, interface: &Option<String>) -> Value {
+///
+/// `interface` is the interface THIS end was observed on, and `None` for an end the record names
+/// no interface of — which is every far end, since a flow log record names one interface and it
+/// is the one the flow was captured on.
+fn endpoint(address: Option<String>, port: Option<i64>, interface: Option<String>) -> Value {
     let mut endpoint = Map::new();
     endpoint.insert(
-        "interface_uid".to_string(),
-        interface
-            .clone()
-            .map_or(UNMAPPED_VALUE, |interface| json!(interface)),
+        "port".to_string(),
+        port.map_or(UNMAPPED_VALUE, |port| json!(port)),
     );
+    endpoint.insert("svc_name".to_string(), UNMAPPED_VALUE);
     endpoint.insert("ip".to_string(), UNMAPPED_VALUE);
     endpoint.insert(
         "intermediate_ips".to_string(),
         address.map_or(UNMAPPED_VALUE, |address| json!([address])),
     );
     endpoint.insert(
-        "port".to_string(),
-        port.map_or(UNMAPPED_VALUE, |port| json!(port)),
+        "interface_uid".to_string(),
+        interface.map_or(UNMAPPED_VALUE, |interface| json!(interface)),
     );
-    endpoint.insert("svc_name".to_string(), UNMAPPED_VALUE);
     Value::Object(endpoint)
 }
 
@@ -335,22 +349,24 @@ fn metadata(record_version: Option<String>, schema_version: &str) -> Value {
 const OBSERVABLE_IP_ADDRESS: (&str, i64) = ("IP Address", 2);
 
 /// The values of the event worth observing on their own: the two addresses the connection ran
-/// between, each named by the member of the event that carries it — the intermediate address of
-/// each end ([`endpoint`]), since that is where the address the record states travels.
+/// between, each named by the member of the event that carries it — the intermediate address
+/// LIST of each end ([`endpoint`]), since that is where the address the record states travels,
+/// so the name ends in the `[]` OCSF writes after a member that is a list. They are observed in
+/// the order of those member paths, the far end's before the near one's.
 fn observables(source_address: Option<&str>, destination_address: Option<&str>) -> Vec<Value> {
     let (type_name, type_id) = OBSERVABLE_IP_ADDRESS;
     [
-        ("src_endpoint.intermediate_ips", source_address),
-        ("dst_endpoint.intermediate_ips", destination_address),
+        ("dst_endpoint.intermediate_ips[]", destination_address),
+        ("src_endpoint.intermediate_ips[]", source_address),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
         value.map(|value| {
             json!({
                 "name": name,
+                "value": value,
                 "type": type_name,
                 "type_id": type_id,
-                "value": value,
             })
         })
     })
@@ -386,6 +402,20 @@ fn insert_instant(event: &mut Map<String, Value>, member: &str, millis: Option<i
         format!("{member}_dt"),
         date_time(millis).map_or(UNMAPPED_VALUE, |rendered| json!(rendered)),
     );
+}
+
+/// The same pair, written date-time FIRST — the order the mapping states the close of the
+/// capture window in, which is recorded behaviour: the transformed message AWS answers for a
+/// flow log record states `end_time_dt` ahead of `end_time`, where it states `time` and
+/// `start_time` ahead of their own renderings. One instant either way ([`insert_instant`] writes
+/// the same two members from the same value), so only where they stand differs.
+fn insert_instant_rendered_first(event: &mut Map<String, Value>, member: &str, millis: Option<i64>) {
+    let mut pair = Map::new();
+    insert_instant(&mut pair, member, millis);
+    for name in [format!("{member}_dt"), member.to_string()] {
+        let value = pair.get(&name).cloned().unwrap_or(UNMAPPED_VALUE);
+        event.insert(name, value);
+    }
 }
 
 /// One instant as an OCSF date-time: the UTC calendar instant in RFC 3339, to the millisecond.
@@ -598,15 +628,15 @@ mod tests {
                 "case {case}: the status code is the record's log status, got {event}"
             );
             // The addresses the connection ran between are observables of the event, named by
-            // the member that carries them.
+            // the member that carries them — the intermediate address list of each end.
             let observed: Vec<Value> = event
                 .get("observables")
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
             for (name, held) in [
-                ("src_endpoint.intermediate_ips", "srcAddr"),
-                ("dst_endpoint.intermediate_ips", "dstAddr"),
+                ("src_endpoint.intermediate_ips[]", "srcAddr"),
+                ("dst_endpoint.intermediate_ips[]", "dstAddr"),
             ] {
                 let expected = field(held);
                 let found = observed
@@ -619,6 +649,34 @@ mod tests {
                     "case {case}: {name} is observed as the record's {held}, got {event}"
                 );
             }
+            // The interface the record names is the one the flow was captured on, so the SOURCE
+            // end carries it and the far end carries none.
+            assert_eq!(
+                event.pointer("/src_endpoint/interface_uid").cloned(),
+                Some(field("interfaceId").unwrap_or(Value::Null)),
+                "case {case}: the source end is on the record's own interface, got {event}"
+            );
+            assert_eq!(
+                event.pointer("/dst_endpoint/interface_uid"),
+                Some(&Value::Null),
+                "case {case}: the far end is on no interface the record names, got {event}"
+            );
+            // What the control did with the connection, under the schema's own vocabulary.
+            assert_eq!(
+                event.get("disposition"),
+                Some(&json!(match action {
+                    "Allowed" => DISPOSITION_ALLOWED,
+                    "Denied" => DISPOSITION_BLOCKED,
+                    _ => UNKNOWN_VALUE,
+                })),
+                "case {case}: the disposition is the outcome the record states, got {event}"
+            );
+            // And the class carries no member this mapping invented beside the recorded set.
+            assert_eq!(
+                event.get("duration"),
+                None,
+                "case {case}: the event states no duration, got {event}"
+            );
             // And the event is no echo of the record it converted.
             assert!(
                 !event.to_string().contains(record.trim()),

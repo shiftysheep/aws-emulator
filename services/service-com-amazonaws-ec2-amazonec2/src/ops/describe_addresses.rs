@@ -296,9 +296,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// `tag:<key>` is the one name with a variable part, so it is matched by prefix rather
 /// than listed here. Every entry must be answered by [`filter_values`].
-const ADDRESS_FILTERS: [&str; 9] = [
+///
+/// `domain` sits here beside them because a describe narrows on the MEMBERS of the record it
+/// reports: `Address$Domain` ("The network (`vpc`)",
+/// `smithy_query(query="shape",shape="Address")`) is one of them, so the filter of that name
+/// selects on it whether or not this operation's own list enumerates it — the same reading
+/// the tag family is answered under ([`crate::state::is_tag_filter_name`]).
+const ADDRESS_FILTERS: [&str; 10] = [
     "allocation-id",
     "association-id",
+    "domain",
     "instance-id",
     "network-border-group",
     "network-interface-id",
@@ -349,6 +356,11 @@ fn filter_values<'a>(address: &'a Address, name: &str) -> Vec<::std::borrow::Cow
     match name {
         "allocation-id" => text(address.allocation_id.as_deref()),
         "association-id" => text(address.association_id.as_deref()),
+        // The reported `Address$Domain`, compared against the value the wire renders it as —
+        // one of the words its own enum publishes (`DomainType`: `vpc` | `standard`). An
+        // address whose network is not reported carries no value for the filter to match,
+        // like any other absent attribute.
+        "domain" => text(address.domain.as_deref()),
         "instance-id" => text(address.instance_id.as_deref()),
         "network-border-group" => text(address.network_border_group.as_deref()),
         "network-interface-id" => text(address.network_interface_id.as_deref()),

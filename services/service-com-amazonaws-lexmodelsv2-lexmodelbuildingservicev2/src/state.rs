@@ -1640,12 +1640,12 @@ pub struct Slot {
     pub multiple_values_setting: Option<MultipleValuesSetting>,
     pub sub_slot_setting: Option<SubSlotSetting>,
     pub creation_date_time: SystemTime,
-    /// When this slot's definition was last WRITTEN: the instant of its last update, and the
-    /// instant it was created at while no update has replaced it. A create is the first write
-    /// of the definition, so the instant it happened at is the last one the definition
-    /// changed, which is what this member reports — every resource of this service carries it
-    /// from the moment it is created, and a read of one never omits it.
-    pub last_updated_date_time: SystemTime,
+    /// The instant an update last REPLACED this slot's definition, and `None` while the
+    /// definition is still the one the create wrote. A read of the slot itself reports the
+    /// instant its definition was last written whether or not an update has happened
+    /// ([`Self::last_changed`]), while the listing's summary reports an update and nothing
+    /// else — which is what keeps the two views distinguishable.
+    pub updated_date_time: Option<SystemTime>,
 }
 
 impl Slot {
@@ -1673,6 +1673,13 @@ impl Slot {
     }
 
     /// This slot as a `ListSlots` summary entry.
+    ///
+    /// `lastUpdatedDateTime` is modelled as "the timestamp of the last date and time that
+    /// the slot was updated"
+    /// (`smithy_query(query="shape",shape="SlotSummary")`) — a marker of an update that
+    /// happened, so a slot nothing has updated since it was created carries no such
+    /// instant and the summary leaves the member out. The slot's own reader keeps
+    /// reporting the instant its definition was last written.
     pub fn summary(&self) -> SlotSummary {
         SlotSummary {
             slot_id: Some(self.slot_id.clone()),
@@ -1684,16 +1691,22 @@ impl Slot {
                 .value_elicitation_setting
                 .prompt_specification
                 .clone(),
-            last_updated_date_time: Some(to_date_time(self.last_updated_date_time)),
+            last_updated_date_time: self.updated_date_time.map(to_date_time),
         }
     }
 
     /// When this slot's definition last CHANGED, which is the instant of its last write:
     /// its last update, or the instant it was created at while no update has replaced it.
-    /// What the listing orders by when the request sorts on that attribute, so the order
-    /// stays total over slots that have never been updated.
+    /// What a read of the slot reports as `lastUpdatedDateTime`, and what the listing
+    /// orders by when the request sorts on that attribute, so the order stays total over
+    /// slots that have never been updated.
     pub fn last_changed(&self) -> SystemTime {
-        self.last_updated_date_time
+        self.updated_date_time.unwrap_or(self.creation_date_time)
+    }
+
+    /// Record that an update has just replaced this slot's definition.
+    pub fn mark_updated(&mut self, now: SystemTime) {
+        self.updated_date_time = Some(now);
     }
 }
 

@@ -334,6 +334,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "A total of 8192 characters are allowed for overrides. This limit includes the JSON
+        // formatting characters of the override structure": the same bound the other
+        // placement's own `overrides` carries, and a property of the request alone, so it is
+        // weighed here with the bounds this operation's other members publish — before the
+        // networking an `awsvpc` placement names is resolved
+        // ([`crate::state::container_overrides_length_violation`]).
+        if let Some(message) =
+            crate::state::container_overrides_length_violation(input.overrides.as_ref())
+        {
+            return Err(StartTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A caller-supplied tag may not write into the namespace Amazon Web Services keeps
         // for its own tags, whichever operation carries the `tags` list.
         if let Some(message) =

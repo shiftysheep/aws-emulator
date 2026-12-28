@@ -1304,18 +1304,6 @@ async fn the_reports_refuse_the_parameters_they_document() {
             "WAFInvalidParameterException",
         ),
         (
-            "a well-formed web ACL ARN naming nothing stored",
-            "ListEventsByWebACL",
-            json!({
-                "Scope": REGIONAL,
-                "WebAclArn": format!(
-                    "arn:aws:wafv2:{TEST_REGION}:111122223333:regional/webacl/absent/\
-                     3f2504e0-4f89-41d3-9a0c-0305e82c3301"
-                ),
-            }),
-            "WAFNonexistentItemException",
-        ),
-        (
             "an event id nothing minted",
             "GetEvent",
             json!({

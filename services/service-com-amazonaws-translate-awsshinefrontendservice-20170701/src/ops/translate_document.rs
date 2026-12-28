@@ -11,8 +11,9 @@
 //! As in `TranslateText`, the text of each of the document's own text nodes is
 //! translated word by word out of this service's bilingual lexicons and the
 //! terms of the custom terminology the request named; a word neither of them
-//! holds is carried through as it was written, and a pair this service holds no
-//! lexicon for is answered `NotImplemented` (HTTP 501) naming that pair rather
+//! holds is carried through as it was written, and a pair this service cannot
+//! translate is refused with the modelled `UnsupportedLanguagePairException`
+//! (HTTP 400) naming that pair rather
 //! than with the document that was sent. Everything around that is real: the
 //! markup comes back exactly as it arrived, which of its text the document
 //! asked to keep verbatim (`translate="no"`) is honoured, and the resolved
@@ -110,7 +111,7 @@ use std::io::{Cursor, Read, Write};
 
 use crate::state::{
     applied_settings, applied_term, formality, invalid_request, is_supported_language,
-    language_for_detector_code, limit_exceeded, no_lexicon, profanity, resolve_terminologies,
+    language_for_detector_code, limit_exceeded, profanity, resolve_terminologies,
     service_state, terminology_not_found, unsupported_language_pair, Dictionary, Transform,
     WireRefusal, AUTO_LANGUAGE_CODE, FORMALITY_FORMAL, MAX_APPLIED_TERMS, MAX_DOCUMENT_BYTES,
     MAX_TERMINOLOGIES_PER_TRANSLATION, PROFANITY_MASK, TERMINOLOGY_RESOURCE,
@@ -744,23 +745,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The lexicons the pair is translated through, in the register the
-        // request asked for. A pair this service holds no lexicon for has no
-        // rendering for any word of any document, so it is answered as the one
-        // thing it is — not implemented in this emulator — rather than with the
-        // document that was sent back as if it had been translated.
+        // request asked for. A pair no lexicon of this service can render a word
+        // of is a pair it does not translate, which is the one thing
+        // `UnsupportedLanguagePairException` reports — and it is the ONLY
+        // refusal the model binds to this operation for a pair, so a pair is
+        // never answered with a status the operation's contract does not state.
         let dictionary = Dictionary::for_pair(
             &source_language_code,
             &target_language_code,
             formality(input.settings.as_ref()) == Some(FORMALITY_FORMAL),
         );
         if dictionary.is_absent() {
-            return Err(crate::state::Refusable::Channel(
-                crate::scaffolded::Scaffolded::NotImplemented(
-                    crate::scaffolded::NotImplemented {
-                        message: no_lexicon(&source_language_code, &target_language_code),
-                    },
-                ),
-            ));
+            return Err(
+                TranslateDocumentErrorModeled::UnsupportedLanguagePairException(
+                    unsupported_language_pair(&source_language_code, &target_language_code),
+                )
+                .into(),
+            );
         }
 
         let resolved = {

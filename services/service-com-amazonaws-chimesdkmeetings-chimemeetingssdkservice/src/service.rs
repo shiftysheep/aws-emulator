@@ -78,6 +78,17 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // Which resource TYPES this service mints is a fact about the service, not about what a
+        // caller has done with it, so it is stated in the family's shared tag directory as the
+        // service is mounted rather than by the first create. A request naming no family
+        // endpoint host is served by one declared member of the family, and that member cannot
+        // read this store: without this record it takes every ARN of the meeting type at its
+        // word and reports a meeting nothing was ever created at as a live, untagged resource,
+        // while this service's own endpoint refuses the very same ARN. See
+        // `crate::state::publish_owned_resource_kinds`.
+        if let Some(directory) = crate::state::chime_tags(&*engine) {
+            crate::state::publish_owned_resource_kinds(&directory);
+        }
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             media_plane: media_plane::MediaPlane::new(Arc::clone(&engine)),

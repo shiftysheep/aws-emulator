@@ -128,7 +128,8 @@ const ECR_TAG: &str = "1";
 /// deployment the pull decides, not which blobs an image is built from.
 const ECR_MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// Create [`ECR_REPOSITORY`] and push its one tagged image, through Amazon ECR's own API — so

@@ -7,25 +7,31 @@
 //! all exercised, and reads the engine's own state where a response cannot show what
 //! was persisted.
 //!
-//! The rule these cases pin: a domain identity is verified by records published in
-//! that domain's own DNS zone, so every read of one reports where the search for
-//! those records stands — when it last ran, when it last succeeded, and the reason
-//! the identity could not be verified. `ErrorType` is "the reason for the FAILURE
-//! describing why Amazon SES was not able to successfully verify the identity", so it
-//! is reported beside a verification that has failed and beside no other: while SES is
-//! still looking, it has concluded nothing, however many searches have run without
-//! finding the records, and an identity whose verification completed or was never
-//! initiated has failed at nothing either. Which reading it is is the model's two
+//! The rule these cases pin: a domain identity is verified by the Easy DKIM records
+//! published in that domain's own DNS zone, so every read of one reports where the
+//! search for those records stands — when it last ran, when it last succeeded, and the
+//! reason it could not verify the identity. `ErrorType` is "the reason for the failure
+//! describing why Amazon SES was not able to successfully verify the identity" beside
+//! `LastCheckedTimestamp`, "the last time a verification ATTEMPT was made", so it
+//! reports what that attempt answered: a search that has looked for the records and not
+//! found them reports its reading straight away, beside a `VerificationStatus` that is
+//! still `PENDING` while SES keeps searching, and the same reading stands beside the
+//! failure. It is absent only before SES has attempted anything — which is what a read
+//! in the same breath as the create answers — and once the records are found, since
+//! nothing then failed to verify the identity. Which reading it is is the model's two
 //! readings of a failed lookup: `HOST_NOT_FOUND` ("the queried hostname does not
-//! exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the queried hostname
-//! exists but does not have the requested type of DNS record") for a name under a zone
-//! that may exist, and the two never collapse to one value. A name no DNS zone can
-//! cover never finishes verifying — the search keeps answering "no such name" — so its
-//! verification fails once the window SES searches in runs out, with that reading
-//! beside it. Every identity has a verification state to report, so the object itself
+//! exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the queried hostname exists
+//! but does not have the requested type of DNS record") for a name under a zone that may
+//! exist, and the two never collapse to one value.
+//!
+//! What the search DOES to the verification is pinned here too: "if the required DNS
+//! records aren't detected within 72 hours" the setup does not complete, so the window
+//! running out with the records not found FAILS the verification — for a name whose zone
+//! resolves exactly as for one no zone can cover — and only the records being found
+//! completes it. Every identity has a verification state to report, so the object itself
 //! is always there; an identity no zone was searched for carries it with every member
-//! unset. The half where the lookup FINDS the records needs the account's own DNS to
-//! carry them, which is the cross-service suite's
+//! unset. The half where the search finds the records in the account's own DNS is the
+//! cross-service suite's
 //! (`core/router/tests/all/sesv2_domain_identity_dkim_publication.rs`).
 
 use std::sync::Arc;
@@ -34,7 +40,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
     identity_key, ComAmazonawsSesv2SimpleemailserviceV2State, EmailIdentityRecord,
-    VERIFICATION_PROBE_INTERVAL, VERIFICATION_SETTLE,
+    DKIM_RECORD_SEARCH_WINDOW, VERIFICATION_PROBE_INTERVAL, VERIFICATION_SETTLE,
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -193,6 +199,14 @@ impl Ses {
         });
     }
 
+    /// Hold the NEXT search off, leaving the one already made where it is, so two reads
+    /// cannot race the cadence over which search they report.
+    fn hold_next_search_off(&self, identity: &str) {
+        self.with_record(identity, |record| {
+            record.next_check_due_at = SystemTime::now() + Duration::from_secs(3600);
+        });
+    }
+
     /// Apply `change` to the stored record of `identity`.
     fn with_record(&self, identity: &str, change: impl FnOnce(&mut EmailIdentityRecord)) {
         let state = self
@@ -209,17 +223,41 @@ impl Ses {
     /// Bring the next search's due instant into the past, so the next read
     /// materialises a fresh one.
     fn make_search_due(&self, identity: &str) {
+        self.with_record(identity, |record| {
+            record.next_check_due_at = SystemTime::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("an instant just before now");
+        });
+    }
+
+    /// When the FIRST search of `identity`'s records falls due, as the span after the
+    /// create the stored record carries.
+    fn first_search_span(&self, identity: &str) -> Duration {
         let state = self
             .engine
             .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
-        let mut store = state.lock();
+        let store = state.lock();
         let record = store
             .identities
-            .get_mut(&identity_key(identity))
+            .get(&identity_key(identity))
             .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"));
-        record.next_check_due_at = SystemTime::now()
-            .checked_sub(Duration::from_millis(1))
-            .expect("an instant just before now");
+        record
+            .next_check_due_at
+            .duration_since(record.created_at)
+            .unwrap_or_default()
+    }
+
+    /// Put the identity where it stands once the window Amazon SES searches for its
+    /// records in has RUN OUT with them not found: created that long ago, with the
+    /// verification move still owed at the far end of that window, which is where a
+    /// search that never found the records leaves it.
+    fn run_the_search_window_out(&self, identity: &str) {
+        self.with_record(identity, |record| {
+            record.created_at = SystemTime::now()
+                .checked_sub(DKIM_RECORD_SEARCH_WINDOW + Duration::from_secs(1))
+                .expect("an instant a search window before now");
+            record.verification_due_at = record.created_at + DKIM_RECORD_SEARCH_WINDOW;
+        });
     }
 }
 
@@ -242,7 +280,7 @@ const DOMAIN_CASES: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had() {
+async fn a_read_before_the_first_attempt_reports_no_reason_and_no_attempt() {
     for (identity, _) in DOMAIN_CASES {
         let ses = Ses::new();
         let created = ses.create(identity).await;
@@ -251,7 +289,18 @@ async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had()
             "case {identity:?}: expected the identity to be created, got {} {:?}",
             created.status, created.body
         );
+        // Amazon SES starts looking when the verification starts, so the first ATTEMPT
+        // it has to report is a search cadence out and is never owed at the instant of
+        // the create: a caller that creates an identity and reads it in the same breath
+        // is told of no attempt, and so of no reason one failed.
+        let first_search = ses.first_search_span(identity);
+        assert!(
+            first_search > Duration::ZERO,
+            "case {identity:?}: expected the first search to fall due after the create, got \
+             {first_search:?}"
+        );
         ses.hold_verification_pending(identity);
+        ses.hold_search_unrun(identity);
 
         let read = ses.get(identity).await;
         assert_eq!(
@@ -259,22 +308,22 @@ async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had()
             "case {identity:?}: expected the identity to be readable, got {} {:?}",
             read.status, read.body
         );
-        // A search has run and has not found the records, but SES is still looking: it
-        // has not concluded that it was unable to verify the identity, so there is no
-        // reason to report while the verification is running and the identity cannot
-        // send.
+        // Nothing has looked for the records and nothing has concluded that it could not
+        // verify the identity, so there is no attempt and no reason to report — and the
+        // identity cannot send.
         assert_eq!(
             (
                 read.text("VerificationStatus"),
                 read.info().get("ErrorType").cloned(),
+                read.info().get("LastCheckedTimestamp").cloned(),
                 read.body
                     .get("VerifiedForSendingStatus")
                     .and_then(Value::as_bool)
                     .unwrap_or(true)
             ),
-            ("PENDING".to_string(), None, false),
-            "case {identity:?}: expected no reason reported while the verification is still \
-             running, got {:?}",
+            ("PENDING".to_string(), None, None, false),
+            "case {identity:?}: expected no attempt and no reason reported before SES has \
+             looked, got {:?}",
             read.body
         );
         // "An object that contains information about the start of authority (SOA)
@@ -286,8 +335,45 @@ async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had()
             "case {identity:?}: expected no SOARecord, got {:?}",
             read.info()
         );
-        // "The last time a verification attempt was made for this identity": a live
-        // instant, after the identity was created.
+        // Nothing has succeeded yet, so there is no success to report.
+        assert_eq!(
+            read.info().get("LastSuccessTimestamp"),
+            None,
+            "case {identity:?}: expected no LastSuccessTimestamp while the records are not found, got {:?}",
+            read.info()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_has_not_found_the_records_reports_its_reading_while_pending() {
+    // What `ErrorType` reports is the outcome of the last ATTEMPT, not the conclusion of
+    // the process it feeds: once a search has looked for the records and not found them,
+    // the reading it answered with is reported straight away — beside a verification that
+    // is still `PENDING`, because SES goes on searching for the rest of the window.
+    for (identity, expected) in DOMAIN_CASES {
+        let ses = Ses::new();
+        ses.create(identity).await;
+        ses.hold_verification_pending(identity);
+        ses.make_search_due(identity);
+
+        let read = ses.get(identity).await;
+        assert_eq!(
+            (
+                read.text("VerificationStatus"),
+                read.error_type(),
+                read.body
+                    .get("VerifiedForSendingStatus")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            ),
+            ("PENDING".to_string(), expected.to_string(), false),
+            "case {identity:?}: expected the failed search to be reported while the \
+             verification is still running, got {:?}",
+            read.body
+        );
+        // "The last time a verification attempt was made for this identity": the search
+        // that answered that reading, at or after the create.
         let created_at = ses
             .created_at(identity)
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -303,50 +389,55 @@ async fn a_pending_verification_reports_no_reason_for_a_failure_it_has_not_had()
             last_checked >= created_at,
             "case {identity:?}: expected the last search to be at or after the create at {created_at}, got {last_checked}"
         );
-        // Nothing has succeeded yet, so there is no success to report.
+        // Nothing has succeeded, and nothing read a zone.
         assert_eq!(
-            read.info().get("LastSuccessTimestamp"),
-            None,
-            "case {identity:?}: expected no LastSuccessTimestamp while the records are not found, got {:?}",
+            (
+                read.info().get("LastSuccessTimestamp"),
+                read.info().get("SOARecord")
+            ),
+            (None, None),
+            "case {identity:?}: expected no success and no SOARecord beside the failed \
+             search, got {:?}",
             read.info()
         );
     }
 }
 
 #[tokio::test]
-async fn a_search_that_has_run_without_finding_the_records_reports_no_reason_either() {
-    // The other half of the same rule: what decides whether there is a reason to report
-    // is the verification having FAILED, not how many searches have run without finding
-    // the records — so neither a read before SES has looked at all nor one after a search
-    // that did not find them carries a reason. (The half where the lookup FINDS the
-    // records needs the account's DNS to carry them, which is the cross-service suite's.)
-    for (identity, _) in DOMAIN_CASES {
-        let ses = Ses::new();
-        ses.create(identity).await;
-        ses.hold_verification_pending(identity);
-        ses.hold_search_unrun(identity);
+async fn the_search_window_running_out_with_the_records_not_found_fails_the_verification() {
+    // "If the required DNS records aren't detected within 72 hours" the Easy DKIM setup
+    // does not complete: while the window is open the identity stays `PENDING` with the
+    // reading the search answered, and the window running out with the records not found
+    // ENDS the verification in failure — for a name whose zone resolves exactly as for one
+    // no zone can cover, since neither has the records SES looked for.
+    for (identity, expected) in DOMAIN_CASES {
+        for window_run_out in [false, true] {
+            let ses = Ses::new();
+            ses.create(identity).await;
+            if window_run_out {
+                ses.run_the_search_window_out(identity);
+            } else {
+                ses.hold_verification_pending(identity);
+            }
+            ses.make_search_due(identity);
 
-        let unrun = ses.get(identity).await;
-        assert_eq!(
-            (
-                unrun.info().get("ErrorType"),
-                unrun.info().get("LastCheckedTimestamp")
-            ),
-            (None, None),
-            "case {identity:?}: expected no reason reported before any search has run, got {:?}",
-            unrun.info()
-        );
-
-        // And once a search HAS run, the read reports that search and still no reason.
-        ses.make_search_due(identity);
-        let after = ses.get(identity).await;
-        assert!(
-            after.info().get("ErrorType").is_none()
-                && after.stamp("LastCheckedTimestamp").is_some(),
-            "case {identity:?}: expected the search that has now run to report itself and no \
-             reason, got {:?}",
-            after.info()
-        );
+            let read = ses.get(identity).await;
+            let expected_status = if window_run_out { "FAILED" } else { "PENDING" };
+            assert_eq!(
+                (
+                    read.text("VerificationStatus"),
+                    read.error_type(),
+                    read.body
+                        .get("VerifiedForSendingStatus")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true)
+                ),
+                (expected_status.to_string(), expected.to_string(), false),
+                "case ({identity:?}, window run out {window_run_out}): expected \
+                 {expected_status} with the failed search reported, got {:?}",
+                read.body
+            );
+        }
     }
 }
 
@@ -383,6 +474,11 @@ async fn a_name_no_zone_can_cover_fails_its_verification_and_says_why() {
 
 #[tokio::test]
 async fn a_search_that_succeeds_reports_the_success_and_no_error() {
+    // What COMPLETES a domain identity's verification is the search FINDING the Easy DKIM
+    // records in the account's own DNS, which this suite serves none of: it stands in for
+    // that publication the way every other suite of this crate does, by bringing the
+    // verification instant the record carries into the past. Once the verification has
+    // completed, nothing failed to verify the identity, so no reason is reported.
     for (identity, expected) in DOMAIN_CASES {
         if *expected != "TYPE_NOT_FOUND" {
             continue;
@@ -390,6 +486,7 @@ async fn a_search_that_succeeds_reports_the_success_and_no_error() {
         let ses = Ses::new();
         ses.create(identity).await;
         ses.make_verification_due(identity);
+        ses.make_search_due(identity);
 
         let read = ses.get(identity).await;
         assert_eq!(
@@ -433,8 +530,10 @@ async fn two_reads_report_one_search_until_the_next_is_due() {
     let ses = Ses::new();
     ses.create(identity).await;
     ses.hold_verification_pending(identity);
+    ses.make_search_due(identity);
 
     let first = ses.get(identity).await;
+    ses.hold_next_search_off(identity);
     let again = ses.get(identity).await;
     assert_eq!(
         first.info(),
@@ -485,7 +584,9 @@ async fn an_address_identity_reports_the_search_of_the_domain_that_covers_it() {
     ses.create("covered.invalid").await;
     ses.create("user@mail.covered.invalid").await;
     ses.hold_verification_pending("covered.invalid");
+    ses.make_search_due("covered.invalid");
     let parent = ses.get("covered.invalid").await;
+    ses.hold_next_search_off("covered.invalid");
     let child = ses.get("user@mail.covered.invalid").await;
     assert_eq!(
         child.info(),
@@ -494,8 +595,14 @@ async fn an_address_identity_reports_the_search_of_the_domain_that_covers_it() {
         child.info(),
         parent.info()
     );
+    assert_eq!(
+        child.error_type(),
+        "HOST_NOT_FOUND",
+        "case covered: expected the covering domain's reading of the failed search, got {:?}",
+        child.info()
+    );
 
-    // And once that domain's verification has failed, the reason it failed is what the
+    // And once that domain's verification has ended in failure, that reading is what the
     // address reports too.
     ses.make_verification_due("covered.invalid");
     let failed = ses.get("user@mail.covered.invalid").await;

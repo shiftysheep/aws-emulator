@@ -8,6 +8,10 @@
 //! the record, and the create answers with the three members it stored. `GetGlossary`
 //! reads that record back by id.
 //!
+//! A glossary's NAME is its identity, so a create under a name this account already holds is
+//! refused with the modelled `AlreadyExistsException` whatever `ClientToken` it carries — a
+//! create replaying the token of the glossary already stored included.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -164,30 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // "A unique, case-sensitive identifier that you provide to ensure the idempotency
-        // of the request" (`ClientToken`): a retry of the very same create — same token,
-        // same name — is answered with the glossary that create already stored, so the
-        // retry neither mints a second record nor is refused as a duplicate name.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(stored) = store
-                .glossaries
-                .values()
-                .find(|glossary| {
-                    glossary.client_token.as_deref() == Some(token) && glossary.name == input.name
-                })
-                .cloned()
-            {
-                return Ok(CreateGlossaryOutput {
-                    id: Some(stored.id),
-                    name: Some(stored.name),
-                    description: stored.description,
-                });
-            }
-        }
-
         // A glossary's name identifies it to a caller, so the namespace holds one glossary
         // per name: a create under a name already stored is refused rather than minting a
         // second glossary the caller could not tell apart.
+        //
+        // That holds whatever `ClientToken` the create carries, and a create REPLAYING the
+        // token of the glossary already stored is refused on the name like any other: the
+        // name is this resource's identity and a create cannot have it twice. RECORDED: the
+        // replay of a create under a token already served answers `AlreadyExistsException`,
+        // not the first create's record.
         if store.glossary_by_name(&input.name).is_some() {
             return Err(CreateGlossaryErrorModeled::AlreadyExistsException(
                 AlreadyExistsException {

@@ -170,13 +170,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(ListVersionsErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListVersionsErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the grafana workspace store is unavailable".to_string(),
-                    retry_after_seconds: None,
-                },
+                crate::state::ServerFault::StoreUnavailable.payload(),
             )
             .into());
         };
+
+        // The page size this call serves, by the rule every listing of this service
+        // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
+        let page_size =
+            crate::state::page_size(input.max_results, crate::state::VERSION_PAGE_LIMIT);
+
+        // The token is the version the next page starts at, and every set this
+        // operation serves is a subset of the catalogue, so the only tokens it
+        // issues — and accepts — are catalogue versions, whichever set a call is
+        // scoped to. Anything else is a parameter value it cannot honour, which is
+        // what the modelled `ValidationException` reports. The decision is about the
+        // REQUEST alone — the catalogue is fixed, so it is the same whatever the
+        // store holds — so it is taken before any workspace is read, as it is in
+        // this service's other paginated reads (`crate::state::decimal_id_resume`).
+        let resume_at = crate::state::catalog_version_resume(Self::NAME, input.next_token.as_deref())
+            .map_err(ListVersionsErrorModeled::ValidationException)?;
 
         // The ordered set this call reports. With no workspace it is the whole
         // supported catalogue ("lists all versions of Grafana that are supported
@@ -200,29 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 };
                 crate::state::upgrade_targets(&workspace.grafana_version)
-            }
-        };
-
-        // The page size this call serves, by the rule every listing of this service
-        // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
-        let page_size =
-            crate::state::page_size(input.max_results, crate::state::VERSION_PAGE_LIMIT);
-
-        // The token is the version the next page starts at, and every set this
-        // operation serves is a subset of the catalogue, so the only tokens it
-        // issues — and accepts — are catalogue versions, whichever set a call is
-        // scoped to. Anything else is a parameter value it cannot honour, which is
-        // what the modelled `ValidationException` reports.
-        let resume_at = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => {
-                let Some(order) = crate::state::catalog_version_order(token) else {
-                    return Err(ListVersionsErrorModeled::ValidationException(
-                        crate::state::not_a_pagination_token(Self::NAME, token),
-                    )
-                    .into());
-                };
-                Some(order)
             }
         };
 

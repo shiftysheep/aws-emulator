@@ -715,10 +715,22 @@ pub fn api_key_not_found_message(credential_provider_arn: &str) -> String {
     )
 }
 
-/// How a consent session this store does not hold is reported.
+/// How a consent session this store does not hold is reported to the caller that STARTED one:
+/// the token request names a session of its own, so what it is told is that the session it
+/// named is not there.
 pub fn session_not_found_message(session_uri: &str) -> String {
     format!("OAuth session {session_uri} does not exist.")
 }
+
+/// How a session handle this store holds no consent session for is refused when the handle is
+/// presented to be BOUND: fixed text, with no part of it taken from the request.
+///
+/// The binding call is made by the handler at the session-binding URL, over a handle relayed
+/// from the end user's browser, so the handle is a bearer-grade value carried by a party this
+/// service cannot identify. A handle it holds no session for is therefore refused as a handle
+/// that cannot be used — neither reporting whether a session under it exists nor repeating the
+/// submitted handle into an error body or a log.
+pub const MALFORMED_SESSION_HANDLE: &str = "Malformed session handle";
 
 /// How a session that cannot be bound again is reported: the `SESSION_STATE_CONFLICT` the
 /// model documents — "the user consent session is already bound, has expired, or is not
@@ -746,12 +758,34 @@ pub const MISSING_REQUIRED_FIELD: &str = "MISSING_REQUIRED_FIELD";
 /// grant type you name must be one the provider allows" and that requesting another "is
 /// rejected".
 ///
-/// Fixed text followed by the `grantType` the request named, in the one form this plane's
-/// refusals are known to take (`Credential provider not found: <arn>`): the condition, then
-/// the value from the request that has to change. The `reason` beside it
-/// ([`GRANT_TYPE_NOT_ALLOWED`]) is what a client branches on.
-pub fn grant_type_not_allowed_message(grant_type: &str) -> String {
-    format!("Grant type not allowed: {grant_type}")
+/// The sentence names BOTH halves of the condition — the grant that was refused, quoted, and
+/// the grants the provider does allow, as a bracketed list — so a client reading the refusal
+/// can tell which grant to retry with without reading the provider back through the control
+/// plane. `grant_type` is the value from the request; `allowed_grant_types` is the set the
+/// provider was created with, rendered in the store's own (sorted) order so one provider's
+/// refusal always reads the same. The `reason` beside it ([`GRANT_TYPE_NOT_ALLOWED`]) is what
+/// a client branches on.
+pub fn grant_type_not_allowed_message(
+    grant_type: &str,
+    allowed_grant_types: &BTreeSet<String>,
+) -> String {
+    format!(
+        "Grant type '{grant_type}' is not allowed for this credential provider. Allowed: [{}]",
+        render_grant_list(allowed_grant_types)
+    )
+}
+
+/// The grants a provider allows as one refusal renders them: the values separated by a comma
+/// and a space, which is how a list of values reads inside the brackets of such a sentence.
+fn render_grant_list(allowed_grant_types: &BTreeSet<String>) -> String {
+    let mut rendered = String::new();
+    for grant in allowed_grant_types {
+        if !rendered.is_empty() {
+            rendered.push_str(", ");
+        }
+        rendered.push_str(grant);
+    }
+    rendered
 }
 
 /// How a session-binding URL the provider does not allow is refused: `sessionBindingUrl`
@@ -781,4 +815,72 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsCredentialbrokerAwstesseradataplaneState>)
+}
+
+#[cfg(test)]
+mod refusal_wording_tests {
+    use super::*;
+
+    /// Every value `GrantType` declares, from the model
+    /// (`smithy_query(query="shape",shape="GrantType")`): the refusal is worded the same way
+    /// for whichever of them a request names.
+    const EVERY_GRANT: [&str; 4] = [
+        "AUTHORIZATION_CODE",
+        "CLIENT_CREDENTIALS",
+        "JWT_AUTHORIZATION_GRANT",
+        "TOKEN_EXCHANGE",
+    ];
+
+    fn grant_set(grants: &[&str]) -> BTreeSet<String> {
+        grants.iter().map(|grant| (*grant).to_string()).collect()
+    }
+
+    /// RULE: the refusal of a grant the provider does not allow quotes the grant from the
+    /// request and lists, in brackets, the grants that provider does allow.
+    #[test]
+    fn the_refusal_names_the_refused_grant_and_the_allowed_set() {
+        // Rows span how many grants the provider allows (none, one, two, every modelled one)
+        // and which grant the request named.
+        let rows: &[(&[&str], &str)] = &[
+            (&[], ""),
+            (&["CLIENT_CREDENTIALS"], "CLIENT_CREDENTIALS"),
+            (
+                &["TOKEN_EXCHANGE", "AUTHORIZATION_CODE"],
+                "AUTHORIZATION_CODE, TOKEN_EXCHANGE",
+            ),
+            (
+                &EVERY_GRANT,
+                "AUTHORIZATION_CODE, CLIENT_CREDENTIALS, JWT_AUTHORIZATION_GRANT, TOKEN_EXCHANGE",
+            ),
+        ];
+        for (allowed, rendered) in rows {
+            let set = grant_set(allowed);
+            for refused in EVERY_GRANT {
+                let message = grant_type_not_allowed_message(refused, &set);
+                let expected = format!(
+                    "Grant type '{refused}' is not allowed for this credential provider. \
+                     Allowed: [{rendered}]"
+                );
+                assert_eq!(
+                    message, expected,
+                    "case allowed={allowed:?} refused={refused:?}: expected {expected:?}, \
+                     got {message:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the allowed set is rendered in the store's own order, so one provider's refusal
+    /// reads the same however its grants were supplied.
+    #[test]
+    fn the_allowed_set_renders_in_one_order() {
+        let forwards = grant_set(&["CLIENT_CREDENTIALS", "TOKEN_EXCHANGE"]);
+        let backwards = grant_set(&["TOKEN_EXCHANGE", "CLIENT_CREDENTIALS"]);
+        let one = grant_type_not_allowed_message("AUTHORIZATION_CODE", &forwards);
+        let other = grant_type_not_allowed_message("AUTHORIZATION_CODE", &backwards);
+        assert_eq!(
+            one, other,
+            "case reordered allowed set: expected {one:?}, got {other:?}"
+        );
+    }
 }

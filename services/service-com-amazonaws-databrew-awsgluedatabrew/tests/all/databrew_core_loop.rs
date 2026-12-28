@@ -517,12 +517,12 @@ async fn the_dataset_recipe_job_and_job_run_loop_is_served_from_state() {
     );
 
     // A run id nobody minted resolves nothing. The id is of the form every DataBrew run
-    // id has — `db_` and 64 hexadecimal characters — so what 404s is the run it addresses
+    // id has — `jr_` and 64 hexadecimal characters — so what 404s is the run it addresses
     // and not the shape of the value.
     let absent_run = emulator
         .call(
             "GET",
-            &format!("/jobs/demo-job/jobRun/db_{}", "f".repeat(64)),
+            &format!("/jobs/demo-job/jobRun/jr_{}", "f".repeat(64)),
             None,
         )
         .await;

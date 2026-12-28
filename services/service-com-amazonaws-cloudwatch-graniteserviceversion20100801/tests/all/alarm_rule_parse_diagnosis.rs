@@ -204,12 +204,19 @@ async fn the_parse_diagnosis_is_told_apart_from_the_other_refusals_of_the_same_c
     // token there is to name at that position, at the character the rule ran out at. The rows
     // differ along WHAT the rule still owed — a term after an operator, the parenthesis closing
     // a reference, the parenthesis closing a group — and each one's offset is the rule's own
-    // length, which is where the parse stopped.
-    for (case, rule) in [
-        ("a rule ending after an operator", format!("ALARM(\"{CHILD}\") AND")),
-        ("a reference left unclosed", format!("ALARM(\"{CHILD}\"")),
-        ("a group left unclosed", format!("(ALARM(\"{CHILD}\")")),
-        ("a rule that is nothing but an operator", "NOT".to_string()),
+    // length, which is where the parse stopped. A rule that ran out where only a TERM could
+    // follow is diagnosed with the tokens that position admits, like any other token sitting
+    // there; one that ran out owing a parenthesis admits a different set, which no recording of
+    // this service words, so that diagnosis states none.
+    for (case, rule, owes_a_term) in [
+        (
+            "a rule ending after an operator",
+            format!("ALARM(\"{CHILD}\") AND"),
+            true,
+        ),
+        ("a reference left unclosed", format!("ALARM(\"{CHILD}\""), false),
+        ("a group left unclosed", format!("(ALARM(\"{CHILD}\")"), false),
+        ("a rule that is nothing but an operator", "NOT".to_string(), true),
     ] {
         let (status, body) = call(
             &router,
@@ -224,10 +231,12 @@ async fn the_parse_diagnosis_is_told_apart_from_the_other_refusals_of_the_same_c
              with {body}"
         );
         let message = error_message(&body);
-        let expected = format!(
-            "Error in AlarmRule [Unsupported token '<EOF>' at char {}]",
-            rule.chars().count()
-        );
+        let at_char = rule.chars().count();
+        let expected = if owes_a_term {
+            unsupported_token("<EOF>", at_char)
+        } else {
+            format!("Error in AlarmRule [Unsupported token '<EOF>' at char {at_char}]")
+        };
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?} for {rule:?}, got {message:?}"

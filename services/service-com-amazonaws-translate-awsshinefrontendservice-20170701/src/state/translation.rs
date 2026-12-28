@@ -135,7 +135,7 @@ impl<'t> Transform<'t> {
         let mut previous: Option<char> = None;
 
         while !remaining.is_empty() {
-            let at_word_start = previous.is_none_or(|character| !character.is_alphanumeric());
+            let at_word_start = previous.is_none_or(|character| !is_word_character(character));
             let candidates = remaining
                 .as_bytes()
                 .first()
@@ -158,7 +158,7 @@ impl<'t> Transform<'t> {
                 let ends_word = tail
                     .chars()
                     .next()
-                    .is_none_or(|character| !character.is_alphanumeric());
+                    .is_none_or(|character| !is_word_character(character));
                 if ends_word {
                     matched = Some((source, target));
                     break;
@@ -299,6 +299,22 @@ fn is_profane(word: &str) -> bool {
         .is(::rustrict::Type::PROFANE)
 }
 
+/// Whether `character` is part of a WORD rather than a boundary between two.
+///
+/// A letter or a digit is, and so is a COMBINING MARK: a mark is written on the
+/// character before it and belongs to the word that character spells, which is
+/// what makes a Devanagari conjunct or a dotted consonant ONE word rather than
+/// the pieces its virama or nukta separates. The model's own `Text` pattern
+/// spells a text as marks and non-marks together (`smithy_query
+/// shape=BoundedLengthString`), so a word of one is a word here too. The
+/// category is read from the Unicode database (`unicode-properties`) rather
+/// than listed here.
+fn is_word_character(character: char) -> bool {
+    use ::unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
+    character.is_alphanumeric() || character.general_category_group() == GeneralCategoryGroup::Mark
+}
+
 /// The word `text` begins with: the run of letters and digits at its front, or
 /// `None` when it begins with something that is not part of a word.
 ///
@@ -308,7 +324,7 @@ fn is_profane(word: &str) -> bool {
 fn leading_word(text: &str) -> Option<&str> {
     let end = text
         .char_indices()
-        .find(|(_, character)| !character.is_alphanumeric())
+        .find(|(_, character)| !is_word_character(*character))
         .map_or(text.len(), |(index, _)| index);
     (end > 0).then(|| &text[..end])
 }
@@ -428,6 +444,57 @@ mod tests {
             assert!(
                 !rendered.overflowed && !rendered.exhausted,
                 "case {case:?}: the scan ran to the end, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a COMBINING MARK is part of the word it is written in, so a text
+    /// whose words carry one is translated word by word like any other — the
+    /// mark never splits a word into the pieces it stands between.
+    ///
+    /// The rows span the marks the lexicons' own languages write: the
+    /// Devanagari virama a Hindi conjunct is spelled with, the nukta a dotted
+    /// consonant carries, and a Latin accent written apart from its letter,
+    /// which no lexicon holds and which is therefore carried through whole.
+    #[test]
+    fn a_word_written_with_a_combining_mark_is_one_word() {
+        let rows: &[(&str, &str, &str, &str, &str)] = &[
+            (
+                "a conjunct, written with the virama",
+                "en",
+                "hi",
+                "the children read",
+                "वह बच्चे पढ़ना",
+            ),
+            (
+                "the same conjunct read back into English",
+                "hi",
+                "en",
+                "बच्चे",
+                "children",
+            ),
+            (
+                "a consonant written with the nukta, read back",
+                "hi",
+                "en",
+                "मेज़",
+                "table",
+            ),
+            (
+                "a word written with a combining accent, which no lexicon holds",
+                "en",
+                "es",
+                "the cafe\u{301}",
+                "el cafe\u{301}",
+            ),
+        ];
+        for (case, source, target, text, expected) in rows {
+            let transform = Transform::new(&[]);
+            let rendered = transform.render(text, &dictionary(source, target), false, 20_000);
+            assert_eq!(
+                rendered.text, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                rendered.text
             );
         }
     }

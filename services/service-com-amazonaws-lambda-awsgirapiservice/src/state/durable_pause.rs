@@ -251,7 +251,9 @@ impl DurableExecutionRecord {
     /// [`LifecycleOutcome::InProgress`]. The same request repeated inside the idempotency
     /// window is answered first, whatever the pause it asked for has already done, because it
     /// "doesn't pause the execution again and returns a successful response instead of an
-    /// error".
+    /// error" — and the same request is the same CLIENT TOKEN carrying the same PARAMETERS
+    /// ([`repeat_of`]): a call that re-uses the accepted pause's token while asking for another
+    /// pause is a second request, which the execution's status then refuses.
     pub fn pause(
         &mut self,
         reason: Option<String>,
@@ -260,7 +262,16 @@ impl DurableExecutionRecord {
         now: SystemTime,
     ) -> LifecycleOutcome {
         if let Some(held) = self.lifecycle.pause.as_ref() {
-            if repeat_of(held.client_token.as_deref(), client_token, held.requested, now) {
+            // The PARAMETERS of a pause are the ones its own request states: the reason it
+            // records and whether it pauses the execution timeout too.
+            let same_parameters = held.reason == reason && held.timeout_paused == timeout_paused;
+            if repeat_of(
+                held.client_token.as_deref(),
+                client_token,
+                same_parameters,
+                held.requested,
+                now,
+            ) {
                 return LifecycleOutcome::Repeat;
             }
         }
@@ -296,7 +307,8 @@ impl DurableExecutionRecord {
     /// A `RUNNING` execution nobody paused and one that has ended are
     /// [`LifecycleOutcome::Conflict`], one a resume is already falling due for is
     /// [`LifecycleOutcome::InProgress`], and the same request repeated inside the idempotency
-    /// window is a [`LifecycleOutcome::Repeat`].
+    /// window is a [`LifecycleOutcome::Repeat`] — the same request being the same client token
+    /// carrying the same parameters, as a pause reads it ([`Self::pause`]).
     pub fn resume(
         &mut self,
         reason: Option<String>,
@@ -304,7 +316,15 @@ impl DurableExecutionRecord {
         now: SystemTime,
     ) -> LifecycleOutcome {
         if let Some(held) = self.lifecycle.resume.as_ref() {
-            if repeat_of(held.client_token.as_deref(), client_token, held.requested, now) {
+            // The one parameter a resume states of its own is the reason it records.
+            let same_parameters = held.reason == reason;
+            if repeat_of(
+                held.client_token.as_deref(),
+                client_token,
+                same_parameters,
+                held.requested,
+                now,
+            ) {
                 return LifecycleOutcome::Repeat;
             }
         }
@@ -576,41 +596,80 @@ pub fn execution_timed_out_error(seconds: i32) -> ErrorObject {
     }
 }
 
-/// How a pause or a resume of an execution whose status that move cannot be admitted from is
-/// refused.
+/// How a PAUSE asked of an execution whose status does not admit one is refused: by the
+/// CONDITION the execution is in rather than by the request, so the sentence carries nothing of
+/// it — neither the handle the caller sent nor the status the execution is in.
 ///
-/// The modelled `ResourceConflictException` is "the resource already exists, or another
-/// operation is in progress", which states nothing about WHICH move was refused, so the
-/// sentence names the execution asked about, the status it is actually in and the statuses the
-/// move is admitted from. A caller holding nothing but the ARN it sent can tell from the
-/// answer alone why the call was refused.
-///
-/// A DELETION words its own refusal with the fixed sentence that rule is recorded with
-/// ([`DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE`]) rather than with this one.
+/// Two conditions keep a pause out, and each has its own sentence: an execution a pause is
+/// already in effect or falling due on is [`DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE`], and one
+/// that has ended — any status a run ends in, the deletion that follows one included — is
+/// [`DURABLE_EXECUTION_TERMINAL_PAUSE_MESSAGE`]. An execution that is still live and that
+/// nothing has paused admits the pause, so it is never refused one.
 #[must_use]
-pub fn status_conflict_message(arn: &str, status: &str, admitted: &str) -> String {
-    format!(
-        "The durable execution {arn} is {status}: this operation is only valid for a durable \
-         execution that is {admitted}"
-    )
+pub fn pause_conflict_message(execution: &DurableExecutionRecord) -> &'static str {
+    if execution.is_live() {
+        DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE
+    } else {
+        DURABLE_EXECUTION_TERMINAL_PAUSE_MESSAGE
+    }
 }
 
-/// How a second pause or resume of an execution one is already being applied to is refused:
-/// the modelled `ResourceConflictException`'s own other reading, "another operation is in
-/// progress", naming the execution and the operation already under way.
+/// How a RESUME asked of an execution whose status does not admit one is refused, read the way
+/// [`pause_conflict_message`] reads a pause: an execution that is still live is one no pause of
+/// this emulator's is in effect on ([`DURABLE_EXECUTION_NOT_PAUSED_MESSAGE`]), and one that has
+/// ended cannot be moved at all ([`DURABLE_EXECUTION_TERMINAL_RESUME_MESSAGE`]).
 #[must_use]
-pub fn in_progress_conflict_message(arn: &str, operation: &str) -> String {
-    format!(
-        "A {operation} of the durable execution {arn} is already in progress: another \
-         operation is in progress"
-    )
+pub fn resume_conflict_message(execution: &DurableExecutionRecord) -> &'static str {
+    if execution.is_live() {
+        DURABLE_EXECUTION_NOT_PAUSED_MESSAGE
+    } else {
+        DURABLE_EXECUTION_TERMINAL_RESUME_MESSAGE
+    }
 }
 
-/// What [`status_conflict_message`] names the statuses a PAUSE is admitted from.
-pub const PAUSE_ADMITTED_FROM: &str = "RUNNING";
+/// The WHOLE sentence a pause of an execution one is already in effect or falling due on is
+/// refused with: fixed text, carrying nothing of the request.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.pause-durable-execution-new-token-on-paused-execution-rejected` and
+/// `lambda.durable-execution-pause-repeated-with-same-token-pauses-once`, where a second
+/// `PauseDurableExecution` of an execution already being paused — under a client token other
+/// than the accepted call's — is answered `409 ResourceConflictException` with `message` exactly
+/// this.
+pub const DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE: &str = "Durable Execution is already paused.";
 
-/// What [`status_conflict_message`] names the statuses a RESUME is admitted from.
-pub const RESUME_ADMITTED_FROM: &str = "PAUSED or PAUSING";
+/// The WHOLE sentence a pause of an execution that has ENDED is refused with; see
+/// [`DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE`] for the form.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.pause-succeeded-durable-execution-rejected` and
+/// `lambda.durable-pause-of-a-finished-execution-rejected`, where a `PauseDurableExecution` of
+/// an execution that has finished is answered `409 ResourceConflictException` with `message`
+/// exactly this.
+pub const DURABLE_EXECUTION_TERMINAL_PAUSE_MESSAGE: &str =
+    "Durable Execution is in a terminal state and cannot be paused.";
+
+/// The WHOLE sentence a resume of an execution nothing has paused is refused with; see
+/// [`DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE`] for the form.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, traces
+/// `lambda.resume-never-paused-durable-execution-rejected`,
+/// `lambda.resume-durable-execution-of-running-execution-rejected` and
+/// `lambda.durable-resume-of-an-execution-that-is-not-paused-rejected`, where a
+/// `ResumeDurableExecution` of a running execution is answered `409
+/// ResourceConflictException` with `message` exactly this.
+pub const DURABLE_EXECUTION_NOT_PAUSED_MESSAGE: &str =
+    "Durable Execution is not paused and cannot be resumed.";
+
+/// The WHOLE sentence a resume of an execution that has ENDED is refused with; see
+/// [`DURABLE_EXECUTION_ALREADY_PAUSED_MESSAGE`] for the form.
+///
+/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// `lambda.resume-of-paused-then-stopped-durable-execution-rejected`, where a
+/// `ResumeDurableExecution` of an execution that was paused and then stopped is answered `409
+/// ResourceConflictException` with `message` exactly this.
+pub const DURABLE_EXECUTION_TERMINAL_RESUME_MESSAGE: &str =
+    "Durable Execution is in a terminal state and cannot be resumed.";
 
 /// How a DELETION of an execution that has not ended is refused.
 ///
@@ -627,24 +686,21 @@ pub const RESUME_ADMITTED_FROM: &str = "PAUSED or PAUSING";
 pub const DURABLE_EXECUTION_NOT_TERMINAL_MESSAGE: &str =
     "Durable Execution is not in a terminal state and cannot be deleted.";
 
-/// What [`in_progress_conflict_message`] calls a pause already under way.
-pub const PAUSE_OPERATION: &str = "pause";
-
-/// What [`in_progress_conflict_message`] calls a resume already under way.
-pub const RESUME_OPERATION: &str = "resume";
-
-/// Whether a call carrying `client_token` is the request accepted at `accepted` under
-/// `held_token` REPEATED, as of `now`.
+/// Whether a call carrying `client_token` and asking for `same_parameters` is the request
+/// accepted at `accepted` under `held_token` REPEATED, as of `now`.
 ///
 /// "If you repeat a request with the same client token and parameters within 15 minutes,
 /// Lambda doesn't pause the execution again and returns a successful response instead of an
-/// error": a repeat is identified by the client token alone, so a call that carries none — or
-/// one of an accepted request that carried none — identifies no duplicate and is a second
-/// request. The window is the one this service identifies every duplicate request inside
+/// error": a repeat is identified by the client token AND the parameters the call carries, so a
+/// call that carries no token — or one of an accepted request that carried none — identifies no
+/// duplicate, and so does one that carries the accepted request's token while asking for
+/// something else. Such a call is a SECOND request, which the execution's own status then
+/// decides. The window is the one this service identifies every duplicate request inside
 /// ([`super::durable_checkpoint::CHECKPOINT_IDEMPOTENCY_WINDOW`]).
 fn repeat_of(
     held_token: Option<&str>,
     client_token: Option<&str>,
+    same_parameters: bool,
     accepted: SystemTime,
     now: SystemTime,
 ) -> bool {
@@ -652,6 +708,7 @@ fn repeat_of(
         return false;
     };
     held == sent
+        && same_parameters
         && now.duration_since(accepted).unwrap_or_default()
             <= super::durable_checkpoint::CHECKPOINT_IDEMPOTENCY_WINDOW
 }

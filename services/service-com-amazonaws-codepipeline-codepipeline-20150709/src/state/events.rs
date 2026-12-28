@@ -566,9 +566,9 @@ fn take_pending(
 /// An EventBridge client over the in-process callback into this same emulator.
 ///
 /// Built exactly like the clients the driver performs an action's work with
-/// ([`super::driver`]): a fixed endpoint literal ([`super::in_process_endpoint`]), the
-/// emulator's own credentials, and no retry, timeout or stalled-stream machinery, because
-/// the transport is in process.
+/// ([`super::driver`]): the endpoint of the Region the call is signed for
+/// ([`super::in_process_endpoint`]), the emulator's own credentials, and no retry, timeout or
+/// stalled-stream machinery, because the transport is in process.
 fn events_client(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -576,7 +576,7 @@ fn events_client(
     let config = ::aws_sdk_eventbridge::Config::builder()
         .behavior_version(::aws_sdk_eventbridge::config::BehaviorVersion::latest())
         .region(::aws_sdk_eventbridge::config::Region::new(region.to_string()))
-        .endpoint_url(super::in_process_endpoint("events"))
+        .endpoint_url(super::in_process_endpoint("events", region))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(::aws_sdk_eventbridge::config::retry::RetryConfig::disabled())

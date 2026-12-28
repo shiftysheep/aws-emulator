@@ -274,6 +274,23 @@ pub(crate) fn attached_subnets(vpc_config: Option<&VpcConfig>) -> Option<Vec<Str
     (!subnets.is_empty()).then_some(subnets)
 }
 
+/// The DISTINCT subnets `subnet_ids` names, bounded by [`MAX_ATTACHED_SUBNETS`] — the reading
+/// [`attached_subnets`] makes of a function's own member, asked of a list that arrived on
+/// another placement's member of the same kind and the same published ceiling
+/// (`CapacityProviderVpcConfig$SubnetIds`, `@length(min: 1, max: 16)`).
+#[must_use]
+pub fn distinct_subnet_ids(subnet_ids: &[String]) -> Vec<String> {
+    distinct(subnet_ids, MAX_ATTACHED_SUBNETS)
+}
+
+/// The same for the security groups of such a placement
+/// (`CapacityProviderVpcConfig$SecurityGroupIds`, `@length(min: 0, max: 5)`), bounded by
+/// [`MAX_ATTACHED_SECURITY_GROUPS`].
+#[must_use]
+pub fn distinct_security_group_ids(group_ids: &[String]) -> Vec<String> {
+    distinct(group_ids, MAX_ATTACHED_SECURITY_GROUPS)
+}
+
 /// "A list of VPC security group IDs" (`VpcConfig$SecurityGroupIds`) the configuration names,
 /// which are the groups of the interfaces the attachment stands up — the distinct groups it
 /// names, bounded by [`MAX_ATTACHED_SECURITY_GROUPS`], for the reasons above.

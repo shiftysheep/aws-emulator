@@ -43,8 +43,11 @@
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
 //! that came back with an error or with an answer that is no response at all is its
-//! `Target.FailedHealthChecks`, and one nothing answered within the check's own timeout is
-//! the model's `Target.Timeout`.
+//! `Target.FailedHealthChecks`, and one NOTHING answered is worded as the family of load
+//! balancer making the checks words such a check — the `Target.Timeout` an Application and a
+//! Gateway Load Balancer publish for a request that got no answer, and the
+//! `Target.FailedHealthChecks` a Network Load Balancer publishes for a check it could get no
+//! answer over ([`unanswered_report`]).
 //! What one check observes is decided in [`super::host_counts`], against the effective
 //! health-check port and the ports something behind the registration is listening on — the ones
 //! its scheduler declared ([`ServedPorts`]) — the whole answer where it declares one, the empty
@@ -76,8 +79,8 @@ use crate::ops::types::{
 use super::target_servers::INSTANCE_TARGET_TYPE;
 use super::{
     member_stated, target_group_attribute, targets_per_target_group, GuardingGroups,
-    RegisteredTarget, TargetGroupRecord, TargetKey, LAMBDA_TARGET_TYPE, LOAD_BALANCER_TARGET_TYPE,
-    SETTLE_AFTER,
+    LoadBalancerFamily, RegisteredTarget, TargetGroupRecord, TargetKey, LAMBDA_TARGET_TYPE,
+    LOAD_BALANCER_TARGET_TYPE, SETTLE_AFTER,
 };
 
 /// The target group attribute that holds how long a deregistering target drains, from
@@ -87,18 +90,23 @@ use super::{
 pub const DEREGISTRATION_DELAY_ATTRIBUTE: &str = "deregistration_delay.timeout_seconds";
 
 /// How long a deregistering registration of `group` drains before it leaves the group: the
-/// value [`DEREGISTRATION_DELAY_ATTRIBUTE`] carries for it — what a caller WROTE, else the
-/// value the attribute's own catalog carries it at, which is the documented default
-/// (`TargetGroupRecord::effective_attribute`, the same reading
-/// `DescribeTargetGroupAttributes` answers from).
+/// value a caller WROTE for [`DEREGISTRATION_DELAY_ATTRIBUTE`]
+/// (`TargetGroupRecord::written_attribute`), and the span this emulator owes a transition of
+/// its own in for a group no caller wrote it on.
 ///
-/// A DURATION the caller configures and reads, so it is the value the attribute reports
-/// rather than a span of this emulator's choosing: the whole point of the attribute is that a
-/// client can ask for the drain it needs — or read the one it was given — and then observe
-/// exactly it. A client that wants the registration released at once writes the zero the
-/// attribute admits; one that wrote nothing is waiting out the drain the group reports, which
-/// is what "the amount of time ... for Elastic Load Balancing to wait before changing the
-/// state of a deregistering target from `draining` to `unused`" means for it.
+/// A DURATION the caller WROTE is the value the attribute reports rather than a span of this
+/// emulator's choosing: the whole point of the attribute is that a client can ask for the
+/// drain it needs — or read the one it was given — and then observe exactly it. A client that
+/// wants the registration released at once writes the zero the attribute admits, and one that
+/// wrote a minute waits out a minute.
+///
+/// A group NO caller wrote the attribute on is waiting on no span of its own: the figure the
+/// catalog carries it at is a default a READ answers, not a drain any client asked to wait out
+/// — the same reading [`health_check_interval`] makes of a cadence no request named — so such
+/// a deregistration is owed the span this emulator owes a transition of its own
+/// ([`SETTLE_AFTER`]). What `DescribeTargetGroupAttributes` reports for the attribute is
+/// untouched: it answers the documented default, which is what a client reads and what a
+/// write of that very figure then makes into a drain of exactly that length.
 ///
 /// Never zero for a group whose attribute is not zero, because a registration a
 /// deregistration has just put in `draining` is still reported there — with the state and
@@ -121,8 +129,8 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
     if !spec.applies_to(group) {
         return Duration::ZERO;
     }
-    let Some(carried) = group.effective_attribute(DEREGISTRATION_DELAY_ATTRIBUTE) else {
-        return Duration::ZERO;
+    let Some(carried) = group.written_attribute(DEREGISTRATION_DELAY_ATTRIBUTE) else {
+        return SETTLE_AFTER;
     };
     let ceiling = spec
         .domain
@@ -144,13 +152,21 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
 /// ([`SETTLE_AFTER`]).
 ///
 /// A cadence the caller CONFIGURED is a duration it is waiting on: it asked to be checked that
-/// often and it reads the verdict those checks reach, so the checks are made at exactly the
-/// spacing it asked for and a verdict is never reported in less time than the run of checks it
-/// is counted from could have been made in. Shortening it would answer `unhealthy` to a client
-/// polling for it before the load balancer could have found the target failing as many times as
-/// the client's own threshold asks for. The value the create MATERIALISED for a request that
-/// named no cadence is no such wait — it is a default a read answers — so a group that asked
-/// for none settles at the emulator's own transient span.
+/// often and it reads the verdict those checks reach, so the checks are made at the spacing it
+/// asked for and a verdict is never reported in less time than the run of checks it is counted
+/// from could have been made in. Shortening it would answer `unhealthy` to a client polling for
+/// it before the load balancer could have found the target failing as many times as the
+/// client's own threshold asks for. The value the create MATERIALISED for a request that named
+/// no cadence is no such wait — it is a default a read answers — so a group that asked for none
+/// settles at the emulator's own transient span.
+///
+/// HELD, like every other wait this emulator holds a client's poll at, to a ceiling of its own
+/// ([`spacing_ceiling`]): the whole RUN a verdict takes is that many spacings, and a run longer
+/// than the span this emulator holds a poll at leaves `DescribeTargetHealth` — the only signal a
+/// client has for whether the load balancer will route to a target — answering `initial` for
+/// longer than any client's poll loop runs, so the verdict a deployment gate waits on never
+/// arrives at all. A cadence inside the ceiling is untouched, which is every cadence a run of
+/// the thresholds a client writes completes inside it at.
 ///
 /// Read through the member's own documented range ("the range is 5-300 seconds") for the reason
 /// the spans beside it are: the span is arithmetic on the clock, so it is held to what a target
@@ -170,7 +186,51 @@ pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
         MIN_HEALTH_CHECK_INTERVAL_SECONDS,
         MAX_HEALTH_CHECK_INTERVAL_SECONDS,
     );
-    Duration::from_secs(configured.unsigned_abs().into())
+    Duration::from_secs(configured.unsigned_abs().into()).min(spacing_ceiling(
+        group.health_check.healthy_threshold,
+        group.health_check.unhealthy_threshold,
+    ))
+}
+
+/// The longest this emulator holds a client polling `DescribeTargetHealth` at the verdict of a
+/// registration's health checks: the whole RUN of checks either threshold counts, start to
+/// finish.
+///
+/// A CHOSEN span, exactly as the transient spans beside it are ([`SETTLE_AFTER`]), and the one
+/// ceiling on how long that signal may take: Elastic Load Balancing checks a target every few
+/// minutes' worth of cadence and a client configures that cadence for a service whose checks run
+/// for the life of the target group, while every client of this emulator reads the verdict
+/// inside one poll loop of its own.
+///
+/// It bounds a RUN rather than one transition, and its steps are deliberately longer than the
+/// span this crate owes a single clock-owed move ([`SETTLE_AFTER`], 500 ms): the run is
+/// `HealthyThresholdCount`/`UnhealthyThresholdCount` checks, each its own step, so the step this
+/// ceiling leaves is that same fraction of it — two to ten seconds for the two to ten checks the
+/// thresholds admit ([`spacing_ceiling`]). A step as short as the one a transition of this
+/// emulator's own is owed would not do here, because what the run has to outlast is the GAP
+/// BETWEEN TWO POLLS of the client waiting on it: a client that has configured health checking
+/// samples `DescribeTargetHealth` seconds apart, and a run that ended inside one such gap would
+/// publish the verdict without the `initial` it was reached from ever having been observable —
+/// the floor the crate's own `an_unhealthy_verdict_is_no_sooner_than_its_threshold_run` suite
+/// holds a verdict to. Short enough, at the same time, that the verdict arrives while that
+/// client is still polling.
+pub const MAX_VERDICT_RUN: Duration = Duration::from_secs(20);
+
+/// The longest spacing that keeps the whole run of checks a verdict takes inside
+/// [`MAX_VERDICT_RUN`] for a group carrying `healthy_threshold` and `unhealthy_threshold`: that
+/// span over the number of checks the LONGER of the two counts, since that is the run a client
+/// may be waiting on.
+///
+/// A threshold of no checks at all counts as one, so the division is always of a run that has
+/// at least one step in it.
+///
+/// `pub` because it is the rule's own arithmetic: the suites that assert the schedule a group
+/// carries read it from here rather than re-deriving it, so one statement of the ceiling serves
+/// the handler and every check of it.
+#[must_use]
+pub fn spacing_ceiling(healthy_threshold: i32, unhealthy_threshold: i32) -> Duration {
+    let checks = healthy_threshold.max(unhealthy_threshold);
+    MAX_VERDICT_RUN / u32::try_from(checks).unwrap_or(1).max(1)
 }
 
 /// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5-300
@@ -268,17 +328,22 @@ const UNAVAILABLE: (&str, &str, &str) = (
     "Target.HealthCheckDisabled",
     "Health checks are not enabled for this target",
 );
+/// The `unhealthy` an APPLICATION or a GATEWAY Load Balancer words a check nothing answered
+/// with: "`Target.Timeout` - The health check requests timed out" (`TargetHealth$Reason`),
+/// described as the request that timed out.
+///
+/// Which of the two wordings a check nothing answered is reported under is the one the family
+/// performing it publishes for such a check ([`unanswered_report`]).
 const UNHEALTHY_TIMED_OUT: (&str, &str, &str) =
     (UNHEALTHY_STATE, "Target.Timeout", "Request timed out");
-/// The `unhealthy` of a check the load balancer got an ANSWER to that is no response at all:
-/// "`Target.FailedHealthChecks` - The load balancer received an error while establishing a
-/// connection to the target or the target response was malformed" (`TargetHealth$Reason`).
+/// The `unhealthy` of a check the load balancer got an ANSWER to that is no response at all,
+/// and of one a NETWORK Load Balancer got no answer to: "`Target.FailedHealthChecks` - The load
+/// balancer received an error while establishing a connection to the target or the target
+/// response was malformed" (`TargetHealth$Reason`).
 ///
 /// A different FINDING from the timeout beside it ([`UNHEALTHY_TIMED_OUT`], "the health check
-/// requests timed out"), which is what a check nothing answered within its own timeout reaches
-/// ([`CheckFailure::Unanswered`]). Both are the model's reasons for their own condition, so
-/// each is reported for that condition whatever family of load balancer performed the check
-/// ([`unhealthy_report`]).
+/// requests timed out") wherever both are published for the family that performed the check
+/// ([`unanswered_report`] says which family publishes which).
 const UNHEALTHY_FAILED_CHECKS: (&str, &str, &str) = (
     UNHEALTHY_STATE,
     "Target.FailedHealthChecks",
@@ -326,8 +391,9 @@ pub enum Observed {
 /// registration whose verdict those checks reached is reported with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckFailure {
-    /// NOTHING answered the check within its own timeout — the condition the model words as
-    /// "the health check requests timed out" ([`UNHEALTHY_TIMED_OUT`]).
+    /// NOTHING answered the check: the probe got no answer within the check's own timeout,
+    /// and no answer at all where the connection it is could not be made. Which reason the
+    /// family performing it words that with is [`unanswered_report`]'s.
     Unanswered,
     /// The target ANSWERED, with the status carried here, and that status is not one its
     /// group's `Matcher` counts as a success ([`RESPONSE_CODE_MISMATCH_REASON`]).
@@ -360,22 +426,21 @@ impl Observed {
     }
 }
 
-/// How an `unhealthy` verdict is REPORTED, given what its last failing check found.
+/// How an `unhealthy` verdict is REPORTED, given what its last failing check found and which
+/// FAMILY of load balancer makes the checks of the group the registration belongs to.
 ///
-/// Each of the three reasons the model names for the state is a different FINDING of the
-/// checks, so what a verdict reports is the condition they found and never the family of load
-/// balancer that found it (`TargetHealth$Reason`):
+/// What the target itself answered is the same finding whoever checked it (`TargetHealth$Reason`):
 ///
 /// * a check the target ANSWERED with a status its group's criterion rejects is the mismatch —
 ///   "the health checks did not return an expected HTTP code" — described by the status that
 ///   answer carried;
 /// * a check that came back with an error or with an answer that is no response is "the load
 ///   balancer received an error while establishing a connection to the target or the target
-///   response was malformed" ([`UNHEALTHY_FAILED_CHECKS`]);
-/// * a check NOTHING answered within its own timeout is "the health check requests timed out"
-///   ([`UNHEALTHY_TIMED_OUT`]), which is also what a verdict whose failures are no longer known
-///   is reported as.
-fn unhealthy_report(failure: Option<CheckFailure>) -> TargetHealth {
+///   response was malformed" ([`UNHEALTHY_FAILED_CHECKS`]).
+///
+/// A check NOTHING answered is reported under the reason the family performing it publishes for
+/// such a check ([`unanswered_report`]), and so is a verdict whose failures are no longer known.
+fn unhealthy_report(failure: Option<CheckFailure>, family: LoadBalancerFamily) -> TargetHealth {
     match failure {
         Some(CheckFailure::ResponseCode(status)) => TargetHealth {
             state: Some(UNHEALTHY_STATE.to_string()),
@@ -383,7 +448,36 @@ fn unhealthy_report(failure: Option<CheckFailure>) -> TargetHealth {
             description: Some(response_code_mismatch_description(status)),
         },
         Some(CheckFailure::Malformed) => reported(UNHEALTHY_FAILED_CHECKS),
-        Some(CheckFailure::Unanswered) | None => reported(UNHEALTHY_TIMED_OUT),
+        Some(CheckFailure::Unanswered) | None => unanswered_report(family),
+    }
+}
+
+/// How a verdict reached by checks NOTHING answered is worded, which is the wording the family
+/// of load balancer performing those checks publishes for such a check.
+///
+/// Both wordings are `TargetHealthReasonEnum` values of the `unhealthy` state, and which of
+/// them a family reports is that family's own:
+///
+/// * an Application and a Gateway Load Balancer report the request that got no answer —
+///   "`Target.Timeout` - The health check requests timed out" ([`UNHEALTHY_TIMED_OUT`]) — which
+///   is the reason their own target-health references publish for a probe the target left
+///   unanswered;
+/// * a Network Load Balancer reports the connection its check is as one it could not get an
+///   answer over — "`Target.FailedHealthChecks` - The load balancer received an error while
+///   establishing a connection to the target or the target response was malformed"
+///   ([`UNHEALTHY_FAILED_CHECKS`]) — the reason its own reference publishes for a failed check,
+///   whose table carries no timeout at all.
+///
+/// Recorded behaviour, for the discriminator alone: a Network Load Balancer's group whose
+/// checks nothing answers is read back as the failed checks, while a Gateway Load Balancer's
+/// group checking an address that answers nothing, and an Application Load Balancer's whose
+/// probe the target's own firewall drops, are read back as the timeout.
+fn unanswered_report(family: LoadBalancerFamily) -> TargetHealth {
+    match family {
+        LoadBalancerFamily::Network => reported(UNHEALTHY_FAILED_CHECKS),
+        LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => {
+            reported(UNHEALTHY_TIMED_OUT)
+        }
     }
 }
 
@@ -1132,8 +1226,9 @@ impl TargetGroupRecord {
             // considers a target unhealthy once the group's threshold of consecutive failures
             // is reached, and `TargetHealth$Reason` words the condition those checks found —
             // an answer the group's success criterion rejects, a check that came back with no
-            // response, or a check nothing answered at all ([`unhealthy_report`]).
-            return unhealthy_report(target.probe.failed_with());
+            // response, or a check nothing answered at all, which the family making the checks
+            // of this group words as its own ([`unhealthy_report`]).
+            return unhealthy_report(target.probe.failed_with(), self.family());
         }
         if target.probe.is_undetermined() {
             // The load balancer has not determined this registration's health: no check of it
@@ -1261,7 +1356,9 @@ mod tests {
     /// RULE: the span between two checks of a registration is the cadence a CALLER asked for —
     /// `HealthCheckIntervalSeconds` — bounded by
     /// that member's published range, so a figure no write of it could have stored is checked at
-    /// the shortest spacing it admits; and for a target group no caller wrote a cadence on it is
+    /// the shortest spacing it admits, and HELD so that the whole run of checks either threshold
+    /// counts falls inside the span this emulator holds a client's poll at
+    /// ([`MAX_VERDICT_RUN`]); and for a target group no caller wrote a cadence on it is
     /// the span this emulator settles a transition of its own in, the default the create
     /// materialised being a value a read answers rather than a duration a client is waiting on.
     /// The FIRST of those checks is owed one such spacing into
@@ -1271,8 +1368,8 @@ mod tests {
     /// The rows span what the rule generalises over: each published bound of the member, one
     /// value past each of them, the documented default written by hand, a figure no write could
     /// have stored, a group that asked for no cadence at all,
-    /// and — crossed with those — how many consecutive failing checks the group's threshold
-    /// makes the verdict's run, which the SPACING does not depend on.
+    /// and — crossed with those — how many consecutive checks the group's thresholds make the
+    /// verdict's run, which is what the ceiling is shared out over.
     #[test]
     fn the_checks_are_spaced_by_the_cadence_the_caller_asked_for() {
         let seconds = |count: u64| Duration::from_secs(count);
@@ -1281,13 +1378,13 @@ mod tests {
                 "the documented default cadence at the documented default thresholds",
                 Some(30),
                 (5, 2),
-                seconds(30),
+                MAX_VERDICT_RUN / 5,
             ),
             (
                 "the documented default cadence at the fewest checks either threshold asks for",
                 Some(30),
                 (2, 2),
-                seconds(30),
+                MAX_VERDICT_RUN / 2,
             ),
             (
                 "the shortest cadence the member admits, at the fewest failing checks the \
@@ -1301,7 +1398,7 @@ mod tests {
                  threshold admits",
                 Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                seconds(5),
+                MAX_VERDICT_RUN / 10,
             ),
             (
                 "a ten-second cadence at the fewest failing checks the threshold asks for",
@@ -1313,7 +1410,7 @@ mod tests {
                 "the longest cadence the member admits",
                 Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, 2),
-                seconds(300),
+                MAX_VERDICT_RUN / 2,
             ),
             (
                 "one second under the shortest, held to the shortest the member admits",
@@ -1325,13 +1422,13 @@ mod tests {
                 "one second over the longest, held to the longest the member admits",
                 Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1),
                 (5, 2),
-                seconds(300),
+                MAX_VERDICT_RUN / 5,
             ),
             (
                 "a twenty-second cadence at the most failing checks the threshold admits",
                 Some(20),
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                seconds(20),
+                MAX_VERDICT_RUN / 10,
             ),
             ("a cadence of no time at all", Some(0), (2, 2), seconds(5)),
             (
@@ -1344,7 +1441,7 @@ mod tests {
                 "a threshold no write could have stored",
                 Some(30),
                 (0, -3),
-                seconds(30),
+                MAX_VERDICT_RUN,
             ),
             // The two rows no caller asked a cadence of: the value the create materialised is
             // the documented default, and the checks come at the span this emulator owes a
@@ -1570,11 +1667,12 @@ mod tests {
         }
     }
 
-    /// RULE: the drain a deregistration waits out is the value the attribute CARRIES, bounded
-    /// by the attribute's documented range — so a figure no write of the attribute could have
-    /// stored cannot become a span, and no value makes the clock arithmetic leave what it can
-    /// represent — and for a group no caller wrote the attribute on it is the documented
-    /// default the catalog carries it at, which is the value a read of the group reports.
+    /// RULE: the drain a deregistration waits out is the value a caller WROTE for the
+    /// attribute, bounded by the attribute's documented range — so a figure no write of the
+    /// attribute could have stored cannot become a span, and no value makes the clock
+    /// arithmetic leave what it can represent — and for a group no caller wrote the attribute
+    /// on it is the span this emulator owes a transition of its own, since the catalog's
+    /// figure is a default a read answers rather than a drain any client asked to wait out.
     #[test]
     fn the_drain_is_the_carried_value_bounded_by_the_attributes_own_range() {
         let ceiling = u64::try_from(
@@ -1585,7 +1683,7 @@ mod tests {
         .unwrap_or_default();
 
         for (case, configured, expected) in [
-            ("nothing configured", None, Some(Duration::from_secs(300))),
+            ("nothing configured", None, Some(SETTLE_AFTER)),
             ("the documented default written by hand", Some("300"), Some(Duration::from_secs(300))),
             ("no delay", Some("0"), Some(Duration::ZERO)),
             ("one second", Some("1"), Some(Duration::from_secs(1))),
@@ -1700,55 +1798,71 @@ mod tests {
 
     /// RULE: an `unhealthy` verdict is WORDED by the condition its last failing check found —
     /// an answer the group's criterion rejects as the model's response-code mismatch, described
-    /// by the status that answer carried; an error or an answer that is no response as the
-    /// model's failed checks; and a check nothing answered within its own timeout as the model's
-    /// own timeout. Each is the model's reason for THAT condition, so none of them depends on
-    /// the family of load balancer that performed the check — which is why the report is not
-    /// given one.
+    /// by the status that answer carried, and an error or an answer that is no response as the
+    /// model's failed checks, whoever performed the check; while a check NOTHING answered is
+    /// worded as the FAMILY of load balancer performing it words such a check: the model's own
+    /// timeout for an Application and a Gateway Load Balancer, and its failed checks for a
+    /// Network Load Balancer, whose own reference carries no timeout.
     ///
-    /// The rows span every condition a check can fail on, and the answered ones several statuses
-    /// — so the description is the code the target really answered rather than a constant. WHICH
-    /// condition a check of a target group of each family finds is `super::host_counts`'; that a
-    /// Network Load Balancer's target whose checks never arrive reports the timeout is read
-    /// end to end in `tests/all/target_health_verdict_span.rs`.
+    /// The rows span every condition a check can fail on, each against every family that can be
+    /// checking the group, and the answered ones several statuses — so the description is the
+    /// code the target really answered rather than a constant. WHICH condition a check of a
+    /// target group of each family finds is `super::host_counts`'; that a Network Load
+    /// Balancer's target whose checks never arrive reports the failed checks is read end to end
+    /// in `tests/all/target_health_verdict_span.rs`.
     #[test]
     fn an_unhealthy_verdict_is_worded_by_the_condition_its_checks_found() {
-        // A check the target ANSWERED: one reason, and a description naming that answer's own
-        // status.
-        for status in [500_u16, 503, 404, 301] {
-            let report = unhealthy_report(Some(CheckFailure::ResponseCode(status)));
-            let described = response_code_mismatch_description(status);
-            let expected = (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str());
+        // Every family that can be making the checks of a target group.
+        let families = [
+            ("an Application Load Balancer", LoadBalancerFamily::Application),
+            ("a Network Load Balancer", LoadBalancerFamily::Network),
+            ("a Gateway Load Balancer", LoadBalancerFamily::Gateway),
+        ];
+        for (checked_by, family) in families {
+            // A check the target ANSWERED: one reason, and a description naming that answer's
+            // own status, whichever family asked.
+            for status in [500_u16, 503, 404, 301] {
+                let report = unhealthy_report(Some(CheckFailure::ResponseCode(status)), family);
+                let described = response_code_mismatch_description(status);
+                let expected =
+                    (UNHEALTHY_STATE, RESPONSE_CODE_MISMATCH_REASON, described.as_str());
+                assert_eq!(
+                    members(&report),
+                    expected,
+                    "case answered {status} under {checked_by}: expected {expected:?}, got {:?}",
+                    members(&report)
+                );
+            }
+            // A check that came back with an error or an answer that is no response: the model's
+            // own reason for that condition, with no code to mismatch, whichever family asked.
+            let report = unhealthy_report(Some(CheckFailure::Malformed), family);
             assert_eq!(
                 members(&report),
-                expected,
-                "case answered {status}: expected {expected:?}, got {:?}",
+                UNHEALTHY_FAILED_CHECKS,
+                "case an error in place of a response under {checked_by}: expected \
+                 {UNHEALTHY_FAILED_CHECKS:?}, got {:?}",
                 members(&report)
             );
-        }
-        // A check that came back with an error or an answer that is no response: the model's own
-        // reason for that condition, with no code to mismatch.
-        let report = unhealthy_report(Some(CheckFailure::Malformed));
-        assert_eq!(
-            members(&report),
-            UNHEALTHY_FAILED_CHECKS,
-            "case an error in place of a response: expected {UNHEALTHY_FAILED_CHECKS:?}, got {:?}",
-            members(&report)
-        );
-        // A check nothing answered, and a verdict whose failures are no longer known: the
-        // model's own reason for a check that timed out.
-        for (case, failure) in [
-            ("a check nothing answered", Some(CheckFailure::Unanswered)),
-            ("a verdict whose failures are unknown", None),
-        ] {
-            let report = unhealthy_report(failure);
-            let expected = UNHEALTHY_TIMED_OUT;
-            assert_eq!(
-                members(&report),
-                expected,
-                "case {case}: expected {expected:?}, got {:?}",
-                members(&report)
-            );
+            // A check nothing answered, and a verdict whose failures are no longer known: the
+            // wording the family performing the checks publishes for such a check.
+            let unanswered = match family {
+                LoadBalancerFamily::Network => UNHEALTHY_FAILED_CHECKS,
+                LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => {
+                    UNHEALTHY_TIMED_OUT
+                }
+            };
+            for (case, failure) in [
+                ("a check nothing answered", Some(CheckFailure::Unanswered)),
+                ("a verdict whose failures are unknown", None),
+            ] {
+                let report = unhealthy_report(failure, family);
+                assert_eq!(
+                    members(&report),
+                    unanswered,
+                    "case {case} under {checked_by}: expected {unanswered:?}, got {:?}",
+                    members(&report)
+                );
+            }
         }
     }
 

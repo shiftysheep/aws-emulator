@@ -83,6 +83,15 @@ fn exposed_actions(version: &AvailableModuleVersion) -> Vec<String> {
         .collect()
 }
 
+/// What a flow's `selectedActions` states for `version`: the capabilities it
+/// exposes, or nothing at all where it exposes none — "If it exposes none, omit
+/// this field" (`smithy_query(query="shape", shape="FlowModule")`, member
+/// `selectedActions`).
+fn selected_actions(version: &AvailableModuleVersion) -> Option<Vec<String>> {
+    let exposed = exposed_actions(version);
+    (!exposed.is_empty()).then_some(exposed)
+}
+
 /// The first catalog entry in `status` whose version satisfies `wanted`, read out
 /// of the catalog the module reads answer from.
 fn catalog_entry(
@@ -333,7 +342,7 @@ async fn every_attachable_catalog_version_is_attached_and_round_trips() {
             let (gateway_id, link_id) = fabric.active_link(&format!("attach-{attached}")).await;
             let flows = vec![one_flow(
                 "Main",
-                flow_module("Attached", &arn, Some(exposed_actions(version)), None),
+                flow_module("Attached", &arn, selected_actions(version), None),
             )];
 
             let (status, code, answered) = fabric.put_flows(&gateway_id, &link_id, flows).await;
@@ -352,7 +361,7 @@ async fn every_attachable_catalog_version_is_attached_and_round_trips() {
             );
             assert_eq!(
                 reported["selectedActions"],
-                json!(exposed_actions(version)),
+                selected_actions(version).map_or(Value::Null, |actions| json!(actions)),
                 "case {case:?}: expected the reader to answer the stated capabilities, got \
                  {read:?}"
             );
@@ -384,10 +393,6 @@ fn refused_rows() -> Vec<Refused> {
         version.configuration_schema.is_some()
     });
     let schema_arn = module_version_arn(schema_module.module_id, with_schema.version);
-    let (bare_module, without_schema) = catalog_entry(MODULE_VERSION_STATUS_ACTIVE, |version| {
-        version.configuration_schema.is_none()
-    });
-    let bare_arn = module_version_arn(bare_module.module_id, without_schema.version);
     let (several_module, several_actions) =
         catalog_entry(MODULE_VERSION_STATUS_ACTIVE, |version| {
             version.configurable_actions.len() > 1
@@ -400,8 +405,8 @@ fn refused_rows() -> Vec<Refused> {
         .into_iter()
         .find(|action| !active.configurable_actions.contains(action))
         .expect("a capability the version does not expose");
-    // The property the catalog's own schema names, and the type it declares for
-    // it, read off that schema rather than written here.
+    // The property the catalog's own schema names, and a value of a type it does
+    // NOT declare for it, read off that schema rather than written here.
     let schema: Value = serde_json::from_str(
         with_schema
             .configuration_schema
@@ -412,6 +417,13 @@ fn refused_rows() -> Vec<Refused> {
         .as_object()
         .and_then(|properties| properties.keys().next().cloned())
         .expect("the schema names a property");
+    let mistyped = match schema["properties"][&property]["type"]
+        .as_str()
+        .unwrap_or_default()
+    {
+        "string" => json!(7),
+        _ => json!("not-of-the-declared-type"),
+    };
 
     vec![
         Refused {
@@ -433,7 +445,7 @@ fn refused_rows() -> Vec<Refused> {
                 flow_module(
                     "Bogus",
                     &module_version_arn(active_module.module_id, "9.9.9"),
-                    Some(exposed_actions(active)),
+                    selected_actions(active),
                     None,
                 ),
             )],
@@ -445,7 +457,7 @@ fn refused_rows() -> Vec<Refused> {
                 flow_module(
                     "Deprecated",
                     &deprecated_arn,
-                    Some(exposed_actions(deprecated)),
+                    selected_actions(deprecated),
                     None,
                 ),
             )],
@@ -469,27 +481,19 @@ fn refused_rows() -> Vec<Refused> {
                 flow_module("Unchosen", &several_arn, None, None),
             )],
         },
+        // A version carrying NO `configurationSchema` takes no parameters at
+        // all; every entry of the published catalog carries one, so that rule is
+        // stated against a version record carrying none, in the tests of
+        // `state::attachable_versions`.
         Refused {
-            case: "parameters stated for a version carrying no configurationSchema",
-            flows: vec![one_flow(
-                "Main",
-                flow_module(
-                    "Unconfigurable",
-                    &bare_arn,
-                    Some(exposed_actions(without_schema)),
-                    Some("{}"),
-                ),
-            )],
-        },
-        Refused {
-            case: "parameters of the wrong type for the version's configurationSchema",
+            case: "parameters of a type the version's configurationSchema does not declare",
             flows: vec![one_flow(
                 "Main",
                 flow_module(
                     "Mistyped",
                     &schema_arn,
-                    Some(exposed_actions(with_schema)),
-                    Some(&format!(r#"{{"{property}":"not-a-list"}}"#)),
+                    selected_actions(with_schema),
+                    Some(&format!(r#"{{"{property}":{mistyped}}}"#)),
                 ),
             )],
         },
@@ -500,7 +504,7 @@ fn refused_rows() -> Vec<Refused> {
                 flow_module(
                     "Unknown",
                     &schema_arn,
-                    Some(exposed_actions(with_schema)),
+                    selected_actions(with_schema),
                     Some(r#"{"noSuchParameter":true}"#),
                 ),
             )],
@@ -512,7 +516,7 @@ fn refused_rows() -> Vec<Refused> {
                 flow_module(
                     "Malformed",
                     &schema_arn,
-                    Some(exposed_actions(with_schema)),
+                    selected_actions(with_schema),
                     Some("{"),
                 ),
             )],
@@ -525,7 +529,7 @@ fn refused_rows() -> Vec<Refused> {
                     { "modules": [flow_module(
                         "Attachable",
                         &active_arn,
-                        Some(exposed_actions(active)),
+                        selected_actions(active),
                         None,
                     )] },
                     { "modules": [flow_module(
@@ -556,7 +560,7 @@ async fn an_unattachable_configuration_is_refused_and_changes_nothing() {
     let arn = module_version_arn(module.module_id, version.version);
     let in_service = vec![one_flow(
         "Main",
-        flow_module("InService", &arn, Some(exposed_actions(version)), None),
+        flow_module("InService", &arn, selected_actions(version), None),
     )];
     let (status, code, answered) = fabric
         .put_flows(&gateway_id, &link_id, in_service.clone())
@@ -686,5 +690,169 @@ async fn a_deprecated_version_already_in_the_flows_is_kept_at_no_higher_share() 
         VALIDATION_EXCEPTION,
         "expected the modelled error code, got {:?}",
         refused["__type"]
+    );
+}
+
+/// One parameter document a flow states, and whether the version's published
+/// schema admits it.
+struct Parameters {
+    case: String,
+    values: String,
+    admitted: bool,
+}
+
+/// Text of `length` characters a declared pattern admits: the catalog's patterns
+/// admit alphanumerics, so an alphanumeric filler satisfies every one of them
+/// while punctuation satisfies none.
+fn filler(length: u64) -> String {
+    "a".repeat(usize::try_from(length).unwrap_or_default())
+}
+
+/// What a version's published `configurationSchema` admits and refuses, read off
+/// the schema's own declarations rather than written per module: for every
+/// property the schema names, the value AT each bound the declaration states and
+/// one PAST it. A property whose declaration states no bound contributes no row,
+/// so a schema of unbounded properties yields none.
+fn parameter_rows(version: &AvailableModuleVersion) -> Vec<Parameters> {
+    let Some(schema) = version.configuration_schema else {
+        return Vec::new();
+    };
+    let document: Value =
+        serde_json::from_str(schema).expect("the configurationSchema is a JSON document");
+    // Each row states ONE property, which a schema requiring a sibling would
+    // refuse for the sibling rather than for the bound under test.
+    if document.get("required").is_some() {
+        return Vec::new();
+    }
+    let Some(properties) = document["properties"].as_object() else {
+        return Vec::new();
+    };
+    let mut rows: Vec<Parameters> = Vec::new();
+    for (name, declared) in properties {
+        let mut row = |case: &str, value: Value, admitted: bool| {
+            let mut object = serde_json::Map::new();
+            object.insert(name.clone(), value);
+            rows.push(Parameters {
+                case: format!("{name} {case}"),
+                values: Value::Object(object).to_string(),
+                admitted,
+            });
+        };
+        match declared["type"].as_str().unwrap_or_default() {
+            "string" => {
+                let shortest = declared["minLength"].as_u64();
+                if let Some(shortest) = shortest {
+                    row("at its shortest", json!(filler(shortest)), true);
+                    row(
+                        "one character shorter than its shortest",
+                        json!(filler(shortest.saturating_sub(1))),
+                        false,
+                    );
+                }
+                if let Some(longest) = declared["maxLength"].as_u64() {
+                    row("at its longest", json!(filler(longest)), true);
+                    row(
+                        "one character longer than its longest",
+                        json!(filler(longest + 1)),
+                        false,
+                    );
+                }
+                if declared["pattern"].is_string() {
+                    row(
+                        "breaking the pattern it declares",
+                        json!("!".repeat(
+                            usize::try_from(shortest.unwrap_or(1).max(1)).unwrap_or(1)
+                        )),
+                        false,
+                    );
+                }
+            }
+            "integer" | "number" => {
+                if let Some(least) = declared["minimum"].as_i64() {
+                    row("at its least", json!(least), true);
+                    row("one below its least", json!(least - 1), false);
+                }
+                if let Some(most) = declared["maximum"].as_i64() {
+                    row("at its most", json!(most), true);
+                    row("one above its most", json!(most + 1), false);
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// A version's published `configurationSchema` describes the parameters that
+/// module takes, so a document stating a parameter WITHIN the bounds the schema
+/// declares is attached and read back, and one outside them is refused with the
+/// modelled `ValidationException` (400).
+///
+/// The rows are generated from each published schema rather than written for one
+/// module: every property of every attachable version's schema, at each bound its
+/// own declaration states and one past that bound.
+#[tokio::test]
+async fn published_parameters_are_admitted_within_their_bounds_and_refused_outside() {
+    let fabric = Fabric::new();
+    let mut tried = 0_usize;
+    for module in listed_modules() {
+        for version in module
+            .listed_versions()
+            .into_iter()
+            .filter(|version| version.status == MODULE_VERSION_STATUS_ACTIVE)
+        {
+            let rows = parameter_rows(version);
+            if rows.is_empty() {
+                continue;
+            }
+            let arn = module_version_arn(module.module_id, version.version);
+            let (gateway_id, link_id) = fabric.active_link(&format!("parameters-{tried}")).await;
+            for row in rows {
+                let case = format!("{}@{}: {}", module.module_id, version.version, row.case);
+                let flows = vec![one_flow(
+                    "Main",
+                    flow_module(
+                        "Configured",
+                        &arn,
+                        selected_actions(version),
+                        Some(&row.values),
+                    ),
+                )];
+                let (status, code, body) = fabric.put_flows(&gateway_id, &link_id, flows).await;
+                if row.admitted {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: expected the published schema to admit {:?}, got {status} \
+                         {code} {body:?}",
+                        row.values
+                    );
+                    let read = fabric.poll_active(&gateway_id, &link_id).await;
+                    let reported = read["flows"][0]["pipeline"]["sequential"]["modules"][0].clone();
+                    assert_eq!(
+                        text(&reported, "configurationValues"),
+                        row.values,
+                        "case {case:?}: expected the link's reader to answer the parameters it \
+                         took, got {read:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 400,
+                        "case {case:?}: expected the published schema to refuse {:?}, got {status} \
+                         {code} {body:?}",
+                        row.values
+                    );
+                    assert_eq!(
+                        text(&body, "__type"),
+                        VALIDATION_EXCEPTION,
+                        "case {case:?}: expected the modelled error code, got {body:?}"
+                    );
+                }
+                tried += 1;
+            }
+        }
+    }
+    assert!(
+        tried > 4,
+        "expected the catalog's published schemas to declare bounds to try, tried {tried}"
     );
 }

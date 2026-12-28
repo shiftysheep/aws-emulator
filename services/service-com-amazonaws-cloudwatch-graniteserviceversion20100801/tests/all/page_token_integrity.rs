@@ -10,13 +10,13 @@
 //! operation's walk is not a cursor. What a read then answers is what its own model declares: the
 //! read that MODELS the token error refuses it (`DescribeAlarmHistory` declares `InvalidNextToken`
 //! alone, HTTP 400, worded `Invalid NextToken : <token>` with the value the request carried), and
-//! a read that SERVES such a token instead reads the member as ABSENT and answers the first page
-//! of its selection (`DescribeAlarms`, `tests/all/unresumable_page_token.rs` holds that half).
+//! a read that SERVES such a token instead answers the END of its enumeration — the item lists
+//! present and empty with no token (`DescribeAlarms`, `tests/all/unresumable_page_token.rs` holds
+//! that half).
 //!
 //! What a client gets from it: a paginator that corrupts, truncates or cross-wires a cursor is
-//! told so by the read that models the refusal, and served the first page of its selection by the
-//! read that does not, so it cannot loop or be handed a plausible-looking page from the wrong
-//! position.
+//! told so by the read that models the refusal, and told its walk is over by the read that does
+//! not, so it cannot loop or be handed a plausible-looking page from the wrong position.
 //!
 //! The rows span what the rule generalises over: HOW the value misses being a token this listing
 //! issued (a character altered in the middle, in the first position and in the last; the token
@@ -253,11 +253,11 @@ async fn the_history_read_refuses_every_token_it_did_not_issue_for_this_listing(
 }
 
 #[tokio::test]
-async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_no_position_at_all() {
+async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_the_end_of_its_enumeration() {
     // The same rule through a read that SERVES an unplaceable continuation instead of refusing
     // one: a token it never issued carries no cursor of its enumeration, so it names no position
-    // of that enumeration and the request carrying it is answered the FIRST page, exactly as the
-    // same request without the member is.
+    // INSIDE it and the request carrying it is answered the END of it — no alarm and no token —
+    // rather than the first page the same request without the member is served.
     let router = build_router();
     let names: Vec<String> = (0..3)
         .map(|index| format!("token-integrity-listed-{index:02}"))
@@ -310,11 +310,8 @@ async fn the_alarm_listing_reads_a_token_it_did_not_issue_as_no_position_at_all(
             .collect();
         assert_eq!(
             (reported, next_token(&answered)),
-            (
-                names.get(..1).unwrap_or_default().to_vec(),
-                Some(minted.clone())
-            ),
-            "case {case:?} ({token:?}): expected the first page and the token it owes, got \
+            (Vec::<String>::new(), None),
+            "case {case:?} ({token:?}): expected the empty page that ends the walk, got \
              {answered}"
         );
     }

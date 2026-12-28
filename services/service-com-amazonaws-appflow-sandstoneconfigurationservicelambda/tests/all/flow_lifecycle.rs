@@ -430,6 +430,24 @@ pub(crate) fn s3_destination(bucket: &str) -> Value {
     })
 }
 
+/// An S3 destination whose path carries the SCHEMA VERSION: what a definition asking for Data
+/// Catalog registration has to name, since the catalog holds one table per version of the
+/// flow's data schema.
+pub(crate) fn s3_destination_with_schema_version_path(bucket: &str) -> Value {
+    json!({
+        "connectorType": "S3",
+        "destinationConnectorProperties": {
+            "S3": {
+                "bucketName": bucket,
+                "bucketPrefix": "outbound",
+                "s3OutputFormatConfig": {
+                    "prefixConfig": { "pathPrefixHierarchy": ["SCHEMA_VERSION"] }
+                }
+            }
+        }
+    })
+}
+
 pub(crate) fn salesforce_source(object: &str) -> Value {
     json!({
         "connectorType": "Salesforce",
@@ -551,7 +569,7 @@ fn flow_cases() -> Vec<FlowCase> {
                 "triggerConfig": on_demand_trigger(),
                 "kmsArn": fixture_kms_key_arn(FIXTURE_KMS_KEY_IDS[0]),
                 "sourceFlowConfig": s3_source("raw-events"),
-                "destinationFlowConfigList": [s3_destination("curated-events")],
+                "destinationFlowConfigList": [s3_destination_with_schema_version_path("curated-events")],
                 "tasks": [map_task("event_id", "id"), map_task("ts", "timestamp")],
                 "metadataCatalogConfig": {
                     "glueDataCatalog": {
@@ -1569,6 +1587,7 @@ pub(crate) fn stored_execution(execution_id: &str, started_at: SystemTime) -> Fl
         outcome: None,
         data_pull_start_time: None,
         data_pull_end_time: None,
+        metadata_catalog_details: None,
     }
 }
 

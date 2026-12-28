@@ -17,7 +17,8 @@
 //! The rows span what the rule generalises over: the KIND of page (a product page and a
 //! product REST endpoint page, the two kinds addressed under a product), the operation
 //! addressed at one (its reader and its writer, which part only on an unresolvable product),
-//! and the FORM of
+//! WHICH of the two identifiers resolves to nothing (the product, the page, or neither of
+//! them), and the FORM of
 //! the identifier that resolves to nothing (a short one, a single character, the longest the
 //! model's id members admit, a mixed-case one outside the minted alphabet). The recorded
 //! calls that filed the issues — an `UpdateProductPage` naming a product id nothing minted,
@@ -213,6 +214,21 @@ async fn a_page_addressed_under_an_unresolvable_product_reports_what_each_operat
                 &kind.patch,
                 kind.not_found,
                 kind.not_found,
+            )
+            .await;
+
+            // NEITHER identifier resolves — the shape of the recorded call that filed the
+            // issue, which addressed a page id under a product id the account holds nothing
+            // under. The reader still reports the kind the request ADDRESSED, so its
+            // sentence does not change with how much of the address resolved; the writer
+            // still reports the product it would have written into.
+            assert_refused(
+                &emulator,
+                &format!("{} {unminted:?} of product {unminted:?}", kind.kind),
+                &format!("{PRODUCTS}/{unminted}/{}/{unminted}", kind.collection),
+                &kind.patch,
+                kind.not_found,
+                &product_not_found(&unminted),
             )
             .await;
         }

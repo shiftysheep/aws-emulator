@@ -209,9 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StopLogging<Eng> 
         })?;
         let mut store = state.lock();
 
-        // Logging is turned off in the trail's own Region: a trail of this name in
-        // another Region, or one addressed by an ARN from another Region, exists but
-        // cannot be driven from here.
+        // Logging is turned off in the trail's own Region: the shadow copy a
+        // multi-Region trail has here is addressable but cannot be driven from here,
+        // and a trail this Region does not hold at all — a single-Region trail
+        // elsewhere, whichever form its identifier was written in — is unknown here
+        // (`crate::state::write_target`).
         let located = store
             .resolve_for_mutation(&input.name, &region)
             .map_err(|rejection| {

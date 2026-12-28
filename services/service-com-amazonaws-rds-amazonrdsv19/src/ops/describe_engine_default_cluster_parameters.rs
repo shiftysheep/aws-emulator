@@ -2054,11 +2054,12 @@ const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 5] = [
 /// managed service supplies is a fact about that service around that engine: the relational
 /// engines' cluster catalogs publish a service-supplied PAIR
 /// ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]) beside entries the engine's build settles, while
-/// EVERY cluster parameter the document engine publishes bounds a facility the service runs
-/// around that engine and is reported under the one source its catalog states
-/// ([`crate::state::DOCDB_PUBLISHED_PARAMETER_SOURCE`]). A value naming no engine this front
-/// door serves reports the engine's source, since nothing names a service-supplied value for
-/// it.
+/// the document engine's cluster entries are reported under the source ITS OWN catalog states for
+/// each of them (`crate::state::docdb_published_parameter_source`, the service around the engine
+/// for an entry bounding a facility it runs and the engine's own build for an entry that build
+/// settles), which is what the DocumentDB view of this same door reports them under too. A value
+/// naming no engine this front door serves reports the engine's source, since nothing names a
+/// service-supplied value for it.
 ///
 /// The CLUSTER-level sibling of
 /// [`super::describe_engine_default_parameters::parameter_value_source`], which answers the
@@ -2069,7 +2070,7 @@ pub(crate) fn cluster_parameter_value_source(family: &str, name: &str) -> &'stat
     if super::describe_engine_default_parameters::family_engine(family)
         .is_some_and(|engine| engine.eq_ignore_ascii_case(crate::state::DOCDB_ENGINE))
     {
-        return crate::state::DOCDB_PUBLISHED_PARAMETER_SOURCE;
+        return crate::state::docdb_published_parameter_source(name);
     }
     if SERVICE_SUPPLIED_CLUSTER_PARAMETERS.contains(&name) {
         crate::state::PARAMETER_SOURCE_SYSTEM

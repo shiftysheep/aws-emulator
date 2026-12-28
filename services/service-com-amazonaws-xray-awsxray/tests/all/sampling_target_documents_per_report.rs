@@ -16,12 +16,14 @@
 //!    whether a rule is reported for more than once and by the same service
 //!    twice, and whether a document naming no configured rule sits beside them.
 //!
-//! 2. The quota a document reports is one that was ALLOCATED: the share, its
-//!    expiry and the cadence to come back for the next one are served together
-//!    where a service holds a share of something, and a share that comes to
-//!    nothing is no allocation at all, so none of the three is served. Rows
-//!    differ in the size of the pool (none, one, several, thousands) and in how
-//!    many services share it, so a share lands on both sides of the rule.
+//! 2. The quota a document reports is the share the rule's DIVIDED pool gave
+//!    the reporting service: the share, its expiry and the cadence to come back
+//!    for the next one are served together on every document answered out of a
+//!    division, a share that comes to nothing included — told as a quota of zero
+//!    — while a report that precedes the rule's first cycle carries none of the
+//!    three, there being no division to report a share of. Rows differ in the
+//!    size of the pool (none, one, several, thousands) and in how many services
+//!    share it, so a share lands on both sides of zero.
 //!
 //! 3. A list longer than its modelled `@length` maximum is refused in AWS's
 //!    validation envelope quoting the COLLECTION the request submitted —
@@ -244,11 +246,11 @@ async fn every_accepted_statistics_document_is_answered_its_own_target_document(
 }
 
 // =============================================================================
-// 2. The quota, its expiry and the interval are served with an allocation
+// 2. The quota, its expiry and the interval are served with the division
 // =============================================================================
 
 #[tokio::test]
-async fn the_quota_its_expiry_and_the_interval_are_served_only_with_an_allocation() {
+async fn the_quota_its_expiry_and_the_interval_are_served_with_the_divided_pool() {
     // Rows: the pool and the traffic each reporting service claims of it, with
     // the share the division gives each one — written out rather than read off
     // the service.
@@ -266,7 +268,7 @@ async fn the_quota_its_expiry_and_the_interval_are_served_only_with_an_allocatio
     ];
 
     let mut allocating = 0usize;
-    let mut allocating_none = 0usize;
+    let mut allocating_nothing = 0usize;
 
     for (label, reservoir_size, traffic, shares) in rows {
         let xray = Xray::new();
@@ -286,13 +288,22 @@ async fn the_quota_its_expiry_and_the_interval_are_served_only_with_an_allocatio
                 statistics(rule, &client, at, *count, 0, 0)
             })
             .collect();
-        // The first call records every report and divides the pool; the second
-        // is answered the shares that division computed.
+        // The first call records every report and divides the pool; it precedes
+        // the rule's first cycle, so none of the three members is served on it.
         let first = get_targets(&xray, &documents).await;
         assert_eq!(
             first.status, 200,
             "case {label:?}: GetSamplingTargets must succeed, got {first:?}"
         );
+        for document in list(&first, "SamplingTargetDocuments") {
+            for member in ["ReservoirQuota", "ReservoirQuotaTTL", "Interval"] {
+                assert!(
+                    document.get(member).is_none_or(Value::is_null),
+                    "case {label:?}: a report preceding the rule's first cycle has no division to report a share of, so {member} must be absent, got {document:?}"
+                );
+            }
+        }
+        // The second is answered the shares that division computed.
         let asked_at = now();
         let answer = get_targets(&xray, &documents).await;
         assert_eq!(
@@ -308,46 +319,38 @@ async fn the_quota_its_expiry_and_the_interval_are_served_only_with_an_allocatio
         );
         for (index, share) in shares.iter().enumerate() {
             let document = &served[index];
-            let allocated = (*share > 0).then_some(*share);
-            match allocated {
-                Some(_) => allocating += 1,
-                None => allocating_none += 1,
+            if *share > 0 {
+                allocating += 1;
+            } else {
+                allocating_nothing += 1;
             }
             assert_eq!(
                 document.get("ReservoirQuota").and_then(Value::as_i64),
-                allocated,
-                "case {label:?}: the service reporting {} of the traffic holds {allocated:?} of a pool of {reservoir_size}, got {document:?}",
+                Some(*share),
+                "case {label:?}: the service reporting {} of the traffic holds {share} of a pool of {reservoir_size}, got {document:?}",
                 traffic[index]
             );
             assert_eq!(
                 document.get("Interval").and_then(Value::as_i64),
-                allocated.map(|_| i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
-                "case {label:?}: the cadence to come back at is served with a share and with nothing else, got {document:?}"
+                Some(i64::from(SAMPLING_TARGET_INTERVAL_SECONDS)),
+                "case {label:?}: the cadence to come back at is served with the share a document reports, got {document:?}"
             );
+            // A reported share expires, in whole epoch seconds, within the span
+            // the service was told to come back in.
             let ttl = document.get("ReservoirQuotaTTL").and_then(Value::as_f64);
-            match allocated {
-                // An allocated share expires, in whole epoch seconds, within the
-                // span the service was told to come back in.
-                Some(_) => {
-                    let span = f64::from(SAMPLING_TARGET_INTERVAL_SECONDS);
-                    assert!(
-                        ttl.is_some_and(|ttl| ttl.fract() == 0.0
-                            && ttl > asked_at
-                            && ttl - asked_at <= span + 1.0),
-                        "case {label:?}: a share granted at {asked_at} expires at a whole second within {span}s of it, got {ttl:?}"
-                    );
-                }
-                None => assert!(
-                    ttl.is_none(),
-                    "case {label:?}: nothing was allocated, so nothing expires, got {ttl:?}"
-                ),
-            }
+            let span = f64::from(SAMPLING_TARGET_INTERVAL_SECONDS);
+            assert!(
+                ttl.is_some_and(|ttl| ttl.fract() == 0.0
+                    && ttl > asked_at
+                    && ttl - asked_at <= span + 1.0),
+                "case {label:?}: a share reported at {asked_at} expires at a whole second within {span}s of it, got {ttl:?}"
+            );
         }
     }
 
     assert!(
-        allocating > 0 && allocating_none > 0,
-        "both sides of the rule must be exercised: {allocating} allocating document(s), {allocating_none} allocating none"
+        allocating > 0 && allocating_nothing > 0,
+        "both sides of the rule must be exercised: {allocating} document(s) allocating a share, {allocating_nothing} allocating nothing"
     );
 }
 

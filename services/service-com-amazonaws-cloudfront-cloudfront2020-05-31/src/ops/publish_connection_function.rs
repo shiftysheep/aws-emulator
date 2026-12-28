@@ -6,16 +6,21 @@
 //! the stage it reads — and reports the summary of the stage it wrote, read back from
 //! `crate::state`. This is the ONLY file to touch for this operation.
 //!
-//! The refusals, in the order the request can be judged in: the FORM of the `If-Match`
-//! header is a property of the header alone — no version of any connection function could
-//! make an absent or unreadable token valid — so a header carrying no version token at all
-//! is "the If-Match version is missing or not valid" (400 `InvalidIfMatchVersion`) BEFORE
-//! the id is resolved ([`crate::state::if_match_version`]). The RESOURCE is resolved next: a
-//! precondition can only be compared against the version a stored resource stands at, so an
-//! id the store holds nothing under is "the entity was not found" (404 `EntityNotFound`,
-//! [`crate::state::connection_function_not_found`]) whatever the header carries — the same
-//! answer this service's other connection-function mutations give for that id
-//! (`crate::ops::update_connection_function`, `crate::ops::delete_connection_function`). Only
+//! The refusals, in the order the request can be judged in: the `If-Match` is judged FIRST,
+//! because it names "the current version (ETag value) of the connection function" this
+//! publish READS and a publish copies only the stage its caller actually read. The FORM of
+//! the header is a property of the header alone — no version of any connection function
+//! could make an absent or unreadable token valid — so a header carrying no version token at
+//! all is "the If-Match version is missing or not valid for the resource" (400
+//! `InvalidIfMatchVersion`, [`crate::state::if_match_version`]); and so is a well-formed
+//! token the addressed function stands at NO version of, because the `Id` names nothing this
+//! store holds — there is no current version for the header to name, which is the same
+//! "missing or not valid for the resource" and not a report about the entity. RECORDED: a
+//! publish naming an id no connection function is held under is refused 400
+//! `InvalidIfMatchVersion` rather than 404 `EntityNotFound`, which is where this operation
+//! parts from the connection-function mutations whose `If-Match` is a precondition on what
+//! they WRITE (`crate::ops::update_connection_function`,
+//! `crate::ops::delete_connection_function`, each of which reports the missing entity). Only
 //! a token that is not the CURRENT version of a function the store does hold is the failed
 //! precondition (412 `PreconditionFailed`).
 //!
@@ -183,22 +188,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         // "The connection function ID": this operation addresses the resource by the id its
-        // create minted, which is the key the record is held under. An id the store holds
-        // nothing under names no entity at all, and a precondition can only be compared
-        // against the version a stored resource stands at, so it is answered as the missing
-        // entity it is — the same refusal every other connection-function mutation gives for
-        // such an id — rather than as a fault of the header the request carried. The stage a
+        // create minted, which is the key the record is held under. The stage a
         // publish READS and copies from is the one a connection function is created in
         // (`crate::state::DEFAULT_FUNCTION_STAGE`), so the version token the precondition is
         // checked against is that stage's: `IfMatch` is "The current version (ETag value) of
-        // the connection function", which a describe of that stage hands back.
+        // the connection function", which a describe of that stage hands back. An id the
+        // store holds nothing under stands at no version at all, so the required header names
+        // no version of the resource it addresses and is refused as the one that is "missing
+        // or not valid for the resource" — the header this operation judges before anything
+        // else — rather than as a report that the entity is missing.
         let Some(current_etag) = store
             .connection_functions
             .get(&input.id)
             .map(|function| function.development.etag.clone())
         else {
-            return Err(PublishConnectionFunctionErrorModeled::EntityNotFound(
-                crate::state::connection_function_not_found(),
+            return Err(PublishConnectionFunctionErrorModeled::InvalidIfMatchVersion(
+                crate::state::invalid_if_match_version(),
             )
             .into());
         };

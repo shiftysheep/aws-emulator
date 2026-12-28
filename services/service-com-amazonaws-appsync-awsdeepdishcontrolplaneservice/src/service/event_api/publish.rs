@@ -311,9 +311,11 @@ pub enum PublishRefusal {
     /// carries the sentence AppSync words an unauthorized call with
     /// ([`super::UNAUTHORIZED_MESSAGE`]).
     Denied,
-    /// The namespace's `onPublish` handler VETOED the call: it answered an error of its own
-    /// about the whole publish rather than about one event of it, so nothing of the batch was
-    /// published and the publish is refused. The text is the sentence the handler stated.
+    /// The namespace's `onPublish` handler VETOED the call: it reported an error of its own
+    /// about the whole publish rather than about one event of it — it raised through
+    /// `util.error`, or an integrated handler answered with a top-level error — so nothing of
+    /// the batch was published and the publish is refused. The text is the sentence the
+    /// handler stated, as the handler worded it.
     Vetoed(String),
     /// The request is not a publish at all. WHICH way it is not is the variant, so each
     /// endpoint words the same refusal in its OWN vocabulary: the publish route in the
@@ -898,8 +900,10 @@ pub const INVALID_EVENT_CODE: &str = "InvalidEventException";
 const UNAUTHORIZED_EVENT_CODE: &str = "Unauthorized";
 
 /// The `code` a per-event failure carries when the namespace's handler did not return at
-/// all — it raised, it did not compile, or one of the run's bounds stopped it — so nothing
-/// of the batch could be judged.
+/// all — it threw an error of its own, it did not compile, or one of the run's bounds stopped
+/// it — so nothing of the batch could be judged. Reserved for a fault of the run: a handler
+/// that REPORTED an error through `util.error` refused the whole publish instead
+/// ([`PublishRefusal::Vetoed`]).
 const HANDLER_FAILED_CODE: &str = "InternalFailureException";
 
 /// The sentence a call a channel namespace's handler REFUSED is denied with: the denial

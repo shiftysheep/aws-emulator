@@ -804,8 +804,8 @@ async fn a_bucket_this_service_cannot_address_is_refused_before_the_body_is_read
             assert_eq!(
                 reply.text("URI").as_deref(),
                 Some(format!("bucket/{label}{sub_resource}").as_str()),
-                "case {case:?} on {method} {path}: expected the refusal to name the path the \
-                 caller sent, got body {}",
+                "case {case:?} on {method} {path}: expected the refusal to echo the resource \
+                 path the caller addressed, got body {}",
                 reply.body
             );
             assert_names_the_request(case, &reply);

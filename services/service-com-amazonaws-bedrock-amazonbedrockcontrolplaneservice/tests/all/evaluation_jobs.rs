@@ -22,8 +22,10 @@
 //! 4. **A `jobName` names at most one job per account per region**, so a create reusing one
 //!    conflicts with 400 `ConflictException` while the same name in another region is
 //!    minted.
-//! 5. **A replayed `clientRequestToken` mints nothing**: the replay answers with the job
-//!    the first call minted, and the name the replay carried stays unminted.
+//! 5. **A replayed `clientRequestToken` mints nothing**: a replay carrying the request the
+//!    token was bound to answers with the job the first call minted, one carrying another
+//!    request is refused naming the members it states differently, and the name a refused
+//!    replay carried stays unminted.
 //! 6. **An identifier no stored job answers to is refused** with 404
 //!    `ResourceNotFoundException`.
 //! 7. **An automated job supports a single model or inference profile**, so an automated
@@ -673,39 +675,97 @@ async fn a_job_name_names_at_most_one_job_per_account_per_region() {
 async fn a_replayed_client_request_token_mints_nothing() {
     let emu = emulator();
 
-    // Rows differ in what the REPLAY carries beside the token: the same body, a different
-    // name, and a different configuration — the token decides, not the body.
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
-        ("the same body", "token-one", "replay-one", "replay-one"),
-        (
-            "a different job name",
-            "token-two",
-            "replay-two",
-            "replay-two-other",
-        ),
-        (
-            "a different name and configuration",
-            "token-three-0123456789",
-            "replay-three",
-            "replay-three-other",
-        ),
+    // Rows differ in what the REPLAY carries beside the token: the first request's own body,
+    // the same request naming the key it already named, another job name, and another name
+    // with another configuration. The first two are the request the token was BOUND to, so
+    // they answer with the job the first call minted; the rest ask for work the token has not
+    // been used for and are refused naming the members they state differently. The key the
+    // output is encrypted under is compared as the key the job USES, so a replay naming it by
+    // any spelling `KmsKeyId` admits restates it.
+    // (case, the token, the first job's name, the replay's name, the key both requests name,
+    //  the members the refusal names — empty where the replay is answered)
+    let key_arn = format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/11111111-2222-3333-4444-555555555555");
+    /// One row: the case, the token, the first job's name, the replay's name, the key both
+    /// requests name, and the members the refusal names (empty where the replay is answered).
+    struct Row {
+        case: &'static str,
+        token: &'static str,
+        first_name: &'static str,
+        replay_name: &'static str,
+        key: Option<String>,
+        changed: Vec<&'static str>,
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "the same body",
+            token: "token-one",
+            first_name: "replay-one",
+            replay_name: "replay-one",
+            key: None,
+            changed: vec![],
+        },
+        Row {
+            case: "the same body, naming the key it already named",
+            token: "token-keyed",
+            first_name: "replay-keyed",
+            replay_name: "replay-keyed",
+            key: Some(key_arn),
+            changed: vec![],
+        },
+        Row {
+            case: "a different job name",
+            token: "token-two",
+            first_name: "replay-two",
+            replay_name: "replay-two-other",
+            key: None,
+            changed: vec![
+                "jobName",
+                "roleArn",
+                "evaluationConfig",
+                "inferenceConfig",
+                "outputDataConfig",
+            ],
+        },
+        Row {
+            case: "a different name and configuration",
+            token: "token-three-0123456789",
+            first_name: "replay-three",
+            replay_name: "replay-three-other",
+            key: None,
+            changed: vec![
+                "jobName",
+                "roleArn",
+                "evaluationConfig",
+                "inferenceConfig",
+                "outputDataConfig",
+            ],
+        },
     ];
 
-    for (case, token, first_name, replay_name) in rows {
-        let first = create(
-            &emu,
-            with(
-                create_body(
-                    first_name,
-                    ROLE_ARNS[0],
-                    OUTPUT_URIS[0],
-                    automated_config(TASK_TYPES[0], "Builtin.BoolQ", &["Builtin.Accuracy"]),
-                    models_inference(vec![bedrock_model(MODEL_IDS[0])]),
-                ),
-                json!({ "clientRequestToken": token }),
+    for Row {
+        case,
+        token,
+        first_name,
+        replay_name,
+        key,
+        changed,
+    } in rows
+    {
+        let mut extra = json!({ "clientRequestToken": token });
+        if let Some(key) = key.as_ref() {
+            extra["customerEncryptionKeyId"] = json!(key);
+        }
+        let first_body = with(
+            create_body(
+                first_name,
+                ROLE_ARNS[0],
+                OUTPUT_URIS[0],
+                automated_config(TASK_TYPES[0], "Builtin.BoolQ", &["Builtin.Accuracy"]),
+                models_inference(vec![bedrock_model(MODEL_IDS[0])]),
             ),
-        )
-        .await;
+            extra.clone(),
+        );
+        let first = create(&emu, first_body.clone()).await;
         assert_eq!(
             first.status, 202,
             "case {case:?}: the first create must be accepted, got {} {:?}",
@@ -713,8 +773,9 @@ async fn a_replayed_client_request_token_mints_nothing() {
         );
         let first_arn = first.text("jobArn");
 
-        let replay = create(
-            &emu,
+        let replay_body = if replay_name == first_name {
+            first_body
+        } else {
             with(
                 create_body(
                     replay_name,
@@ -723,21 +784,45 @@ async fn a_replayed_client_request_token_mints_nothing() {
                     human_config(TASK_TYPES[1], "custom-prompts", "accuracy", "ThumbsUpDown"),
                     models_inference(vec![bedrock_model(MODEL_IDS[1])]),
                 ),
-                json!({ "clientRequestToken": token }),
-            ),
-        )
-        .await;
-        assert_eq!(
-            replay.status, 202,
-            "case {case:?}: a replayed @idempotencyToken is not an error, got {} {:?}",
-            replay.status, replay.body
-        );
-        assert_eq!(
-            replay.text("jobArn"),
-            first_arn,
-            "case {case:?}: the replay must answer with the job the first call minted, got {:?}",
-            replay.body
-        );
+                extra,
+            )
+        };
+        let replay = create(&emu, replay_body).await;
+        if changed.is_empty() {
+            assert_eq!(
+                replay.status, 202,
+                "case {case:?}: a replay of the request the token was bound to must be \
+                 accepted, got {} {:?}",
+                replay.status, replay.body
+            );
+            assert_eq!(
+                replay.text("jobArn"),
+                first_arn,
+                "case {case:?}: the replay must answer with the job the first call minted, got \
+                 {:?}",
+                replay.body
+            );
+        } else {
+            assert_eq!(
+                (replay.status, replay.error.as_deref()),
+                (400, Some("ConflictException")),
+                "case {case:?}: a token already bound to another request must be refused, got \
+                 {} {:?}",
+                replay.status,
+                replay.body
+            );
+            let expected = format!(
+                "The request with same token already exist. You can't submit same request with \
+                 [{}] fields changed.",
+                changed.join(", ")
+            );
+            assert_eq!(
+                replay.text("message"),
+                expected,
+                "case {case:?}: expected the sentence {expected:?}, got {:?}",
+                replay.body
+            );
+        }
 
         // The read still reports the FIRST request's job, so the replay stored nothing.
         let got = get(&emu, &first_arn).await;

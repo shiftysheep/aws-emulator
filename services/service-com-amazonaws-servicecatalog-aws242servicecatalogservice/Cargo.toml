@@ -78,6 +78,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # mounts it in: the suite that drives an execution of a self-service action asserts the
 # automation against the service that owns it.
 service-com-amazonaws-ssm-amazonssm = { workspace = true }
+# Service Catalog AppRegistry, the OTHER service that resolves to the `servicecatalog`
+# signing name, mounted beside this one on the engine the test router builds — the same
+# shape `core/router/src/lib.rs` mounts them in: which of the two claims a request is
+# observable only with both mounted.
+service-com-amazonaws-servicecatalogappregistry-aws242appregistry = { workspace = true }
 
 [lints]
 workspace = true

@@ -25,8 +25,8 @@
 //! declares, which `DimensionValueSource` each one names (every value of that enum,
 //! `smithy_query(query="shape",shape="DimensionValueSource")`), where a message tag was
 //! written, whether the send supplies a
-//! value for the dimension, the case a header name is spelled in, whether the header is one
-//! the caller supplied or one SES assembled, which event types the destination matches,
+//! value for the dimension, the case a header name is spelled in, which event types the
+//! destination matches,
 //! whether the destination is on at all, and which events the send's recipient produces
 //! (acceptance only, a delivery, a failure, a complaint). The recorded case — the set, a
 //! custom message tag and a custom MIME header, matching `SEND` — is one row of it.
@@ -62,8 +62,7 @@ const REGION: &str = "us-east-1";
 const SENDER: &str = "sender@senders.example.com";
 const SENDER_DOMAIN: &str = "senders.example.com";
 
-/// The subject every send carries, which is also a header of the message SES assembles —
-/// so a declared `EMAIL_HEADER` dimension named `Subject` resolves from it.
+/// The subject every send carries.
 const SUBJECT: &str = "a message under test";
 
 /// The recipient whose mailbox accepts a message, so the send produces the acceptance and
@@ -369,25 +368,9 @@ const ROWS: &[Row] = &[
         }],
         account: ACCOUNT_AFTER_DELIVERY,
     },
-    Row {
-        case: "a header dimension naming a header SES assembled for the message",
-        set: "assembled-header-set",
-        enabled: true,
-        matching: &["SEND"],
-        dimensions: &[Dimension {
-            name: "Subject",
-            source: "EMAIL_HEADER",
-            default: "no-subject",
-        }],
-        email_tags: &[],
-        headers: &[],
-        recipient: ACCEPTING_RECIPIENT,
-        expected: &[Series {
-            metric: "Send",
-            dimensions: &[("Subject", SUBJECT)],
-        }],
-        account: ACCOUNT_AFTER_DELIVERY,
-    },
+    // A dimension sourced from a header Amazon SES writes itself (`Subject` here) has no row:
+    // such a destination cannot be created at all, which
+    // [`crate::cloud_watch_dimension_email_header_source`] pins.
     Row {
         case: "a LINK_TAG dimension carries its default, since no link of this send was \
                followed",

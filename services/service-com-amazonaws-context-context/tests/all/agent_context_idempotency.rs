@@ -111,10 +111,10 @@ async fn an_identical_retry_returns_the_stored_agent_context() {
         (
             400,
             "ValidationException".to_string(),
-            format!(
-                "The clientToken {token} was already used for a different CreateAgentContext \
-                 request."
-            )
+            "Invalid value for `clientToken`: the clientToken was already used with a different \
+             request. Reuse a token only to retry an identical request; send a new token to \
+             create a different agent context."
+                .to_string()
         ),
         "case {case:?}: the same token with a different request is the modelled 400"
     );
@@ -205,10 +205,10 @@ async fn a_connection_retry_ignores_the_members_its_doc_excludes() {
         (
             400,
             "ValidationException".to_string(),
-            format!(
-                "The clientToken {token} was already used for a different CreateConnection \
-                 request."
-            )
+            "Invalid value for `clientToken`: the clientToken was already used with a different \
+             request. Reuse a token only to retry an identical request; send a new token to \
+             create a different connection."
+                .to_string()
         ),
         "case {case:?}: the same token with a different request is the modelled 400"
     );

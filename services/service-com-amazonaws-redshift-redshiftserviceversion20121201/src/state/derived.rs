@@ -27,21 +27,22 @@ pub(super) fn short_digest(seed: &str, n: usize) -> String {
     hex::encode(digest).chars().take(n).collect()
 }
 
-/// The SHA-256 of `seed` rendered in the 8-4-4-4-12 lowercase-hex form AWS
-/// identifies a reserved node offering and a namespace by.
+/// The UUID that identifies the resource `seed` names: a reserved node
+/// offering, a namespace, an Identity Center application or an integration.
+///
+/// Every position this service fills with a UUID is a position the AWS service
+/// fills with one, so what is published there has to BE a UUID: five
+/// lowercase-hex groups of 8-4-4-4-12 whose version and variant nibbles are set,
+/// which a client parses, matches against an ARN pattern or stores in a UUID
+/// column. Both halves of that layout are the shared renderer's
+/// (`service_common::stable_uuid_bytes` derives the sixteen bytes from the
+/// parts, `service_common::uuid_from_random_bytes` writes the text), so no bit
+/// mask and no group boundary is spelled out here.
 ///
 /// Content-addressed from the resource's own identity, so the same resource
 /// always renders the same value and nothing here is a per-run value.
 pub(super) fn content_uuid(seed: &str) -> String {
-    let hexed = short_digest(seed, 32);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hexed[0..8],
-        &hexed[8..12],
-        &hexed[12..16],
-        &hexed[16..20],
-        &hexed[20..32]
-    )
+    ::service_common::uuid_from_random_bytes(::service_common::stable_uuid_bytes(&[seed]))
 }
 
 /// The first byte of the SHA-256 of `seed`, for picking a stable default out of
@@ -56,15 +57,7 @@ pub(super) fn digest_byte(seed: &str) -> u8 {
 /// cluster — the namespace identifies the cluster's data, so it must survive a
 /// rename.
 pub fn namespace_arn(cluster_identifier: &str, region: &str) -> String {
-    let hexed = short_digest(&format!("namespace/{cluster_identifier}/{region}"), 32);
-    let uuid = format!(
-        "{}-{}-{}-{}-{}",
-        &hexed[0..8],
-        &hexed[8..12],
-        &hexed[12..16],
-        &hexed[16..20],
-        &hexed[20..32]
-    );
+    let uuid = content_uuid(&format!("namespace/{cluster_identifier}/{region}"));
     engine::emulator_arn("redshift", region, &format!("namespace:{uuid}"))
 }
 

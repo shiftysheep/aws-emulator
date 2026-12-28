@@ -20,10 +20,11 @@
 //!   the specified start timestamp"). The range's `EndTimestamp` must be later
 //!   than its `StartTimestamp`, within 24 hours of it, and — when the selector
 //!   reads server timestamps — inside the stream's retention period, which
-//!   starts its `DataRetentionInHours` before the present instant and no earlier
-//!   than the stream's own creation, or the request is
+//!   starts its `DataRetentionInHours` before the present instant, or the
+//!   request is
 //!   `InvalidArgumentException` (400). A range those clauses admit that the
-//!   archive holds no fragment in — after its head, ahead of the clock, or in a
+//!   archive holds no fragment in — after its head, behind the stream record's
+//!   own creation, ahead of the clock, or in a
 //!   gap — is `ResourceNotFoundException`.
 //! * The clip is an MP4 FILE, whatever container the archive holds: the operation
 //!   "Downloads an MP4 file (clip)", so the selected Matroska fragments are

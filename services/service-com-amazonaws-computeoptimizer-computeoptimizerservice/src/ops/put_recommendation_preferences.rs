@@ -409,71 +409,58 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
     }
     let scope_name = input.scope.as_ref().and_then(|scope| scope.name.as_deref());
 
-    // `scope`: "You cannot create recommendation preferences for Auto Scaling groups at
-    // the organization and account levels. You can create recommendation preferences for
-    // Auto Scaling groups only at the resource level by specifying a scope name of
-    // ResourceArn and a scope value of the Auto Scaling group Amazon Resource Name (ARN)."
-    // The refusal carries the service's own sentence for the condition
-    // ([`crate::state::AUTO_SCALING_GROUP_SCOPE_MESSAGE`]), which takes nothing from the
-    // request.
-    if input.resource_type == crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP
-        && scope_name != Some(crate::state::SCOPE_RESOURCE_ARN)
-    {
-        return Some(crate::state::AUTO_SCALING_GROUP_SCOPE_MESSAGE.to_string());
+    // An Auto Scaling group preference exists only at the resource level, whatever a request
+    // asks of it, so the rule is the crate's shared one
+    // ([`crate::state::auto_scaling_group_scope_rejection`]) and carries the service's own
+    // sentence for the condition.
+    if let Some(message) = crate::state::auto_scaling_group_scope_rejection(
+        &input.resource_type,
+        input.scope.as_ref(),
+    ) {
+        return Some(message.to_string());
     }
 
-    // Each preference is settable only for the `ResourceType` values that preference
-    // APPLIES TO — the ones the member's own documentation enumerates ("This preference can
-    // only be set for …", "You can only set this preference for …"), or, where the member
-    // enumerates none, the ones whose effective-recommendation-preferences shape in the model
-    // carries it. A request that sets a preference for any other resource type is refused
-    // with the service's own sentence for that preference ([`unsupported_resource_type`]),
-    // which points the caller at the resource types that sentence advises — the same set,
-    // except where the service words its advice more narrowly than what it accepts. One table
-    // so no preference's restriction can drift from another's, each row naming the preference
-    // as a `RecommendationPreferenceName`, the model's own name for a recommendation
-    // preference, which is how the sentence names it. A preference that applies to every
-    // resource type is absent from the table — `savingsEstimationMode`, carried by every
-    // effective-preferences shape in the model, and the status switch `inferredWorkloadTypes`,
-    // whose documentation describes only the Active/Inactive semantics of the feature. (What
-    // `savingsEstimationMode` IS restricted by is the caller's role rather than the resource,
-    // which is judged on the organization reading in `handle` rather than here, where no
-    // organization is read.)
-    for (preference, is_set, supported, advised) in [
+    // Each preference is settable only for the `ResourceType` values that preference APPLIES
+    // TO: the rule and the refusal it carries are the crate's shared creation rules
+    // ([`crate::state::preference_resource_type_rejection`]), so every operation that STORES a
+    // preference words one refusal for the condition. What this operation adds is only which
+    // member states which preference:
+    // each `RecommendationPreferenceName` paired with the member it arrives on, including the
+    // two list members, which state a preference only when they carry an entry
+    // ([`crate::state::stated_preference_list`]). `savingsEstimationMode` is not a
+    // `RecommendationPreferenceName` and is restricted by the caller's ROLE rather than by the
+    // resource, which is judged on the organization reading in `handle` rather than here,
+    // where no organization is read.
+    for (preference, is_set) in [
         (
-            "EnhancedInfrastructureMetrics",
+            crate::state::PREFERENCE_ENHANCED_INFRASTRUCTURE_METRICS,
             input.enhanced_infrastructure_metrics.is_some(),
-            ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES,
-            ENHANCED_INFRASTRUCTURE_METRICS_ADVISED_RESOURCE_TYPES,
         ),
         (
-            "ExternalMetricsPreference",
+            crate::state::PREFERENCE_EXTERNAL_METRICS,
             input.external_metrics_preference.is_some(),
-            EXTERNAL_METRICS_RESOURCE_TYPES,
-            EXTERNAL_METRICS_RESOURCE_TYPES,
         ),
         (
-            "LookBackPeriodPreference",
+            crate::state::PREFERENCE_LOOK_BACK_PERIOD,
             input.look_back_period.is_some(),
-            PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
-            PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
         ),
         (
-            "PreferredResources",
+            crate::state::PREFERENCE_PREFERRED_RESOURCES,
             crate::state::stated_preference_list(input.preferred_resources.as_deref()).is_some(),
-            PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
-            PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
         ),
         (
-            "UtilizationPreferences",
+            crate::state::PREFERENCE_UTILIZATION_PREFERENCES,
             crate::state::stated_preference_list(input.utilization_preferences.as_deref())
                 .is_some(),
-            UTILIZATION_PREFERENCES_RESOURCE_TYPES,
-            UTILIZATION_PREFERENCES_RESOURCE_TYPES,
         ),
     ] {
-        if is_set && !supported.contains(&input.resource_type.as_str()) {
-            return Some(unsupported_resource_type(preference, advised));
+        if !is_set {
+            continue;
+        }
+        if let Some(message) =
+            crate::state::preference_resource_type_rejection(&input.resource_type, preference)
+        {
+            return Some(message);
         }
     }
 
@@ -596,10 +583,28 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
     // An entry names a preferred resource LIST ("The name of the preferred resource list",
     // `EffectivePreferredResource$name`), so one name holds ONE list: a request naming the
     // same list twice states two include/exclude sets for it and is refused rather than
-    // stored as two records of one name. That is also what bounds a later read — the entries
-    // one record holds, and so the candidate sets one response resolves, cannot exceed the
-    // `PreferredResourceName` values the model declares.
-    let mut named: Vec<&str> = Vec::new();
+    // stored as two records of one name. A list that names every preferred resource list once
+    // therefore holds exactly as many entries as the model declares `PreferredResourceName`
+    // values ([`crate::state::MAX_PREFERRED_RESOURCES`]), and a longer list is refused BEFORE
+    // it is walked — that is what bounds both the work this request costs and what one stored
+    // record holds, and so the candidate sets one response resolves, to a number this service
+    // states rather than one a request sends. The sibling list member is bounded the same way.
+    let stated_preferred_resources = input.preferred_resources.iter().flatten().count();
+    if stated_preferred_resources > crate::state::MAX_PREFERRED_RESOURCES {
+        // The bound is a count of the preferred resource lists the model names, so the sentence
+        // reads it as a count of entries — in the singular where the model names one list.
+        return Some(format!(
+            "The value supplied for parameter preferredResources is not valid: you can \
+             specify up to {} {} in this list.",
+            crate::state::MAX_PREFERRED_RESOURCES,
+            if crate::state::MAX_PREFERRED_RESOURCES == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
+        ));
+    }
+    let mut named: ::std::collections::BTreeSet<&str> = ::std::collections::BTreeSet::new();
     for resource in input.preferred_resources.iter().flatten() {
         let included = resource.include_list.iter().flatten().count();
         let excluded = resource.exclude_list.iter().flatten().count();
@@ -617,174 +622,188 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
                 crate::state::MAX_PREFERRED_RESOURCE_VALUES,
             ));
         }
-        let name = resource.name.as_deref().unwrap_or_default();
-        if named.contains(&name) {
+        // The names a request may state are bounded by the cap above, and membership is
+        // decided by a set rather than a scan of what came before, so judging them costs one
+        // lookup per entry.
+        if !named.insert(resource.name.as_deref().unwrap_or_default()) {
             return Some(
                 "The value supplied for parameter preferredResources is not valid: each entry \
                  must name a different preferred resource list."
                     .to_string(),
             );
         }
-        named.push(name);
     }
 
     None
 }
 
-/// What this operation answers a preference set for a `ResourceType` that preference does
-/// not apply to: the service's own constant refusal for the condition, which names the
-/// preference by its `RecommendationPreferenceName` and the resource types its advice points
-/// the caller at — and takes nothing else from the request, neither the member the preference
-/// arrived on nor the resource type that was rejected.
-fn unsupported_resource_type(preference: &str, advised: &[&str]) -> String {
-    debug_assert!(
-        !advised.is_empty(),
-        "a preference's refusal advises at least one resource type, or the sentence would \
-         advise nothing"
-    );
-    format!(
-        "The specified resource type is not valid for \"{preference}\" preference. Specify {} \
-         in your request and try again.",
-        quoted_alternatives(advised),
-    )
-}
-
-/// `values` as the sentence above lists the resource types a preference may be set for: each
-/// quoted, the last introduced by "or" — `"A"`, `"A" or "B"`, `"A", "B", or "C"`.
-fn quoted_alternatives(values: &[&str]) -> String {
-    let quoted: Vec<String> = values.iter().map(|value| format!("\"{value}\"")).collect();
-    match quoted.as_slice() {
-        [] => String::new(),
-        [only] => only.clone(),
-        [first, last] => format!("{first} or {last}"),
-        [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
-    }
-}
-
-/// The `ResourceType` values an `enhancedInfrastructureMetrics` preference may be set for.
-///
-/// The member's own documentation enumerates none, so the model's effective-preferences
-/// shapes are what say which resources the preference applies to: it is carried by
-/// `EffectiveRecommendationPreferences` — the effective preferences of an instance or Auto
-/// Scaling group recommendation — and by `RDSEffectiveRecommendationPreferences`, those of "an
-/// Amazon Aurora and RDS database recommendation", which reports the DB instance and its
-/// storage together; the Amazon EBS volume, Amazon ECS service and Lambda function shapes do
-/// not carry it, and the remaining resource types have no effective-preferences shape at all.
-/// That is also what the service does: it serves this preference for a database resource type
-/// and refuses it for an Amazon ECS service.
-const ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES: &[&str] = &[
-    crate::state::RESOURCE_TYPE_EC2_INSTANCE,
-    crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP,
-    crate::state::RESOURCE_TYPE_RDS_DB_INSTANCE,
-    crate::state::RESOURCE_TYPE_AURORA_DB_CLUSTER_STORAGE,
-];
-
-/// The `ResourceType` values the service's refusal for an `enhancedInfrastructureMetrics`
-/// preference points the caller at: the two compute types, which is the whole of that
-/// sentence's advice — narrower than the set above, because the preference reaches the
-/// database types through the recommendation shape they share rather than through advice the
-/// service words for them.
-const ENHANCED_INFRASTRUCTURE_METRICS_ADVISED_RESOURCE_TYPES: &[&str] = &[
-    crate::state::RESOURCE_TYPE_EC2_INSTANCE,
-    crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP,
-];
-
-/// The `ResourceType` values an `externalMetricsPreference` may be set for: "This
-/// preference can only be set for the Ec2Instance resource type."
-const EXTERNAL_METRICS_RESOURCE_TYPES: &[&str] = &[crate::state::RESOURCE_TYPE_EC2_INSTANCE];
-
-/// The `ResourceType` values a `utilizationPreferences` preference may be set for: "You
-/// can only set CPU and memory utilization preferences for the Amazon EC2 instance
-/// resource type."
-const UTILIZATION_PREFERENCES_RESOURCE_TYPES: &[&str] =
-    &[crate::state::RESOURCE_TYPE_EC2_INSTANCE];
-
-/// The `ResourceType` values whose recommendations this service analyses per resource, and
-/// so the ones that carry a `lookBackPeriod` or a `preferredResources` preference — the
-/// service's own list ([`crate::state::PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES`]), which
-/// is also what decides which resource a stored look-back period is in force for, so the set
-/// this operation refuses a preference outside and the set a reader resolves one over are one
-/// set.
-const PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES: &[&str] =
-    crate::state::PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES;
-
 #[cfg(test)]
 mod tests {
-    /// A restriction list may only name values the model's `ResourceType` enum admits: a
-    /// list naming anything else would refuse a resource type the enum does not have (dead)
-    /// or, worse, misspell one it does and refuse every request for it. Checked once here
-    /// rather than per request, because the lists are consts.
-    #[test]
-    fn every_restriction_list_names_only_modelled_resource_types() {
-        for (name, resource_types) in [
-            (
-                "ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES",
-                super::ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES,
-            ),
-            (
-                "ENHANCED_INFRASTRUCTURE_METRICS_ADVISED_RESOURCE_TYPES",
-                super::ENHANCED_INFRASTRUCTURE_METRICS_ADVISED_RESOURCE_TYPES,
-            ),
-            (
-                "EXTERNAL_METRICS_RESOURCE_TYPES",
-                super::EXTERNAL_METRICS_RESOURCE_TYPES,
-            ),
-            (
-                "UTILIZATION_PREFERENCES_RESOURCE_TYPES",
-                super::UTILIZATION_PREFERENCES_RESOURCE_TYPES,
-            ),
-            (
-                "PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES",
-                super::PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
-            ),
-        ] {
-            for allowed in resource_types {
-                assert!(
-                    super::RESOURCE_TYPE_VALUES.contains(allowed),
-                    "case {name:?}: {allowed:?} is not a modelled ResourceType value, which \
-                     must be one of {:?}",
-                    super::RESOURCE_TYPE_VALUES,
-                );
-            }
-        }
-    }
+    use super::*;
 
-    /// Advice can only point at a resource type the service accepts: the types the refusal
-    /// for a preference names must be among the ones that preference may be set for, or the
-    /// sentence would send the caller to a request the service refuses in turn.
+    /// A `ResourceType` no restricted preference applies to, so every row below is judged by
+    /// the restriction of the preference its member states rather than by the resource type's
+    /// own support: the model's `ResourceType` enum carries it
+    /// (`crate::ops::types::RESOURCE_TYPE_VALUES`) and none of the preference restrictions
+    /// names it, which [`every_restricted_member_is_judged_as_its_own_preference`] asserts
+    /// from the refusal it produces.
+    const UNSUPPORTED_RESOURCE_TYPE: &str = "LambdaFunction";
+
+    /// One row of [`every_restricted_member_is_judged_as_its_own_preference`]: the preference a
+    /// member states, and the member that states it.
+    type MemberRow = (&'static str, fn(&mut PutRecommendationPreferencesInput));
+
+    /// Which preference each member of this operation STATES: a member set for a resource type
+    /// its preference does not apply to is refused with the shared sentence for THAT
+    /// preference, so a member wired to another preference's restriction — or to none —
+    /// fails here.
     #[test]
-    fn the_advised_resource_types_are_ones_the_preference_may_be_set_for() {
-        for advised in super::ENHANCED_INFRASTRUCTURE_METRICS_ADVISED_RESOURCE_TYPES {
+    fn every_restricted_member_is_judged_as_its_own_preference() {
+        let members: Vec<MemberRow> = vec![
+            (
+                crate::state::PREFERENCE_ENHANCED_INFRASTRUCTURE_METRICS,
+                |input| {
+                    input.enhanced_infrastructure_metrics = Some("Active".to_string());
+                },
+            ),
+            (crate::state::PREFERENCE_EXTERNAL_METRICS, |input| {
+                input.external_metrics_preference = Some(ExternalMetricsPreference {
+                    source: Some("Datadog".to_string()),
+                });
+            }),
+            (crate::state::PREFERENCE_LOOK_BACK_PERIOD, |input| {
+                input.look_back_period = Some("DAYS_93".to_string());
+            }),
+            (crate::state::PREFERENCE_PREFERRED_RESOURCES, |input| {
+                input.preferred_resources = Some(vec![PreferredResource {
+                    name: Some(
+                        crate::state::PREFERRED_RESOURCE_NAME_EC2_INSTANCE_TYPES.to_string(),
+                    ),
+                    include_list: Some(vec!["m5.large".to_string()]),
+                    exclude_list: None,
+                }]);
+            }),
+            (crate::state::PREFERENCE_UTILIZATION_PREFERENCES, |input| {
+                input.utilization_preferences = Some(vec![UtilizationPreference {
+                    metric_name: Some(crate::state::METRIC_CPU_UTILIZATION.to_string()),
+                    metric_parameters: None,
+                }]);
+            }),
+        ];
+        for (preference, set_member) in members {
+            let mut input = PutRecommendationPreferencesInput {
+                resource_type: UNSUPPORTED_RESOURCE_TYPE.to_string(),
+                ..Default::default()
+            };
+            set_member(&mut input);
+            let expected = crate::state::preference_resource_type_rejection(
+                UNSUPPORTED_RESOURCE_TYPE,
+                preference,
+            );
             assert!(
-                super::ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES.contains(advised),
-                "case \"EnhancedInfrastructureMetrics\": the refusal advises {advised:?}, which \
-                 is not among the resource types it may be set for ({:?})",
-                super::ENHANCED_INFRASTRUCTURE_METRICS_RESOURCE_TYPES,
+                expected.is_some(),
+                "case {preference:?}: {UNSUPPORTED_RESOURCE_TYPE:?} must be outside every \
+                 restricted preference's resource types, or this row judges nothing"
+            );
+            let rejection = request_rejection(&input);
+            assert_eq!(
+                rejection, expected,
+                "case {preference:?}: expected the shared refusal {expected:?}, got {rejection:?}"
             );
         }
     }
 
-    /// The resource types a preference may be set for are listed as alternatives: each
-    /// quoted, the last introduced by "or", for a list of any length.
+    /// A member stating NO preference states no preference to judge: an absent member, and a
+    /// list member carrying no entries, leave a request for a resource type the preference
+    /// does not apply to admitted by this rule.
     #[test]
-    fn a_resource_type_list_reads_as_quoted_alternatives() {
-        for (case, values, expected) in [
-            ("one", &["Ec2Instance"][..], "\"Ec2Instance\""),
+    fn a_member_stating_no_preference_is_not_judged_against_the_resource_type() {
+        for (case, mut input) in [
             (
-                "two",
-                &["Ec2Instance", "AutoScalingGroup"][..],
-                "\"Ec2Instance\" or \"AutoScalingGroup\"",
+                "no preference member at all",
+                PutRecommendationPreferencesInput {
+                    resource_type: UNSUPPORTED_RESOURCE_TYPE.to_string(),
+                    ..Default::default()
+                },
             ),
             (
-                "three",
-                &["Ec2Instance", "EbsVolume", "EcsService"][..],
-                "\"Ec2Instance\", \"EbsVolume\", or \"EcsService\"",
+                "an empty preferredResources",
+                PutRecommendationPreferencesInput {
+                    resource_type: UNSUPPORTED_RESOURCE_TYPE.to_string(),
+                    preferred_resources: Some(Vec::new()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "an empty utilizationPreferences",
+                PutRecommendationPreferencesInput {
+                    resource_type: UNSUPPORTED_RESOURCE_TYPE.to_string(),
+                    utilization_preferences: Some(Vec::new()),
+                    ..Default::default()
+                },
             ),
         ] {
-            let listed = super::quoted_alternatives(values);
+            let rejection = request_rejection(&input);
             assert_eq!(
-                listed, expected,
-                "case {case:?}: expected {expected:?}, got {listed:?}"
+                rejection, None,
+                "case {case:?}: expected no refusal, got {rejection:?}"
+            );
+            // And the status switch the model restricts to no resource type is admitted for
+            // the same resource type, whatever it is.
+            input.inferred_workload_types = Some("Active".to_string());
+            let rejection = request_rejection(&input);
+            assert_eq!(
+                rejection, None,
+                "case {case:?}: inferredWorkloadTypes applies to every resource type, got \
+                 {rejection:?}"
+            );
+        }
+    }
+
+    /// A `preferredResources` list holds at most as many entries as the model declares
+    /// preferred resource list names, so a longer list is refused — before it is walked at all,
+    /// whatever its entries say — and a list at the cap is admitted.
+    #[test]
+    fn a_preferred_resources_list_holds_at_most_the_lists_the_model_names() {
+        let entry = |name: &str| PreferredResource {
+            name: Some(name.to_string()),
+            include_list: Some(vec!["m5.large".to_string()]),
+            exclude_list: None,
+        };
+        let cap = crate::state::MAX_PREFERRED_RESOURCES;
+        let over_the_cap = format!(
+            "The value supplied for parameter preferredResources is not valid: you can specify \
+             up to {cap} {} in this list.",
+            if cap == 1 { "entry" } else { "entries" },
+        );
+        // Each entry names a DIFFERENT list, so what refuses the long rows is the cap rather
+        // than the one-list-per-name rule beside it.
+        for (case, entries, expected) in [
+            (
+                "at the cap",
+                (0..cap).map(|index| entry(&format!("list-{index}"))).collect::<Vec<_>>(),
+                None,
+            ),
+            (
+                "one past the cap",
+                (0..=cap).map(|index| entry(&format!("list-{index}"))).collect(),
+                Some(over_the_cap.clone()),
+            ),
+            (
+                "far past the cap",
+                (0..cap + 50).map(|index| entry(&format!("list-{index}"))).collect(),
+                Some(over_the_cap.clone()),
+            ),
+        ] {
+            let input = PutRecommendationPreferencesInput {
+                resource_type: crate::state::RESOURCE_TYPE_EC2_INSTANCE.to_string(),
+                preferred_resources: Some(entries),
+                ..Default::default()
+            };
+            let rejection = request_rejection(&input);
+            assert_eq!(
+                rejection, expected,
+                "case {case:?}: expected {expected:?}, got {rejection:?}"
             );
         }
     }

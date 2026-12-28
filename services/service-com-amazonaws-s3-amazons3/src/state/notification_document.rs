@@ -164,6 +164,7 @@ const NOTIFICATION_DOCUMENT: DocumentSchema = DocumentSchema {
     required: NOTIFICATION_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: NOTIFICATION_DOCUMENT_REPEATABLE_ELEMENTS,
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// What S3 refuses the notification document `document` for, read from the DOCUMENT rather
@@ -315,8 +316,15 @@ fn documented_configurations(document: &[u8]) -> Vec<DocumentedConfiguration> {
                 }
                 inside = None;
             }
-            Ok(::quick_xml::events::Event::Text(text)) if inside.is_some() => {
-                spelled.push_str(&text.xml10_content().unwrap_or_default());
+            // The three forms an element's value is spelled in, all of them character data
+            // ([`character_data`]): plain text, a CDATA section, and a character or entity
+            // reference, which this reader reports as events of their own.
+            Ok(ref event @ (::quick_xml::events::Event::Text(_)
+            | ::quick_xml::events::Event::CData(_)
+            | ::quick_xml::events::Event::GeneralRef(_)))
+                if inside.is_some() =>
+            {
+                spelled.push_str(&character_data(event));
             }
             Ok(::quick_xml::events::Event::End(_)) => {
                 if let Some(value) = inside.take() {
@@ -382,13 +390,13 @@ fn judged_in_order(
     // configuration is judged before the next one is read, so a container whose first
     // configuration is wrong is refused for that rather than for a later one.
     for configuration in &configurations {
+        // The `Id`'s LENGTH is a restriction the published schema declares on that element
+        // ([`MAX_NOTIFICATION_ID_CHARS`]), so an identifier past it is a document that does not
+        // validate against the schema rather than a value the member could not accept: S3
+        // answers it with the schema's own code and sentence, naming no argument.
         if let Some(id) = configuration.id.as_deref() {
             if id.chars().count() > MAX_NOTIFICATION_ID_CHARS {
-                return Some(
-                    NotificationConfigurationRejection::ConfigurationIdTooLong {
-                        id: id.to_string(),
-                    },
-                );
+                return Some(NotificationConfigurationRejection::MalformedDocument);
             }
         }
         // The destination REFERENCE, against the ARN form the member it arrived on requires:
@@ -586,7 +594,8 @@ mod tests {
             ),
             (
                 // The ORDER the values are judged in, over a document breaking two rules at
-                // once: the `Id`'s length comes before the event it stands beside.
+                // once: the `Id`'s length — a restriction of the published SCHEMA — comes
+                // before the event it stands beside.
                 "an over-long id beside an unpublished event",
                 format!(
                     "<NotificationConfiguration><QueueConfiguration><Id>{id}</Id>\
@@ -595,11 +604,7 @@ mod tests {
                      </NotificationConfiguration>",
                     id = "i".repeat(MAX_NOTIFICATION_ID_CHARS + 1)
                 ),
-                Some(
-                    NotificationConfigurationRejection::ConfigurationIdTooLong {
-                        id: "i".repeat(MAX_NOTIFICATION_ID_CHARS + 1),
-                    },
-                ),
+                Some(NotificationConfigurationRejection::MalformedDocument),
             ),
             (
                 "an id of exactly the published length",

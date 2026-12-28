@@ -207,15 +207,17 @@ pub(super) fn origin_country(request: &InspectedRequest, region: &str) -> Option
 /// addresses in an HTTP header that you specify, instead of using the IP address that's
 /// reported by the web request origin".
 ///
-/// `None` when a configured header carries no valid address at all, which is the case the
-/// configuration's own `FallbackBehavior` decides ([`fallback_matches`]).
+/// `None` when the position that configuration reads holds no valid address — "WAF only
+/// evaluates the first IP address found in the specified HTTP header"
+/// (`smithy_query(query="doc",shape="ForwardedIPConfig")`), so an entry further along the
+/// chain never stands in for a first entry that is not an address
+/// ([`forwarded_ip_config_address`]) — which is the case the configuration's own
+/// `FallbackBehavior` decides ([`fallback_matches`]).
 fn judged_address(request: &InspectedRequest, geo: &GeoMatchStatement) -> Option<String> {
     let Some(config) = geo.forwarded_ip_config.as_ref() else {
         return Some(request.client_ip.clone());
     };
-    forwarded_addresses(request, &config.header_name)
-        .into_iter()
-        .next()
+    forwarded_ip_config_address(request, &config.header_name)
 }
 
 /// Whether a geo match statement that could not judge the address at the position it reads

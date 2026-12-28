@@ -452,7 +452,7 @@ fn rows() -> Vec<Row> {
             service_code: "ecr",
             quota_code: "L-CFEB8E8D",
             quota_name: "Registered repositories",
-            value: 10_000.0,
+            value: 100_000.0,
             unit: "None",
             adjustable: true,
             sentence: Sentence::Published(
@@ -460,7 +460,7 @@ fn rows() -> Vec<Row> {
                  the current Region.",
             ),
             period: Some((5, "MINUTE")),
-            metric: Some(resource_count("ECR", "RegisteredRepositories")),
+            metric: Some(resource_count("ECR", "RepositoryCount")),
             context: None,
         },
         // elasticfilesystem — the VPC and TAG planes of a file system, the NAME length a

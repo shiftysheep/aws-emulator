@@ -37,6 +37,14 @@
 //! out of band, so a name this account's IAM holds nothing under is evidence about this store
 //! rather than about the role, and an emulator with no IAM beside this one, and an answer this
 //! could not read, establish nothing either.
+//!
+//! What a database RECORDS of a join is [`DomainJoin`]: the directory it is a member of, which
+//! is one the account holds because every other value is refused before the record is written,
+//! and the instant the join comes into force, which is what its `Status` reports. A request
+//! that names no directory records NO membership at all, so the membership list a database
+//! reports is exactly the directories it joined.
+
+use super::*;
 
 /// The service principal a `DomainIAMRoleName` role has to let assume it: the Directory
 /// Service integration of Amazon RDS, `directoryservice.rds.amazonaws.com`.
@@ -217,4 +225,194 @@ pub fn check_domain_is_held<Eng: Send + Sync + 'static>(
         return Ok(());
     }
     Err(requested_domain_not_found_message(named))
+}
+
+/// The `DomainMembership$Status` of a join that is IN FORCE: the database is a member of the
+/// directory.
+///
+/// Source: `DomainMembership$Status` — "The status of the Active Directory Domain membership
+/// for the DB instance or cluster. Values include `joined`, `pending-join`, `failed`, and so
+/// on."
+pub const DOMAIN_MEMBERSHIP_JOINED: &str = "joined";
+
+/// The `DomainMembership$Status` of a join this service has ACCEPTED and its clock has not
+/// brought into force yet — the transitional value of the same published list.
+pub const DOMAIN_MEMBERSHIP_PENDING_JOIN: &str = "pending-join";
+
+/// What a database records of the domain it JOINED: the directory it is a member of, and the
+/// instant that membership comes into force.
+///
+/// A record of this kind exists only where a request named a directory to join: the value that
+/// names none — an absent member, an empty one, and the value that takes the database OUT of
+/// its domain — records nothing ([`Self::requested`]), and a directory the account holds none
+/// of never reaches a record at all, because the request naming it is refused first
+/// ([`check_domain_is_held`]). So the memberships a database reports are exactly the
+/// directories it joined, and a client polling `DomainMemberships` to learn whether a database
+/// is Kerberos-joined is answered from the join rather than from the string a request carried.
+#[derive(Debug, Clone)]
+pub struct DomainJoin {
+    /// The `DirectoryId` of the directory the database is a member of.
+    directory_id: String,
+    /// When the join comes into force, the span this service owes every transition
+    /// ([`STATUS_TRANSITION_DELAY`]) after the call that asked for it. Nothing sleeps for it:
+    /// the instant is stored and [`Self::status`] reads it, so a caller that reads straight
+    /// after the call sees the join still outstanding.
+    in_force_at: Instant,
+}
+
+impl DomainJoin {
+    /// The join a request carrying `domain` records, and `None` where that value names no
+    /// directory to join ([`domain_names_a_directory`]).
+    #[must_use]
+    pub fn requested(domain: Option<&str>) -> Option<Self> {
+        if !domain_names_a_directory(domain) {
+            return None;
+        }
+        Some(Self {
+            directory_id: domain.unwrap_or_default().to_string(),
+            in_force_at: Instant::now() + STATUS_TRANSITION_DELAY,
+        })
+    }
+
+    /// The directory this membership is OF, as the request named it.
+    #[must_use]
+    pub fn directory_id(&self) -> &str {
+        &self.directory_id
+    }
+
+    /// `DomainMembership$Status` as it stands: [`DOMAIN_MEMBERSHIP_PENDING_JOIN`] until this
+    /// service's clock brings the join into force, and [`DOMAIN_MEMBERSHIP_JOINED`] from then
+    /// on — where this join stands, never a constant.
+    #[must_use]
+    pub fn status(&self) -> &'static str {
+        if Instant::now() >= self.in_force_at {
+            DOMAIN_MEMBERSHIP_JOINED
+        } else {
+            DOMAIN_MEMBERSHIP_PENDING_JOIN
+        }
+    }
+
+    /// The `DomainMembership` the database reports for this join, with the role its calls to
+    /// the Directory Service are made under where the record holds one.
+    #[must_use]
+    pub fn to_wire(&self, iam_role_name: Option<String>) -> DomainMembership {
+        DomainMembership {
+            domain: Some(self.directory_id.clone()),
+            status: Some(self.status().to_string()),
+            iam_role_name,
+            ..DomainMembership::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One case: where the clock stands relative to the instant a join comes into force, and
+    /// the status the membership reports there.
+    #[derive(Debug)]
+    struct StatusCase {
+        case: &'static str,
+        /// Seconds from the instant the join is in force, negative for a read before it.
+        from_in_force: i64,
+        expected: &'static str,
+    }
+
+    /// RULE: a membership's `Status` is WHERE ITS JOIN STANDS — the published transitional value
+    /// until the instant the join comes into force, and `joined` from that instant on — never a
+    /// constant. Driven by placing the in-force instant around a fixed read, which is what makes
+    /// the assertion independent of how fast the host runs.
+    #[test]
+    fn a_memberships_status_follows_the_joins_progress() {
+        let cases = [
+            StatusCase {
+                case: "a read long before the join comes into force",
+                from_in_force: -3600,
+                expected: DOMAIN_MEMBERSHIP_PENDING_JOIN,
+            },
+            StatusCase {
+                case: "a read a second before it",
+                from_in_force: -1,
+                expected: DOMAIN_MEMBERSHIP_PENDING_JOIN,
+            },
+            StatusCase {
+                case: "a read at the instant itself",
+                from_in_force: 0,
+                expected: DOMAIN_MEMBERSHIP_JOINED,
+            },
+            StatusCase {
+                case: "a read a second after it",
+                from_in_force: 1,
+                expected: DOMAIN_MEMBERSHIP_JOINED,
+            },
+            StatusCase {
+                case: "a read long after it",
+                from_in_force: 3600,
+                expected: DOMAIN_MEMBERSHIP_JOINED,
+            },
+        ];
+        for case in &cases {
+            let now = Instant::now();
+            let in_force_at = if case.from_in_force < 0 {
+                now + Duration::from_secs(case.from_in_force.unsigned_abs())
+            } else {
+                now - Duration::from_secs(case.from_in_force.unsigned_abs())
+            };
+            let join = DomainJoin {
+                directory_id: "d-1234567890".to_string(),
+                in_force_at,
+            };
+            let status = join.status();
+            assert_eq!(
+                status, case.expected,
+                "case {:?}: expected the status {:?}, got {status:?}",
+                case.case, case.expected
+            );
+            // And the membership the database reports carries that same status, beside the
+            // directory the join is OF.
+            let membership = join.to_wire(Some("emu-domain-role".to_string()));
+            assert_eq!(
+                membership.status.as_deref(),
+                Some(case.expected),
+                "case {:?}: the reported membership must carry the join's status, got \
+                 {membership:?}",
+                case.case
+            );
+            assert_eq!(
+                membership.domain.as_deref(),
+                Some(join.directory_id()),
+                "case {:?}: the reported membership must name the directory joined, got \
+                 {membership:?}",
+                case.case
+            );
+        }
+    }
+
+    /// RULE: a membership exists only where the request named a DIRECTORY to join — the value
+    /// that takes a database out of its domain, an empty member and an absent one record none.
+    #[test]
+    fn only_a_value_naming_a_directory_records_a_membership() {
+        for (case, domain, expected) in [
+            ("a directory id", Some("d-1234567890"), true),
+            ("another directory id", Some("d-abcdefabcd"), true),
+            ("the removal value", Some(DOMAIN_REMOVAL_VALUE), false),
+            ("an empty member", Some(""), false),
+            ("no member at all", None, false),
+        ] {
+            let recorded = DomainJoin::requested(domain);
+            assert_eq!(
+                recorded.is_some(),
+                expected,
+                "case {case:?}: expected a recorded membership = {expected}, got {recorded:?}"
+            );
+            if let Some(join) = recorded {
+                assert_eq!(
+                    Some(join.directory_id()),
+                    domain,
+                    "case {case:?}: the record must name the directory the request did"
+                );
+            }
+        }
+    }
 }

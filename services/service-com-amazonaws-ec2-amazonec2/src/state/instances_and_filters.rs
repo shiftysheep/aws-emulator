@@ -2054,6 +2054,12 @@ impl ComAmazonawsEc2Amazonec2State {
         // under, so the group registrations made through it go with it below.
         let mut given_back = 0usize;
         let mut disassociated: Vec<(String, String, String)> = Vec::new();
+        // The domains whose own deletion has fallen due: removed below rather than moved into
+        // the terminal state, for the reason
+        // [`Self::begin_transit_gateway_multicast_domain_deletion`] gives — a domain whose
+        // deletion has finished is one the account no longer holds, so
+        // `DescribeTransitGatewayMulticastDomains` stops carrying it.
+        let mut deleted_domains: Vec<String> = Vec::new();
         for (domain_id, domain) in &mut self.transit_gateway_multicast_domains {
             // The domain's OWN move first: one a create answered `pending` is `available`
             // once its due instant has passed, whether or not anybody called.
@@ -2063,8 +2069,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 .and_then(|pending| pending.due_by(now))
                 .map(str::to_string)
             {
-                domain.state = state;
                 domain.pending = None;
+                if state == TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED {
+                    deleted_domains.push(domain_id.clone());
+                    continue;
+                }
+                domain.state = state;
             }
             for association in &mut domain.associations {
                 if let Some(state) = association
@@ -2098,6 +2108,12 @@ impl ComAmazonawsEc2Amazonec2State {
             });
         }
         self.release_stored_bytes(given_back);
+        // A domain the clock has finished deleting goes, with the associations and the group
+        // registrations held under it, giving their bytes back — the same contract the policy
+        // table's clock-owed removal below is ended on.
+        for domain_id in deleted_domains {
+            self.remove_transit_gateway_multicast_domain(&domain_id);
+        }
         // A group registration is reached THROUGH a subnet association — a register is
         // admissible only through one that is `associated`
         // ([`Self::resolve_multicast_group_registrations`]) — so an interface in a subnet the

@@ -184,9 +184,10 @@ fn serve<O: Operation + ErasedOperation + 'static>(
 /// An operation that binds nothing to its body — a read or a delete whose only members are
 /// path labels — simply never has a body violation to find, which the door reads off that
 /// operation's input schema, so it is served here too and nothing has to decide which
-/// operations to list. The one operation whose handler is still scaffolded is served here
-/// for the same reason: a request it refuses before reaching a handler is refused by the
-/// same rule as every other.
+/// operations to list. What the table holds is therefore the service's WHOLE modelled
+/// operation set, one [`serve`] call each, whatever a given operation's handler goes on to
+/// answer — pinned by `every_modelled_operation_is_served_behind_the_door` below — so a
+/// request is refused by the same rule whichever operation it addressed.
 pub(super) fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let mut table = OperationRoutingTable::new();
     serve(
@@ -315,6 +316,75 @@ pub(super) fn table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every operation this service models, by the name the protocol resolves as a routing
+    /// key and the table is keyed by. Source: `smithy_query(query="digest")`, whose
+    /// `operation_count` is 25 and whose `operations` are these.
+    const MODELLED_OPERATIONS: [&str; 25] = [
+        "AssociateLicense",
+        "CreateWorkspace",
+        "CreateWorkspaceApiKey",
+        "CreateWorkspaceServiceAccount",
+        "CreateWorkspaceServiceAccountToken",
+        "DeleteWorkspace",
+        "DeleteWorkspaceApiKey",
+        "DeleteWorkspaceServiceAccount",
+        "DeleteWorkspaceServiceAccountToken",
+        "DescribeWorkspace",
+        "DescribeWorkspaceAuthentication",
+        "DescribeWorkspaceConfiguration",
+        "DisassociateLicense",
+        "ListPermissions",
+        "ListTagsForResource",
+        "ListVersions",
+        "ListWorkspaceServiceAccountTokens",
+        "ListWorkspaceServiceAccounts",
+        "ListWorkspaces",
+        "TagResource",
+        "UntagResource",
+        "UpdatePermissions",
+        "UpdateWorkspace",
+        "UpdateWorkspaceAuthentication",
+        "UpdateWorkspaceConfiguration",
+    ];
+
+    /// RULE: the door serves this service's WHOLE modelled operation set — every operation
+    /// the model declares resolves to an entry under its own modelled name — so nothing
+    /// decides per operation whether the body rule applies, and a name the model does not
+    /// declare resolves to no entry at all.
+    ///
+    /// The rows are every operation of the model, which span the halves the module doc
+    /// distinguishes: operations that bind members to their body and operations whose only
+    /// members are path labels, query parameters or headers.
+    #[test]
+    fn every_modelled_operation_is_served_behind_the_door() {
+        // The table is built over the engine type the operations are generic in, so this
+        // row asks only which operations it holds, not what they answer.
+        let table = table(&Arc::new(()));
+
+        for operation in MODELLED_OPERATIONS {
+            assert!(
+                table.get(operation).is_some(),
+                "case {operation:?}: the model declares this operation, so the door must serve \
+                 it, got no entry under that routing key"
+            );
+        }
+
+        // A key the model declares no operation under is the framework's "unknown
+        // operation" signal, so the table answers for the modelled set and nothing wider.
+        for absent in [
+            "DescribeWorkspaces",
+            "GetWorkspace",
+            "createWorkspace",
+            "",
+        ] {
+            assert!(
+                table.get(absent).is_none(),
+                "case {absent:?}: the model declares no such operation, so the door must hold \
+                 no entry under that routing key"
+            );
+        }
+    }
 
     /// The violations one request broke, as the door hands them to a wording.
     type Refused = Vec<(Violation, SubmittedEcho)>;

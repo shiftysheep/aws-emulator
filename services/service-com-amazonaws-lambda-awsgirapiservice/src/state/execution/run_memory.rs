@@ -32,6 +32,27 @@
 //! closest the host can come to the quantity itself: a run is ended for memory only where BOTH
 //! readings say it holds more than its function allows.
 //!
+//! WHICH INSTANT the PEAK is read at: each reading peaks at an instant of its own, so the figure
+//! the run is reported to have used is the smaller of the two READINGS' peaks and not the
+//! greatest of their simultaneous minima ([`Held::max_bytes`]). A block of memory is counted by
+//! the allocator the instant it is handed out and faulted in page by page as the run writes over
+//! it, so the two readings reach the block's size at different moments and no single moment
+//! shows both: a figure read moment by moment would state whatever the last look before the run
+//! ended happened to catch, which is the block MINUS the pages written after it. Each peak still
+//! bounds the quantity's own peak from above, so the smaller of them bounds it too and bounds it
+//! more tightly than either alone — a run that moved a gigabyte through a buffer it released
+//! each time still reads as holding the buffer, because what this process was holding never
+//! peaked above it.
+//!
+//! For the process-wide half, that peak is the SPAN the process's own holding covered over the
+//! run's stretch — its greatest reading less its least ([`Held::sample`] keeps both) — rather
+//! than the greatest growth any single reading showed. The two differ because an engine reclaims
+//! memory of its OWN in the same call that serves the run's allocation: what the process holds
+//! dips and climbs inside one call, with no look in between, so a growth figure read afterwards
+//! is the run's allocation less whatever the environment gave back. The least reading is taken
+//! over the whole stretch, the last of them after the run has ended, so that dip is inside the
+//! span whether or not any look fell in it.
+//!
 //! What the run put on a STORE this process keeps for it that is not the function's memory is
 //! left out of both: the files a run writes to its function's ephemeral storage
 //! ([`Held::discount_storage`]) are a disk on the real runtime and are held in this process's
@@ -83,8 +104,13 @@ pub(super) struct Held {
     /// against the baseline alone would read a run as holding nothing at all once another run
     /// beside it gave its memory back.
     held_floor: AtomicU64,
-    /// The greatest reading of what the run holds beyond that baseline.
-    peak: AtomicU64,
+    /// The GREATEST this process was holding at any instant from that same start onwards, which
+    /// is the other end of the span the process-wide reading is taken over
+    /// ([`Self::process_peak`]).
+    held_ceiling: AtomicU64,
+    /// The greatest reading taken of the pages the run's own thread has faulted in beyond that
+    /// baseline.
+    peak_faulted: AtomicU64,
     /// Whether that instant has been marked yet, which is the instant from which a reading
     /// says something about THIS RUN.
     measured: AtomicBool,
@@ -112,7 +138,8 @@ impl Held {
         Self {
             baseline: AtomicU64::new(faulted_bytes()),
             held_floor: AtomicU64::new(process_held_bytes()),
-            peak: AtomicU64::new(0),
+            held_ceiling: AtomicU64::new(0),
+            peak_faulted: AtomicU64::new(0),
             measured: AtomicBool::new(false),
             storage_discount: AtomicU64::new(0),
             filesystem_discount: AtomicU64::new(0),
@@ -124,8 +151,9 @@ impl Held {
     /// process-wide reading starts from.
     pub(super) fn measure_from_here(&self) {
         self.baseline.store(faulted_bytes(), Ordering::Relaxed);
-        self.held_floor
-            .store(process_held_bytes(), Ordering::Relaxed);
+        let held = process_held_bytes();
+        self.held_floor.store(held, Ordering::Relaxed);
+        self.held_ceiling.store(held, Ordering::Relaxed);
         // Everything either store held before this instant is already outside every later
         // reading, because the baseline itself leaves it out — so neither is discounted any
         // further from here. Leaving a figure standing would take those bytes off the run's
@@ -172,8 +200,8 @@ impl Held {
             .saturating_add(self.filesystem_discount.load(Ordering::Relaxed))
     }
 
-    /// Read what the run holds beyond its baseline, keep it if it is the greatest reading so
-    /// far, and report it.
+    /// Read what the run holds beyond its baseline, keep what the readings it is taken from
+    /// reached, and report it.
     ///
     /// Before the run's own start was marked there is no reading that speaks for the run, so
     /// none is kept.
@@ -182,33 +210,64 @@ impl Held {
         let faulted = faulted_bytes()
             .saturating_sub(self.baseline.load(Ordering::Relaxed))
             .saturating_sub(discounted);
-        let held = faulted.min(self.process_grown(discounted));
+        let grown = self.process_grown(discounted);
         if self.measured.load(Ordering::Relaxed) {
-            self.peak.fetch_max(held, Ordering::Relaxed);
+            // The faulted-page reading's own peak, kept apart from the process-wide one: they
+            // are reached at different instants, and the figure the run is reported on is the
+            // smaller of the two peaks ([`Self::max_bytes`]). The process-wide reading keeps
+            // both ENDS of its own span instead ([`Self::process_grown`]), so a dip no look
+            // fell in is still inside it.
+            self.peak_faulted.fetch_max(faulted, Ordering::Relaxed);
         }
-        held
+        // What the run is holding right NOW, which is what a bound judged on this instant reads:
+        // the smaller of the two readings taken together, so a run is ended for memory only
+        // where both of them say it holds more than its function allows.
+        faulted.min(grown)
     }
 
     /// How much this process is holding beyond the leanest instant of this run's own stretch,
     /// with the run's own non-memory store left out — the bound no run of this process can be
     /// holding more than.
     ///
-    /// The floor falls with the reading, so the span the growth is measured over is the one
-    /// ending now: a process that gave memory back while this run was running is one whose
-    /// later growth is read from there, and a run that then allocates is read as holding what
-    /// it allocated rather than nothing at all.
+    /// Both ENDS of the span are kept as the reading is taken: the floor falls with it and the
+    /// ceiling rises with it, so the span the growth is read over is the whole of the run's own
+    /// stretch. A process that gave memory back while this run was running is one whose later
+    /// growth is read from there, and a run that then allocates is read as holding what it
+    /// allocated rather than nothing at all.
     fn process_grown(&self, discounted: u64) -> u64 {
         let held = process_held_bytes();
         let floor = self.held_floor.fetch_min(held, Ordering::Relaxed);
+        self.held_ceiling.fetch_max(held, Ordering::Relaxed);
         held.saturating_sub(floor.min(held))
             .saturating_sub(discounted)
     }
 
-    /// The MOST memory the run was measured holding, in bytes: the greatest reading taken of
-    /// it, including one taken here — so a run whose last stretch of work was not sampled is
-    /// still reported on a reading that covers it.
+    /// The MOST this process was measured holding across the run's own stretch, over and above
+    /// the LEAST it was measured holding across it — the process-wide half of the figure the run
+    /// is reported on.
+    ///
+    /// Read as the span between the two ends rather than as the greatest growth one reading
+    /// showed, for the reason the module documentation gives: the two ends are reached at
+    /// different instants, and an engine that reclaims its own memory in the same call that
+    /// serves the run's allocation moves them both with no look in between.
+    fn process_peak(&self, discounted: u64) -> u64 {
+        self.held_ceiling
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.held_floor.load(Ordering::Relaxed))
+            .saturating_sub(discounted)
+    }
+
+    /// The MOST memory the run was measured holding, in bytes: the smaller of the two readings'
+    /// own peaks, taking one more reading here — so a run whose last stretch of work was not
+    /// sampled is still reported on a reading that covers it.
+    ///
+    /// The two peaks are read APART and combined at the end, because each is reached at an
+    /// instant of its own and each bounds the quantity's peak from above on its own (see the
+    /// module documentation).
     pub(super) fn max_bytes(&self) -> u64 {
         self.sample();
-        self.peak.load(Ordering::Relaxed)
+        self.peak_faulted
+            .load(Ordering::Relaxed)
+            .min(self.process_peak(self.discounted()))
     }
 }

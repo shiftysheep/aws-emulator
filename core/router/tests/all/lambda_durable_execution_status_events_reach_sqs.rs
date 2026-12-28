@@ -39,11 +39,8 @@
 //! requests driven — on an explicitly sized thread.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -144,43 +141,11 @@ fn published() -> &'static (String, String) {
 }
 
 /// `request`, signed for `signing_name` in [`REGION`] the way an SDK signs one.
-fn signed(mut request: http::Request<Vec<u8>>, signing_name: &str) -> http::Request<Bytes> {
+fn signed(request: http::Request<Vec<u8>>, signing_name: &str) -> http::Request<Bytes> {
     let (key_id, secret) = published();
-    let identity = Credentials::new(key_id, secret, None, None, "test").into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (request.method().to_string(), request.uri().to_string());
-    let headers: Vec<(String, String)> = request
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(request.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    instructions.apply_to_request_http1x(&mut request);
-    let (parts, payload) = request.into_parts();
+    let signed =
+        crate::sigv4_request_signing::signed_request(request, signing_name, REGION, key_id, secret);
+    let (parts, payload) = signed.into_parts();
     http::Request::from_parts(parts, Bytes::from(payload))
 }
 

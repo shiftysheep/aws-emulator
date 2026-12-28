@@ -1016,15 +1016,30 @@ pub fn reached_emulator_endpoint(uri: &str, host_header: Option<&str>) -> Option
 /// inlines it again — call this module.
 #[must_use]
 pub fn reached_emulator_endpoint_of_parts(parts: &::http::request::Parts) -> Option<String> {
-    forwarded_emulator_endpoint(&parts.headers).or_else(|| {
-        reached_emulator_endpoint(
-            &parts.uri.to_string(),
-            parts
-                .headers
-                .get(::http::header::HOST)
-                .and_then(|value| value.to_str().ok()),
-        )
-    })
+    forwarded_emulator_endpoint(&parts.headers).or_else(|| stated_emulator_endpoint(parts))
+}
+
+/// The emulator's own endpoint the request STATES ITSELF: the `Host` header and an
+/// absolute-form request target, read through [`reached_emulator_endpoint`].
+///
+/// Kept apart from the statement a forwarding FRONT END makes
+/// ([`forwarded_emulator_endpoint`]) because the two do not rank equally: a front end that
+/// re-addresses a request to the socket this process is served on REPLACES the `Host` the
+/// client wrote with its own upstream, so what a request states about itself is the last thing
+/// read about where the client dialled — after everything that front end states, the PORT
+/// included ([`forwarded_emulator_port`]).
+#[must_use]
+pub fn stated_emulator_endpoint(parts: &::http::request::Parts) -> Option<String> {
+    reached_emulator_endpoint(&parts.uri.to_string(), host_header_of(parts))
+}
+
+/// The `Host` header of `parts`, for the readings that take the address a request states about
+/// itself.
+fn host_header_of(parts: &::http::request::Parts) -> Option<&str> {
+    parts
+        .headers
+        .get(::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
 }
 
 /// The header a forwarding front end states the HOST a client dialled it at in: the de-facto
@@ -1120,6 +1135,47 @@ pub fn is_host_shaped(host: &str) -> bool {
 #[must_use]
 pub fn names_a_service(host: &str) -> bool {
     service_named_by_host(host).is_some()
+}
+
+/// Whether `authority` is an ADDRESS of THIS emulator — a `host[:port]` and nothing else —
+/// rather than a name that resolves to a service or to a provider somewhere.
+///
+/// The reading behind [`reached_emulator_endpoint`] applied to an authority a service already
+/// holds (one it PUBLISHED, or one it reads back out of a value a caller presents): a value
+/// SHAPED like a host ([`is_host_shaped`]) that NAMES no service ([`names_a_service`]). A host
+/// of AWS's own resolves to the service it names and the issuer of a real identity provider is
+/// a name of that provider, so neither is an address of this emulator; what is left is the
+/// loopback and IP-literal addresses a client on this machine dials this process at.
+///
+/// A LOCATOR is no address: a value carrying a path, a query or a fragment is not a
+/// `host[:port]`, so it names no address of this emulator however its authority reads.
+///
+/// Nothing inlines it again — call this module.
+#[must_use]
+pub fn names_an_emulator_address(authority: &str) -> bool {
+    !authority.contains(['/', '?', '#']) && is_host_shaped(authority) && !names_a_service(authority)
+}
+
+/// Whether `issuer` is an issuer URL rooted at an ADDRESS of this emulator with no path of
+/// its own: `<scheme>://<host[:port]>` where the authority is one of this process's
+/// ([`names_an_emulator_address`]).
+///
+/// An OpenID Connect issuer this emulator SERVES announces the address a client reached it
+/// at, because a verifier dereferences the issuer to find the key that signed the token it
+/// holds (OpenID Connect Discovery 1.0 §4) and only an address of this process leads back
+/// here. So a service that MINTS such a token and a service that is handed one back read the
+/// same thing off the `iss` claim: whether the issuer it names is one hosted in this process
+/// at all. A trailing slash is not part of an issuer URL and an issuer carrying a PATH names a
+/// resource-scoped issuer (a user pool's, an account's) rather than a bare one.
+///
+/// Nothing inlines it again — call this module.
+#[must_use]
+pub fn issuer_at_an_emulator_address(issuer: &str) -> bool {
+    issuer
+        .trim()
+        .trim_end_matches('/')
+        .split_once("://")
+        .is_some_and(|(_, authority)| names_an_emulator_address(authority))
 }
 
 /// WHICH service `host` names, by the same reading [`names_a_service`] answers from — for a
@@ -1283,7 +1339,12 @@ pub fn reached_emulator_host_and_port(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> Option<(String, u16)> {
-    let authority = reached_emulator_endpoint_of_parts(parts)
+    // The same precedence the announced authority is composed under
+    // ([`announced_authority_over`]): everything a forwarding front end states about where the
+    // client dialled outranks everything the request states about itself.
+    let authority = forwarded_emulator_endpoint(&parts.headers)
+        .or_else(|| served_at_forwarded_port(&parts.headers, served_base))
+        .or_else(|| stated_emulator_endpoint(parts))
         .or_else(|| served_at_dialled_port(parts, served_base))
         .or_else(|| served_endpoint_authority(served_base))?;
     let host = host_only(&authority).to_string();
@@ -1314,26 +1375,39 @@ pub const IMPLICIT_HTTPS_PORT: u16 = 443;
 ///
 /// Read from the places a request carries the address it was dialled at, in the order
 /// [`reached_emulator_endpoint_of_parts`] reads them: what a forwarding front end states the
-/// client dialled IT at ([`forwarded_authority`]), then the `Host` header and an absolute-form
-/// request target.
+/// client dialled IT at ([`forwarded_emulator_port`]), then the `Host` header and an
+/// absolute-form request target ([`stated_emulator_port`]).
 ///
 /// `None` for every other request — one that states an address of this emulator (whose whole
 /// authority that reading takes), one that names an endpoint of AWS's at its scheme's own port,
 /// and one that states no port at all, which says nothing about this process's front door.
 #[must_use]
 pub fn dialled_emulator_port(parts: &::http::request::Parts) -> Option<u16> {
-    let host_header = parts
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok());
-    [
-        forwarded_authority(&parts.headers),
-        addressed_host(&parts.uri.to_string(), host_header),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|authority| is_host_shaped(authority) && addresses_an_aws_endpoint(authority))
-    .find_map(|authority| dialled_port_of(&authority))
+    forwarded_emulator_port(&parts.headers).or_else(|| stated_emulator_port(parts))
+}
+
+/// The PORT of THIS emulator a forwarding FRONT END states the client dialled it at: the
+/// reading above over the address that front end states ([`forwarded_authority`]), which is the
+/// only statement of the client's own address that survives a hop.
+#[must_use]
+pub fn forwarded_emulator_port(headers: &::http::HeaderMap) -> Option<u16> {
+    emulator_port_of(forwarded_authority(headers))
+}
+
+/// The PORT of THIS emulator the request states ITSELF, in its `Host` header or its
+/// absolute-form target: the same reading over the address those carry.
+#[must_use]
+pub fn stated_emulator_port(parts: &::http::request::Parts) -> Option<u16> {
+    emulator_port_of(addressed_host(&parts.uri.to_string(), host_header_of(parts)))
+}
+
+/// The port of this emulator's front door `authority` names: the reading both sources above
+/// share — a host of AWS's own ([`addresses_an_aws_endpoint`]) carrying a port that is not the
+/// default of the scheme it is dialled over ([`dialled_port_of`]).
+fn emulator_port_of(authority: Option<String>) -> Option<u16> {
+    authority
+        .filter(|authority| is_host_shaped(authority) && addresses_an_aws_endpoint(authority))
+        .and_then(|authority| dialled_port_of(&authority))
 }
 
 /// The port `authority` names where it is not one the scheme an HTTP endpoint is named with
@@ -1352,7 +1426,21 @@ fn dialled_port_of(authority: &str) -> Option<u16> {
 /// `None` where the request states no such port, and where this process is served at no address
 /// at all — an emulator served on no port has no front door to spell.
 fn served_at_dialled_port(parts: &::http::request::Parts, served_base: &str) -> Option<String> {
-    let port = dialled_emulator_port(parts)?;
+    served_at_port(served_base, dialled_emulator_port(parts))
+}
+
+/// [`served_at_dialled_port`] for the port a forwarding FRONT END states alone
+/// ([`forwarded_emulator_port`]), which outranks everything the request states about itself.
+fn served_at_forwarded_port(
+    headers: &::http::HeaderMap,
+    served_base: &str,
+) -> Option<String> {
+    served_at_port(served_base, forwarded_emulator_port(headers))
+}
+
+/// The address this process is served at carrying `port`, which both readings above compose.
+fn served_at_port(served_base: &str, port: Option<u16>) -> Option<String> {
+    let port = port?;
     let served = served_endpoint_authority(served_base)?;
     let host = host_only(&served);
     (!host.is_empty()).then(|| host_port_authority(host, port))
@@ -1365,12 +1453,19 @@ fn served_at_dialled_port(parts: &::http::request::Parts, served_base: &str) -> 
 ///
 /// * the EMULATOR'S OWN endpoint this request addressed, port included
 ///   ([`reached_emulator_endpoint_of_parts`]) — a client configured with one local endpoint
-///   resolves nothing else, so it is handed back the very address it is already talking to;
+///   resolves nothing else, so it is handed back the very address it is already talking to,
+///   with the address a forwarding front end states the client dialled IT at read ahead of the
+///   address the request states about itself, because a front end that re-addresses a request
+///   to this process replaces the client's `Host` with its own upstream;
 /// * else this process's own host carrying the PORT the request was dialled at on one of AWS's
 ///   own endpoint hosts ([`dialled_emulator_port`]) — AWS answers those hosts at the default
 ///   port of the scheme they are dialled over, so any other port is the front door of THIS
 ///   emulator the client reached through its own resolution of that name, and the announcement
-///   is rooted there rather than at the port this process reports for itself;
+///   is rooted there rather than at the port this process reports for itself. The port a FRONT
+///   END states ([`forwarded_emulator_port`]) is read before the endpoint the request states
+///   about itself, for the same reason: it is the only statement of the client's own address
+///   that survives the hop, while the `Host` of a forwarded request names this process's
+///   upstream socket;
 /// * else the address this process is SERVED at ([`served_endpoint_authority`]) for a request
 ///   that addressed one of AWS's own hosts and stated no port of this emulator's, an in-process
 ///   call of another service included, so that caller is announced the one address this process
@@ -1398,7 +1493,12 @@ pub fn announced_emulator_authority(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> String {
-    announced_authority_over(reached_emulator_endpoint_of_parts(parts), parts, served_base)
+    announced_authority_over(
+        forwarded_emulator_endpoint(&parts.headers),
+        stated_emulator_endpoint(parts),
+        parts,
+        served_base,
+    )
 }
 
 /// [`announced_emulator_authority`] for an address that is PERSISTED and handed to LATER
@@ -1427,28 +1527,37 @@ pub fn announced_bound_emulator_authority(
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> String {
+    let answers_on_it = |authority: &String| host_names_the_bound_interface(authority);
     announced_authority_over(
-        reached_emulator_endpoint_of_parts(parts)
-            .filter(|authority| host_names_the_bound_interface(authority)),
+        forwarded_emulator_endpoint(&parts.headers).filter(answers_on_it),
+        stated_emulator_endpoint(parts).filter(answers_on_it),
         parts,
         served_base,
     )
 }
 
-/// The two readings above over the endpoint this request reached, so the composition behind both
-/// is stated once: `reached` is that endpoint where the reading takes it, and `served_base` the
-/// base this process reports for itself.
+/// The two readings above over what a request says about where the client reached this
+/// emulator, so the composition behind both is stated once: `forwarded` is the endpoint a
+/// forwarding FRONT END states the client dialled, `stated` the one the request states about
+/// ITSELF, each where the reading takes it, and `served_base` the base this process reports for
+/// itself.
 ///
-/// Behind that endpoint stands the one other thing a request can state about where it arrived —
-/// the PORT of this emulator's front door, stated on a host of AWS's own
-/// ([`served_at_dialled_port`]) — and behind both the address this process is served at, for a
-/// caller that stated nothing about where it dialled.
+/// Everything a front end states outranks everything the request states about itself, because a
+/// front end that re-addresses a request to this process replaces the client's `Host` with its
+/// own upstream: between the two endpoints stands the PORT of this emulator's front door that
+/// front end states on a host of AWS's own ([`served_at_forwarded_port`]), and behind the
+/// stated endpoint the same port read off the request's own address
+/// ([`served_at_dialled_port`]). Behind all four stands the address this process is served at,
+/// for a caller that stated nothing about where it dialled.
 fn announced_authority_over(
-    reached: Option<String>,
+    forwarded: Option<String>,
+    stated: Option<String>,
     parts: &::http::request::Parts,
     served_base: &str,
 ) -> String {
-    reached
+    forwarded
+        .or_else(|| served_at_forwarded_port(&parts.headers, served_base))
+        .or(stated)
         .or_else(|| served_at_dialled_port(parts, served_base))
         .or_else(|| served_endpoint_authority(served_base))
         .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
@@ -1829,6 +1938,40 @@ mod tests {
                 Some("polly.eu-west-1.amazonaws.com"),
                 &[("x-forwarded-host", "polly.eu-west-1.amazonaws.com:33385")],
                 "emulator.test:33385",
+            ),
+            (
+                // The front end re-addressed the request to the socket this process is served
+                // on, so the `Host` the client wrote is GONE and the one here is this
+                // process's own upstream: the port the client dialled survives only in what
+                // the front end states, and that is where the announcement is rooted.
+                "a front end re-addressing to this process's socket, stating an AWS host and \
+                 the port its client dialled",
+                "https://127.0.0.1:40305",
+                Some("127.0.0.1:40305"),
+                &[
+                    ("x-forwarded-host", "polly.eu-west-1.amazonaws.com"),
+                    ("x-forwarded-port", "33385"),
+                ],
+                "127.0.0.1:33385",
+            ),
+            (
+                "the same front end stating that port in the forwarded host itself",
+                "https://127.0.0.1:40305",
+                Some("127.0.0.1:40305"),
+                &[("x-forwarded-host", "polly.eu-west-1.amazonaws.com:33385")],
+                "127.0.0.1:33385",
+            ),
+            (
+                // Nothing of this emulator's front door is stated: AWS serves its own hosts at
+                // the default port of their scheme, so the upstream address stands.
+                "a front end stating an AWS host at the port its scheme serves",
+                "https://127.0.0.1:40305",
+                Some("127.0.0.1:40305"),
+                &[
+                    ("x-forwarded-host", "polly.eu-west-1.amazonaws.com"),
+                    ("x-forwarded-port", "443"),
+                ],
+                "127.0.0.1:40305",
             ),
             (
                 "a caller that dialled one of AWS's own hosts at the port its scheme serves",
@@ -3014,6 +3157,62 @@ mod tests {
                 "127.0.0.1:37623",
             ),
             (
+                // The front end re-addressed the request to the socket this process is served
+                // on, so the `Host` here is this process's own upstream and not the address
+                // the client dialled: that address survives only in what the front end states.
+                "a front end re-addressing to this process's socket, stating one of AWS's own \
+                 hosts and the port its client dialled",
+                &[
+                    ("host", "127.0.0.1:46365"),
+                    ("x-forwarded-host", "bedrock-agentcore.us-west-2.amazonaws.com"),
+                    ("x-forwarded-port", "37623"),
+                ],
+                true,
+                "127.0.0.1:37623",
+            ),
+            (
+                "the same front end stating that port in the forwarded host itself",
+                &[
+                    ("host", "127.0.0.1:46365"),
+                    ("x-forwarded-host", "bedrock-agentcore.us-west-2.amazonaws.com:37623"),
+                ],
+                true,
+                "127.0.0.1:37623",
+            ),
+            (
+                // Another service's name resolved onto this deployment states the same thing
+                // about this emulator's front door: which name the client resolved says
+                // nothing about which port it reached.
+                "a front end stating another service's endpoint host and that port",
+                &[
+                    ("host", "127.0.0.1:46365"),
+                    ("x-forwarded-host", "s3.us-east-1.amazonaws.com:37623"),
+                ],
+                true,
+                "127.0.0.1:37623",
+            ),
+            (
+                // Nothing of this emulator's front door is stated: AWS serves its own hosts at
+                // the default port of their scheme, so the upstream address stands.
+                "a front end stating one of AWS's own hosts at the port its scheme serves",
+                &[
+                    ("host", "127.0.0.1:46365"),
+                    ("x-forwarded-host", "bedrock-agentcore.us-west-2.amazonaws.com"),
+                    ("x-forwarded-port", "443"),
+                ],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a front end stating one of AWS's own hosts and no port at all",
+                &[
+                    ("host", "127.0.0.1:46365"),
+                    ("x-forwarded-host", "bedrock-agentcore.us-west-2.amazonaws.com"),
+                ],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
                 // The address a caller would have a later reader of the stored resource dial:
                 // host-shaped, naming no service, and no interface this process answers on.
                 "an address this process does not answer on",
@@ -3065,6 +3264,75 @@ mod tests {
                 *expected,
                 "case {case:?} (served at {served:?}, carrying {headers:?}): expected \
                  {expected:?}, got {announced:?}"
+            );
+        }
+    }
+
+    /// RULE: an address of this emulator is a bare `host[:port]` that names no service, and an
+    /// issuer URL rooted at one carries that authority and no path.
+    ///
+    /// The rows differ along the forms an authority and an issuer URL take: the addresses a
+    /// client on this machine dials, the endpoint hosts of AWS's own services, the issuers of
+    /// real identity providers, and locators that are no bare address at all.
+    #[test]
+    fn only_a_bare_address_of_this_process_is_one_of_its_own() {
+        // (the case, the value, whether it is an address, whether it is an issuer URL of one)
+        let rows: &[(&str, &str, bool, bool)] = &[
+            ("a loopback address with a port", "127.0.0.1:9297", true, false),
+            ("a bracketed IPv6 literal", "[::1]:9297", true, false),
+            ("a name under the loopback zone", "localhost.localdomain:9297", true, false),
+            (
+                "an issuer URL on a loopback address",
+                "https://127.0.0.1:41701",
+                false,
+                true,
+            ),
+            (
+                "the same issuer with a trailing slash",
+                "https://127.0.0.1:41701/",
+                false,
+                true,
+            ),
+            ("the same over plain http", "http://localhost:9297", false, true),
+            (
+                "a service's own endpoint host",
+                "cognito-identity.us-east-1.amazonaws.com",
+                false,
+                false,
+            ),
+            (
+                "an issuer URL on a service's own endpoint host",
+                "https://cognito-identity.amazonaws.com",
+                false,
+                false,
+            ),
+            (
+                "a public provider's issuer",
+                "https://accounts.google.com",
+                false,
+                false,
+            ),
+            (
+                "a path under an address of this emulator",
+                "https://127.0.0.1:41701/us-east-1_abc",
+                false,
+                false,
+            ),
+            ("a value that is no host at all", "not a host", false, false),
+            ("nothing at all", "", false, false),
+        ];
+        for (case, value, is_address, is_issuer) in rows {
+            let address = names_an_emulator_address(value);
+            assert_eq!(
+                address, *is_address,
+                "case {case:?}: expected names_an_emulator_address == {is_address}, got \
+                 {address} for {value:?}"
+            );
+            let issuer = issuer_at_an_emulator_address(value);
+            assert_eq!(
+                issuer, *is_issuer,
+                "case {case:?}: expected issuer_at_an_emulator_address == {is_issuer}, got \
+                 {issuer} for {value:?}"
             );
         }
     }

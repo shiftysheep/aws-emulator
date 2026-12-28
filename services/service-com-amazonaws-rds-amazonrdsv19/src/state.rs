@@ -125,6 +125,7 @@ use crate::ops::types::{
 // that exist are the ones this front door's engine-version catalogue publishes.
 pub use service_common::rds_cluster_parameters::{
     change_is_pending, change_is_pending_for, default_apply_method, default_apply_method_for,
+    docdb_family_parameters, docdb_published_parameter_source,
     invalid_parameter_value_message,
     minimum_engine_version_in_family, not_a_valid_identifier_message,
     parameter_cannot_be_modified_message, parameter_group_family_not_valid_message,
@@ -139,6 +140,8 @@ pub use service_common::rds_cluster_parameters::{
     ParameterSourceFilter, APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT,
     APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC, DATA_TYPE_BOOLEAN, DATA_TYPE_LIST,
     DOCDB_CLUSTER_PARAMETERS,
+    DOCDB_ENGINE_SETTLED_PARAMETERS,
+    DOCDB_GLOBAL_DATABASE_RPO,
     DOCDB_PARAMETER_GROUP_FAMILIES,
     DOCDB_PUBLISHED_PARAMETER_SOURCE,
     IMMEDIATE_APPLY_METHOD_FOR_A_STATIC_PARAMETER_MESSAGE,

@@ -18,6 +18,7 @@
 // reached yet is still part of the contract this file states.
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use aws_smithy_types::date_time::Format;
@@ -182,6 +183,11 @@ pub const ACCEPTANCE_EXPLICIT: &str = "EXPLICIT";
 pub const ACCEPTANCE_PASSTHROUGH: &str = "PASSTHROUGH";
 
 /// One row of the service-owned catalog this emulator publishes.
+///
+/// `Copy`, so [`CATALOG`] can be assembled from the classes below in one constant: the table is
+/// the UNION of the classes the published inventory holds, and the enumeration reports that
+/// union in one order, so the rows are merged into it rather than transcribed twice.
+#[derive(Clone, Copy)]
 pub struct Expected {
     pub id: &'static str,
     pub name: &'static str,
@@ -222,6 +228,51 @@ impl Expected {
     /// ([`ACCEPTANCE_EXPLICIT`] / [`ACCEPTANCE_PASSTHROUGH`]).
     pub fn requires_explicit_acceptance(&self) -> bool {
         self.acceptance_type == ACCEPTANCE_EXPLICIT
+    }
+}
+
+/// A span of [`CATALOG`] for a rule a suite drives with a request per published VERSION, or
+/// with an acceptance per row.
+///
+/// The published inventory holds hundreds of reports and, between them, more versions than
+/// `state::TERM_GRANT_CAPACITY` admits grants, so a rule driven once per version over every row
+/// would stop testing that rule and start testing the capacity one. The rows below are a SPAN
+/// of what those rules generalise over instead: the first and the last entry of the
+/// enumeration, a row of each of `AcceptanceType`'s values together with the shortest and the
+/// longest publication run published under it, a row of each period width the catalog carries,
+/// and one row of every publication series it holds.
+pub fn catalog_span() -> Vec<&'static Expected> {
+    let mut span: Vec<&'static Expected> = Vec::new();
+    hold(&mut span, CATALOG.first());
+    hold(&mut span, CATALOG.last());
+    for class in [ACCEPTANCE_EXPLICIT, ACCEPTANCE_PASSTHROUGH] {
+        let of_class = || CATALOG.iter().filter(move |row| row.acceptance_type == class);
+        hold(&mut span, of_class().min_by_key(|row| row.versions.len()));
+        hold(&mut span, of_class().max_by_key(|row| row.versions.len()));
+    }
+    for digits in [0usize, 3] {
+        hold(
+            &mut span,
+            CATALOG
+                .iter()
+                .find(|row| row.period_fraction_digits == digits),
+        );
+    }
+    let mut series: BTreeSet<&str> = BTreeSet::new();
+    for row in CATALOG {
+        if series.insert(row.series) {
+            hold(&mut span, Some(row));
+        }
+    }
+    span
+}
+
+/// Add `row` to `span` unless the span already holds that report.
+fn hold(span: &mut Vec<&'static Expected>, row: Option<&'static Expected>) {
+    if let Some(row) = row {
+        if !span.iter().any(|held| held.id == row.id) {
+            span.push(row);
+        }
     }
 }
 
@@ -275,7 +326,13 @@ const V6: [i64; 6] = ascending();
 /// See [`V1`].
 const V7: [i64; 7] = ascending();
 /// See [`V1`].
+const V8: [i64; 8] = ascending();
+/// See [`V1`].
 const V9: [i64; 9] = ascending();
+/// See [`V1`].
+const V10: [i64; 10] = ascending();
+/// See [`V1`].
+const V12: [i64; 12] = ascending();
 /// See [`V1`].
 const V13: [i64; 13] = ascending();
 /// See [`V1`].
@@ -284,6 +341,8 @@ const V14: [i64; 14] = ascending();
 const V15: [i64; 15] = ascending();
 /// See [`V1`].
 const V16: [i64; 16] = ascending();
+/// See [`V1`].
+const V19: [i64; 19] = ascending();
 /// See [`V1`].
 const V20: [i64; 20] = ascending();
 /// See [`V1`].
@@ -297,7 +356,7 @@ const V32: [i64; 32] = ascending();
 /// See [`V1`].
 const V61: [i64; 61] = ascending();
 
-/// The catalog the emulator serves, in the ascending report-id order `ListReports` uses.
+/// The rows of the catalog whose members this table spells OUT, one per row.
 ///
 /// AWS Artifact has no `CreateReport`: the catalog is service-owned, so these rows are
 /// the published report set. They are spelled out here, independently of the seed in
@@ -329,7 +388,7 @@ const V61: [i64; 61] = ascending();
 /// `AcceptanceType`'s values. The ids are spelled as the recorded listing keys them, so a
 /// row joins this table when a recording discloses the published identity behind one of
 /// those keys.
-pub const CATALOG: &[Expected] = &[
+const SPELLED: &[Expected] = &[
     Expected {
         id: "report-073F0fUCdVVNKJrF",
         name: "AWS Outposts Rack Information Security FAQ",
@@ -514,18 +573,18 @@ pub const CATALOG: &[Expected] = &[
         versions: &V7,
     },
     // The recorded catalog entry keyed `report-CBwlYI1PGW4jKnah:2` discloses this report's
-    // title, its `ISO` series, two published versions, `PUBLISHED` state and `PUBLIC`
-    // visibility; it discloses neither the category nor the acceptance class nor the period
-    // text, so those are the catalog's inference for a certificate letter and the width beside
-    // it is not a recorded one.
+    // title, its `ISO` series, two published versions, `PUBLISHED` state, `PUBLIC` visibility,
+    // its published description and a `periodStart` of `2023-07-24T00:00:00.000Z` — a recorded
+    // width. It discloses neither the category nor the acceptance class, so those are the
+    // catalog's inference for a certificate letter.
     Expected {
         id: "report-CBwlYI1PGW4jKnah",
         name: "ISO/IEC 20000-1:2018 Certificate letter with Scope",
         series: "ISO",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
-        period_fraction_digits: 0,
-        period_width_is_recorded: false,
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
         versions: &[1, 2],
     },
     // The recorded catalog entry keyed `report-CKWRe4CwVxUEA8yg:2` discloses this report's
@@ -938,6 +997,458 @@ pub const CATALOG: &[Expected] = &[
         versions: &V1,
     },
 ];
+
+/// The category most of the published catalog carries, which is what the catalog states for a
+/// key whose published category no recording discloses.
+const CERTIFICATIONS_CATEGORY: &str = "Certifications and Attestations";
+
+/// One row of the class the recorded listing only KEYS: the id and the version count are the
+/// publisher's own statement that the report exists at that many versions, and every other
+/// member is what `src/state/keyed_reports.rs` states for such a key — a title naming the
+/// report id, the [`KEYED_SERIES`] label, the category above, no click-through acceptance and
+/// a period stated at second resolution.
+///
+/// A macro rather than a `const fn` so the title is `concat!`ed from the id at compile time:
+/// the rows below are a transcription of recorded ARNs, so each is one line and says nothing
+/// the key does not.
+macro_rules! keyed_row {
+    ($id:literal, $versions:expr) => {
+        Expected {
+            id: $id,
+            name: concat!("AWS Artifact report ", $id),
+            series: KEYED_SERIES,
+            category: CERTIFICATIONS_CATEGORY,
+            acceptance_type: ACCEPTANCE_PASSTHROUGH,
+            period_fraction_digits: 0,
+            period_width_is_recorded: false,
+            versions: $versions,
+        }
+    };
+}
+
+/// The keys of the recorded listing whose published identity no recording discloses at all.
+///
+/// Source: the `$.reports[arn="arn:aws:artifact:us-east-1::report/<id>:<version>"]` keys the
+/// replay of the recorded `ListReports` body reports, quoted in the issue reports under
+/// `issues/` that name them. Each key states exactly two facts — the `ReportId` and the newest
+/// published version, from which every version from the first follows — so each row carries
+/// those two and nothing more. They are rows of the catalog because the enumeration has to
+/// report them: a key the inventory drops is a successful 200 a client reads as "no such
+/// report".
+///
+/// The rows differ along what the enumeration generalises over: how many versions a report
+/// publishes, every count from one to sixty-one the recorded keys name.
+const KEYED_ROWS: &[Expected] = &[
+    keyed_row!("report-0nXRsThNM4eHtuyn", &V4),
+    keyed_row!("report-0rFcyFMKMKeV4r7E", &V1),
+    keyed_row!("report-0tuV14iFC4pwSHN8", &V1),
+    keyed_row!("report-1KaYpOBS1YqdkgLq", &V2),
+    keyed_row!("report-1eeKakKqkqNogdxu", &V2),
+    keyed_row!("report-1gzd64WKTKBTmkWL", &V1),
+    keyed_row!("report-24ZPZtKtq4lXM7xK", &V1),
+    keyed_row!("report-2CT7khLdHVukyFrr", &V2),
+    keyed_row!("report-2eb6Lw3okRxAr46L", &V1),
+    keyed_row!("report-2yywphQJLJKFJbqK", &V3),
+    keyed_row!("report-3CyU4KfcUSoTTugQ", &V2),
+    keyed_row!("report-3GPLgTvoK6hNNlCM", &V4),
+    keyed_row!("report-3LgCBR1UcBMJrgZQ", &V2),
+    keyed_row!("report-3WVRBLePOhJq9Ps2", &V3),
+    keyed_row!("report-3aNG2JkvUOoRMJke", &V1),
+    keyed_row!("report-3eT3e9E7lskzdfzg", &V2),
+    keyed_row!("report-3uXXAP052cP70xWZ", &V2),
+    keyed_row!("report-3vlDroh1ZfDCy54Z", &V2),
+    keyed_row!("report-44fCKoiTqg5ukTmG", &V2),
+    keyed_row!("report-4EOEHbrWabh3GXCc", &V4),
+    keyed_row!("report-4PqLatIiw2rzPQ4r", &V2),
+    keyed_row!("report-4Ti2BohPRQ2orMGi", &V9),
+    keyed_row!("report-4ZWXj1ySRufvzpvZ", &V2),
+    keyed_row!("report-4bczfzeG1YlRAWWh", &V2),
+    keyed_row!("report-4lTPw8JiQNeAMNr6", &V1),
+    keyed_row!("report-4q124TUw3Unqqumi", &V5),
+    keyed_row!("report-4yhjoely7xZEVoSJ", &V7),
+    keyed_row!("report-5WYmKFxO0e7UFeZf", &V1),
+    keyed_row!("report-6TPJASCatHU5f4Ee", &V3),
+    keyed_row!("report-6VGZEmNyEh5RtVkI", &V1),
+    keyed_row!("report-6an5Mwl7c0aIcuMW", &V2),
+    keyed_row!("report-6kppaB7Xqr53biLL", &V16),
+    keyed_row!("report-6lQxFXmgheGrxTyS", &V2),
+    keyed_row!("report-6xdplykjRJbHIgym", &V1),
+    keyed_row!("report-7CKH3Ut6fUqGOa5b", &V1),
+    keyed_row!("report-7FWSUONRBMsiJt4d", &V1),
+    keyed_row!("report-7Hqlu31FYzy6WpME", &V2),
+    keyed_row!("report-7uLZ2776Z6xQ7MH5", &V1),
+    keyed_row!("report-83oLlIW0DJFUJI5W", &V1),
+    keyed_row!("report-89hNnK79CoCrDfPj", &V3),
+    keyed_row!("report-8LtTmJefCJN9jTPx", &V1),
+    keyed_row!("report-8UIPaR1wmWheUaKS", &V2),
+    keyed_row!("report-8edLvaBFbvnQCR1L", &V1),
+    keyed_row!("report-8j2BiWbiRgJ8ko8V", &V1),
+    keyed_row!("report-8tMAlk91hsGoE95s", &V2),
+    keyed_row!("report-9QgRYt2G9bMBZoCM", &V5),
+    keyed_row!("report-9ohI1VfLJP8UQQAt", &V1),
+    keyed_row!("report-9rOuhxSq0oC1FJho", &V3),
+    keyed_row!("report-A3jx4mv7vqyL3ocP", &V1),
+    keyed_row!("report-AJT6BTPRtqzJZcI8", &V3),
+    keyed_row!("report-B4mFXVKnwRbIzvqy", &V2),
+    keyed_row!("report-BVAV6AAjv9T7d4ab", &V4),
+    keyed_row!("report-BX6Qx9htxRicefQJ", &V2),
+    keyed_row!("report-BunjwWEmIz0uBKZG", &V2),
+    keyed_row!("report-CEVi8nHE9HNRoa7i", &V1),
+    keyed_row!("report-CZRF1twa94yeXLbu", &V2),
+    keyed_row!("report-ClfCtG1RHbGJOXYi", &V3),
+    keyed_row!("report-CpMpZKkg0hZvBho8", &V2),
+    keyed_row!("report-Cz5P9ecUeFN9nshB", &V2),
+    keyed_row!("report-DD1SyYGWGoJxCIQv", &V1),
+    keyed_row!("report-DG7RK1e6cHgUh0Ss", &V2),
+    keyed_row!("report-DHoJ12xBoTEJ8UAv", &V3),
+    keyed_row!("report-Dp6XRFDdEkdWzThH", &V2),
+    keyed_row!("report-DqaUidbAUEASpTan", &V1),
+    keyed_row!("report-EBdwoTy2hKP5yBsL", &V1),
+    keyed_row!("report-EF7AoY17ksDEe5Ig", &V2),
+    keyed_row!("report-EYlrJkQrqRbZFHs9", &V1),
+    keyed_row!("report-EbeSHrwSFD35VSPj", &V6),
+    keyed_row!("report-EbkRyg8ZrFKqELAE", &V1),
+    keyed_row!("report-Ee4EtE8iql0L2lvY", &V1),
+    keyed_row!("report-Ej5ZeunrMGbkLr44", &V5),
+    keyed_row!("report-Ek8gUzpBx0XsvGXi", &V2),
+    keyed_row!("report-EqmQhOuWvrxgehaj", &V6),
+    keyed_row!("report-F8MUiGlrespwdMAP", &V2),
+    keyed_row!("report-FafQSyPAGQGN01IS", &V2),
+    keyed_row!("report-GPgCvOpdYAXj0Dhs", &V1),
+    keyed_row!("report-GUjPwj5aoYBp5bmz", &V2),
+    keyed_row!("report-H54AWYvvCyD2eg3u", &V5),
+    keyed_row!("report-H7LJssDJFhd4CyDX", &V1),
+    keyed_row!("report-HDnyY89Xu5CWmbG1", &V19),
+    keyed_row!("report-HGvDhm69Sixsb6i5", &V7),
+    keyed_row!("report-HIIDfXs8KNQp29dd", &V1),
+    keyed_row!("report-HQCgRQx66KQ5cWZP", &V2),
+    keyed_row!("report-HWd27Vwo1kAuzBe9", &V2),
+    keyed_row!("report-HZw1r3Ecaki6VSJ3", &V1),
+    keyed_row!("report-HbTPKmdoXsXJHDub", &V2),
+    keyed_row!("report-IIj9QiLe6GaK4wVM", &V1),
+    keyed_row!("report-J5ppzAs19et6dOR0", &V5),
+    keyed_row!("report-JIE5Y57zGd662kkX", &V2),
+    keyed_row!("report-JTBYALnB4EUTTl3l", &V2),
+    keyed_row!("report-JUiEHe1YLyokvmOT", &V7),
+    keyed_row!("report-K2mlT6jJvst0H25i", &V2),
+    keyed_row!("report-KI3Zsvr52MEXAVlz", &V1),
+    keyed_row!("report-KTqi76HDRY1fHhy6", &V1),
+    keyed_row!("report-KWVJzcrPHzKJhwab", &V7),
+    keyed_row!("report-Kf03HDbkLHLXcfA4", &V2),
+    keyed_row!("report-Ki98xlDeQ6UO5xPL", &V2),
+    keyed_row!("report-KtuQZIUoTnZq8MOi", &V5),
+    keyed_row!("report-LDd0By2OZSsD1Nqj", &V3),
+    keyed_row!("report-LJQxjAd6H3rJu35l", &V2),
+    keyed_row!("report-LbEfCUQNhNArdDB6", &V2),
+    keyed_row!("report-LefDR4dJ4lJEmzjG", &V3),
+    keyed_row!("report-Lq21PTxTKoffz9dx", &V1),
+    keyed_row!("report-LqJU7iEXG3nJwhUz", &V3),
+    keyed_row!("report-MBGyvhVdl463zGof", &V1),
+    keyed_row!("report-MRIuy1WmVmqjrux8", &V2),
+    keyed_row!("report-MXvCagfD6qCK5pNM", &V1),
+    keyed_row!("report-MdhLgcBQiscT8hml", &V2),
+    keyed_row!("report-MeHokp29POlUzMnK", &V1),
+    keyed_row!("report-MthAhY4cKE5QA8HX", &V2),
+    keyed_row!("report-N48y6n8tIBuRI8Ej", &V1),
+    keyed_row!("report-NIOYxJahsTrC5WMf", &V2),
+    keyed_row!("report-NL2fTxSlrjqznJHU", &V1),
+    keyed_row!("report-NOTJxZ7TZTfPgmPR", &V1),
+    keyed_row!("report-NY8wUqBmuSKmLgcn", &V3),
+    keyed_row!("report-NYqi5FLTSQAAMj0V", &V3),
+    keyed_row!("report-Nh3K6O7k01l695OG", &V2),
+    keyed_row!("report-O7LQJpryTmkr6u0c", &V1),
+    keyed_row!("report-Ob7TiHQQaUgYUB0H", &V2),
+    keyed_row!("report-OszIdbbOGw9P6tRD", &V3),
+    keyed_row!("report-P4znPOcS3jytpZrX", &V2),
+    keyed_row!("report-P70QCzswAHRD2Jj8", &V1),
+    keyed_row!("report-PQ50Z4y13n1sj4s9", &V1),
+    keyed_row!("report-PTdYK3WweXDcW7W5", &V2),
+    keyed_row!("report-PaRtRcGNsYau1Rrt", &V3),
+    keyed_row!("report-PayOnUkvk9Y2XAZi", &V2),
+    keyed_row!("report-PbK908vvJuKyJKk2", &V2),
+    keyed_row!("report-PwXC5myJ6mNqc6v0", &V7),
+    keyed_row!("report-QCDzgwqwIbbNNKdK", &V2),
+    keyed_row!("report-QTrovNMeJT8Zlg0b", &V2),
+    keyed_row!("report-QjrDZyWBNdeRQc4f", &V2),
+    keyed_row!("report-QsSAxv9WCa68SIyV", &V12),
+    keyed_row!("report-RY5JIU5pTHNnvOje", &V1),
+    keyed_row!("report-RjDQnj7Q7S3NFknv", &V2),
+    keyed_row!("report-Rv5133Q0g5Ze0eVs", &V2),
+    keyed_row!("report-RyIfVM32zPhZMGzp", &V2),
+    keyed_row!("report-S4E5EGfz4cX6aH7D", &V1),
+    keyed_row!("report-SCV12VPg8gC1fEjW", &V2),
+    keyed_row!("report-SKRnQ7WHSwhC3efI", &V10),
+    keyed_row!("report-SWA5kcRC9fnNZcSg", &V2),
+    keyed_row!("report-T4ECGzOigCheipJH", &V2),
+    keyed_row!("report-TBRRKNR4C1BYqnmT", &V4),
+    keyed_row!("report-TSkTnyWEGCcAHsjv", &V3),
+    keyed_row!("report-TcvSGRnPZceYZUwY", &V4),
+    keyed_row!("report-ThIlbrCitE0sFjof", &V2),
+    keyed_row!("report-TlGE8aucf2QFHn8k", &V2),
+    keyed_row!("report-TtBg0vUvRlVfQh7H", &V3),
+    keyed_row!("report-TydM32Slo2Jj0FsW", &V1),
+    keyed_row!("report-U1PowM2ecV8Zfzqr", &V2),
+    keyed_row!("report-U8hPICAumbq7a9u4", &V3),
+    keyed_row!("report-UKMojZFx3nADqRcA", &V2),
+    keyed_row!("report-UWYeZiCCOjSozoHp", &V1),
+    keyed_row!("report-V4EkrY5Sxp39dwOR", &V3),
+    keyed_row!("report-VSxyOnartQVOqW85", &V4),
+    keyed_row!("report-Vfr8Y45ouKtQdt1V", &V3),
+    keyed_row!("report-VlH1oWduNuG7ncL5", &V3),
+    keyed_row!("report-VzFxwQ4ogqmEqb3W", &V3),
+    keyed_row!("report-W3Ooqt5BJESdzbDL", &V2),
+    keyed_row!("report-W5B93hxouET9lzMw", &V8),
+    keyed_row!("report-WJRmOxo8GPEGkiZJ", &V2),
+    keyed_row!("report-WS9XVhH5hrmfOtJS", &V1),
+    keyed_row!("report-WoflnbjUdczWV2lA", &V2),
+    keyed_row!("report-WpMe61lYrdTd0doV", &V2),
+    keyed_row!("report-WtNGJncJd5dJfots", &V1),
+    keyed_row!("report-XTDmcJKsXVA71RG8", &V8),
+    keyed_row!("report-XTE5UzgaEMA0LjI3", &V2),
+    keyed_row!("report-XZHr3C8afZMRNzdZ", &V2),
+    keyed_row!("report-XmUk0xwijRcp70wr", &V2),
+    keyed_row!("report-YEEV1IRVnOBI1AMM", &V1),
+    keyed_row!("report-YMcWWdJZGqYM33LG", &V3),
+    keyed_row!("report-YdblcvOwIeTB27cu", &V2),
+    keyed_row!("report-YfGXyiyqNPLxI5OA", &V1),
+    keyed_row!("report-YiPben2dA7qVux4U", &V2),
+    keyed_row!("report-YxuubDeDGHzEupWw", &V2),
+    keyed_row!("report-Z7bOphnVM1r4jQTl", &V1),
+    keyed_row!("report-Z7s3iVXIVIOI1JEe", &V3),
+    keyed_row!("report-ZUNeHKqF0G8fRjwL", &V2),
+    keyed_row!("report-ZZ9Qlzf0gWAWHWzD", &V6),
+    keyed_row!("report-ZbRrnc3OiKd3FVHO", &V2),
+    keyed_row!("report-a6tS156TXTsXrGrO", &V2),
+    keyed_row!("report-aDU2C0cHl35Is7Db", &V2),
+    keyed_row!("report-aMXBoQYPOwR8MSII", &V2),
+    keyed_row!("report-aiCTCNzFJWsF42OF", &V2),
+    keyed_row!("report-bA0mmMy7nszywnJT", &V1),
+    keyed_row!("report-bELGA86nBZdR8443", &V3),
+    keyed_row!("report-bNpznyxweZ6YwBxz", &V2),
+    keyed_row!("report-bOqOjh9leLi5O4r9", &V4),
+    keyed_row!("report-bRypYjLJGeJaYATH", &V3),
+    keyed_row!("report-bq8kQk7PjUuQ9G3G", &V1),
+    keyed_row!("report-bvgfoMFqmW48CORY", &V4),
+    keyed_row!("report-bvilcWbCieSZtPYD", &V3),
+    keyed_row!("report-c47eIZCNC0FV1mUn", &V2),
+    keyed_row!("report-cHvmaq85alGukOmY", &V2),
+    keyed_row!("report-cJBUbCHDn2xqsdFX", &V1),
+    keyed_row!("report-cLy1LmDP9oRbihcU", &V2),
+    keyed_row!("report-cXAInZUUNiaQrHi3", &V3),
+    keyed_row!("report-cffbCyy2FKTkaVF5", &V2),
+    keyed_row!("report-ch0pyOPuewNjmPUT", &V7),
+    keyed_row!("report-chLp9VMjfQ72a76K", &V2),
+    keyed_row!("report-ciB6EKvuFl1nyjJ1", &V3),
+    keyed_row!("report-ciUunXV5IQ3z0nzu", &V2),
+    keyed_row!("report-cnqPDbH0i4NqaVQX", &V2),
+    keyed_row!("report-cp74W78yBO03AJAw", &V1),
+    keyed_row!("report-d62sCvqV7p7hBZMh", &V2),
+    keyed_row!("report-dM2DyqRxFw8lMM3f", &V3),
+    keyed_row!("report-dST6fl4NKBPmkCrx", &V1),
+    keyed_row!("report-dUtenFtM6pDO6Nkm", &V1),
+    keyed_row!("report-dgOaKJIrRelnvZi6", &V3),
+    keyed_row!("report-dv7twXv4bDeclrTV", &V14),
+    keyed_row!("report-dy6YBt6IcR3Dp8bS", &V2),
+    keyed_row!("report-e0iuVnJbqV4xoUo5", &V1),
+    keyed_row!("report-eIy4YWoJYS44gAf3", &V2),
+    keyed_row!("report-eLdiFo07BpfbFcoF", &V7),
+    keyed_row!("report-eYzT3bFdWL0cjypK", &V4),
+    keyed_row!("report-eZCJpd5Z7RyNC7ww", &V2),
+    keyed_row!("report-ebEd6KxeRf8EqWWL", &V1),
+    keyed_row!("report-edRfnZ0cm4xfP7vZ", &V5),
+    keyed_row!("report-ef4hmg0zJwZJDi2w", &V5),
+    keyed_row!("report-evp1RHMtP7kWiyL9", &V1),
+    keyed_row!("report-eyxwI5MsHW5pBw0e", &V3),
+    keyed_row!("report-fJd7KDIX67raRM6m", &V3),
+    keyed_row!("report-fPCrq8zz10tV0q4v", &V3),
+    keyed_row!("report-fgGU7JtUdC1LckyN", &V2),
+    keyed_row!("report-fxSOclIRTU683LRi", &V2),
+    keyed_row!("report-fxSrVMtvq9NlyCIR", &V1),
+    keyed_row!("report-fyoHzfcXsPFLYZnu", &V3),
+    keyed_row!("report-fzA2AVhGtk9xjo9H", &V3),
+    keyed_row!("report-g87fnPBB9F1JEfOd", &V2),
+    keyed_row!("report-gBumuZ1bvkVDzIO5", &V3),
+    keyed_row!("report-gSP5hSyf4UVfY9ZG", &V1),
+    keyed_row!("report-gXkH7vPXbN3U1No2", &V3),
+    keyed_row!("report-gszYQeECtaIXtmyy", &V2),
+    keyed_row!("report-h5fNSvlRyleMft3K", &V13),
+    keyed_row!("report-has7JrJVGDNSzPbH", &V2),
+    keyed_row!("report-hicO7wX1GjQpguhJ", &V2),
+    keyed_row!("report-hogbvRkN8Ctp7UD0", &V2),
+    keyed_row!("report-hsfkDDH4Iw1Kfl9Z", &V3),
+    keyed_row!("report-i4jo4KVME4jx2nx6", &V1),
+    keyed_row!("report-iEn6LmqFJHTBUFQO", &V2),
+    keyed_row!("report-iJDVwy3MOW8H3l8t", &V1),
+    keyed_row!("report-iV304fa7ojz5Z7gO", &V1),
+    keyed_row!("report-iaJlwLidh8G7FH1l", &V5),
+    keyed_row!("report-iaXV1sJeCqyrCFW6", &V2),
+    keyed_row!("report-j0IQG0qI30ZZWbGE", &V2),
+    keyed_row!("report-j0njCWKzIkitsQH4", &V2),
+    keyed_row!("report-j4aW4jFhIwjKYdJY", &V1),
+    keyed_row!("report-jCh7Eg7KBex9mjkd", &V1),
+    keyed_row!("report-jE6IF2pkPGlN2v2d", &V3),
+    keyed_row!("report-jKuc2m68IArKzq0t", &V4),
+    keyed_row!("report-jMbBltPB32I0CMCb", &V2),
+    keyed_row!("report-jP6wls2qHFheonvr", &V2),
+    keyed_row!("report-jSxnAo3tUDNxKzdH", &V3),
+    keyed_row!("report-jWMOCMsgPKDuwUPz", &V1),
+    keyed_row!("report-ji0rGbHrPdVL4vjp", &V1),
+    keyed_row!("report-jrqsTcQxraZpWrYi", &V2),
+    keyed_row!("report-jxN7ZDUbzVt6KMrh", &V2),
+    keyed_row!("report-kAP0NjviekruXzgl", &V1),
+    keyed_row!("report-kOqYq4G23tSP0n6r", &V8),
+    keyed_row!("report-kXjtxMhAeiPyykZR", &V2),
+    keyed_row!("report-kXmFhY73ctDidFSw", &V1),
+    keyed_row!("report-kx9mwMUQVlBamPKC", &V3),
+    keyed_row!("report-kyxa7LsVsBRY8crK", &V3),
+    keyed_row!("report-lOMjvvfRJ1znCKLl", &V3),
+    keyed_row!("report-lgKSOxcQ8pkaIw9m", &V1),
+    keyed_row!("report-lmozjOdaizHOT94L", &V2),
+    keyed_row!("report-lmqxOlRdugJGbixe", &V1),
+    keyed_row!("report-ltS2629UQyndPYrl", &V2),
+    keyed_row!("report-mS2tONnKyQGI1IEQ", &V2),
+    keyed_row!("report-mWujhqAOVVVzc4wh", &V3),
+    keyed_row!("report-mu1k0RToQyZW1lYQ", &V10),
+    keyed_row!("report-mzgi7ShXDDs84cGv", &V2),
+    keyed_row!("report-n3ZlzplAztH4qEFe", &V7),
+    keyed_row!("report-n6NbQLqKfiylKXEs", &V1),
+    keyed_row!("report-nJT0Z2WinD3RjVSx", &V3),
+    keyed_row!("report-nM059OeyEiopTrYI", &V2),
+    keyed_row!("report-ncuaYT2mcXKxxRdd", &V3),
+    keyed_row!("report-noCL0PToBiV4yiU8", &V2),
+    keyed_row!("report-ntMbELYfqBgPj1e7", &V5),
+    keyed_row!("report-oCQtM7woxojqqtHO", &V2),
+    keyed_row!("report-oCcjqXBIWHy3KSWK", &V1),
+    keyed_row!("report-oYcgbv1seQVrp9tX", &V1),
+    keyed_row!("report-ocpEEFGK4WGYbaB7", &V1),
+    keyed_row!("report-olr58rqzAJGiy8o7", &V3),
+    keyed_row!("report-omCU3goUJ2zDtjbO", &V1),
+    keyed_row!("report-osDtLEuv40bG48JG", &V1),
+    keyed_row!("report-p3ufgDXkGFzJ2s7N", &V2),
+    keyed_row!("report-ph0cHJ4iwVA7T85N", &V2),
+    keyed_row!("report-pq2I8OA5RgrnaQkZ", &V3),
+    keyed_row!("report-pwbZf2sc9XK0z0qE", &V2),
+    keyed_row!("report-pxnobLX5ReD3dQcR", &V1),
+    keyed_row!("report-qMaSmeX6tU9KQazK", &V2),
+    keyed_row!("report-qepmWWhWrw1X97PF", &V3),
+    keyed_row!("report-qiAAqaGiwmthtqrj", &V7),
+    keyed_row!("report-qixceEBYcpYqTCDM", &V6),
+    keyed_row!("report-qrgIcVpyheC5OcAs", &V1),
+    keyed_row!("report-qvOkjsXFQGG1qjU8", &V2),
+    keyed_row!("report-rMDWmYBjORsOeLLy", &V1),
+    keyed_row!("report-rRDulIpGxIDiNo9G", &V2),
+    keyed_row!("report-rY5fYsZpmJFEYyJP", &V2),
+    keyed_row!("report-rYgmKfdUALFPNLpH", &V2),
+    keyed_row!("report-rdeQ9sV6KVvQXAm0", &V2),
+    keyed_row!("report-s6TqIZNr392ei837", &V2),
+    keyed_row!("report-sOIQDUOtbMZ0CPVT", &V2),
+    keyed_row!("report-stmcllz3DAmjFOho", &V2),
+    keyed_row!("report-tLlIyjyC6gj9G8WO", &V7),
+    keyed_row!("report-tLlazxXSKkYGcjfr", &V1),
+    keyed_row!("report-tNs9IIrc6Quo61yh", &V9),
+    keyed_row!("report-tQN2Z2hlb3pFUHXb", &V6),
+    keyed_row!("report-tauPTaW6WL8GJVpe", &V1),
+    keyed_row!("report-tbDAQKWwlqkR5FSH", &V2),
+    keyed_row!("report-tkDkkennACJyo947", &V2),
+    keyed_row!("report-tkZCYZo2EFRvN4CQ", &V2),
+    keyed_row!("report-tlvhUR7XnEIeWl5g", &V2),
+    keyed_row!("report-tnOKge442rb7NsU3", &V2),
+    keyed_row!("report-tomrQHgeEhawiQES", &V1),
+    keyed_row!("report-tpsd0m7A0hj5wbti", &V2),
+    keyed_row!("report-u6z31Y4IJvELnSLj", &V3),
+    keyed_row!("report-u9fg024i17r0xdQR", &V1),
+    keyed_row!("report-u9ocM6OwYB2G0LY2", &V1),
+    keyed_row!("report-uF1bHH25VdfArhco", &V2),
+    keyed_row!("report-uPg7m70RzvxYIyCb", &V2),
+    keyed_row!("report-ufEN8CjKPMfO8LgV", &V2),
+    keyed_row!("report-uknD6G2Ryi8r3st1", &V2),
+    keyed_row!("report-urV2duY1cYNSkKNA", &V2),
+    keyed_row!("report-uu2aZjKAVFFl5eiS", &V2),
+    keyed_row!("report-uv1MakxlmH2o2hLO", &V2),
+    keyed_row!("report-uxerNzS4DB5rdPCo", &V2),
+    keyed_row!("report-vAguRu6AEdVKkSIk", &V1),
+    keyed_row!("report-vByqiLBXq4SVZ8ka", &V2),
+    keyed_row!("report-vStMy6lNdLhFpIQP", &V1),
+    keyed_row!("report-vWopFcAfHagL7JeS", &V2),
+    keyed_row!("report-vZ3odsbqWC8qmaHo", &V13),
+    keyed_row!("report-vsFjS1j7sKj9Laad", &V15),
+    keyed_row!("report-vxrKwgkgZyQh2VCm", &V2),
+    keyed_row!("report-w8DRpEhX3kWgaAQ6", &V1),
+    keyed_row!("report-wS0zhF1QtjE85yeg", &V2),
+    keyed_row!("report-wlhEcjoLMHAllcG8", &V1),
+    keyed_row!("report-wmHAjleJinaIRSYe", &V4),
+    keyed_row!("report-x8ojj9tNHOu9dp75", &V5),
+    keyed_row!("report-xiW5xMAuxgIpGA7j", &V3),
+    keyed_row!("report-xpzAaTTcNdkl5Unu", &V2),
+    keyed_row!("report-xsVIjIsKCgd6wiaU", &V1),
+    keyed_row!("report-xwQFCodDSiTDhGD5", &V1),
+    keyed_row!("report-yIOqFlLpFxE5im0M", &V1),
+    keyed_row!("report-yKLSWTooYgxo02rF", &V2),
+    keyed_row!("report-yLlybNTKIYnku6KT", &V1),
+    keyed_row!("report-yO6Kzy3KtcJ0I7fr", &V2),
+    keyed_row!("report-yZz0ZTvWGSn0WlX2", &V3),
+    keyed_row!("report-yfCv2903JMsRkyEi", &V2),
+    keyed_row!("report-zFn3ydDJOyL8kJ96", &V1),
+    keyed_row!("report-zPO5YApHRAVa3Rwl", &V1),
+    keyed_row!("report-zwmfu2DoodFPZ4bY", &V5),
+];
+
+/// How many reports the published inventory holds: the union of the classes above.
+const CATALOG_LEN: usize = SPELLED.len() + KEYED_ROWS.len();
+
+/// The catalog the emulator serves, in the ascending report-id order `ListReports` uses.
+///
+/// The UNION of [`SPELLED`] and [`KEYED_ROWS`] — a report belongs to the published inventory
+/// whichever of them transcribes its key — sorted the way the store keys it, by `ReportId`
+/// byte for byte, which is the total order the enumeration walks.
+pub const CATALOG: &[Expected] = &MERGED;
+
+/// See [`CATALOG`].
+static MERGED: [Expected; CATALOG_LEN] = merged();
+
+/// [`SPELLED`] and [`KEYED_ROWS`] as one table in `ReportId` order.
+///
+/// A merge of two sorted runs: each class transcribes the recorded keys in the order the
+/// recording lists them, which is that same order.
+const fn merged() -> [Expected; CATALOG_LEN] {
+    let mut rows = [SPELLED[0]; CATALOG_LEN];
+    let mut spelled = 0;
+    let mut keyed = 0;
+    let mut at = 0;
+    while at < CATALOG_LEN {
+        let from_spelled = if spelled == SPELLED.len() {
+            false
+        } else if keyed == KEYED_ROWS.len() {
+            true
+        } else {
+            precedes(SPELLED[spelled].id, KEYED_ROWS[keyed].id)
+        };
+        if from_spelled {
+            rows[at] = SPELLED[spelled];
+            spelled += 1;
+        } else {
+            rows[at] = KEYED_ROWS[keyed];
+            keyed += 1;
+        }
+        at += 1;
+    }
+    rows
+}
+
+/// Whether `left` sorts before `right` the way the store's `BTreeMap` keyed by `ReportId`
+/// orders them: byte by byte, the shorter of two common prefixes first.
+const fn precedes(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    let mut index = 0;
+    while index < left.len() && index < right.len() {
+        if left[index] != right[index] {
+            return left[index] < right[index];
+        }
+        index += 1;
+    }
+    left.len() < right.len()
+}
 
 /// One emulator over `engine`, so a suite can reach the same store the handler reads —
 /// the secret its pagination cursors are sealed under, for instance.

@@ -354,6 +354,18 @@ pub fn exists_and_expected_value() -> QueryApiError {
     }
 }
 
+/// The refusal for a write naming more than one attribute to hold its condition to.
+///
+/// A conditional write of this API is about one attribute, and this is the code and the
+/// sentence the API's error list publishes for a call that names a second.
+pub fn multiple_expected_names() -> QueryApiError {
+    QueryApiError {
+        status: CLIENT_ERROR_STATUS,
+        code: "MultipleExpectedNames",
+        message: "Only one Expected.Name can be specified".to_string(),
+    }
+}
+
 /// The refusal for a condition that expects an attribute to exist without saying what
 /// value it should hold.
 pub fn incomplete_expected_expression() -> QueryApiError {

@@ -61,6 +61,13 @@ aws-smithy-eventstream = "0.60"
 # metadata library this workspace already reads a stored file's tags with, rather than
 # laying the tag's own framing out here.
 lofty = { version = "0.25" }
+# The Unicode general category of a character, which is what decides whether it is a
+# COMBINING MARK and so part of the word it is written on rather than a separator between
+# two words (src/ops/synthesize_speech/plan.rs). `general-category` is the only feature
+# this needs.
+unicode-properties = { version = "0.1", default-features = false, features = [
+    "general-category",
+] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

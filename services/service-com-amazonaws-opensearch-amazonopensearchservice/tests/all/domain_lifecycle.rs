@@ -1123,6 +1123,30 @@ pub(crate) fn provisioning_in_flight(emulator: &Emulator, name: &str) {
     );
 }
 
+/// Leave the configuration change an `UpdateDomainConfig` has just started in flight for as
+/// long as work on a domain that already exists takes
+/// (`crate::state::DOMAIN_WORK`), so the state that change put the record in — the domain
+/// `Processing` with the `Modifying` status, the change applying its properties, the option
+/// it sets `Processing` — is observable to the reads a case takes next, and lands on the
+/// clock while the case waits for it ([`settled_domain`], [`poll_until`]).
+///
+/// What it is for: the window such a change is owed is the work the service has OUTSTANDING
+/// for it (`crate::state::domain_status_work_span`), so a change that provisions nothing —
+/// a setting of the cluster already running, which is what most of
+/// [`change_rows`] moves — is in force for every read taken after the call that accepted it.
+/// A case whose subject is something else about such a change (what a cancel restores, what
+/// a progress read projects, what the addresses a domain publishes do while one is applied)
+/// holds the record resting in it HERE, the way a case about a domain being provisioned
+/// holds that one ([`provisioning_in_flight`]), so its outcome is about the projection and
+/// not about which class of change the row happens to name.
+pub(crate) fn change_in_flight(emulator: &Emulator, name: &str) {
+    hold_work(
+        emulator,
+        name,
+        service_com_amazonaws_opensearch_amazonopensearchservice::state::DOMAIN_WORK,
+    );
+}
+
 /// The same baseline domain on a release whose engine SERVES the index-management
 /// operations (`CreateIndex`, `GetIndex`, `UpdateIndex`, `DeleteIndex`), asserting the
 /// create was accepted.
@@ -1535,6 +1559,11 @@ async fn an_updated_option_replaces_only_itself_and_bumps_only_its_own_revision(
             "case {case}: an applied update reports no dry-run results, got {:?}",
             answer.body["DryRunResults"]
         );
+        // The reads below are about the record a change is being APPLIED to, so the change
+        // this row started is held resting in flight: most of the table's rows move a setting
+        // of the running cluster, which the service provisions nothing for and therefore has
+        // in force from the call that accepted it ([`change_in_flight`]).
+        change_in_flight(&emulator, &name);
 
         // The update's own answer, the config read and the status read all report the
         // one stored record.

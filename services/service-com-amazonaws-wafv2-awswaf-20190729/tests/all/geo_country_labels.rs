@@ -18,9 +18,11 @@
 //!   valid address at all, or an address whose country cannot be determined — is decided
 //!   by its `FallbackBehavior`: "the match status to assign to the web request if the
 //!   request doesn't have a valid IP address in the specified position".
-//! * `SampledHTTPRequest$Labels` is "labels applied to the web request", so the sample of
-//!   a request under the dimension that acted reports every label the request carried,
-//!   including the geographic ones the inspection added.
+//! * `SampledHTTPRequest$Labels` is "labels applied to the web request by matching rules"
+//!   (`smithy_query(query="doc",shape="SampledHTTPRequest",member="Labels")`), so the
+//!   sample of a request reports a geographic label only where the rule that inspected
+//!   MATCHED the request: a geo rule labels every request it inspects, but a rule whose
+//!   criterion the request does not satisfy applied nothing.
 //!
 //! The table spans the address a statement reads (the request origin, an address a client
 //! forwarded, a header carrying no address at all, a header the request does not carry),
@@ -203,7 +205,8 @@ async fn in_front(waf: &Waf, name: &str, case: &Case) -> (String, String) {
 
 /// A geo match statement labels the request with the country of the address it read — the
 /// undetermined-country code for an address it cannot place — and the sample of the
-/// request under the dimension that acted reports that label.
+/// request reports that label where the statement's own criterion MATCHED, since a sample
+/// reports the labels matching rules applied.
 #[tokio::test]
 async fn a_geo_statement_labels_the_country_of_the_address_it_reads() {
     let (waf, engine) = Waf::sharing_engine();
@@ -242,12 +245,14 @@ async fn a_geo_statement_labels_the_country_of_the_address_it_reads() {
             ),
         }
 
-        // The sample of the dimension that ACTED on the request reports the labels the
-        // request carried: the geo rule's own dimension where its criterion counted the
-        // request, and the web ACL's `DefaultAction` dimension where it did not.
+        // The sample of the dimension that ACTED on the request reports the labels a
+        // MATCHING rule applied: the geo rule's own dimension where its criterion counted
+        // the request, which is also the only case its geographic labels were applied by a
+        // rule that matched; where the criterion did not match, the web ACL's
+        // `DefaultAction` dimension holds the sample and no rule applied a label at all.
         let metric = if case.matched { "geo".to_string() } else { name.clone() };
         let reported = sampled_labels(&waf, &web_acl_arn, &metric).await;
-        match case.label {
+        match case.label.filter(|_| case.matched) {
             Some(label) => assert!(
                 reported.iter().any(|carried| carried == label),
                 "case {:?}: expected the sample under {metric:?} to report {label:?}, got \
@@ -268,7 +273,8 @@ async fn a_geo_statement_labels_the_country_of_the_address_it_reads() {
 /// acts on the request a geo rule could not place, which is how a geo decision is chained
 /// to a second rule ("configure your geo match rule with Count action so that it only
 /// labels requests. Then, add one or more label match rules to run after the geo match
-/// rule", `GeoMatchStatement`).
+/// rule", `GeoMatchStatement`) — while the sample of that request reports no label, because
+/// the rule that attached it did not match and the rule that matched applied none.
 #[tokio::test]
 async fn a_label_rule_acts_on_the_country_a_geo_rule_could_not_determine() {
     let (waf, engine) = Waf::sharing_engine();
@@ -341,12 +347,15 @@ async fn a_label_rule_acts_on_the_country_a_geo_rule_could_not_determine() {
         decision.action,
         decision.labels
     );
+    // The geo rule's own criterion did NOT match this request — its fallback says so — so
+    // the label it attached while inspecting was applied by no matching rule, and the
+    // sample of the request under the rule that blocked it reports no label:
+    // `SampledHTTPRequest$Labels` is "labels applied to the web request by matching rules",
+    // and the blocking rule carries no `RuleLabels` of its own.
     let reported = sampled_labels(&waf, &web_acl_arn, "act-on-the-country").await;
     assert!(
-        reported
-            .iter()
-            .any(|label| label == UNDETERMINED_COUNTRY_LABEL),
-        "case the blocked request: expected the sample to report \
-         {UNDETERMINED_COUNTRY_LABEL:?}, got {reported:?}"
+        reported.is_empty(),
+        "case the blocked request: expected the sample to report no label, since the geo \
+         rule that attached {UNDETERMINED_COUNTRY_LABEL:?} did not match, got {reported:?}"
     );
 }

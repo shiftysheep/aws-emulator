@@ -619,6 +619,25 @@ pub enum PageSizeWording {
     /// largest page the surface serves, and nothing of the request at all. Recorded for the
     /// CEILING alone ([`PageSizeWording::recorded_above_largest_only`]).
     ParameterNotMoreThanBound,
+    /// `Invalid value '<value>' for parameter <parameter>. <parameter> must be between
+    /// <minimum> and <maximum>.` — the sentence that quotes the value the request sent and then
+    /// states the whole window of page sizes the read serves, naming the member twice. It states
+    /// BOTH bounds, so it is the surface's answer whichever end the value fell outside.
+    InvalidValueWithinRange {
+        /// How this surface spells the member.
+        parameter: &'static str,
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// `The value of <parameter> exceeds the maximum of <bound>.` — the sentence that names the
+    /// member and the largest page the read serves, and states the relation rather than the
+    /// value the request sent. Recorded for the CEILING alone
+    /// ([`PageSizeWording::recorded_above_largest_only`]).
+    ValueExceedsMaximum {
+        /// How this surface spells the member.
+        parameter: &'static str,
+    },
     /// `Value (<value>) for parameter <parameter> is invalid. Value must be between [<minimum>,
     /// <maximum>].` — the sentence that states the value in UNSPACED parentheses and then the
     /// whole legal interval, whichever end the value fell outside.
@@ -634,6 +653,51 @@ pub enum PageSizeWording {
     /// request, with each bound written in the digit grouping AWS prints it in
     /// ([`grouped_thousands`]).
     ResultsPerPageWithinRange {
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// `The requested max results <value> must be between <minimum> and <maximum>.` — the
+    /// sentence that states the value the request asked for, UNPARENTHESISED, and then the whole
+    /// window of page sizes the read serves, whichever end the value fell outside.
+    RequestedMaxResultsWithinRange {
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// `The requested max results (<value>) is larger than limit (<limit>).` —
+    /// [`PageSizeWording::AgainstLimit`] with the limit it states carried rather than read off
+    /// the bound the walk reported, and the relation worded as that surface words it on EITHER
+    /// bound: the limit this sentence names is the one the service behind the read holds a page
+    /// size to, which is not the maximum the member's own `@range` publishes.
+    AgainstStatedLimit {
+        /// The limit this surface states, as AWS states it for that read.
+        limit: i32,
+    },
+    /// `MaxResults should be in the range of <minimum> to <maximum>` — the sentence that names
+    /// the member as the model declares it and states the whole published range as a range,
+    /// with no stop at the end and nothing of the request in it.
+    ShouldBeInRange {
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
+    /// AWS's own validation clause for the value, inside its envelope — `1 validation error
+    /// detected: Value '<value>' at '<parameter>' failed to satisfy constraint: Member must have
+    /// value greater than or equal to <bound>` — which is what the surfaces refusing a page size
+    /// at the MODEL layer answer, naming the member as that layer names it rather than as the
+    /// wire spells it.
+    ValidationClause {
+        /// The member that layer names, which is the name AWS's clause states.
+        parameter: &'static str,
+    },
+    /// `The value for '<parameter>' is not valid. Specify a value between <minimum> and
+    /// <maximum>.<value>` — the sentence that names the parameter in the form the CLI spells it,
+    /// states the whole window of page sizes the read serves and then the value the request
+    /// asked for.
+    ValueNotValidWithinRange {
+        /// The parameter as this surface names it, which is its CLI spelling.
+        parameter: &'static str,
         /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
         /// full where the constraint walk reports only the bound that was missed.
         published: (i32, i32),
@@ -671,7 +735,10 @@ impl PageSizeWording {
     /// ([`DEFAULT_PAGE_SIZE_WORDING`]) rather than a floor sentence this service has not
     /// recorded.
     fn recorded_above_largest_only(self) -> bool {
-        matches!(self, Self::ParameterNotMoreThanBound)
+        matches!(
+            self,
+            Self::ParameterNotMoreThanBound | Self::ValueExceedsMaximum { .. }
+        )
     }
 
     /// This surface's sentence for `value`, refused against `bound` — the bound the constraint
@@ -762,6 +829,16 @@ impl PageSizeWording {
             Self::ParameterNotMoreThanBound => {
                 format!("MaxResults may not be more than {bound}.")
             }
+            Self::InvalidValueWithinRange {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "Invalid value '{value}' for parameter {parameter}. {parameter} must be between \
+                 {minimum} and {maximum}."
+            ),
+            Self::ValueExceedsMaximum { parameter } => {
+                format!("The value of {parameter} exceeds the maximum of {bound}.")
+            }
             Self::ValueWithinStatedInterval {
                 parameter,
                 published: (minimum, maximum),
@@ -776,8 +853,63 @@ impl PageSizeWording {
                 minimum = grouped_thousands(minimum),
                 maximum = grouped_thousands(maximum),
             ),
+            Self::RequestedMaxResultsWithinRange {
+                published: (minimum, maximum),
+            } => format!(
+                "The requested max results {value} must be between {minimum} and {maximum}."
+            ),
+            Self::AgainstStatedLimit { limit } => format!(
+                "The requested max results ({value}) is larger than limit ({limit})."
+            ),
+            Self::ShouldBeInRange {
+                published: (minimum, maximum),
+            } => format!("MaxResults should be in the range of {minimum} to {maximum}"),
+            Self::ValidationClause { parameter } => {
+                validation_clause(parameter, value, bound, outside)
+            }
+            Self::ValueNotValidWithinRange {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "The value for '{parameter}' is not valid. Specify a value between {minimum} and \
+                 {maximum}.{value}"
+            ),
         }
     }
+}
+
+/// AWS's own validation clause for a page size outside the range a member publishes, inside the
+/// envelope AWS states it in ([`PageSizeWording::ValidationClause`]).
+///
+/// The clause itself is the FRAMEWORK's — the one
+/// `aws_smithy_schema_server::envelope` builds from a violation — so the surfaces that answer it
+/// cannot word it a second way; only the member it names is this surface's, because AWS's model
+/// layer names the page size of such a read by the name that layer gives it rather than by the
+/// member the wire carries. The bound and the value are the ones the walk reported, so an
+/// operation whose published range differs states its own.
+fn validation_clause(
+    parameter: &str,
+    value: &str,
+    bound: &str,
+    outside: PageSizeBound,
+) -> String {
+    let kind = match outside {
+        PageSizeBound::Smallest => {
+            ::aws_smithy_schema_server::ViolationKind::MinValue(bound.to_string())
+        }
+        PageSizeBound::Largest => {
+            ::aws_smithy_schema_server::ViolationKind::MaxValue(bound.to_string())
+        }
+    };
+    ::aws_smithy_schema_server::envelope(&[::aws_smithy_schema_server::Violation {
+        path: parameter.to_string(),
+        kind,
+        // Already elided by the constraint walk that reported it, so echoing it cannot amplify a
+        // request into an arbitrarily long response.
+        value: Some(value.to_string()),
+        sensitive: false,
+    }])
+    .unwrap_or_default()
 }
 
 /// `value` with the thousands separator AWS writes a page-size bound with in the sentence that
@@ -1034,6 +1166,33 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             parameter: "MaxResults",
         },
     },
+    // The application-status check ASSOCIATION read quotes the value and states the whole window
+    // of page sizes it serves, under the code EC2 answers for a parameter value it cannot use
+    // (`smithy_query(query="operation",operation="DescribeApplicationStatusCheckAssociations")`
+    // reports `DescribeApplicationStatusCheckAssociationsMaxResults`, `@range` 5..1000, so the
+    // bounds the sentence states are its own). The sentence names both bounds, so it is this
+    // surface's answer on either one.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeApplicationStatusCheckAssociationsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::InvalidValueWithinRange {
+            parameter: "MaxResults",
+            published: APPLICATION_STATUS_CHECK_ASSOCIATIONS_PAGE_SIZE_RANGE,
+        },
+    },
+    // The aggregated application-status read states the member in the lowerCamel the wire spells
+    // it and the largest page it serves, under the parameter-value code
+    // (`smithy_query(query="operation",operation="DescribeApplicationStatus")` reports
+    // `DescribeApplicationStatusMaxResults`, `@range` 1..100, so the bound it states is its own).
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeApplicationStatusRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueExceedsMaximum {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
     // The Capacity Manager data-export read states the member and nothing else, under the code
     // EC2 answers for a parameter value it cannot use.
     RecordedPageSizeRefusal {
@@ -1288,7 +1447,135 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             published: INSTANCE_IMAGE_METADATA_PAGE_SIZE_RANGE,
         },
     },
+    // The EC2 Instance Connect endpoint read states the value the request asked for and then the
+    // whole window of page sizes it serves ([`INSTANCE_CONNECT_ENDPOINT_PAGE_SIZE_RANGE`]),
+    // whichever end the value fell outside, under EC2's own page-size code.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceConnectEndpointsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::RequestedMaxResultsWithinRange {
+            published: INSTANCE_CONNECT_ENDPOINT_PAGE_SIZE_RANGE,
+        },
+    },
+    // The read of a managed prefix list's ENTRIES states the limit the service behind it holds a
+    // page size to ([`MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT`]) rather than the bound
+    // the member's own `@range` publishes, with the relation worded the one way on either bound —
+    // the sentence the describe of the prefix lists themselves words off its bound
+    // ([`PageSizeWording::AgainstLimit`]) with the limit it names carried instead.
+    RecordedPageSizeRefusal {
+        input_shape: "GetManagedPrefixListEntriesRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::AgainstStatedLimit {
+            limit: MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT,
+        },
+    },
+    // The read of WHICH ID FORMAT A PRINCIPAL USES names the member as the model declares it and
+    // states the whole range of page sizes it serves
+    // ([`PRINCIPAL_ID_FORMAT_PAGE_SIZE_RANGE`]), with no stop at the end and nothing of the
+    // request in it.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribePrincipalIdFormatRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ShouldBeInRange {
+            published: PRINCIPAL_ID_FORMAT_PAGE_SIZE_RANGE,
+        },
+    },
+    // The public IPv4 POOL read is refused by the core parameter validator with the comparison
+    // worded `less` rather than `smaller`, naming the member in the lowerCamel the wire spells it,
+    // under EC2's own page-size code on either side of the range its `PoolMaxResults` publishes.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribePublicIpv4PoolsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::ValueForParameterLess {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The LOCKED SNAPSHOT read is refused at AWS's MODEL layer: its answer is that layer's own
+    // validation clause for the value, under EC2's generic invalid-request code rather than a
+    // page-size one, naming the page size by the name that layer gives it
+    // ([`LOCKED_SNAPSHOT_PAGE_SIZE_MEMBER`]) rather than by the member the wire carries — the same
+    // pair this read answers for a malformed `SnapshotIds` entry.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeLockedSnapshotsRequest",
+        below_smallest_code: INVALID_REQUEST,
+        above_largest_code: INVALID_REQUEST,
+        wording: PageSizeWording::ValidationClause {
+            parameter: LOCKED_SNAPSHOT_PAGE_SIZE_MEMBER,
+        },
+    },
+    // The AMI STORE TASK read names the parameter in the form the CLI spells it
+    // ([`STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER`]), states the whole window of page sizes it serves
+    // ([`STORE_IMAGE_TASK_PAGE_SIZE_RANGE`]) and then the value the request asked for, under
+    // EC2's generic invalid-request code on either bound — this surface answers the window it
+    // serves rather than the bound that was missed, so a value that is no page size at all earns
+    // the same answer as one past the ceiling. A page BELOW its published floor is one this read
+    // SERVES ([`crate::service::PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`]), so its floor
+    // refusal is only ever reached by a value that is no page size at all.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeStoreImageTasksRequest",
+        below_smallest_code: INVALID_REQUEST,
+        above_largest_code: INVALID_REQUEST,
+        wording: PageSizeWording::ValueNotValidWithinRange {
+            parameter: STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER,
+            published: STORE_IMAGE_TASK_PAGE_SIZE_RANGE,
+        },
+    },
 ];
+
+/// The `(minimum, maximum)` page size the EC2 Instance Connect endpoint read publishes: the
+/// `@range` of `InstanceConnectEndpointMaxResults`, the shape its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeInstanceConnectEndpoints")`).
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole window while
+/// the constraint walk reports only the bound a value missed — so the bound enforced and the
+/// bounds stated cannot drift apart.
+pub const INSTANCE_CONNECT_ENDPOINT_PAGE_SIZE_RANGE: (i32, i32) = (1, 50);
+
+/// The page-size limit the read of a managed prefix list's ENTRIES STATES in its own refusal.
+///
+/// AWS words that sentence with this limit, which is not the maximum the member's own `@range`
+/// publishes (`PrefixListMaxResults`, 1..100,
+/// `smithy_query(query="operation",operation="GetManagedPrefixListEntries")`): the range a
+/// request is held to is the model's, and this is only what the sentence says. Kept beside the
+/// wording it belongs to so the two cannot drift apart.
+pub const MANAGED_PREFIX_LIST_ENTRY_STATED_PAGE_SIZE_LIMIT: i32 = 1000;
+
+/// The `(minimum, maximum)` page size the read of which id format a PRINCIPAL uses publishes: the
+/// `@range` of `DescribePrincipalIdFormatMaxResults`
+/// (`smithy_query(query="operation",operation="DescribePrincipalIdFormat")`). Named beside the
+/// wording that states it, for the same reason.
+pub const PRINCIPAL_ID_FORMAT_PAGE_SIZE_RANGE: (i32, i32) = (1, 1000);
+
+/// The name AWS's MODEL layer gives the page size of the locked-snapshot read, which is the name
+/// its validation clause states rather than the `MaxResults` the wire carries
+/// (`smithy_query(query="operation",operation="DescribeLockedSnapshots")` reports the member as
+/// `MaxResults`, targeting `DescribeLockedSnapshotsMaxResults`). Kept beside the wording it
+/// belongs to so the clause and the member it names cannot drift apart.
+pub const LOCKED_SNAPSHOT_PAGE_SIZE_MEMBER: &str = "pageSize";
+
+/// The parameter the AMI STORE TASK read names its page size by in its own refusal: the form the
+/// CLI spells that member in, which is the one AWS's sentence for this read states.
+pub const STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER: &str = "max-results";
+
+/// The `(minimum, maximum)` page size the AMI STORE TASK read publishes: the `@range` of
+/// `DescribeStoreImageTasksRequestMaxResults`
+/// (`smithy_query(query="operation",operation="DescribeStoreImageTasks")`), which its own refusal
+/// states in full. Named beside the wording that states it, for the same reason.
+pub const STORE_IMAGE_TASK_PAGE_SIZE_RANGE: (i32, i32) = (1, 200);
+
+/// The `(minimum, maximum)` page size the read of an application status check's ASSOCIATIONS
+/// publishes: the `@range` of `DescribeApplicationStatusCheckAssociationsMaxResults`, the shape
+/// its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeApplicationStatusCheckAssociations")`).
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole interval
+/// while the constraint walk reports only the bound a value missed — so the bound enforced and
+/// the bounds stated cannot drift apart.
+pub const APPLICATION_STATUS_CHECK_ASSOCIATIONS_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
 
 /// The `(minimum, maximum)` page size the read of a VPC's block-public-access EXCLUSIONS
 /// publishes: the `@range` of `DescribeVpcBlockPublicAccessExclusionsMaxResults`, the shape its
@@ -1607,8 +1894,7 @@ impl PageSizeBound {
 pub fn recorded_page_size_code(
     input_shape: Option<&str>,
     outside: PageSizeBound,
-) -> Option<&'static str> {
-    let recorded = recorded_page_size_refusal(input_shape)?;
+) -> Option<&'static str> {    let recorded = recorded_page_size_refusal(input_shape)?;
     Some(match outside {
         PageSizeBound::Smallest => recorded.below_smallest_code,
         PageSizeBound::Largest => recorded.above_largest_code,
@@ -1636,6 +1922,7 @@ pub fn page_size_wording(input_shape: Option<&str>) -> PageSizeWording {
         |recorded| recorded.wording,
     )
 }
+
 
 /// How EC2 states a page size outside the range an operation publishes: the value the request
 /// sent, in spaced parentheses, the parameter that carried it and the bound it has to stay
@@ -1923,4 +2210,156 @@ pub fn rule_number_out_of_range_message(number: i32, first: i32, last: i32) -> S
         "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be in range \
          {first}..{last}"
     )
+}
+
+/// One LIST member whose count bound AWS was recorded refusing in the words
+/// [`list_exceeds_limit_message`] states: the input shape the member belongs to, and the path the
+/// constraint walk reports the member itself under (its own name in lowerCamel, the spelling
+/// `aws_smithy_schema_server::constraints::path` gives a member).
+///
+/// Keyed per member rather than per violation class because EC2 does not word this class one way:
+/// the surfaces of one feature were recorded stating the limit differently from each other, so a
+/// member whose wording is not recorded here keeps the framework's own clause rather than being
+/// given another member's sentence.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordedListCountRefusal {
+    /// The input shape as the model names it, e.g. `DisassociateNetworkingFlexCostAllocationPolicyRequest`.
+    pub input_shape: &'static str,
+    /// The violation path of the list member itself, e.g. `fcaPolicyAssociationIds`.
+    pub member_path: &'static str,
+    /// Which of the two recorded sentences EC2 states this member's bound in.
+    pub wording: ListCountWording,
+}
+
+/// The sentences EC2 was recorded stating a list's count bound in.
+///
+/// TWO of them, because the surfaces of one feature state the same class differently from each
+/// other, so the wording is a fact of the MEMBER rather than of the violation class and a member
+/// cannot be given another member's sentence.
+#[derive(Debug, Clone, Copy)]
+pub enum ListCountWording {
+    /// `Value (list exceeds limit. Max limit: <maximum>.) for parameter <Member> is invalid.`
+    MaxLimit,
+    /// `Value (list size <count> exceeds maximum of <maximum>) for parameter <Member> is invalid.`
+    ListSize,
+}
+
+/// Every list member recorded being refused in those words.
+pub const RECORDED_LIST_COUNT_REFUSALS: &[RecordedListCountRefusal] = &[
+    RecordedListCountRefusal {
+        input_shape: "DisassociateNetworkingFlexCostAllocationPolicyRequest",
+        member_path: "fcaPolicyAssociationIds",
+        wording: ListCountWording::MaxLimit,
+    },
+    // The association call of the same feature, whose two resource lists carry the same class of
+    // bound ("A request can associate up to 20 resources",
+    // `AssociateNetworkingFlexCostAllocationPolicy`): the resources it names directly, and the
+    // ones the scope it names is defined by. This surface states the bound in the other recorded
+    // sentence, the one naming the SIZE the request sent beside the maximum.
+    RecordedListCountRefusal {
+        input_shape: "AssociateNetworkingFlexCostAllocationPolicyRequest",
+        member_path: "networkResourceIds",
+        wording: ListCountWording::ListSize,
+    },
+    RecordedListCountRefusal {
+        input_shape: "AssociateNetworkingFlexCostAllocationPolicyRequest",
+        member_path: "networkResourceScope.resourceIds",
+        wording: ListCountWording::ListSize,
+    },
+];
+
+/// The member `path` names, of the input shape being read, when its count bound is one of them.
+fn recorded_list_count_refusal(
+    input_shape: Option<&str>,
+    path: &str,
+) -> Option<RecordedListCountRefusal> {
+    let input_shape = input_shape?;
+    RECORDED_LIST_COUNT_REFUSALS
+        .iter()
+        .find(|recorded| recorded.input_shape == input_shape && recorded.member_path == path)
+        .copied()
+}
+
+/// Whether the member `path` names, of the input shape being read, is one of them.
+pub fn list_count_refused_as_limit_exceeded(input_shape: Option<&str>, path: &str) -> bool {
+    recorded_list_count_refusal(input_shape, path).is_some()
+}
+
+/// The sentence EC2 refuses the member `path` names with, for a list given `value` entries where
+/// its own `@length` admits `maximum` — the wording recorded for THAT member
+/// ([`RECORDED_LIST_COUNT_REFUSALS`]), or the first of the two for a member none is recorded for.
+///
+/// `value` is the list as the constraint walk displays it (`<count> items`), which is where the
+/// count the request sent comes from for the sentence that states it.
+pub fn list_count_refusal_message(
+    input_shape: Option<&str>,
+    path: &str,
+    maximum: i64,
+    value: Option<&str>,
+) -> String {
+    let member = list_count_refused_member_name(path);
+    match recorded_list_count_refusal(input_shape, path).map(|recorded| recorded.wording) {
+        Some(ListCountWording::ListSize) => {
+            list_size_exceeds_maximum_message(&member, stated_list_size(value), maximum)
+        }
+        _ => list_exceeds_limit_message(&member, maximum),
+    }
+}
+
+/// How many entries the list the constraint walk displayed as `value` held: the count in front of
+/// the word the walk writes a collection's size as (`101 items`), or the maximum-plus-one a
+/// refused list holds at least, for a display this reading does not recognise.
+fn stated_list_size(value: Option<&str>) -> Option<u64> {
+    value?
+        .split_whitespace()
+        .next()
+        .and_then(|count| count.parse::<u64>().ok())
+}
+
+/// How EC2 refuses a list member given more entries than its own `@length` admits: `Value (list
+/// exceeds limit. Max limit: <maximum>.) for parameter <Member> is invalid.`
+///
+/// Fixed text apart from two variable parts — the limit, which is the maximum the member's own
+/// `@length` publishes, and the member as the model declares it ([`declared_member_name`]) — so a
+/// member with another bound is refused with its own, and nothing of one run's request is written
+/// into the template. The count the request sent is not part of the sentence: EC2 states the
+/// limit rather than what was sent.
+pub fn list_exceeds_limit_message(member: &str, maximum: i64) -> String {
+    format!("Value (list exceeds limit. Max limit: {maximum}.) for parameter {member} is invalid.")
+}
+
+/// The OTHER sentence EC2 was recorded refusing an over-long list with: `Value (list size <count>
+/// exceeds maximum of <maximum>) for parameter <Member> is invalid.`
+///
+/// Fixed text apart from three variable parts — the count the request sent, the maximum the
+/// member's own `@length` publishes, and the member as the model declares it. A request whose
+/// count this surface could not read states the maximum alone, there being nothing of the request
+/// to put in its place.
+pub fn list_size_exceeds_maximum_message(
+    member: &str,
+    count: Option<u64>,
+    maximum: i64,
+) -> String {
+    match count {
+        Some(count) => format!(
+            "Value (list size {count} exceeds maximum of {maximum}) for parameter {member} is \
+             invalid."
+        ),
+        None => format!(
+            "Value (list size exceeds maximum of {maximum}) for parameter {member} is invalid."
+        ),
+    }
+}
+
+/// The member a list-count refusal NAMES, out of the path the constraint walk reports: the member
+/// ITSELF, as the model declares it ([`declared_member_name`]), rather than the path from the
+/// request's root to it.
+///
+/// A list nested inside a structure member is reported by the walk as `<structure>.<list>`, while
+/// EC2 names the parameter at fault on its own — the way every other sentence of this surface
+/// names one ([`rule_number_out_of_range_message`] naming `ruleNumber`, not the entry it belongs
+/// to). So only the last segment of the path is the member, and a member at the request's own
+/// root is unaffected.
+pub fn list_count_refused_member_name(path: &str) -> String {
+    declared_member_name(path.rsplit('.').next().unwrap_or(path))
 }

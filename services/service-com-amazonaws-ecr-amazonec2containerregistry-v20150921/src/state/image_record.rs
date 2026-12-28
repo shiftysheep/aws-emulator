@@ -32,6 +32,9 @@ impl ImageRecord {
             activate_due_at: None,
             // A pull is what records a pull time; a freshly pushed image has had none.
             last_recorded_pull_time: None,
+            // ... and so has no refresh of that member owed to it either (see
+            // `state/registry_v2.rs`).
+            recorded_pull: None,
             // The copies a push starts are decided by the registry's replication
             // configuration, which this record knows nothing about: `PutImage` reads the
             // rules and sets them (see

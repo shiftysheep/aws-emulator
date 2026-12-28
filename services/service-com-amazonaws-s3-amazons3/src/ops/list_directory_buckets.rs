@@ -258,7 +258,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // DIRECTORY buckets of this account alone: the general purpose ones are the listing
         // `ListBuckets` serves, on its own endpoint
         // ([`crate::state::ComAmazonawsS3Amazons3State::directory_account_buckets`]).
-        for (name, bucket) in store.directory_account_buckets() {
+        //
+        // And of this account's directory buckets, the ones held in the REGION whose endpoint
+        // this request reached: "for directory buckets, you must make requests for this API
+        // operation to the Regional endpoint" (`ListDirectoryBuckets`'s own documentation), and
+        // a directory bucket is placed in a zone OF one Region
+        // (`CreateBucketConfiguration$Location`), so a Region's endpoint answers for the
+        // buckets of that Region and a bucket of another Region is outside the scope the
+        // request asked about. The Region is read the one way every operation of this service
+        // reads it ([`crate::state::request_region`]), and compared case-insensitively because
+        // a Region named in a credential scope is.
+        let endpoint_region = crate::state::request_region(ctx.parts());
+        for (name, bucket) in store
+            .directory_account_buckets()
+            .filter(|(_, bucket)| bucket.region.eq_ignore_ascii_case(&endpoint_region))
+        {
             // The token's name is the first one this page owes, inclusive.
             if resume_at.as_deref().is_some_and(|from| name < from) {
                 continue;

@@ -26,6 +26,7 @@
 //!   not.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
+    docdb_family_parameters,
     ClusterParameterSpec, DOCDB_CLUSTER_PARAMETERS, MAX_PARAMETER_GROUP_NAME_LEN,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
 };
@@ -269,7 +270,7 @@ async fn the_cluster_parameter_group_lifecycle_is_computed_from_persisted_state(
     );
     assert_eq!(
         count(&inherited, "Parameter"),
-        DOCDB_CLUSTER_PARAMETERS.len(),
+        docdb_family_parameters(DOCDB_FAMILY).len(),
         "case \"describe parameters of a fresh group\": the group inherits its family's \
          whole parameter list, got {inherited}"
     );
@@ -917,7 +918,7 @@ async fn the_source_selects_which_parameters_a_describe_reports() {
         "sources",
         modify(&router, &group, "ttl_monitor", "disabled", None).await,
     );
-    let published = DOCDB_CLUSTER_PARAMETERS.len();
+    let published = docdb_family_parameters(DOCDB_FAMILY).len();
 
     // (case, Source, parameters expected, the Source each carries — `None` where the rows
     // reported span more than one source). One row per value the member publishes, plus the

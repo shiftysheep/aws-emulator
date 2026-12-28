@@ -191,18 +191,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // The instance is resolved on its own first, so a request naming an instance
-        // this account does not hold is refused rather than read as a queue delete.
-        // Connect states ONE not-found sentence for every resource
-        // (`crate::state::resource_not_found`), quoting nothing the request carried, so
-        // the refusal is the same words whether the instance or the queue inside it is
-        // the resource that resolved to nothing.
+        // this account does not hold is refused rather than read as a queue delete. The
+        // instance is the CONTAINER here, so that refusal states this service's fixed
+        // not-found sentence (`crate::state::resource_not_found`), while the QUEUE is the
+        // resource this request addressed and the queue plane names it
+        // (`crate::state::queue_not_found`).
         let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
             DeleteQueueErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
         })?;
 
         if instance.queues.remove(&input.queue_id).is_none() {
             return Err(DeleteQueueErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
+                crate::state::queue_not_found(&input.queue_id),
             )
             .into());
         }

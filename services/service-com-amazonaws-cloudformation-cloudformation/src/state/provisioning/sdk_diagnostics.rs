@@ -497,6 +497,22 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // InvalidRequest)`). Every type this emulator provisions over this signing name is that
     // service's ([`provisioning::cognito_user_pool`] and the user-pool group arm beside it).
     ("cognito-idp", "CognitoIdentityProvider", SdkDiagnostic::Attempts),
+    // AWS Glue DataBrew's SDK names it `DataBrew` — that model's own `sdkId` (`DataBrew`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry, so the name is neither its
+    // signing name (`databrew`) nor that name initial-capped. The shape is the ATTEMPT-counting
+    // one, as the recorded `ResourceStatusReason` of an `AWS::DataBrew::Job` declared as a
+    // profile job with no output location, and of an `AWS::DataBrew::Project` over a dataset
+    // whose object does not exist, each carry it (`Resource handler returned message: "<the
+    // service's sentence> (Service: DataBrew, Status Code: 400, Request ID: …) (SDK Attempt
+    // Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every resource type this
+    // emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::databrew_resources`]).
+    (
+        crate::state::provisioner::databrew_resources::DATABREW_SIGNING_NAME,
+        "DataBrew",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon DataZone's SDK names it `DataZone` — that model's own `sdkId` (`DataZone`,
     // `smithy_query(query="service_info")` on that service's model), which is also the middle
     // segment of the type names of its resources, so the name is neither its signing name
@@ -1225,6 +1241,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // ([`provisioning::step_functions_state_machine`] and
     // [`provisioning::step_functions_versions_and_aliases`]).
     ("states", "Sfn", SdkDiagnostic::Attempts),
+    // Amazon Translate's SDK names it `Translate` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also its
+    // `awsService.cloudFormationName` and the middle segment of the type names of its
+    // resources. It words its diagnostic with the refused OPERATION and that service's error
+    // code in it, as the recorded `ResourceStatusReason` of a failed
+    // `AWS::Translate::ParallelData` carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__s3__translate.deploy-translate-\
+    // parallel-data-missing-s3-key-rejected-and-rolled-back`, whose reason reads `<the
+    // service's sentence> (Service: Translate; Operation: CreateParallelData; Status Code: 400;
+    // Error Code: InvalidRequestException; Request ID: …)` with `HandlerErrorCode:
+    // InvalidRequest`). Both resource types this emulator provisions over this signing name are
+    // that service's ([`crate::state::provisioner::translate_resources`]).
+    (
+        crate::state::provisioner::translate_resources::TRANSLATE_SIGNING_NAME,
+        "Translate",
+        SdkDiagnostic::Operation,
+    ),
     // AWS Transfer Family's SDK names it `Transfer` — that model's own `sdkId`, which is also
     // its `awsService.cloudFormationName` and the middle segment of the type names of its
     // resources (`smithy_query(query="service_info")` on that service's model: `sdkId:

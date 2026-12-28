@@ -344,8 +344,10 @@ async fn adapter_and_host_features_are_published_per_type() {
     // module, a PTP hardware clock, reboot migration, action based recovery, hibernation,
     // Dedicated Hosts and the burst model of the type's vCPUs.
     let feature_rows = [
-        ("c7gn.xlarge", "nitroEnclavesSupport", "unsupported"),
-        ("c7gn.16xlarge", "nitroEnclavesSupport", "unsupported"),
+        ("c7gn.medium", "nitroEnclavesSupport", "unsupported"),
+        ("c7gn.metal", "nitroEnclavesSupport", "unsupported"),
+        ("c7gn.xlarge", "nitroEnclavesSupport", "supported"),
+        ("c7gn.16xlarge", "nitroEnclavesSupport", "supported"),
         ("c7i.xlarge", "nitroEnclavesSupport", "supported"),
         ("i4g.large", "nitroEnclavesSupport", "supported"),
         ("i4g.16xlarge", "nitroEnclavesSupport", "supported"),

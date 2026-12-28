@@ -31,9 +31,10 @@ use serde_json::{json, Map, Value};
 
 use crate::state::{self, fgac, ingest, Domain};
 
+use super::external_versioning::{self, Versioning};
 use super::{
-    apply_pipeline, document_update, error, guarded, ok, record_written, wrong_method,
-    write_conflict, Creates, Refusal, Request, Written,
+    apply_pipeline, document_update, error, guarded, ok, record_written, request_validation,
+    wrong_method, write_conflict, Creates, Refusal, Request, Written,
 };
 
 /// The actions a bulk stream may name, each the name of the member its metadata is carried
@@ -264,6 +265,19 @@ fn parse(
             source,
         });
     }
+    // The whole stream is VALIDATED before any of it is applied, as the engine validates a bulk
+    // request: every failure its items carry is stated at once and NO item is performed, so a
+    // stream naming one id past the bound writes nothing at all
+    // ([`super::request_validation`]).
+    let failures: Vec<String> = actions
+        .iter()
+        .filter_map(|action| request_validation::id_failure(&action.id))
+        .collect();
+    if !failures.is_empty() {
+        return Err(Box::new(
+            request_validation::validation_refusal(&failures).response(),
+        ));
+    }
     Ok(actions)
 }
 
@@ -322,6 +336,17 @@ fn index(
         creates,
         revision(&action.meta),
     ) {
+        return failure(action, index_name, &refusal);
+    }
+    // The VERSION this item is stored at, and the conflict a version that is not ahead of the
+    // stored one earns, read from the action's own metadata
+    // ([`super::external_versioning`]).
+    let versioning = match Versioning::of_meta(&action.meta, creates) {
+        Ok(versioning) => versioning,
+        Err(refusal) => return failure(action, index_name, &refusal),
+    };
+    let held = external_versioning::held_version(domain, index_name, Some(&action.id));
+    if let Some(refusal) = versioning.conflict(&action.id, held) {
         return failure(action, index_name, &refusal);
     }
     let Some(mut source) = source else {
@@ -384,6 +409,7 @@ fn index(
             .or_else(|| action.meta.get("_routing"))
             .and_then(Value::as_str)
             .or(routed.as_deref()),
+        versioning.stored(),
     ) {
         Ok(indexed) => {
             let took = started.elapsed();
@@ -405,7 +431,10 @@ fn index(
                     auto_created,
                 },
             );
-            let created = written.version == 1;
+            // The item CREATED the document where the index held none of that id before it,
+            // which an externally versioned write cannot read off the revision it landed at:
+            // that revision is the caller's own number.
+            let created = held.is_none();
             Item {
                 reported: json!({
                     "_index": indexed.index_name,
@@ -455,12 +484,13 @@ fn update(
         index_name,
         &action.id,
         holds_index,
-        held.as_ref().map(|document| &document.source),
+        held.as_ref(),
         &body,
+        request.scripts,
     ) {
         Ok(document_update::Updated::Stored(source)) => source,
-        // The merge changed nothing, so nothing is written and the item reports the
-        // revision the document is still at.
+        // The merge changed nothing, or the script asked for no write at all, so nothing is
+        // written and the item reports the revision the document is still at.
         Ok(document_update::Updated::Unchanged) => {
             return match &held {
                 Some(document) => Item {
@@ -477,6 +507,9 @@ fn update(
                 ),
             }
         }
+        // "ctx.op = 'delete'": the script asked for the document to be removed, which this
+        // item performs as the stream's own `delete` action does.
+        Ok(document_update::Updated::Removed) => return delete(domain, action, index_name),
         Err(refusal) => return failure(action, index_name, &refusal),
     };
     index(
@@ -527,22 +560,14 @@ fn delete(domain: &mut Domain, action: &Action, index_name: &str) -> Item {
             &Refusal::of_index_not_found(index_name),
         );
     };
-    let removed = index.documents.remove(&action.id);
-    let version = removed
-        .as_ref()
-        .map_or(1, |document| document.version.saturating_add(1));
-    let seq_no = index.take_seq_no();
+    // A stream's delete names no routing of its own, so it reaches the document the index
+    // holds under that id ([`super::removed_document`]).
+    let deleted = super::removed_document(index, &action.id, true);
     Item {
-        reported: json!({
-            "_index": index_name,
-            "_id": action.id,
-            "_version": version,
-            "result": if removed.is_some() { "deleted" } else { "not_found" },
-            "_shards": shards,
-            "_seq_no": seq_no,
-            "_primary_term": ingest::PRIMARY_TERM,
-            "status": if removed.is_some() { 200 } else { 404 },
-        }),
+        reported: with_status(
+            super::delete_answer(index_name, &action.id, &deleted, shards),
+            deleted.status(),
+        ),
         failed: false,
     }
 }

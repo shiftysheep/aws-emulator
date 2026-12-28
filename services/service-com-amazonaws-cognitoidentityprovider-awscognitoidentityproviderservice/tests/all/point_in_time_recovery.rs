@@ -1611,6 +1611,167 @@ async fn an_accounts_published_limits_are_counted_across_all_of_its_pools() {
     }
 }
 
+/// The sentence an `InvalidParameterException` carries for a recovery point that
+/// lies outside the window a recovery point may lie in, which is the member's own
+/// documented requirement
+/// (`smithy_query(query="doc",shape="InitiatePointInTimeRecoveryRequest",member="RestoreTimestamp")`).
+const OUTSIDE_THE_RECOVERY_PERIOD: &str =
+    "The recovery point must be at least 15 minutes in the past and within the recovery period \
+     of your user pool feature plan: up to 1 day in the past with the Essentials feature plan, \
+     or up to 14 days in the past with the Plus feature plan.";
+
+/// One row of the recovery-point VALUE table: the wire value `RestoreTimestamp`
+/// carries, and whether the pool's stored state admits it.
+#[derive(Debug)]
+struct PointValueCase {
+    /// What this row asserts.
+    case: &'static str,
+    /// The value the member carries, exactly as it travels on the wire.
+    point: Value,
+    /// Whether the recovery is minted, rather than the request being refused
+    /// with the window's modelled error.
+    served: bool,
+}
+
+/// RULE: an `InitiatePointInTimeRecovery` request is ANSWERED inside the request
+/// whatever value its `RestoreTimestamp` carries — every value the modelled
+/// timestamp admits is decided against the published window and answered either
+/// with the recovery the call minted or with the window's modelled refusal — so
+/// no value of that member leaves the call without a response or the pool with a
+/// recovery it did not answer.
+///
+/// `DateType` is a Smithy timestamp, which this `awsJson1_1` endpoint carries as
+/// epoch seconds with an optional fraction
+/// (`smithy_query(query="shape",shape="DateType")`), so the rows differ along
+/// what such a number can be: the extremes of its signed 64-bit seconds, which
+/// name instants no host clock represents, the epoch itself and a second before
+/// it, a point in the future, the instant of the call, and a point inside the
+/// window carried with a fraction of a second.
+#[tokio::test]
+async fn every_recovery_point_value_is_answered_against_the_published_window() {
+    let now = SystemTime::now();
+    let rows = [
+        PointValueCase {
+            case: "the largest instant the member's signed 64-bit seconds can name",
+            point: json!(i64::MAX),
+            served: false,
+        },
+        PointValueCase {
+            case: "the smallest instant the member's signed 64-bit seconds can name",
+            point: json!(i64::MIN),
+            served: false,
+        },
+        PointValueCase {
+            case: "the epoch itself, long before the pool and its plan's period",
+            point: json!(0),
+            served: false,
+        },
+        PointValueCase {
+            case: "a second before the epoch",
+            point: json!(-1),
+            served: false,
+        },
+        PointValueCase {
+            case: "a point a day in the future",
+            point: json!(unix_seconds(now + DAY)),
+            served: false,
+        },
+        PointValueCase {
+            case: "the instant of the call, short of the published 15-minute floor",
+            point: json!(unix_seconds(now)),
+            served: false,
+        },
+        PointValueCase {
+            case: "a point an hour back carrying a fraction of a second",
+            point: json!(unix_seconds(now - HOUR) as f64 + 0.5),
+            served: true,
+        },
+    ];
+
+    let (router, engine) = router_and_engine();
+    for (index, row) in rows.iter().enumerate() {
+        let PointValueCase {
+            case,
+            point,
+            served,
+        } = row;
+        // One pool per row, on the plan with the widest recovery period and well
+        // older than every point the table names, so what each row runs into is
+        // the VALUE it carries and nothing the pool holds.
+        let user_pool_id = aged_pool(
+            &router,
+            &engine,
+            &format!("pitr-point-value-{index}"),
+            "PLUS",
+            30 * DAY,
+        )
+        .await;
+        let (status, payload) = call(
+            &router,
+            "InitiatePointInTimeRecovery",
+            &json!({ "UserPoolId": &user_pool_id, "RestoreTimestamp": point }),
+        )
+        .await;
+
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} with {payload}"
+            );
+            let restore_id = payload["Restoration"]["RestoreId"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a served initiation answers a recovery id: {payload}")
+                });
+            assert!(
+                is_restore_id_shaped(restore_id),
+                "case {case:?}: expected a UUID-shaped RestoreId, got {restore_id:?}"
+            );
+            // The answer is the STORED record: the describe of that id reads the
+            // recovery this call minted, with the recovery point it named.
+            let read = describe(&router, &user_pool_id, restore_id).await;
+            assert_eq!(
+                read["RestoreTimestamp"],
+                payload["Restoration"]["RestoreTimestamp"],
+                "case {case:?}: the stored recovery is the one the call answered, got {read}"
+            );
+        } else {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with {payload}"
+            );
+            assert_eq!(
+                error_code(&payload),
+                "InvalidParameterException",
+                "case {case:?}: expected InvalidParameterException, got {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                OUTSIDE_THE_RECOVERY_PERIOD,
+                "case {case:?}: expected the message {OUTSIDE_THE_RECOVERY_PERIOD:?}, \
+                 got {payload}"
+            );
+            assert!(
+                payload.get("Restoration").is_none(),
+                "case {case:?}: a refusal answers no recovery at all, got {payload}"
+            );
+        }
+
+        let listed = ok(
+            &router,
+            "ListPointInTimeRecoveries",
+            &json!({ "UserPoolId": &user_pool_id }),
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&listed).len(),
+            usize::from(*served),
+            "case {case:?}: expected the pool to hold {} recoveries, got {listed}",
+            usize::from(*served)
+        );
+    }
+}
+
 /// The `RestoreId` of every recovery a listing reports, in the order the
 /// listing reports them.
 fn listed_ids(listed: &Value) -> Vec<String> {

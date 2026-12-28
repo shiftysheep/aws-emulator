@@ -40,8 +40,10 @@
 //!   where its `FROM` target names an index — is a query of that one partition (narrowed
 //!   to the single entry when the range key is pinned too) and a clause that pins no
 //!   partition key is a full scan of the source. The plan decides what is read, so the
-//!   `ConsumedCapacity` is the bytes it read and a predicate on a non-key attribute
-//!   never makes a statement cheaper.
+//!   `ConsumedCapacity` is what that plan read — one rounding over the partition a query
+//!   names, and one per partition of the source a scan sweeps
+//!   ([`crate::state::Sweep`]) — and a predicate on a non-key attribute never makes a
+//!   statement cheaper.
 //!
 //! Everything the dialect does not spell, and everything this emulator cannot serve
 //! faithfully, is refused with a `ValidationException` rather than guessed at. The
@@ -786,10 +788,34 @@ fn select_items(
     // What this read spends on the TABLE rather than on the index it read: the base-table
     // fetches it made, charged per item.
     let mut fetched_units: f64 = 0.0;
+    // The SOURCE this plan walks, where it is an index: what addresses one row in it, and
+    // so which partition of it a row belongs to, is that index's own key
+    // ([`crate::state::ReadPosition`]).
+    let source_index = select
+        .index
+        .as_deref()
+        .and_then(|index| table.secondary_index(index));
+    // A plan that pins NO partition key of its source walks every partition of it, and each
+    // of those partition reads is rounded to the read unit on its own
+    // ([`crate::state::Sweep`]) — exactly as the `Scan` of that same source is charged. A
+    // plan that pins one is a query of that ONE partition, charged as one rounding over the
+    // rows it read there, so it sweeps nothing.
+    let mut sweep = keyed
+        .is_none()
+        .then(|| crate::state::Sweep::whole(table.swept_partitions(source_index.as_ref())));
+    // A statement that picks up from a `NextToken` NAMES where in the key space it reads, the
+    // way a `Scan` resumed from an `ExclusiveStartKey` does, so it is one read of that place
+    // rather than a sweep of every partition of the source
+    // ([`crate::state::Sweep::resumed`]).
+    if resume.is_some() {
+        if let Some(sweep) = sweep.as_mut() {
+            sweep.resumed();
+        }
+    }
     let mut evaluated = 0usize;
     // What each row the page KEPT reports: the attributes its source held for it.
     let mut rows: Vec<crate::state::Item> = Vec::new();
-    for (_key, item) in &candidates {
+    for (key, item) in &candidates {
         // The first row always fits, the way DynamoDB always returns at least one
         // item it found; after that the page stops once the rows it holds have CROSSED
         // the budget ([`crate::state::page_budget_spent`]).
@@ -811,8 +837,24 @@ fn select_items(
         // it is held as, while the page's own budget above stays the bytes the response
         // carries.
         let in_index = entry.as_ref().map(|allowed| held_item(item, Some(allowed)));
-        metered_size = metered_size
-            .saturating_add(table.metered_item_size(in_index.as_ref().unwrap_or(held)));
+        let metered = table.metered_item_size(in_index.as_ref().unwrap_or(held));
+        metered_size = metered_size.saturating_add(metered);
+        // WHICH partition of the source this row was read from, for a plan that reads them
+        // all: the partition the row's key places it in, in the key space being walked.
+        if let Some(sweep) = sweep.as_mut() {
+            let position = match source_index.as_ref() {
+                Some(index) => table
+                    .index_item_key(index, key, item)
+                    .map(crate::state::ReadPosition::Index),
+                None => Some(crate::state::ReadPosition::Table(key)),
+            };
+            if let Some(position) = position {
+                sweep.evaluated(
+                    crate::state::partition_hash(position.partition(source_index.as_ref())),
+                    metered,
+                );
+            }
+        }
         // A row the read had to fetch from the table cost that item's own read beside the
         // index's, charged per item.
         if fetches_from_table {
@@ -885,14 +927,17 @@ fn select_items(
     // What this statement is charged is what the plan it ran READ, charged as the native
     // read that IS that plan: a plan that pins the partition key of the source it reads —
     // the index's own where its `FROM` target names one — is a query (or, with the range
-    // key pinned too, a single-entry read), and a plan that pins none is a scan of the
-    // whole source. Either is charged ONE rounding over the summed size of what that source
-    // held for the rows it evaluated, at the rate the statement asked to read them with,
-    // exactly as the `Query` or `Scan` of the same source is charged
-    // ([`crate::state::read_capacity_units`]). A plan that evaluated nothing spends the one
-    // unit a read takes at least.
-    let units =
-        crate::state::read_capacity_units(metered_size, input.consistent_read.unwrap_or(false));
+    // key pinned too, a single-entry read), charged as ONE rounding over the summed size of
+    // what that source held for the rows it read in that partition; and a plan that pins
+    // none is a scan of the whole source, charged over every partition of it with each of
+    // those reads rounded on its own ([`crate::state::Sweep`]) — exactly as the `Query` or
+    // the `Scan` of the same source is charged, at the rate the statement asked to read
+    // with. A plan that evaluated nothing spends the one unit a read takes at least.
+    let consistent_read = input.consistent_read.unwrap_or(false);
+    let units = match sweep.as_ref() {
+        Some(sweep) => sweep.capacity_units(consistent_read),
+        None => crate::state::read_capacity_units(metered_size, consistent_read),
+    };
     // WHERE those units were spent: a statement whose source is a secondary index read
     // that INDEX, so they are billed to it exactly as the `Query` or `Scan` of the same
     // index bills them ([`crate::state::consumed_read_capacity`]) — and the table's own
@@ -1351,8 +1396,8 @@ fn admit_write(
         .map_err(|throttle| {
             ExecuteStatementErrorModeled::ProvisionedThroughputExceededException(
                 crate::state::throughput_exceeded(
-                    &crate::state::table_arn(region, name),
-                    throttle,
+                    &crate::state::write_throttled_resource(region, name, &throttle),
+                    &throttle,
                 ),
             )
             .into()

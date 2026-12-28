@@ -402,6 +402,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The `SourceKeyId`/`SourceEncryptionAlgorithm` pair is REQUEST VALIDATION, decided
+        // from the request alone and therefore ahead of everything the request names, exactly
+        // as `Decrypt` decides its own pair (`crate::state::algorithm_without_a_key`).
+        if let Some(refusal) = crate::state::algorithm_without_a_key(
+            input.source_key_id.as_deref(),
+            input.source_encryption_algorithm.as_deref(),
+            "SourceKeyId",
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // Both encryption contexts are INPUT: a context that is not a legal encryption
         // context is a malformed request, refused by the validation every operation
         // taking one shares — ahead of the source ciphertext's authentication and of

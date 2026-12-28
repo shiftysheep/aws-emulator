@@ -16,8 +16,9 @@
 //! sampled gets, naming the trajectory and the ACCOUNT the call is served for.
 //!
 //! What this suite pins: EVERY answer this operation owes from the trajectory's own state
-//! — the conflict of an unsealed or `failed` trajectory, the RETRY of the submission whose
-//! scores are already recorded, the conflict of a new submission against them, the per-turn
+//! — the refusal an unsealed or `failed` trajectory earns, the refusal a submission against
+//! a trajectory whose scores are already recorded earns, whether it repeats those scores or
+//! carries others, the per-turn
 //! cardinality refusal, the pair that names no trajectory, the scoreless submission its own
 //! request check refuses, and the successful recording itself
 //! — is the SAME whether the job the ARN names is still held or the control plane has taken
@@ -284,11 +285,11 @@ fn rows() -> Vec<Row> {
             answer: Expect::served(),
         },
         Row {
-            // Every call of this suite carries the one `ClientToken` below, so a probe
-            // repeating the scores a seeding submission recorded under it is a RETRY of
-            // that submission — `@idempotent`, `@idempotencyToken` — and is answered the
-            // way it was answered then.
-            case: "a retry of the submission already recorded",
+            // Every call of this suite carries the one `ClientToken` below, so this probe
+            // repeats the scores a seeding submission recorded under that identifier —
+            // which is still a request to take the reward-received transition a second
+            // time, and is refused by the status that submission established.
+            case: "a submission repeating the scores already recorded",
             category: EVALUATION_CATEGORY,
             job_name: "eval-run",
             arn: job_arn(
@@ -298,12 +299,16 @@ fn rows() -> Vec<Row> {
                 EVALUATION_CATEGORY,
                 "eval-run",
             ),
-            trajectory_id: at_max_id,
+            trajectory_id: at_max_id.clone(),
             turns: 3,
             seal: Some("ready"),
             prior_rewards: Some(vec![0.1, -0.2, 7.5]),
             rewards: vec![0.1, -0.2, 7.5],
-            answer: Expect::served(),
+            answer: Expect::refused(
+                400,
+                "ValidationException",
+                transition_sentence(&at_max_id, "reward_received"),
+            ),
         },
         Row {
             case: "scores that would replace the ones already recorded",
@@ -322,8 +327,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: Some(vec![1.0, 1.0]),
             rewards: vec![1.0, 2.0],
             answer: Expect::refused(
-                409,
-                "ConflictException",
+                400,
+                "ValidationException",
                 transition_sentence("traj-replace", "reward_received"),
             ),
         },
@@ -338,8 +343,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![1.0, 2.0],
             answer: Expect::refused(
-                409,
-                "ConflictException",
+                400,
+                "ValidationException",
                 transition_sentence("traj-open", "in_progress"),
             ),
         },
@@ -360,8 +365,8 @@ fn rows() -> Vec<Row> {
             prior_rewards: None,
             rewards: vec![3.25],
             answer: Expect::refused(
-                409,
-                "ConflictException",
+                400,
+                "ValidationException",
                 transition_sentence("traj-failed", "failed"),
             ),
         },

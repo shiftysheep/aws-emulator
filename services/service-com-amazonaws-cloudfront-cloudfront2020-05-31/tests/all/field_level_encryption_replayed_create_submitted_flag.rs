@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The query argument-profile forwarding posture a field-level encryption configuration is
-//! stored under is part of the STORED record, so the answer a REPEATED create gives under the
-//! same caller reference reports it too — and a repeat that asks for a different record is
-//! refused.
+//! stored under is part of the STORED record, so the answer every projection of that record
+//! gives reports it too — and a second create under the same caller reference is refused,
+//! whatever it carries.
 //!
 //! RULE: `QueryArgProfileConfig$ForwardWhenQueryArgProfileIsUnknown` ("Flag to set if you want a
 //! request to be forwarded to the origin even if the profile specified by the field-level
@@ -11,18 +11,16 @@
 //! `smithy_query(query="shape",shape="QueryArgProfileConfig")`) is a `@required` boolean with no
 //! `@default` that states the configuration's ONE posture towards a request CloudFront cannot
 //! resolve a profile for: the posture its content type section states — not forwarding for a
-//! configuration that states no content type section — which the create answers, a repeat of a
-//! request the service already stored included, and which the RECORD behind them carries. Which
-//! configuration a request DESCRIBES is therefore the record it would leave behind: two requests
-//! the record holds identically are the same request again, and two that would leave behind
-//! different records describe two different configurations.
+//! configuration that states no content type section — which the create answers and which the
+//! RECORD behind it carries. `CallerReference` is "a unique number that ensures the request
+//! can't be replayed" and nothing more, so no repeat of a create is answered from that record:
+//! a second create under a reference this account already holds a configuration under is
+//! refused (`FieldLevelEncryptionConfigAlreadyExists`, 409) whether it describes the same
+//! configuration or another one, and the stored record survives both unchanged.
 //!
-//! What this adds to the flag suites beside it is the projection NO other suite reaches: the
-//! answer `CreateFieldLevelEncryptionConfig` gives a repeat of a request it has already stored.
-//! The second test is the other half of the same rule: a repeat whose content type section
-//! states the OTHER posture describes a different configuration under a reference already taken
-//! and is refused (`FieldLevelEncryptionConfigAlreadyExists`, 409), whatever its query argument
-//! section maps — and the stored record survives unchanged.
+//! The two tests are the two halves of that: a repeat of the request the service already stored,
+//! and a repeat whose content type section states the OTHER posture — each refused, with the
+//! stored record read back reporting the flag the FIRST create submitted.
 //!
 //! The rows differ along what the rule generalises over: both settings of the query argument
 //! section's own flag, how many query arguments the stated section maps (none, one, three),
@@ -146,46 +144,41 @@ async fn created(router: &MultiServiceRouter, row: &Config) -> (String, String) 
     minted(&answer, &row.case)
 }
 
-/// RULE: a repeat of a create the service already stored mints nothing and is answered at the
-/// stored record's identity and version, reporting the configuration the repeat submitted — while
-/// the independent configuration read of the same record reports the record itself.
+/// RULE: a repeat of a create the service already stored mints nothing and is REFUSED — the
+/// caller reference names one configuration for its whole life — while the configuration read
+/// of that record still reports the flag the first create submitted, at its version.
 #[tokio::test]
-async fn a_replayed_create_reports_the_flag_the_first_request_submitted() {
+async fn a_replayed_create_is_refused_and_leaves_the_stored_flag() {
     let router = emulator();
     let profile = store_profile(&router, "fle-replay-flag-profile").await;
 
     for row in rows(&profile) {
         let (id, etag) = created(&router, &row).await;
 
-        // The same request again: nothing is minted, so the answer can only come from the stored
-        // record — reported at the id and the version the first create left behind.
+        // The same request again: a create under a reference this account already holds a
+        // configuration under, so nothing is minted and the call is refused.
         let replay = create_config(&router, &row.xml()).await;
         assert_eq!(
-            replay.status, 201,
-            "case {:?}: expected the replayed create to be answered, got {} with {}",
+            replay.status, 409,
+            "case {:?}: expected the replayed create to be refused, got {} with {}",
             row.case, replay.status, replay.raw
         );
-        let replayed_id = replay.root().text_at("Id").map(str::to_string);
         assert_eq!(
-            replayed_id.as_deref(),
-            Some(id.as_str()),
-            "case {:?}: expected the replay to report the stored id {id:?}, got {replayed_id:?} \
-             in {}",
+            replay.error_code(),
+            "FieldLevelEncryptionConfigAlreadyExists",
+            "case {:?}: expected FieldLevelEncryptionConfigAlreadyExists, got {}",
             row.case,
             replay.raw
         );
-        assert_eq!(
-            replay.header("etag"),
-            etag,
-            "case {:?}: expected the replay at the stored version {etag:?}, got {:?} in {}",
+        assert!(
+            replay.root().find_text("Id").is_none(),
+            "case {:?}: a refused create mints no configuration, got {}",
             row.case,
-            replay.header("etag"),
             replay.raw
         );
-        assert_reports(&replay, &row, "the answer to a replayed create");
 
-        // ROUND TRIP: the configuration reader answers from the same record, so it reports the
-        // same flag at the same version.
+        // ROUND TRIP: the configuration reader answers from the record the first create left
+        // behind, so it reports the flag that create submitted, at the version it minted.
         let read = get_config_document(&router, &id).await;
         assert_eq!(
             read.status, 200,

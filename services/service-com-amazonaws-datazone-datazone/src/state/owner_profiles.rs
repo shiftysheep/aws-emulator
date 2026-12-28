@@ -191,20 +191,40 @@ impl ComAmazonawsDatazoneDatazoneState {
         user_type: Option<&str>,
         now: i64,
     ) -> Option<&UserProfile> {
-        let profile_type = user_profile_type(user_type, user_identifier);
-        let profile = UserProfile {
-            id: self.mint_user_profile_id(now),
-            domain_id: domain_id.to_string(),
-            user_identifier: user_identifier.to_string(),
-            session_name: session_name.map(str::to_string),
-            profile_type: profile_type.to_string(),
-            status: created_user_profile_status(profile_type).to_string(),
-            details: user_profile_details(profile_type, user_type, user_identifier, session_name),
-        };
+        let id = self.mint_user_profile_id(now);
+        let profile = user_profile_record(id, domain_id, user_identifier, session_name, user_type);
         let key = user_profile_key(user_identifier, session_name);
         let profiles = &mut self.domains.get_mut(domain_id)?.user_profiles;
         profiles.insert(key.clone(), profile);
         profiles.get(&key)
+    }
+}
+
+/// One stored user profile's RECORD, under the id it was minted: the type the `userType` and
+/// the identifier imply, the status a created profile of that type holds, and the details it
+/// reports.
+///
+/// The one shaping of that record, shared by every site that stores one — the create that
+/// `CreateUserProfile` performs, the registration an ownership grant makes, and the implicit
+/// profile a domain holds for a principal that ACTS in it — so a profile is the same record
+/// however it came to be there.
+#[must_use]
+pub fn user_profile_record(
+    id: String,
+    domain_id: &str,
+    user_identifier: &str,
+    session_name: Option<&str>,
+    user_type: Option<&str>,
+) -> UserProfile {
+    let profile_type = user_profile_type(user_type, user_identifier);
+    UserProfile {
+        id,
+        domain_id: domain_id.to_string(),
+        user_identifier: user_identifier.to_string(),
+        session_name: session_name.map(str::to_string),
+        profile_type: profile_type.to_string(),
+        status: created_user_profile_status(profile_type).to_string(),
+        details: user_profile_details(profile_type, user_type, user_identifier, session_name),
     }
 }
 

@@ -13,8 +13,9 @@
 //! the blob `/v2/<name>/blobs/<digest>` serves, the one
 //! `BatchCheckLayerAvailability` reports AVAILABLE at its own length, and the one
 //! `GetDownloadUrlForLayer` hands the bytes of.** A chunk that does not carry on from where
-//! the session stands, and a digest that is not the digest of what was received, store
-//! nothing and leave the session exactly as it was.
+//! the session stands, a digest that is not the digest of what was received, and a session
+//! whose non-final chunks are below the part-size floor ECR holds them to store nothing and
+//! leave the session exactly as it was.
 //!
 //! The rows differ along what the rule generalises over: how many chunks the blob is sent
 //! in, how large they are, whether the closing `PUT` carries the last bytes (or all of
@@ -35,6 +36,12 @@ const UPLOAD_UUID_HEADER: &str = "docker-upload-uuid";
 
 /// The header a registry states the smallest non-final chunk a session accepts in.
 const CHUNK_MIN_LENGTH_HEADER: &str = "oci-chunk-min-length";
+
+/// The smallest a chunk may be unless it is the LAST one of its session: "Layer parts must
+/// be at least 5 MiB in size" (`LayerPartTooSmallException`'s own documentation,
+/// `smithy_query(query="doc", shape="LayerPartTooSmallException")`). Spelled out here rather
+/// than imported, so a wrong floor in the implementation fails this suite.
+const CHUNK_MIN_LENGTH: usize = 5 * 1024 * 1024;
 
 /// The header a registry states the content digest of what it holds in.
 const CONTENT_DIGEST_HEADER: &str = "docker-content-digest";
@@ -220,18 +227,22 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
     let credential = given_credential(&router).await;
 
     // (case, repository, the chunks PATCHed, the bytes the closing PUT carries)
+    //
+    // Every chunk a later one follows carries at least [`CHUNK_MIN_LENGTH`], which is the
+    // floor a session is closed against; what is left over travels as the last chunk,
+    // whatever its size.
     let rows: Vec<(&str, &str, Vec<usize>, usize)> = vec![
         ("a one-byte blob in one chunk", "push-one-byte", vec![1], 0),
         (
             "several consecutive chunks",
             "push-three-chunks",
-            vec![4096, 8192, 7],
+            vec![CHUNK_MIN_LENGTH, CHUNK_MIN_LENGTH, 7],
             0,
         ),
         (
             "the blob's last bytes on the closing put",
             "push-tail-on-put",
-            vec![512],
+            vec![CHUNK_MIN_LENGTH],
             300,
         ),
         (
@@ -243,7 +254,7 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
         (
             "a repository name with namespace levels",
             "team/platform/push-nested",
-            vec![1024, 1024],
+            vec![CHUNK_MIN_LENGTH, 1024],
             0,
         ),
     ];
@@ -301,9 +312,9 @@ async fn a_registry_blob_upload_session_lands_the_blob_it_assembled() {
         );
         assert_eq!(
             opened.header(CHUNK_MIN_LENGTH_HEADER),
-            published_part_size.to_string(),
-            "case {case:?}: the session must state the part size this registry publishes, got \
-             {:?}",
+            CHUNK_MIN_LENGTH.to_string(),
+            "case {case:?}: the session must state the smallest non-final chunk it accepts, \
+             got {:?}",
             opened.header(CHUNK_MIN_LENGTH_HEADER)
         );
 
@@ -532,6 +543,113 @@ async fn a_blob_pushed_in_the_opening_post_lands_in_one_request() {
     }
 }
 
+/// Upload STATUS and upload CANCELLATION are endpoints the registry API defines and ECR does
+/// not implement: a request to an open session with any method but the two that carry a push
+/// on finds no route at all — a plain `404` rather than the registry API's error document or
+/// a method refusal — and the session it addressed is left exactly as it stood, so the push
+/// still closes with the blob it was sent.
+///
+/// The rows are the methods such a request arrives with: the `GET` an upload-status probe
+/// uses, the `HEAD` of the same address, and the `DELETE` a cancellation uses.
+#[tokio::test]
+async fn an_upload_session_serves_neither_status_nor_cancellation() {
+    let router = emulator();
+    let credential = given_credential(&router).await;
+    let repository = "session-unserved-methods";
+    ok(
+        &router,
+        "unserved",
+        "CreateRepository",
+        &json!({"repositoryName": repository}),
+    )
+    .await;
+
+    let content = blob_bytes(repository, 1024);
+    let digest = layer_digest(&content);
+    let opened = registry_call(
+        &router,
+        "POST",
+        &format!("/v2/{repository}/blobs/uploads/"),
+        Some(&credential),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        opened.status,
+        202,
+        "a session must open before its unserved methods are probed, got {} with {:?}",
+        opened.status,
+        opened.body()
+    );
+    let location = opened.header("location").to_string();
+    let appended = registry_call(
+        &router,
+        "PATCH",
+        &location,
+        Some(&credential),
+        Some("0-1023"),
+        &content,
+    )
+    .await;
+    assert_eq!(
+        appended.status,
+        201,
+        "the session must take the blob's only chunk, got {} with {:?}",
+        appended.status,
+        appended.body()
+    );
+
+    // (case, the method, whether the answer carries the body a GET of it would)
+    let rows: &[(&str, &str, bool)] = &[
+        ("the GET an upload-status probe uses", "GET", true),
+        ("the HEAD of the same address", "HEAD", false),
+        ("the DELETE a cancellation uses", "DELETE", true),
+    ];
+    for (case, method, with_body) in rows {
+        let answered = registry_call(&router, method, &location, Some(&credential), None, &[]).await;
+        assert_eq!(
+            (answered.status, answered.code().as_str()),
+            (404, ""),
+            "case {case:?}: expected a route this registry never registered, got {} with {:?}",
+            answered.status,
+            answered.body()
+        );
+        if *with_body {
+            assert_eq!(
+                answered.body(),
+                "404 page not found\n",
+                "case {case:?}: expected the sentence a server writes for an unregistered \
+                 path, got {:?}",
+                answered.body()
+            );
+        }
+    }
+
+    // Nothing the probes did moved the session on: it closes with the blob it was sent.
+    let closed = registry_call(
+        &router,
+        "PUT",
+        &format!("{location}?digest={digest}"),
+        Some(&credential),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        closed.status,
+        201,
+        "the probed session must still close with the blob it holds, got {} with {:?}",
+        closed.status,
+        closed.body()
+    );
+    assert_eq!(
+        reported_layer(&router, "unserved", repository, &digest).await,
+        ("AVAILABLE".to_string(), Some(1024)),
+        "the blob the closed session assembled must be an available layer"
+    );
+}
+
 /// Every leg of a push refuses what it cannot take, in the registry API's own envelope —
 /// and a refusal stores nothing: the session it attacked still closes afterwards with the
 /// blob it was sent.
@@ -548,7 +666,11 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
     )
     .await;
 
-    let content = blob_bytes(repository, 600);
+    let content = blob_bytes(repository, CHUNK_MIN_LENGTH + 300);
+    let length = content.len();
+    // Where the first chunk ends: a chunk another follows carries at least the floor, so the
+    // session's own offsets are counted from there.
+    let first = CHUNK_MIN_LENGTH;
     let digest = layer_digest(&content);
     let opened = registry_call(
         &router,
@@ -572,8 +694,8 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
         "PATCH",
         &location,
         Some(&credential),
-        Some("0-299"),
-        &content[..300],
+        Some(&format!("0-{}", first - 1)),
+        &content[..first],
     )
     .await;
     assert_eq!(
@@ -592,8 +714,8 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             case: "a chunk that does not carry on from where the session stands",
             method: "PATCH",
             path: location.clone(),
-            body: content[400..500].to_vec(),
-            range: Some("400-499".to_string()),
+            body: content[first + 100..first + 200].to_vec(),
+            range: Some(format!("{}-{}", first + 100, first + 199)),
             authorized: true,
             status: 416,
             code: "BLOB_UPLOAD_INVALID",
@@ -602,8 +724,8 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             case: "a declared range spanning more bytes than the request carries",
             method: "PATCH",
             path: location.clone(),
-            body: content[300..400].to_vec(),
-            range: Some("300-499".to_string()),
+            body: content[first..first + 100].to_vec(),
+            range: Some(format!("{}-{}", first, first + 199)),
             authorized: true,
             status: 400,
             code: "SIZE_INVALID",
@@ -612,8 +734,8 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
             case: "a session this registry never opened",
             method: "PATCH",
             path: elsewhere.clone(),
-            body: content[300..400].to_vec(),
-            range: Some("300-399".to_string()),
+            body: content[first..first + 100].to_vec(),
+            range: Some(format!("{}-{}", first, first + 99)),
             authorized: true,
             status: 404,
             code: "BLOB_UPLOAD_UNKNOWN",
@@ -706,13 +828,13 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
         "PATCH",
         &location,
         Some(&credential),
-        Some("300-599"),
-        &content[300..],
+        Some(&format!("{first}-{}", length - 1)),
+        &content[first..],
     )
     .await;
     assert_eq!(
         (rest.status, rest.header("range")),
-        (201, "0-599"),
+        (201, format!("0-{}", length - 1).as_str()),
         "the session must take the rest of the blob where it stood, got {} with {:?}",
         rest.status,
         rest.body()
@@ -735,7 +857,10 @@ async fn a_refused_push_leg_changes_nothing_the_session_holds() {
     );
     assert_eq!(
         reported_layer(&router, "refusals", repository, &digest).await,
-        ("AVAILABLE".to_string(), Some(600)),
+        (
+            "AVAILABLE".to_string(),
+            Some(i64::try_from(length).expect("a test layer fits in an i64"))
+        ),
         "the blob assembled across the refusals must be an available layer of its own length"
     );
 }

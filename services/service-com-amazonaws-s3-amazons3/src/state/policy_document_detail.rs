@@ -4,10 +4,16 @@
 //!
 //! S3 states the condition of such a refusal in its `<Message>` — a fixed sentence per error
 //! class, naming nothing of the request — and locates the part of the document it is about in
-//! the `<Detail>` of the same error document: for a refusal about a STATEMENT, an `Action` that
-//! statement carries and the `Sid` it is named by, as the document itself spells them
-//! (`Action "s3:GetObject" in Statement "AllowTheRead"`); for one about a PRINCIPAL, the
-//! principal type the value stands under beside the value itself (`"SERVICE" : "<value>"`).
+//! the `<Detail>` of the same error document: for a refusal about one ACTION of a statement, an
+//! `Action` that statement carries beside the statement itself
+//! (`Action "s3:GetObject" in Statement "AllowTheRead"`); for one about an ELEMENT a statement
+//! owes, that statement and the element (`Statement "NO_ID-0" is missing "Resource" element`);
+//! for one about a PRINCIPAL, the principal type the value stands under beside the value itself
+//! (`"SERVICE" : "<value>"`).
+//!
+//! A statement is named by the `Sid` it states and, when it states none, by the placeholder S3
+//! mints from its POSITION in the document ([`policy_statement_name`]) — so every `<Detail>`
+//! about a statement names it the one way.
 //!
 //! One locator per part of a document, so every reading that faults one
 //! ([`super::policy_action_fault`], the grammar's clause about a statement that owes an element
@@ -24,14 +30,19 @@ pub struct PolicyStatementLocation {
     /// action, and otherwise the first the statement carries. `None` for a statement naming
     /// none, which the grammar refuses before any of this is read.
     pub action: Option<String>,
-    /// The `Sid` the statement is named by, when it states one.
-    pub sid: Option<String>,
+    /// The statement itself, as a `<Detail>` calls it ([`policy_statement_name`]): the `Sid` it
+    /// states, or the placeholder minted from its position when it states none.
+    pub statement: String,
 }
 
 impl PolicyStatementLocation {
-    /// Where `statement` is: the first `Action` it names, and its `Sid`.
+    /// Where the statement at `index` of the submitted document is: the first `Action` it
+    /// names, and the name a `<Detail>` calls that statement by.
     #[must_use]
-    pub fn of(statement: &::serde_json::Map<String, ::serde_json::Value>) -> Self {
+    pub fn of(
+        statement: &::serde_json::Map<String, ::serde_json::Value>,
+        index: usize,
+    ) -> Self {
         Self {
             action: statement
                 .get(ACTION_ELEMENT)
@@ -39,10 +50,12 @@ impl PolicyStatementLocation {
                 .unwrap_or_default()
                 .first()
                 .cloned(),
-            sid: statement
-                .get("Sid")
-                .and_then(::serde_json::Value::as_str)
-                .map(ToString::to_string),
+            statement: policy_statement_name(
+                statement
+                    .get(SID_ELEMENT)
+                    .and_then(::serde_json::Value::as_str),
+                index,
+            ),
         }
     }
 
@@ -56,20 +69,58 @@ impl PolicyStatementLocation {
         }
     }
 
-    /// The `<Detail>` of the refusal: the action and the statement, both as the submitted
-    /// document spells them. A statement that states no `Sid` has no name to quote, so the
-    /// quoted name is empty — which is what says the statement the caller has to change
-    /// states none of its own.
+    /// The `<Detail>` of a refusal about one ACTION of the statement: the action and the
+    /// statement, the action as the submitted document spells it and the statement as a
+    /// `<Detail>` names it.
     #[must_use]
     pub fn detail(&self) -> String {
         let action = self.action.as_deref().unwrap_or_default();
-        let sid = self.sid.as_deref().unwrap_or_default();
-        format!("{ACTION_ELEMENT} \"{action}\" in Statement \"{sid}\"")
+        format!(
+            "{ACTION_ELEMENT} \"{action}\" in Statement \"{}\"",
+            self.statement
+        )
+    }
+
+    /// The `<Detail>` of a refusal about an ELEMENT the statement OWES: the statement and the
+    /// element it does not state.
+    ///
+    /// A refusal about a missing element cannot be located the way one about an action is:
+    /// there is no faulted value to quote, and the statement may state no action either — so
+    /// what this `<Detail>` carries is the statement's own name and the element.
+    #[must_use]
+    pub fn missing_element(&self, element: &str) -> String {
+        format!(
+            "Statement \"{}\" is missing \"{element}\" element",
+            self.statement
+        )
     }
 }
 
 /// The `Action` element, as a `<Detail>` names it.
 pub const ACTION_ELEMENT: &str = "Action";
+
+/// The name a `<Detail>` calls one statement of a submitted policy by: the `Sid` it states, and
+/// — for a statement that states none — the placeholder S3 mints from the statement's POSITION
+/// in the document ([`NO_ID_PLACEHOLDER_PREFIX`] and the index, counted from zero).
+///
+/// A statement is named by its `Sid` ("you can provide a `Sid` (statement ID) as an optional
+/// identifier for the policy statement", the IAM policy language's own grammar), so a document
+/// whose statements state none leaves a refusal nothing to quote — which is why S3 names such a
+/// statement by where it is instead, and why the placeholder counts the statements as the
+/// document writes them.
+#[must_use]
+pub fn policy_statement_name(sid: Option<&str>, index: usize) -> String {
+    match sid.filter(|sid| !sid.is_empty()) {
+        Some(sid) => sid.to_string(),
+        None => format!("{NO_ID_PLACEHOLDER_PREFIX}{index}"),
+    }
+}
+
+/// What S3 names a statement stating no `Sid` by, before the statement's own position.
+const NO_ID_PLACEHOLDER_PREFIX: &str = "NO_ID-";
+
+/// The element a statement states its own name under.
+const SID_ELEMENT: &str = "Sid";
 
 /// The PRINCIPAL a policy-document refusal is about, as its `<Detail>` names it: the principal
 /// TYPE the value stands under, and the value itself.

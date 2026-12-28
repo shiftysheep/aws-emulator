@@ -198,6 +198,15 @@ pub struct HeldRecord {
     pub issued_secs: i64,
 }
 
+/// The requirement a refusal states for a value outside `BalanceType`'s declared set: the
+/// framework's own enum sentence over that set, with the values listed in the order this front
+/// door walks its table of them rather than the order the model declares them in — which is the
+/// order this service's recorded refusals show
+/// (`smithy_query(query="shape",shape="BalanceType")` declares `INVOICES_DUE`,
+/// `INVOICES_PAST_DUE` and `OUTSTANDING_CREDIT_MEMOS`).
+pub const BALANCE_TYPE_SET: &str = "Member must satisfy enum value set: [INVOICES_PAST_DUE, \
+                                    OUTSTANDING_CREDIT_MEMOS, INVOICES_DUE]";
+
 /// The wire error code of a failure payload: the last segment of its `__type`.
 pub fn error_code(payload: &Value) -> String {
     payload

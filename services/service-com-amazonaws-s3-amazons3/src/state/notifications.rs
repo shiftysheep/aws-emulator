@@ -1882,12 +1882,23 @@ impl DestinationRejection {
     ///
     /// A LAMBDA destination reads the same for either rejection
     /// ([`super::function_invoke_detail`] says why), and names the function the reference
-    /// pointed at; a queue and a topic are told apart by WHICH of the three questions failed.
+    /// pointed at. A TOPIC reads the same for the two rejections that are about REACHING it,
+    /// for the same shape of reason: S3 validates such a destination by publishing a test
+    /// notification to it, and Amazon SNS answers a publication to a topic it does not hold
+    /// with an AUTHORIZATION failure rather than a not-found — it discloses to no publisher
+    /// whether a topic exists — so what the test publication learns about an absent topic is
+    /// the same thing it learns about one whose policy forbids the publication, and S3 states
+    /// the one sentence for both. A QUEUE is the destination that keeps the two apart: S3
+    /// READS the queue's attributes, and Amazon SQS answers a read of a queue it does not hold
+    /// with its own not-found, so the absence is a fact S3 has and reports.
     fn detail(self, destination: super::NotificationDestination, arn: &str) -> String {
         if destination == super::NotificationDestination::LambdaFunction {
             return super::function_invoke_detail(arn);
         }
         match self {
+            Self::Absent if destination == super::NotificationDestination::Topic => {
+                super::destination_permissions_detail(destination)
+            }
             Self::Absent => super::destination_absent_detail(destination),
             Self::Unpermitted => super::destination_permissions_detail(destination),
             Self::Unencryptable => super::destination_encryption_detail(destination),
@@ -2611,11 +2622,101 @@ mod tests {
         }
     }
 
-    /// Which refusals a publication OUTLIVES, by the status the destination's own service
-    /// answered with: one row per status the rule names as "not yet", one per neighbouring
-    /// status that is a final answer — among them the `501` an emulated service answers for an
-    /// operation it does not implement, which is why the fault class is named rather than taken
-    /// as every status at or above 500.
+    /// The per-destination DETAIL a destination-validation refusal carries, over every
+    /// destination kind beside every way one fails to take the publication.
+    ///
+    /// The rule the rows span: the detail states what S3 LEARNED about that destination, so a
+    /// kind whose checks give S3 two different facts reads two sentences and one whose checks
+    /// give it the same fact twice reads one. A QUEUE is read through its attributes, and
+    /// Amazon SQS answers a read of a queue it does not hold with its own not-found, so the
+    /// absence is a fact of its own. A TOPIC is validated by publishing to it, and Amazon SNS
+    /// answers a publication to a topic it does not hold with an authorization failure rather
+    /// than a not-found, so an absent topic and a forbidden one are one fact. A FUNCTION is
+    /// judged by one check — whether S3 may invoke it — so every way it fails reads alike, and
+    /// the reference it named follows the sentence.
+    ///
+    /// The sentences are written out here rather than read from the functions under test, so
+    /// this pins the wording and not just the mapping.
+    #[test]
+    fn the_detail_states_what_the_destination_let_s3_learn_about_it() {
+        let function = "arn:aws:lambda:us-east-1:000000000000:function:on-object";
+        let queue = "arn:aws:sqs:us-east-1:000000000000:object-events";
+        let topic = "arn:aws:sns:us-east-1:000000000000:object-events";
+        // (case, the destination kind, the ARN it arrived as, how it failed, the detail)
+        let rows: &[(&str, super::super::NotificationDestination, &str, DestinationRejection, String)] = &[
+            (
+                "a queue its own service does not hold",
+                super::super::NotificationDestination::Queue,
+                queue,
+                DestinationRejection::Absent,
+                "The destination queue does not exist".to_string(),
+            ),
+            (
+                "a queue whose policy grants S3 nothing",
+                super::super::NotificationDestination::Queue,
+                queue,
+                DestinationRejection::Unpermitted,
+                "Permissions on the destination queue do not allow S3 to publish notifications \
+                 from this bucket"
+                    .to_string(),
+            ),
+            (
+                "a queue whose messages cannot be sealed",
+                super::super::NotificationDestination::Queue,
+                queue,
+                DestinationRejection::Unencryptable,
+                "The message to the SSE queue could not be encrypted using KMS".to_string(),
+            ),
+            (
+                "a topic its own service does not hold",
+                super::super::NotificationDestination::Topic,
+                topic,
+                DestinationRejection::Absent,
+                "Permissions on the destination topic do not allow S3 to publish notifications \
+                 from this bucket"
+                    .to_string(),
+            ),
+            (
+                "a topic whose policy grants S3 nothing",
+                super::super::NotificationDestination::Topic,
+                topic,
+                DestinationRejection::Unpermitted,
+                "Permissions on the destination topic do not allow S3 to publish notifications \
+                 from this bucket"
+                    .to_string(),
+            ),
+            (
+                "a topic whose messages cannot be sealed",
+                super::super::NotificationDestination::Topic,
+                topic,
+                DestinationRejection::Unencryptable,
+                "The message to the SSE topic could not be encrypted using KMS".to_string(),
+            ),
+            (
+                "a function that is not there",
+                super::super::NotificationDestination::LambdaFunction,
+                function,
+                DestinationRejection::Absent,
+                format!("Not authorized to invoke function [{function}]"),
+            ),
+            (
+                "a function whose policy grants S3 nothing",
+                super::super::NotificationDestination::LambdaFunction,
+                function,
+                DestinationRejection::Unpermitted,
+                format!("Not authorized to invoke function [{function}]"),
+            ),
+        ];
+        for (case, destination, arn, rejection, expected) in rows {
+            let stated = rejection.detail(*destination, arn);
+            assert_eq!(
+                &stated, expected,
+                "case {case:?}: expected the detail {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+
     #[test]
     fn a_publication_outlives_only_the_refusals_that_can_pass() {
         let rows: &[(u16, bool)] = &[

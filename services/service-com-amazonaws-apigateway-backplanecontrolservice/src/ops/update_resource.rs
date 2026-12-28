@@ -105,6 +105,16 @@ const INVALID_PATH: InvalidPathRefusal = InvalidPathRefusal::PathOpAndSupported(
 // service and `path` is derived from the parent chain, so neither is patchable; a
 // resource's methods are changed through the `Method` operations.
 
+/// The `BadRequestException` message for a `/parentId` naming the resource itself or one of
+/// its own descendants.
+///
+/// A resource's `parentId` is "the parent resource's identifier" (`Resource$parentId`) and
+/// every resource of an API hangs off its root, so a move INTO the subtree being moved would
+/// leave that subtree reachable from nothing but itself. API Gateway states the refusal as
+/// ENTIRELY FIXED TEXT about the shape the tree would take: no identifier of the request is
+/// echoed back.
+pub const RESOURCES_CANNOT_BE_CYCLICAL: &str = "Resources cannot be cyclical.";
+
 /// Refuse a path part that another child of `parent_id` already holds: two siblings with
 /// one segment would share a path, and a path is what routes a request.
 fn refuse_sibling_clash(
@@ -195,10 +205,9 @@ fn apply_patch(
             // descendants: that would cut the subtree off the API's root and leave it
             // with no path at all.
             if api.descendant_ids(resource_id).contains(&parent_id) {
-                return Err(PatchFailure::BadRequest(format!(
-                    "{} must not name the resource itself or one of its descendants: {parent_id}",
-                    patch.path
-                )));
+                return Err(PatchFailure::BadRequest(
+                    RESOURCES_CANNOT_BE_CYCLICAL.to_string(),
+                ));
             }
             let path_part = current.path_part.clone().unwrap_or_default();
             refuse_sibling_clash(api, resource_id, &parent_id, &path_part)?;

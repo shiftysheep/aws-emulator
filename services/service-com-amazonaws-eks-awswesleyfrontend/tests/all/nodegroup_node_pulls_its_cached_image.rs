@@ -457,7 +457,11 @@ fn manifest(row: &Row, image: &str) -> Value {
 
 /// The events the cluster recorded about `pod`, as a client asks for them: the namespace's
 /// collection narrowed by the field the API server indexes an event's object by.
-async fn pod_events(config: &Kubeconfig, case: &str, pod: &str) -> Vec<Value> {
+///
+/// Reachable from the sibling suites of this test binary, so a suite that reads what a
+/// kubelet recorded about a pod's pull reads it through this one call rather than through a
+/// copy of it.
+pub(crate) async fn pod_events(config: &Kubeconfig, case: &str, pod: &str) -> Vec<Value> {
     let answered = dial(
         config,
         case,

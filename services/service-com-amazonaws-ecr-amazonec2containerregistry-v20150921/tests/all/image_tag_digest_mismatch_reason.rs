@@ -40,17 +40,26 @@ const BATCH_OPERATIONS: [&str; 2] = ["BatchGetImage", "BatchDeleteImage"];
 /// The tags differ in form and length, because the rule is about the entry's two members
 /// disagreeing and not about how either is spelled.
 const STORED: [(Option<&str>, &str); 5] = [
-    (Some("v1"), r#"{"schemaVersion":2,"image":"one"}"#),
+    (
+        Some("v1"),
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"one"}"#,
+    ),
     (
         Some("release-2024.09_rc.1"),
-        r#"{"schemaVersion":2,"image":"two"}"#,
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"two"}"#,
     ),
-    (Some("a"), r#"{"schemaVersion":2,"image":"three"}"#),
+    (
+        Some("a"),
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"three"}"#,
+    ),
     (
         Some("SHA256-LOOKING-BUT-A-TAG"),
-        r#"{"schemaVersion":2,"image":"four"}"#,
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"four"}"#,
     ),
-    (None, r#"{"schemaVersion":2,"image":"five"}"#),
+    (
+        None,
+        r#"{"schemaVersion":2,"layers":[{"size":1}],"image":"five"}"#,
+    ),
 ];
 
 /// A tag at the longest length `ImageTag` admits (`@length(min: 1, max: 300)`), so a row

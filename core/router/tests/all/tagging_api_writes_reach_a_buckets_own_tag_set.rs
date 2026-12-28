@@ -426,14 +426,21 @@ fn discovered(answer: &Value) -> BTreeMap<String, BTreeMap<String, String>> {
 }
 
 /// Run `body` on a thread with the stack the whole router's assembly needs.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(name: &str, body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(body)
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the suite thread must not panic");
+    fn driven(name: &str, body: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(body)
+            .expect("spawn the sized thread")
+            .join()
+            .expect("the suite thread must not panic");
+    }
+    driven(name, Box::new(body));
 }
 
 /// One tagging path onto a bucket: what S3's own API seeded, what this API upserts, what it

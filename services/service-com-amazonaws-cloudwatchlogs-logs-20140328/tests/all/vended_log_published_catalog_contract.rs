@@ -316,21 +316,32 @@ const RECORDS: &[Record] = &[
         log_type: "ALB_CONNECTION_LOGS",
         resource_type: "loadbalancer",
         fields: &[
+            ("type", true),
+            ("version", true),
             ("time", true),
-            ("client_ip", true),
-            ("client_port", true),
-            ("listener_port", true),
-            ("tls_protocol", true),
-            ("tls_cipher", true),
-            ("tls_handshake_latency", true),
-            ("leaf_client_cert_subject", true),
-            ("leaf_client_cert_validity", true),
-            ("leaf_client_cert_serial_number", true),
-            ("tls_verify_status", true),
-            ("conn_trace_id", true),
-            ("tls_keyexchange", true),
             ("elb", true),
-            ("ip_address", true),
+            ("listener", true),
+            ("client_port", true),
+            ("destination_port", true),
+            ("connection_time", true),
+            ("tls_handshake_time", true),
+            ("received_bytes", true),
+            ("sent_bytes", true),
+            ("incoming_tls_alert", true),
+            ("chosen_cert_arn", true),
+            ("chosen_cert_serial", true),
+            ("tls_cipher", true),
+            ("tls_protocol_version", true),
+            ("tls_keyexchange", true),
+            ("domain_name", true),
+            ("alpn_fe_protocol", true),
+            ("alpn_be_protocol", true),
+            ("alpn_client_preference_list", true),
+            ("tls_connection_creation_time", true),
+            ("tls_verify_status", false),
+            ("leaf_client_cert_subject", false),
+            ("leaf_client_cert_validity", false),
+            ("leaf_client_cert_serial_number", false),
         ],
     },
 ];
@@ -512,13 +523,14 @@ async fn a_published_sender_is_in_the_catalogue_with_its_destinations_packaging(
 async fn one_senders_templates_are_published_in_the_order_the_sender_publishes_them() {
     let logs = Logs::new();
 
-    // EventBridge vends the two log types the `logType` member's catalogue names from either of
-    // two kinds of resource, and publishes the error logs of each kind before the info logs of
-    // either; between them it publishes the TRACES of its newer event-bus resource, of the
-    // publisher that puts events on a bus and of the subscriber that receives from one, each
-    // delivered to the trace destination alone:
+    // EventBridge vends the two log types the `logType` member's catalogue names from its kinds of
+    // resource, publishing the info logs of its EVENT SOURCE first, then the error logs of each
+    // kind of resource before the info logs of either; between them it publishes the TRACES of its
+    // newer event-bus resource, of the publisher that puts events on a bus and of the subscriber
+    // that receives from one, each delivered to the trace destination alone:
     // (log type, resource type, destination types) in published order.
-    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 7] = [
+    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 8] = [
+        ("INFO_LOGS", "event-sourcev2", &RECORD_DESTINATION_TYPES),
         ("ERROR_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
         ("ERROR_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
         ("TRACES", "event-busv2", &TRACE_DELIVERY_ONLY),

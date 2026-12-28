@@ -479,33 +479,13 @@ fn requested_grants(
     if let Some(policy) = policy {
         // The published ACL schema names the resource's OWNER in the document beside its
         // grants, and the model leaves `AccessControlPolicy$Owner` optional, so a body that
-        // omits it is a document that does not validate — the store owns that rule
+        // omits it — or that names an account which does not own the bucket, since an ACL
+        // grants permissions and does not transfer the bucket — is a document that does not
+        // validate: the store owns that rule
         // ([`crate::state::validate_acl_policy_owner`]), as it owns every other rule an ACL
         // is judged by, and the bucket's ACL is left exactly as it was.
         let owner_id = policy.owner.as_ref().and_then(|owner| owner.id.as_deref());
         crate::state::validate_acl_policy_owner(owner_id).map_err(refusal)?;
-
-        // An ACL grants permissions; it does not transfer the bucket. The owner a reader
-        // reports is always the account that created it, so a policy naming a DIFFERENT
-        // owner is refused rather than applied with its own owner quietly dropped.
-        if let Some(id) = policy
-            .owner
-            .as_ref()
-            .and_then(|owner| owner.id.as_deref())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            if id != crate::state::canonical_user_id() {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
-                    format!(
-                        "AccessControlPolicy.Owner.ID names {id:?}, which does not own this \
-                         bucket; an ACL cannot change a bucket's owner"
-                    ),
-                ));
-            }
-        }
 
         // `Grant$Grantee` and `Grant$Permission` are both OPTIONAL in the model
         // (`smithy_query(query="shape",shape="Grant")`), so a body can carry a `Grant`

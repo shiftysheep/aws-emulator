@@ -439,9 +439,9 @@ async fn disabling_deprecation_takes_the_date_away_whatever_the_image_carried() 
 // What a request may ask for
 // ---------------------------------------------------------------------------
 
-/// The two published upper limits bound the date: a request ON the limit is served and one a
-/// minute past it is refused, with the limit that holds decided by the image — 10 years from
-/// now for a private AMI, 2 years from the creation date for a public one.
+/// The two published upper limits bound the date: a request ON the limit is served and one
+/// past it is refused, with the limit that holds decided by the image — 10 years from now for
+/// a private AMI, 2 years from the creation date for a public one.
 #[tokio::test]
 async fn the_published_upper_limits_bound_the_date_a_request_may_name() {
     let (router, engine) = super::ec2_query::emulator();
@@ -453,10 +453,18 @@ async fn the_published_upper_limits_bound_the_date_a_request_may_name() {
     let public_limit = plus_years(created_at, MAX_PUBLIC_IMAGE_DEPRECATION_YEARS);
     let private_limit = plus_years(base, MAX_IMAGE_DEPRECATION_YEARS);
 
-    // Rows: each published bound, and one minute past each.
+    // Rows: each published bound, and one past each. How far past differs by WHAT the bound
+    // is measured from. The public bound is measured from the image's creation date, which
+    // this test fixes, so a minute past it is a minute past it however long the host takes to
+    // get here. The private bound is measured from the instant of the CALL, so it moves
+    // forward with the clock while the row waits to be made: a row that must land past it is
+    // laid out a day past it, which no scheduling delay can close, while the row that must
+    // land ON it is safe at exactly the limit — a later call only moves that bound further
+    // out, and the row stays inside it. So neither row's verdict depends on how fast the host
+    // runs.
     let cases: [(&str, bool, i64, bool); 4] = [
         ("a private AMI, on the ten-year limit", false, private_limit, true),
-        ("a private AMI, a minute past it", false, private_limit + 60, false),
+        ("a private AMI, a day past it", false, private_limit + SECONDS_PER_DAY, false),
         ("a public AMI, two years from its creation date", true, public_limit, true),
         ("a public AMI, a minute past that", true, public_limit + 60, false),
     ];

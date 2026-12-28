@@ -306,14 +306,16 @@ async fn one_name_is_its_own_term_in_each_glossary() {
     );
 }
 
-/// A create carrying the SAME `ClientToken`, glossary and `Name` as one already served is
-/// the retry of that request: it is answered with the record the first create wrote —
-/// identifier included — and no second record is stored.
+/// RULE: a term's NAME is its identity within its glossary, so a create under a name that
+/// glossary already holds is refused with the modelled `AlreadyExistsException` whatever
+/// `ClientToken` it carries — a create repeating the token of the term already stored included.
+/// The stored record is left exactly as the first create wrote it and no second record is
+/// minted.
 ///
-/// The rows differ along what the first create carried beside the token: neither
+/// The rows differ along what the repeated create carries beside the token: neither
 /// description, one, both, and a token at the modelled length bound.
 #[tokio::test]
-async fn a_retry_carrying_the_creates_own_token_reports_the_stored_term() {
+async fn a_create_repeating_its_own_token_is_refused_on_the_name() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
     let glossary_id = glossary(&router, "RetriedGlossary").await;
@@ -355,19 +357,23 @@ async fn a_retry_carrying_the_creates_own_token_reports_the_stored_term() {
 
         let created = ok(&router, "CreateGlossaryTerm", &request).await;
         let id = term_id(case, &created);
+        let before = get_term(&router, &id).await;
 
-        let retried = ok(&router, "CreateGlossaryTerm", &request).await;
+        let (status, body) = call(&router, "CreateGlossaryTerm", &request).await;
         assert_eq!(
-            retried, created,
-            "case {case}: a retry must report the term the create stored; expected \
-             {created}, got {retried}"
+            status, 400,
+            "case {case}: a repeated create must be refused, got {status} with {body}"
+        );
+        assert!(
+            error_code(&body).contains("AlreadyExistsException"),
+            "case {case}: expected AlreadyExistsException, got {body}"
         );
 
         let read = get_term(&router, &id).await;
         assert_eq!(
-            read.get("Id").and_then(Value::as_str),
-            Some(id.as_str()),
-            "case {case}: the identifier the create minted must still resolve, got {read}"
+            read, before,
+            "case {case}: a refused create must leave the stored term as it was; expected \
+             {before}, got {read}"
         );
     }
 
@@ -376,7 +382,8 @@ async fn a_retry_carrying_the_creates_own_token_reports_the_stored_term() {
     assert_eq!(
         stored,
         cases.len(),
-        "case every row: a retry must store no second record; expected {} terms, got {stored}",
+        "case every row: a repeated create must store no second record; expected {} terms, got \
+         {stored}",
         cases.len()
     );
 }

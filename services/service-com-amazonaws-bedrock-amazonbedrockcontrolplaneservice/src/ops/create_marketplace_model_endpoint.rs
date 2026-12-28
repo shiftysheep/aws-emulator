@@ -183,7 +183,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // endpoint acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("modelSourceIdentifier", &input.model_source_identifier),
+            crate::state::token_member("endpointConfig", &input.endpoint_config),
+            crate::state::token_member("acceptEula", &input.accept_eula),
+            crate::state::token_member("endpointName", &input.endpoint_name),
+            crate::state::token_member("tags", &input.tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for an endpoint this token has not
+        // been used for, so it is refused rather than answered with the endpoint the first
+        // request minted; a token whose endpoint is gone names none, so it is bound to nothing
+        // and mints again.
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         let replayed = input
             .client_request_token
             .as_ref()
@@ -194,6 +211,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .cloned();
         if let Some(minted) = replayed {
+            if store.marketplace_model_endpoints.contains_key(&minted) {
+                if let Some(changed) = store.create_request_bindings.changed_members(
+                    Self::NAME,
+                    &region,
+                    input.client_request_token.as_deref(),
+                    &bound_members,
+                ) {
+                    return Err(CreateMarketplaceModelEndpointErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(crate::state::token_bound_to_another_request_message(
+                                Self::NAME,
+                                &changed,
+                            )),
+                        },
+                    )
+                    .into());
+                }
+            }
             if let Some(existing) = store.marketplace_model_endpoint(&minted, now) {
                 return Ok(CreateMarketplaceModelEndpointOutput {
                     marketplace_model_endpoint: crate::state::marketplace_model_endpoint_view(
@@ -260,7 +295,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .marketplace_endpoint_create_tokens
-                .insert((region, token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store
             .marketplace_model_endpoints

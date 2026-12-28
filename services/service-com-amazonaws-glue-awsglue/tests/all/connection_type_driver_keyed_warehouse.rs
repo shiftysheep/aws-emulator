@@ -395,8 +395,8 @@ struct StoredCredentialRow {
     required: bool,
 }
 
-/// One row per kind of credential a connection may carry: three types reached with credentials
-/// the connector itself defines the keys of — one whose row records that a create names the
+/// One row per kind of credential a connection may carry: four types reached with credentials
+/// the connector itself defines the keys of — two whose rows record that a create names the
 /// secret, and two whose rows do not, so the requirement is read as the connector's own data
 /// and not as a consequence of how it authenticates — beside types that admit an authorization
 /// server's token, an account's own credentials, both, or an account of the engine's own.
@@ -412,9 +412,9 @@ const STORED_CREDENTIAL_ROWS: &[StoredCredentialRow] = &[
         required: false,
     },
     StoredCredentialRow {
-        case: "a product the catalog already published with a credential of its own",
+        case: "a product whose row records that a create names the secret for its own credentials",
         connection_type: "DATADOG",
-        required: false,
+        required: true,
     },
     StoredCredentialRow {
         case: "a product reached with the bearer token its own connector defines the key of",
@@ -464,8 +464,8 @@ async fn the_secret_is_due_of_every_create_of_the_connector_whose_row_records_it
         );
         assert_eq!(
             secret["Validations"][0]["Description"].as_str(),
-            Some("Entry must be in IAM ARN format"),
-            "case {case:?}: the secret states the form of an ARN of this cloud, got {secret}"
+            Some("Entry must be in SecretsManager ARN format"),
+            "case {case:?}: the secret states the form of a secret's own ARN, got {secret}"
         );
     }
 

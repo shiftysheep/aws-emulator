@@ -97,6 +97,11 @@ const raise = function (message, errorType, data, errorInfo) {
     }
     error.data = data;
     error.errorInfo = errorInfo;
+    // The marker that tells an error the handler REPORTED through this helper apart from an
+    // exception that escaped it. A handler that reports one has refused the CALL it was
+    // given, so the host answers it as the handler's own decision rather than as a run that
+    // produced nothing ([`raised`]).
+    error.__appsyncReportedError = true;
     throw error;
 };
 export const util = {
@@ -142,9 +147,10 @@ pub enum HandlerRun {
     /// The handler did not return: it raised, the module did not compile or load, or one of
     /// this module's bounds stopped it. The text is what the engine (or the bound) said.
     Failed(String),
-    /// The handler VETOED the call: it answered an error of its own about the whole call
-    /// rather than about one event of it, so nothing of the batch is served and the CALL is
-    /// refused. The text is the sentence the handler stated.
+    /// The handler VETOED the call: it reported an error of its own about the whole call
+    /// rather than about one event of it — it raised through `util.error`, or it answered with
+    /// a top-level error ([`super::integration`]) — so nothing of the batch is served and the
+    /// CALL is refused. The text is the sentence the handler stated, as the handler worded it.
     ///
     /// Told apart from [`Self::Failed`], which is a run that produced no answer at all: a veto
     /// is an answer, and the application's own decision about the call.
@@ -262,10 +268,53 @@ fn evaluate_in(
     };
     let returned = match handler.call::<_, Value<'_>>((argument,)).catch(ctx) {
         Ok(returned) => returned,
-        Err(caught) => return HandlerRun::Failed(caught.to_string()),
+        Err(caught) => return raised(&caught),
     };
     read_returned(ctx, &returned)
 }
+
+/// What a handler that RAISED came to.
+///
+/// An error the handler REPORTED through the runtime's own `util.error` — which is how an
+/// application refuses a call it was given — is the handler's own decision about the WHOLE
+/// call: it is answered as a veto ([`HandlerRun::Vetoed`]) carrying the sentence the handler
+/// passed the helper, as the handler worded it, with nothing of the engine's own rendering of
+/// the raise around it. Which raise it was is read off the marker the helper puts on the error
+/// ([`REPORTED_ERROR_MARKER`]), so a handler that catches such an error and returns all the
+/// same is answered by what it returned.
+///
+/// Every other raise — an error the handler threw itself, one the engine raised in it — is a
+/// run that produced no answer at all ([`HandlerRun::Failed`]), reported as the engine worded
+/// it.
+fn raised(caught: &::rquickjs::CaughtError<'_>) -> HandlerRun {
+    let ::rquickjs::CaughtError::Exception(exception) = caught else {
+        return HandlerRun::Failed(caught.to_string());
+    };
+    let reported = exception
+        .get::<_, Option<bool>>(REPORTED_ERROR_MARKER)
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if !reported {
+        return HandlerRun::Failed(caught.to_string());
+    }
+    let sentence = exception.message().unwrap_or_default();
+    // The sentence is a value the handler HANDS BACK, so it is held to the ceiling the document
+    // it returns is ([`RUN_RESULT_BYTES`]): one past that is a run that spent more than it may
+    // rather than a refusal this host carries into an answer.
+    if sentence.len() > RUN_RESULT_BYTES {
+        return HandlerRun::Failed(format!(
+            "the handler reported more than {RUN_RESULT_BYTES} bytes"
+        ));
+    }
+    HandlerRun::Vetoed(sentence)
+}
+
+/// The marker `util.error` puts on the error it raises ([`UTILS_MODULE_SOURCE`]), which tells
+/// an error the handler REPORTED through that helper apart from an exception that escaped the
+/// handler. The same marker the APPSYNC_JS sandbox's own helpers raise with
+/// (`crate::ops::evaluate_code::appsync_js`), so one name means one thing in this process.
+const REPORTED_ERROR_MARKER: &str = "__appsyncReportedError";
 
 /// What the handler returned, as a document: `null` for a handler that returned nothing,
 /// and a failure for one whose value cannot be rendered or is larger than
@@ -528,15 +577,12 @@ mod tests {
 
     #[test]
     fn a_handler_that_does_not_return_is_a_failed_run() {
-        // The rows span the ways a run fails: the handler raises through `util.error`, it
-        // throws on its own, the code does not compile, and it imports a module no
-        // resolver of this engine answers.
+        // The rows span the ways a run fails: the handler throws an error of its own, the code
+        // does not compile, it imports a module no resolver of this engine answers, and a
+        // recursion with no base case. A handler that REPORTED an error through `util.error`
+        // is not one of them: that is the handler's own refusal of the call
+        // ([`a_handler_that_reports_an_error_vetoes_the_whole_call`]).
         let cases: &[(&str, &str)] = &[
-            (
-                "util.error",
-                "import { util } from '@aws-appsync/utils';\n\
-                 export function onPublish(ctx) { util.error('no', 'Refused') }",
-            ),
             (
                 "a thrown error",
                 "export function onPublish(ctx) { throw new Error('no') }",
@@ -584,22 +630,96 @@ mod tests {
             (
                 "a raise through the bare name",
                 "export function onPublish(ctx) { util.error('no', 'Refused') }",
-                HandlerRun::Failed(String::new()),
+                HandlerRun::Vetoed("no".to_string()),
             ),
         ];
         for (case, code, expected) in cases {
             let answer = publish(code, json!({"events": []}));
-            match expected {
-                HandlerRun::Failed(_) => assert!(
-                    matches!(answer, HandlerRun::Failed(_)),
-                    "case {case:?}: expected a failed run, got {answer:?}"
-                ),
-                expected => assert_eq!(
-                    answer, *expected,
-                    "case {case:?}: expected {expected:?}, got {answer:?}"
-                ),
-            }
+            assert_eq!(
+                answer, *expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_handler_that_reports_an_error_vetoes_the_whole_call() {
+        // The rows span what the veto generalises over: each way the handler reaches
+        // `util.error` and each helper that reports one, each handler a namespace declares,
+        // whether the raise names a class of its own beside its sentence, a sentence the
+        // handler computed rather than wrote, one it passed nothing for — and the two answers
+        // that are NOT a veto: a handler that caught the raise and returned all the same, and
+        // one that threw an error of its own rather than reporting one.
+        let cases: &[(&str, &str, &str, HandlerRun)] = &[
+            (
+                "the module import",
+                ON_PUBLISH,
+                "import { util } from '@aws-appsync/utils';\n\
+                 export function onPublish(ctx) { util.error('publisher is not allowed') }",
+                HandlerRun::Vetoed("publisher is not allowed".to_string()),
+            ),
+            (
+                "the bare name the runtime binds, naming a class of its own",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { util.error('no room on the channel', \
+                 'Refused') }",
+                HandlerRun::Vetoed("no room on the channel".to_string()),
+            ),
+            (
+                "a sentence the handler computed from the call it was given",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { util.error('refused ' + ctx.events.length \
+                 + ' events') }",
+                HandlerRun::Vetoed("refused 2 events".to_string()),
+            ),
+            (
+                "the other helper that reports an error",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { util.appendError('appended and refused') }",
+                HandlerRun::Vetoed("appended and refused".to_string()),
+            ),
+            (
+                "a raise carrying no sentence at all",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { util.error() }",
+                HandlerRun::Vetoed(String::new()),
+            ),
+            (
+                "the subscribe handler of the same namespace",
+                ON_SUBSCRIBE,
+                "export function onSubscribe(ctx) { util.error('this channel is closed') }",
+                HandlerRun::Vetoed("this channel is closed".to_string()),
+            ),
+            (
+                "a handler that caught the raise and returned",
+                ON_PUBLISH,
+                "export function onPublish(ctx) { try { util.error('caught') } \
+                 catch (error) { } return [] }",
+                HandlerRun::Returned(json!([])),
+            ),
+        ];
+        let context = json!({
+            "events": [{"id": "1", "payload": {"m": "a"}}, {"id": "2", "payload": {"m": "b"}}],
+        });
+        for (case, function, code, expected) in cases {
+            let answer = run(code, function, &context);
+            assert_eq!(
+                answer, *expected,
+                "case {case:?}: expected {expected:?}, got {answer:?}"
+            );
+        }
+
+        // And the control: an error the handler THREW itself is no report through the
+        // runtime's helpers, so it stays a run that produced no answer.
+        let thrown = run(
+            "export function onPublish(ctx) { throw new Error('thrown, not reported') }",
+            ON_PUBLISH,
+            &context,
+        );
+        assert!(
+            matches!(thrown, HandlerRun::Failed(_)),
+            "case \"an error the handler threw itself\": expected a failed run, got {thrown:?}"
+        );
     }
 
     #[test]

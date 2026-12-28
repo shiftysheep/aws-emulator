@@ -545,6 +545,8 @@ async fn issuing_tokens_sweeps_the_records_the_clock_expired() {
             // Planted for a sign-in that names no device.
             device_key: None,
             rotated_out_at: None,
+            // Planted by no served request, so it observed no device or address.
+            activity: state::SessionActivity::unobserved(),
         };
         guard.issued_tokens.insert(
             "planted-expired".to_string(),

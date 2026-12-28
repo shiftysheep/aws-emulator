@@ -217,18 +217,29 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// ([`ec2_capacity::CAPACITY_STEP_MILLIS`]), which is sized by the same client reading the
 /// same way.
 ///
+/// It is that gap with ROOM OVER IT, not that gap exactly: a client polling a job of its own
+/// leaves SECONDS between two reads, and a WHOLE LADDER no longer than one such gap is a ladder
+/// that client can still read nothing of, because its second read lands on the terminal status
+/// whatever the statuses in between were. The ladder a job walks is a handful of these moves, so
+/// a span of a second puts the whole walk at several times that gap and leaves every status the
+/// ladder divides on the reading side of it, whichever instant inside the walk a client looks.
+///
 /// It is held BELOW the span the service that runs a job's container keeps a standalone task
-/// whose container has finished running for (the Amazon ECS crate's `CONTAINER_WORK_SPAN`):
-/// the job's end is its CONTAINER's exit, floored at one span of this clock so `RUNNING` is
-/// observable, and a span at or above that one would leave every such job ending exactly where
-/// the task stops itself — indistinguishable from a job that waited the compute plane out.
+/// whose container has finished running for (the Amazon ECS crate's `CONTAINER_WORK_SPAN`, a
+/// seconds-wide span of that service's own clock): the job's end is its CONTAINER's exit,
+/// floored at one span of this clock so `RUNNING` is observable, and a span at or above that
+/// one would leave every such job ending exactly where the task stops itself —
+/// indistinguishable from a job that waited the compute plane out.
 ///
 /// And it is held DOWN by the same client, because that client pays the span once per move of
 /// every resource its workload touches: the two creates of an estate, the ladder each job of
 /// that estate walks, the ladder of every job SERIALISED behind it, and the moves the teardown
-/// of the estate owes. A workload a client submits and then polls for is a dozen such moves, so
-/// a span of several seconds spends that client's whole budget on the control plane and leaves
-/// the work it submitted ungraded; a second is the gap between two of its reads and no more.
+/// of the estate owes. Such a workload is a couple of dozen of these moves and has to reach its
+/// last verdict inside that client's own minute, beside the hold a named wait spends and the
+/// client's own read per link — the arithmetic the two suites that own those budgets assert
+/// (`capacity_cap_serialises_two_jobs_for_a_watching_client` and the one beside it), across the
+/// cadences such a client reads at, the band those programs are written in and the jobs one
+/// capacity cap serialises, which fixes the CEILING on this span just over a second.
 pub const JOB_PHASE_MILLIS: i64 = 1_000;
 
 /// What this emulator will store for one caller, and the answer past it.

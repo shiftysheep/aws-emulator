@@ -48,7 +48,9 @@
 //! refusal wording cannot carry. Between the two stands the wire protocol's own refusal of a
 //! body carrying a value the modelled member it is bound to cannot be READ from
 //! ([`unreadable_values`]): that value broke no rule this model declares, so it is not a
-//! `ValidationException` at all.
+//! `ValidationException` at all. Behind both stands the one rule the validating walk cannot
+//! report at all, because a union's arity is decided while the request is READ and so appears
+//! in no violation list ([`union_arity`]).
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -57,6 +59,7 @@ use std::sync::Arc;
 
 pub mod authorization;
 pub mod gate;
+pub mod union_arity;
 pub mod unreadable_values;
 pub mod validation;
 
@@ -101,6 +104,8 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// `GetPaymentInstrument` is the one operation whose documentation scopes its permission to a
 /// resource ("you can scope this permission to the instrument's ARN"), so it is judged against
 /// the instrument the request names; every other operation addresses no resource of its own.
+/// `BatchGetFinancialRecord` is the one whose input reaches a union, so it is the one whose
+/// requests are judged against that union's exactly-one rule ([`union_arity`]).
 fn gates<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Vec<Gated<Eng>> {
     type Balance<Eng> = crate::ops::get_account_balance::GetAccountBalance<Eng>;
     type Records<Eng> = crate::ops::list_financial_records::ListFinancialRecords<Eng>;
@@ -112,7 +117,7 @@ fn gates<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Vec<Gated<Eng>> {
         Gated::gating::<Balance<Eng>>(Arc::clone(engine)),
         Gated::gating::<Records<Eng>>(Arc::clone(engine)),
         Gated::gating::<Record<Eng>>(Arc::clone(engine)),
-        Gated::gating::<Batch<Eng>>(Arc::clone(engine)),
+        Gated::carrying_a_union::<Batch<Eng>>(Arc::clone(engine)),
         Gated::addressing::<Instrument<Eng>>(Arc::clone(engine), gate::addressed_instrument),
         Gated::gating::<Instruments<Eng>>(Arc::clone(engine)),
     ]

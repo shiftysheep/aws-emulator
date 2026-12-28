@@ -227,9 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The entry id is this service's to assign — it is what
             // `UpdateDomainEntry` and `DeleteDomainEntry` address the entry by —
-            // so a value the request carried in it is not stored.
+            // so a value the request carried in it is not stored, and what is
+            // stored identifies the RECORDSET this entry is
+            // (`crate::state::domain_entry_id`).
             let entry = DomainEntry {
-                id: Some(store.mint_uuid()),
+                id: Some(crate::state::domain_entry_id(
+                    &domain_name,
+                    &name,
+                    &entry_type,
+                    &target,
+                    &store.mint_uuid(),
+                )),
                 name: Some(name.clone()),
                 target: Some(target.clone()),
                 is_alias: Some(is_alias),

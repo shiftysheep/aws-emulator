@@ -231,7 +231,7 @@ async fn a_status_publication_writes_no_other_generation_s_availability() {
     // Rows differ in which generation the publication addresses — the oldest, the one in
     // between, the newest — and in the availability it publishes, including the one the
     // record already carries. The expectation is the same every time: only the addressed
-    // record moves.
+    // record moves, and the image publishes the LATEST generation it still serves.
     let rows: Vec<(&str, &str, &str, Option<&str>)> = vec![
         (
             "blocking the oldest generation",
@@ -243,19 +243,19 @@ async fn a_status_publication_writes_no_other_generation_s_availability() {
             "publishing the oldest generation active again",
             oldest.as_str(),
             VERSION_STATUS_ACTIVE,
-            Some(oldest.as_str()),
+            Some(newest.as_str()),
         ),
         (
             "publishing the availability the record already carries",
             oldest.as_str(),
             VERSION_STATUS_ACTIVE,
-            Some(oldest.as_str()),
+            Some(newest.as_str()),
         ),
         (
             "publishing the generation in between",
             middle.as_str(),
             VERSION_STATUS_ACTIVE,
-            Some(middle.as_str()),
+            Some(newest.as_str()),
         ),
         (
             "blocking the newest generation",
@@ -264,8 +264,14 @@ async fn a_status_publication_writes_no_other_generation_s_availability() {
             Some(middle.as_str()),
         ),
         (
-            "blocking the generation the pointer names",
+            "blocking the generation in between as well",
             middle.as_str(),
+            VERSION_STATUS_INACTIVE,
+            Some(oldest.as_str()),
+        ),
+        (
+            "blocking the last generation it serves",
+            oldest.as_str(),
             VERSION_STATUS_INACTIVE,
             None,
         ),
@@ -305,9 +311,10 @@ async fn a_status_publication_writes_no_other_generation_s_availability() {
         }
         assert_rows_match_reads(&router, case, name, &after).await;
 
-        // "The latest active version of the MicroVM image": publishing ACTIVE makes the
-        // addressed version the latest one; taking the availability off the version the
-        // pointer names leaves the image with none.
+        // "The latest active version of the MicroVM image": the LATEST of the versions the
+        // image serves, so publishing ACTIVE adds the addressed generation to them and
+        // blocking one removes it — leaving the newest generation that is still served, and
+        // none at all once the last of them is blocked.
         assert_eq!(
             latest_active(&router, case, name).await.as_deref(),
             expected_pointer,

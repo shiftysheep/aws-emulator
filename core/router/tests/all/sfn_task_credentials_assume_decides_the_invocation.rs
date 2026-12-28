@@ -29,11 +29,8 @@
 //! bound — which end of `AssumeRole$ExternalId` the resolved value falls outside of.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -167,41 +164,13 @@ fn signed(
     }
     let built = builder.body(body).expect("a well-formed request");
     let (key_id, secret) = published();
-    let identity = Credentials::new(key_id, secret, None, None, "the published key pair").into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(signing_name)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (verb, uri) = (built.method().to_string(), built.uri().to_string());
-    let written: Vec<(String, String)> = built
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &verb,
-        &uri,
-        written
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(built.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    let mut request = built;
-    instructions.apply_to_request_http1x(&mut request);
+    let request = crate::sigv4_request_signing::signed_request(
+        built,
+        signing_name,
+        REGION,
+        key_id,
+        secret,
+    );
     let (parts, body) = request.into_parts();
     http::Request::from_parts(parts, Bytes::from(body))
 }

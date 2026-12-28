@@ -16,12 +16,14 @@
 //! loop on is the caller's own write of scenario feedback, not the fact that it asked.
 //!
 //! The scenario is addressed by the PAIR: an ARN naming no policy of this account, and an id no
-//! start minted under that policy, are refused with `ResourceNotFoundException` in the sentence
-//! this service answers each miss with, and so is a workflow that published no scenario assets
-//! at all, which is refused with the sentence that states how scenarios are produced
-//! ([`crate::state::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]). A set the caller has answered
-//! every scenario of is not a miss: `scenario` is an OPTIONAL output member, so an exhausted
-//! set is reported as the 200 carrying no scenario.
+//! start minted under that policy, are refused with `ResourceNotFoundException` — the policy in
+//! the sentence this service answers each policy miss with, the workflow in the sentence the
+//! surfaces that put a workflow to WORK answer
+//! ([`crate::state::REQUEST_BUILD_WORKFLOW_NOT_FOUND`]) — and so is a workflow that published no
+//! scenario assets at all, which is refused with the sentence that states how scenarios are
+//! produced ([`crate::state::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]). A set the caller has
+//! answered every scenario of is not a miss: `scenario` is an OPTIONAL output member, so an
+//! exhausted set is reported as the 200 carrying no scenario.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -179,7 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.build_workflow_id,
             now,
         ) else {
-            return Err(not_found(crate::state::build_workflow_not_found_message()));
+            return Err(not_found(
+                crate::state::REQUEST_BUILD_WORKFLOW_NOT_FOUND,
+            ));
         };
 
         // A build that generated no scenarios has none to report: a build of another kind, one
@@ -207,9 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The modelled 404 this operation answers for a policy, a build workflow or a scenario set
 /// this account holds none of — a scenario is addressed by the policy AND the workflow, so
 /// either half missing is "the resource was not found", as is a workflow that published no
-/// scenario assets. The wording belongs to the resource that is missing
-/// ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
-/// [`crate::state::build_workflow_not_found_message`],
+/// scenario assets. The wording belongs to the resource that is missing and to the surface
+/// that reports it ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND`],
+/// [`crate::state::REQUEST_BUILD_WORKFLOW_NOT_FOUND`],
 /// [`crate::state::AUTOMATED_REASONING_POLICY_NO_SCENARIOS`]), so a request addressing one is
 /// refused with the same sentence wherever it came from.
 fn not_found(message: &str) -> GetAutomatedReasoningPolicyNextScenarioError {

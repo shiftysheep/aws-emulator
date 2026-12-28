@@ -43,8 +43,8 @@ const MAX_RUN_ID_LENGTH: usize = 255;
 /// published bound.
 const MAX_RUN_IDS: usize = 100;
 
-/// How wide the token of a minted run id is: 32 lowercase hexadecimal characters.
-const MINTED_TOKEN_WIDTH: usize = 32;
+/// How wide the token of a minted run id is: 40 lowercase hexadecimal characters.
+const MINTED_TOKEN_WIDTH: usize = 40;
 
 /// The operations that address ONE data quality run by id, over both kinds of run.
 const SINGLE_RUN_OPERATIONS: &[&str] = &[
@@ -72,7 +72,7 @@ fn document_members(body: &Value) -> Vec<String> {
 /// The rows differ along the token behind the prefix: one nothing drew, one of capitals, one
 /// of a single character, and one that fills the member's published `length` ceiling.
 fn unminted_ids_of_the_minted_spelling() -> Vec<(&'static str, String)> {
-    let token = "0123456789abcdef0123456789abcdef";
+    let token = "0123456789abcdef0123456789abcdef01234567";
     assert_eq!(token.len(), MINTED_TOKEN_WIDTH, "a token of the minted width");
     vec![
         (

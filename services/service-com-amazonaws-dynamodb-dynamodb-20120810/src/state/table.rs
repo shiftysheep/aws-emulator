@@ -730,15 +730,16 @@ impl Table {
                 // `Key`-shaped member ([`Self::key_of_map`]) — and inside a transaction it
                 // cancels the element that carried it.
                 .ok_or_else(|| KeyRefusal::Schema(source.absent(name)))?;
-            // Read out of a member that names the key as a WHOLE, an element of the
-            // wrong type does not name this key either, so it is the same mismatch
-            // rather than a report of the declared and the supplied type.
-            if source.hides_the_type_mismatch()
-                && self
-                    .declared_type(name)
-                    .is_some_and(|declared| declared != attribute_value_type(value))
-            {
-                return Err(KeyRefusal::Schema(source.mismatch()));
+            // A key attribute whose value carries another type than the schema declares is
+            // worded by the member it was read out of ([`KeySource::mistyped`]): the members
+            // that name the key as a WHOLE state the one mismatch, an ITEM states the two
+            // types, and the item a STATEMENT spells states the attribute as one it gave no
+            // value for.
+            if let Some(declared) = self.declared_type(name) {
+                let actual = attribute_value_type(value);
+                if declared != actual {
+                    return Err(KeyRefusal::Schema(source.mistyped(name, declared, actual)));
+                }
             }
             let encoded = self
                 .key_value_worded(name, value, empty_element)
@@ -809,15 +810,9 @@ impl Table {
             if declared == actual {
                 continue;
             }
-            // Worded the way the member the value was read out of words a mistyped element:
-            // the members that name the key as a WHOLE state the one mismatch sentence, and
-            // the members that carry an ITEM state the two types
-            // ([`KeySource::hides_the_type_mismatch`]).
-            return Err(KeyRefusal::Schema(if source.hides_the_type_mismatch() {
-                source.mismatch()
-            } else {
-                RequestError::Validation(key_type_mismatch(name, declared, actual))
-            }));
+            // Worded the way the member the value was read out of words a mistyped element
+            // ([`KeySource::mistyped`]).
+            return Err(KeyRefusal::Schema(source.mistyped(name, declared, actual)));
         }
         Ok(())
     }
@@ -2470,16 +2465,16 @@ impl Table {
         let partition_window = self.partition_burst_window();
         // Whether the table's own ceiling has credit left for a request at all, which decides
         // both whether this write is admitted and WHICH ceiling a refusal names.
-        let table_has_capacity = ceiling.is_none_or(|(rate, _)| {
+        let table_has_capacity = ceiling.as_ref().is_none_or(|(rate, _)| {
             self.write_budget
-                .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
+                .has_capacity(*rate, BURST_CAPACITY_WINDOW, now)
         });
         // Whether this draw is one the table's rate does not supply in the second it arrives
         // in, which a SINGLE write is admitted and charged by its own rule ([`Shortfall`]).
-        let past_the_rate = ceiling.is_some_and(|(rate, _)| {
-            shortfall == Shortfall::SpendsTheCredit && draw_past_the_rate(rate, total)
+        let past_the_rate = ceiling.as_ref().is_some_and(|(rate, _)| {
+            shortfall == Shortfall::SpendsTheCredit && draw_past_the_rate(*rate, total)
         });
-        if let Some((rate, throttle)) = ceiling {
+        if let Some((rate, throttle)) = &ceiling {
             // What the credit admits is a request, not a size: a write arriving while the
             // ceiling still holds capacity is served and charged what it consumed, however
             // many units that is ([`CapacityBudget::has_capacity`]), and one arriving with
@@ -2495,7 +2490,7 @@ impl Table {
             // it took, and a stream of them runs the lending out and is refused from then on.
             let admitted = if past_the_rate {
                 self.write_budget.covers_borrowing(
-                    rate,
+                    *rate,
                     BURST_CAPACITY_WINDOW,
                     0.0,
                     now,
@@ -2505,7 +2500,7 @@ impl Table {
                 table_has_capacity
             };
             if !admitted {
-                return Err(throttle);
+                return Err(throttle.clone());
             }
         }
         // ...and the credit each GLOBAL secondary index the write fans out to holds at
@@ -2515,7 +2510,7 @@ impl Table {
         // of spending the table's credit a second time.
         for (name, units, rate) in &index_draws {
             if !self.index_write_admits(name, *units, *rate, now, shortfall) {
-                return Err(WriteThrottle::IndexProvisioned);
+                return Err(WriteThrottle::IndexProvisioned(name.clone()));
             }
         }
         // The partition holds the TABLE's items: an index entry this write fans out to
@@ -2531,23 +2526,23 @@ impl Table {
             // lending above carried past a spent credit is past the table's provisioning
             // whatever the partition behind its key still had left, so that is the ceiling the
             // refusal names.
-            return Err(match ceiling {
-                Some((_, throttle)) if !table_has_capacity => throttle,
+            return Err(match &ceiling {
+                Some((_, throttle)) if !table_has_capacity => throttle.clone(),
                 _ => WriteThrottle::KeyRange,
             });
         }
-        if let Some((rate, _)) = ceiling {
+        if let Some((rate, _)) = &ceiling {
             match shortfall {
                 Shortfall::SpendsTheCredit if !past_the_rate => {
                     self.write_budget
-                        .spend(rate, BURST_CAPACITY_WINDOW, total, now);
+                        .spend(*rate, BURST_CAPACITY_WINDOW, total, now);
                 }
                 // Charged the units it consumed, into a DEFICIT the rate repays: capacity that
                 // was never provisioned cannot have gone unused, so what the writes after such
                 // a draw meet is the capacity it took ahead of the refill that pays for it.
                 Shortfall::SpendsTheCredit | Shortfall::LeavesTheDeficit => {
                     self.write_budget
-                        .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
+                        .take_borrowing(*rate, BURST_CAPACITY_WINDOW, total, now);
                 }
             }
         }
@@ -2706,10 +2701,10 @@ impl Table {
         let index_draws = self.index_write_draws(capacity);
         let ceiling = self.write_ceiling();
         let partition_window = self.partition_burst_window();
-        if let Some((rate, throttle)) = ceiling {
+        if let Some((rate, throttle)) = &ceiling {
             let covered = match borrowing {
                 Borrowing::BothCeilings => self.write_budget.covers_borrowing(
-                    rate,
+                    *rate,
                     BURST_CAPACITY_WINDOW,
                     total,
                     now,
@@ -2717,12 +2712,12 @@ impl Table {
                 ),
                 Borrowing::PartitionCeiling => {
                     self.write_budget
-                        .covers_within(rate, BURST_CAPACITY_WINDOW, total, now)
+                        .covers_within(*rate, BURST_CAPACITY_WINDOW, total, now)
                 }
             };
             if !covered {
                 self.pending_throttle_events.write_turned_down(now);
-                return Err(throttle);
+                return Err(throttle.clone());
             }
         }
         // Each global secondary index lends from its own credit by the same rule, because its
@@ -2748,7 +2743,7 @@ impl Table {
                 });
             if !covered {
                 self.pending_throttle_events.write_turned_down(now);
-                return Err(WriteThrottle::IndexProvisioned);
+                return Err(WriteThrottle::IndexProvisioned(name.clone()));
             }
         }
         if !self.key_write_budgets.covers_borrowing(
@@ -2761,9 +2756,9 @@ impl Table {
             self.pending_throttle_events.write_turned_down(now);
             return Err(WriteThrottle::KeyRange);
         }
-        if let Some((rate, _)) = ceiling {
+        if let Some((rate, _)) = &ceiling {
             self.write_budget
-                .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
+                .take_borrowing(*rate, BURST_CAPACITY_WINDOW, total, now);
         }
         for (name, units, rate) in index_draws {
             self.spend_index_write(&name, units, rate, now, Shortfall::LeavesTheDeficit);
@@ -2981,8 +2976,9 @@ impl Table {
     }
 
     /// Whether this table is in on-demand (`PAY_PER_REQUEST`) capacity mode, which is what
-    /// decides which ceilings its requests are held to ([`Self::write_ceiling`]).
-    fn on_demand(&self) -> bool {
+    /// decides which ceilings its requests are held to ([`Self::write_ceiling`]) and how many
+    /// partitions a sweep of it reads ([`Self::swept_partitions`]).
+    pub(super) fn on_demand(&self) -> bool {
         self.billing_mode == BILLING_MODE_PAY_PER_REQUEST
     }
 

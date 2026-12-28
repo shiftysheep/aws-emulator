@@ -115,8 +115,12 @@
 //!   all three parts of it are read off [`crate::state::MissingResource::Hypervisor`], the
 //!   one place this service chooses how it refuses a hypervisor it holds no record of, so
 //!   this is the same answer — status, `ErrorCode` and sentence alike — every other
-//!   operation of this service that resolves a hypervisor gives (`get_hypervisor`,
-//!   `delete_hypervisor`, `update_hypervisor`).
+//!   operation of this service that resolves a hypervisor AS THE SUBJECT of the call gives
+//!   (`get_hypervisor`, `delete_hypervisor`, `update_hypervisor`), which is the scope
+//!   [`crate::state::HYPERVISOR_NOT_FOUND`] itself states and not every member carrying a
+//!   hypervisor ARN: an operation resolving one for something ELSE settles that something
+//!   else ahead of any existence lookup and answers this nowhere, as
+//!   `StartVirtualMachinesMetadataSync` and `ListVirtualMachines` do.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, which
 //!   `smithy_query(query="operation",operation="TestHypervisorConfiguration")` lists for this
 //!   operation by merging the errors this SERVICE models for every one of them, and which

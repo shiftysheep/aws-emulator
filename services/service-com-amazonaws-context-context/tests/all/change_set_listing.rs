@@ -214,6 +214,10 @@ fn seed(wire: &Wire, agent_context_id: &str, spec: Seeded, age: u64) -> String {
             access_control: spec.access_control.to_string(),
             generated_by: spec.generated_by.map(str::to_string),
             version: 1,
+            // A seeded record stands for a change set's METADATA, which is all a
+            // listing reports: "Each item is a summary of the change set, without
+            // its operations."
+            operations: Vec::new(),
             created_at,
             updated_at: created_at,
             // Nothing is owed on these records, so a read reports the status seeded

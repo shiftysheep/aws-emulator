@@ -61,7 +61,8 @@ const IMAGE_TAG: &str = "1";
 /// registry answers the fetch, not which blobs an image is built from.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":1}]}"#
 );
 
 /// An emulator carrying this service and Amazon ECR over ONE engine, as the assembled router

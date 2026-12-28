@@ -4,7 +4,7 @@
 //! the endpoint a domain published registers a snapshot repository, takes a snapshot into the
 //! Amazon S3 bucket that repository names, reads it back and deletes it.
 //!
-//! Four rules, each over a SET of inputs rather than one recorded call:
+//! Five rules, each over a SET of inputs rather than one recorded call:
 //!
 //! * a snapshot WRITES the repository's blobs into the bucket its settings name, every one of
 //!   them under the declared `base_path`, and deleting the snapshot removes exactly the blobs
@@ -19,7 +19,13 @@
 //! * the snapshot API refuses what the cluster refuses: a repository nothing registered, a
 //!   definition with no type or a type the cluster has no plugin for, settings naming no
 //!   bucket, a bucket the object store does not hold, a snapshot name the engine will not
-//!   take, a name already taken, and a snapshot the repository does not hold.
+//!   take, a name already taken, and a snapshot the repository does not hold;
+//! * a repository's blobs are its OWN: two repositories of ONE bucket write under the base path
+//!   each declared and nowhere else, so deleting a snapshot of one leaves every blob of the
+//!   other byte for byte as it was and that other snapshot still readable and still restorable
+//!   — over a table spanning the arrangements two base paths of one bucket take (two siblings
+//!   under one prefix, a repository at the bucket root beside one under a prefix, and a path
+//!   whose text is a prefix of the other's).
 //!
 //! The bucket is the one Amazon S3 itself holds in the SAME shared engine — the store
 //! `s3:CreateBucket` and `s3:PutObject` write — so what the assertions read is where a client
@@ -1163,4 +1169,338 @@ async fn the_snapshot_api_refuses_what_the_cluster_refuses() {
         "case \"a method the repository route does not take\": expected 405, got {} with {:?}",
         patched.status, patched.body
     );
+}
+
+/// One row of the two-repository table: the base paths two repositories of ONE bucket declare,
+/// the key prefixes those earn, and the indexes each snapshot copies.
+struct SharedBucketRow {
+    case: &'static str,
+    /// The base path the surviving repository declares, and the prefix its blobs live under.
+    kept_base_path: Option<&'static str>,
+    kept_prefix: &'static str,
+    /// The base path the repository whose snapshot is deleted declares, and its prefix.
+    dropped_base_path: Option<&'static str>,
+    dropped_prefix: &'static str,
+    indexes: Vec<(&'static str, Vec<(&'static str, Value)>)>,
+}
+
+/// The rows: the base-path forms two repositories of one bucket take — two siblings under one
+/// prefix, a repository at the bucket ROOT beside one under a prefix, and a path written with
+/// leading and trailing separators whose TEXT is a prefix of the other repository's — and what
+/// one snapshot copies.
+fn shared_bucket_rows() -> Vec<SharedBucketRow> {
+    vec![
+        SharedBucketRow {
+            case: "two sibling base paths under one prefix, one index of one document",
+            kept_base_path: Some("backups/kept"),
+            kept_prefix: "backups/kept/",
+            dropped_base_path: Some("backups/dropped"),
+            dropped_prefix: "backups/dropped/",
+            indexes: vec![(
+                "orders",
+                vec![("1", json!({ "title": "first order", "total": 10 }))],
+            )],
+        },
+        SharedBucketRow {
+            case: "a repository at the bucket root beside one under a prefix, two indexes",
+            kept_base_path: None,
+            kept_prefix: "",
+            dropped_base_path: Some("weekly"),
+            dropped_prefix: "weekly/",
+            indexes: vec![
+                ("orders", vec![("1", json!({ "title": "an order" }))]),
+                ("customers", vec![("c1", json!({ "title": "a customer" }))]),
+            ],
+        },
+        SharedBucketRow {
+            case: "a base path written with leading and trailing separators, whose text is a \
+                   prefix of the other repository's, three documents",
+            kept_base_path: Some("/wrapped/kept/"),
+            kept_prefix: "wrapped/kept/",
+            dropped_base_path: Some("wrapped/kept-extra"),
+            dropped_prefix: "wrapped/kept-extra/",
+            indexes: vec![(
+                "orders",
+                vec![
+                    ("1", json!({ "title": "first order" })),
+                    ("2", json!({ "title": "second order" })),
+                    ("3", json!({ "title": "third order", "total": 3 })),
+                ],
+            )],
+        },
+    ]
+}
+
+/// Every object the bucket holds, as key to the bytes that key holds — the same read seam
+/// [`keys`] and [`body_at`] use, so what is compared is what a client of Amazon S3 sees.
+fn held_objects(emulator: &Emulator, bucket: &str) -> BTreeMap<String, Vec<u8>> {
+    keys(emulator, bucket)
+        .into_iter()
+        .map(|key| {
+            let body = body_at(emulator, bucket, &key).unwrap_or_else(|| {
+                panic!("expected the listed object {key:?} of {bucket:?} to be readable")
+            });
+            (key, body)
+        })
+        .collect()
+}
+
+/// RULE: a repository's blobs are its OWN — two repositories of one bucket write under the base
+/// path each declared and nowhere else, so deleting a snapshot of one removes exactly the blobs
+/// that snapshot wrote and leaves every blob of the other byte for byte as it was, with that
+/// other snapshot still readable and still restorable.
+#[tokio::test]
+async fn a_deleted_snapshot_leaves_another_repositorys_blobs_and_snapshot_whole() {
+    let emulator = Emulator::new();
+    let domain = "shared-bucket-repos";
+    created_domain(&emulator, domain).await;
+    let kept_repository = "kept-repo";
+    let dropped_repository = "dropped-repo";
+    let kept_snapshot = "kept-1";
+    let dropped_snapshot = "dropped-1";
+
+    for (ordinal, row) in shared_bucket_rows().into_iter().enumerate() {
+        let case = row.case;
+        let bucket = format!("shared-bucket-{ordinal}");
+        given_bucket(&emulator, &bucket);
+
+        // Each row loads its own indexes, so no row reads another's documents.
+        let indexes: Vec<(String, Vec<(&str, Value)>)> = row
+            .indexes
+            .iter()
+            .map(|(index, documents)| (format!("{index}-{ordinal}"), documents.clone()))
+            .collect();
+        for (index, documents) in &indexes {
+            given_index(&emulator, domain, index, documents).await;
+        }
+        let copied = indexes
+            .iter()
+            .map(|(index, _)| index.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+
+        // The repository whose blobs must survive, and its snapshot: every object the bucket
+        // now holds is that repository's own, under the base path it declared.
+        let registered = register(
+            &emulator,
+            domain,
+            kept_repository,
+            s3_definition(&bucket, row.kept_base_path),
+        )
+        .await;
+        assert_eq!(
+            registered.status, 200,
+            "case {case:?}: expected registering {kept_repository:?} to answer 200, got {} with \
+             {:?}",
+            registered.status, registered.body
+        );
+        let kept_taken = take(
+            &emulator,
+            domain,
+            kept_repository,
+            kept_snapshot,
+            Some(json!({ "indices": copied })),
+            true,
+        )
+        .await;
+        assert_eq!(
+            (kept_taken.status, kept_taken.body["snapshot"]["state"].as_str()),
+            (200, Some("SUCCESS")),
+            "case {case:?}: expected {kept_snapshot:?} to have been copied, got {} with {:?}",
+            kept_taken.status,
+            kept_taken.body
+        );
+        let kept_uuid = kept_taken.body["snapshot"]["uuid"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let kept_objects = held_objects(&emulator, &bucket);
+        assert!(
+            !kept_objects.is_empty(),
+            "case {case:?}: expected the snapshot to have written objects into {bucket:?}, got \
+             none"
+        );
+        for key in kept_objects.keys() {
+            assert!(
+                key.starts_with(row.kept_prefix),
+                "case {case:?}: expected every object of {kept_repository:?} under {:?}, got \
+                 {key:?}",
+                row.kept_prefix
+            );
+        }
+
+        // A second repository of the SAME bucket, under its own base path: what its snapshot
+        // writes lives under that path, and the first repository's objects are untouched.
+        let registered = register(
+            &emulator,
+            domain,
+            dropped_repository,
+            s3_definition(&bucket, row.dropped_base_path),
+        )
+        .await;
+        assert_eq!(
+            registered.status, 200,
+            "case {case:?}: expected registering {dropped_repository:?} to answer 200, got {} \
+             with {:?}",
+            registered.status, registered.body
+        );
+        let dropped_taken = take(
+            &emulator,
+            domain,
+            dropped_repository,
+            dropped_snapshot,
+            Some(json!({ "indices": copied })),
+            true,
+        )
+        .await;
+        assert_eq!(
+            (
+                dropped_taken.status,
+                dropped_taken.body["snapshot"]["state"].as_str()
+            ),
+            (200, Some("SUCCESS")),
+            "case {case:?}: expected {dropped_snapshot:?} to have been copied, got {} with {:?}",
+            dropped_taken.status,
+            dropped_taken.body
+        );
+        let dropped_uuid = dropped_taken.body["snapshot"]["uuid"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_ne!(
+            dropped_uuid, kept_uuid,
+            "case {case:?}: expected each snapshot its own uuid, got {dropped_uuid:?} twice"
+        );
+        let after_both = held_objects(&emulator, &bucket);
+        let written_by_the_second: Vec<&String> = after_both
+            .keys()
+            .filter(|key| !kept_objects.contains_key(*key))
+            .collect();
+        assert!(
+            !written_by_the_second.is_empty(),
+            "case {case:?}: expected the second repository's snapshot to have written objects of \
+             its own, got only {:?}",
+            after_both.keys().collect::<Vec<_>>()
+        );
+        for key in &written_by_the_second {
+            assert!(
+                key.starts_with(row.dropped_prefix),
+                "case {case:?}: expected every object of {dropped_repository:?} under {:?}, got \
+                 {key:?}",
+                row.dropped_prefix
+            );
+        }
+        for (key, body) in &kept_objects {
+            assert_eq!(
+                after_both.get(key),
+                Some(body),
+                "case {case:?}: expected the second repository's snapshot to leave {key:?} as it \
+                 was, got {:?} bytes",
+                after_both.get(key).map(Vec::len)
+            );
+        }
+
+        // The DELETE takes out exactly the blobs the deleted snapshot wrote.
+        let deleted = rest_prefixed(
+            &emulator,
+            domain,
+            "DELETE",
+            &format!("/_snapshot/{dropped_repository}/{dropped_snapshot}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (deleted.status, deleted.body["acknowledged"].as_bool()),
+            (200, Some(true)),
+            "case {case:?}: expected the delete to be acknowledged, got {} with {:?}",
+            deleted.status,
+            deleted.body
+        );
+        let left = held_objects(&emulator, &bucket);
+        for key in left.keys() {
+            assert!(
+                !key.contains(&dropped_uuid),
+                "case {case:?}: expected no blob of the deleted snapshot to be left, got {key:?}"
+            );
+        }
+        for (key, body) in &kept_objects {
+            assert_eq!(
+                left.get(key),
+                Some(body),
+                "case {case:?}: expected {key:?} to survive the other repository's delete byte \
+                 for byte, got {:?} bytes",
+                left.get(key).map(Vec::len)
+            );
+        }
+
+        // The deleted snapshot is gone from its own repository; the other still reports its own
+        // and still restores every document it copied.
+        let gone = read_snapshots(&emulator, domain, dropped_repository, dropped_snapshot).await;
+        assert_eq!(
+            (gone.status, error_type(&gone).as_str()),
+            (404, "snapshot_missing_exception"),
+            "case {case:?}: expected the deleted snapshot to be missing, got {} with {:?}",
+            gone.status,
+            gone.body
+        );
+        let survived = read_snapshots(&emulator, domain, kept_repository, kept_snapshot).await;
+        assert_eq!(
+            (
+                survived.status,
+                survived.body["snapshots"][0]["state"].as_str()
+            ),
+            (200, Some("SUCCESS")),
+            "case {case:?}: expected the surviving snapshot to still report its copy, got {} with \
+             {:?}",
+            survived.status,
+            survived.body
+        );
+        let restored = rest_prefixed(
+            &emulator,
+            domain,
+            "POST",
+            &format!("/_snapshot/{kept_repository}/{kept_snapshot}/_restore"),
+            Some(json!({
+                "rename_pattern": "(.+)",
+                "rename_replacement": format!("restored-{ordinal}-$1"),
+            })),
+        )
+        .await;
+        assert_eq!(
+            restored.status, 200,
+            "case {case:?}: expected the restore to answer 200, got {} with {:?}",
+            restored.status, restored.body
+        );
+        for (index, documents) in &indexes {
+            let target = format!("restored-{ordinal}-{index}");
+            let counted =
+                rest_prefixed(&emulator, domain, "GET", &format!("/{target}/_count"), None).await;
+            assert_eq!(
+                (counted.status, counted.body["count"].as_i64()),
+                (200, Some(documents.len() as i64)),
+                "case {case:?}: expected the restored {target:?} to hold every copied document, \
+                 got {} with {:?}",
+                counted.status,
+                counted.body
+            );
+        }
+
+        // The repositories are re-registered per row, so the next row's bucket starts clean.
+        for repository in [kept_repository, dropped_repository] {
+            let removed = rest_prefixed(
+                &emulator,
+                domain,
+                "DELETE",
+                &format!("/_snapshot/{repository}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                removed.status, 200,
+                "case {case:?}: expected unregistering {repository:?} to answer 200, got {} with \
+                 {:?}",
+                removed.status, removed.body
+            );
+        }
+    }
 }

@@ -6,10 +6,12 @@
 //!
 //! The two rules under test, each one level above the case it was reported for:
 //!
-//! > 1. `CreateUserPoolDomain` refuses a `Domain` that is ALREADY IN USE with one fixed
-//! >    sentence — `Domain already exists.` — whichever pool holds the name (the pool the
-//! >    request itself names, or another pool of this emulator) and whichever kind of domain
-//! >    it is, because what the refusal reports is that the NAME is taken. The rejected
+//! > 1. `CreateUserPoolDomain` refuses a `Domain` that is ALREADY IN USE by WHOSE
+//! >    configuration holds it, in one fixed sentence each: the pool the request itself names
+//! >    already has that domain — `Domain already exists.` — or another pool of this emulator
+//! >    holds the name — `Domain already associated with another user pool.` — whichever kind
+//! >    of domain it is, because what a caller can act on is the association the name already
+//! >    has. The rejected
 //! >    create has no effect: the stored domain stays bound to its owning pool and `ACTIVE`.
 //! > 2. `DeleteUserPoolDomain` refuses a `UserPoolId` + `Domain` pair by what the `Domain`
 //! >    RESOLVES to, because those two sentences are the only signal that tells a caller
@@ -19,7 +21,7 @@
 //! >    name a delete took away, a value no domain could be named by — answers `No such
 //! >    domain or user pool exists.`
 //!
-//! Both sentences of rule 2 and the one sentence of rule 1 are fixed text in full: neither
+//! Both sentences of rule 2 and both sentences of rule 1 are fixed text in full: neither
 //! half of the pair appears in any of them, which each row asserts as well. The message text
 //! is recorded behaviour — the model gives `InvalidParameterException` a free-form `message`
 //! alone (`smithy_query(query="operation",operation="CreateUserPoolDomain,DeleteUserPoolDomain")`
@@ -40,8 +42,11 @@ use crate::log_delivery_configuration::{call, error_code, error_message, ok, rou
 /// The error code both refusals carry, at HTTP 400.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
-/// RULE 1's sentence: the name is taken, whichever pool holds it.
+/// RULE 1's sentence for a name the pool the request NAMES already holds.
 const DOMAIN_ALREADY_EXISTS: &str = "Domain already exists.";
+
+/// RULE 1's sentence for a name ANOTHER pool of this emulator holds.
+const DOMAIN_OF_ANOTHER_POOL: &str = "Domain already associated with another user pool.";
 
 /// RULE 2's sentence for a `Domain` that resolves to a live domain of ANOTHER pool.
 const DOMAIN_NOT_CONFIGURED: &str = "The domain is not configured for this user pool.";
@@ -112,9 +117,8 @@ async fn assert_refused(
     }
 }
 
-/// RULE 1: a `Domain` already in use is refused with the one sentence for a taken name,
-/// whichever pool holds it and whichever kind of domain it is, and the stored domain is
-/// untouched.
+/// RULE 1: a `Domain` already in use is refused with the sentence for the configuration that
+/// holds it, whichever kind of domain it is, and the stored domain is untouched.
 #[tokio::test]
 async fn a_domain_name_already_in_use_is_refused_as_a_name_that_exists() {
     let router = router();
@@ -154,18 +158,27 @@ async fn a_domain_name_already_in_use_is_refused_as_a_name_that_exists() {
             )
             .await;
 
-            // Whose configuration holds the name is what the rule generalises over: the pool
-            // that asks is the one holding it, or another pool of this emulator.
-            for (whose, asking) in [
-                ("the pool that already holds it", holder.as_str()),
-                ("another pool of this emulator", claimant.as_str()),
+            // Whose configuration holds the name is what the rule generalises over, and what
+            // each sentence reports: the pool that asks is the one holding it, or another
+            // pool of this emulator.
+            for (whose, asking, expected) in [
+                (
+                    "the pool that already holds it",
+                    holder.as_str(),
+                    DOMAIN_ALREADY_EXISTS,
+                ),
+                (
+                    "another pool of this emulator",
+                    claimant.as_str(),
+                    DOMAIN_OF_ANOTHER_POOL,
+                ),
             ] {
                 assert_refused(
                     &router,
                     &format!("{kind_case} {taken:?} asked for again by {whose}"),
                     "CreateUserPoolDomain",
                     &create_body(asking, taken, custom),
-                    DOMAIN_ALREADY_EXISTS,
+                    expected,
                 )
                 .await;
             }

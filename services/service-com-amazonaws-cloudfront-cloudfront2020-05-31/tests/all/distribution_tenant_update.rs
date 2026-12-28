@@ -40,7 +40,7 @@
 //! a client takes.
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    CUSTOMIZATION_ACTION_OVERRIDE, DOMAIN_STATUS_ACTIVE, DOMAIN_STATUS_INACTIVE,
+    CUSTOMIZATION_ACTION_OVERRIDE, DOMAIN_STATUS_INACTIVE,
     INVALID_IF_MATCH_VERSION_MESSAGE, MAX_DOMAINS_PER_TENANT, MAX_PARAMETERS_PER_TENANT,
     STATUS_DEPLOYED, STATUS_IN_PROGRESS, INVALID_DOMAIN_NAME_MESSAGE,
     VALIDATION_TOKEN_HOST_CLOUDFRONT,
@@ -177,12 +177,11 @@ async fn create_tenant(
         "case {case}: expected HTTP 201 from CreateDistributionTenant, got {} with {}",
         created.status, created.raw
     );
-    // The create asked CloudFront to validate the domain, so the domain serves nothing —
-    // and reads `inactive` — until the clock issues that certificate. Every row below is
-    // about what an UPDATE changes, so the starting state is the settled one: the wait is
-    // what makes the domain status the rows compare a fixed value rather than a race with
-    // the validation span.
-    await_certificate_issuance().await;
+    // The domain this create bound is a name in a customer's zone, which this service's DNS
+    // view resolves nothing for, so the account's control of it is never established and the
+    // domain reads `inactive` for as long as the tenant holds it
+    // ([`crate::tenant_domain_status_reason`] owns that rule) — a fixed value the rows below
+    // compare against rather than one that races the clock.
     let settled = read_tenant(
         router,
         created.root().text_at("Id").unwrap_or_default(),
@@ -506,22 +505,13 @@ impl Row {
         let domains = self
             .stated_domains(tenant, slug)
             .unwrap_or_else(|| vec![tenant.domain.clone()]);
-        // `DomainResult$Status` is about what the domain SERVES: the tenant holds a
-        // certificate the clock has already issued ([`created_tenant`] waits for it), so the
-        // name it covers — the one the tenant was created with — reads `active`. A name this
-        // row freshly states is covered by no issued certificate yet: stating domains asks
-        // CloudFront for a certificate over the new set, which is pending again, so a fresh
-        // name reads `inactive` until that issuance falls due.
+        // `DomainResult$Status` is about whether CloudFront answers viewer requests for the
+        // domain, which it does only once the account's control of the name is established:
+        // every name here is in a customer's zone, which this service's DNS view resolves
+        // nothing for, so each of them reads `inactive` whichever row stated it.
         let domains: Vec<(String, String)> = domains
             .into_iter()
-            .map(|domain| {
-                let status = if domain == tenant.domain {
-                    DOMAIN_STATUS_ACTIVE
-                } else {
-                    DOMAIN_STATUS_INACTIVE
-                };
-                (domain, status.to_string())
-            })
+            .map(|domain| (domain, DOMAIN_STATUS_INACTIVE.to_string()))
             .collect();
         Facts {
             // Submitted by no member of the update, so untouched by every row.

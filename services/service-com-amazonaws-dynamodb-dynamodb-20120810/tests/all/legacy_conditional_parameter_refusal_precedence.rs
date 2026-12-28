@@ -258,8 +258,9 @@ async fn a_legacy_conditional_parameter_refusal_is_counted_and_precedes_the_tabl
 }
 
 /// The one clause of the family whose FORM follows the operation: a combining member outside its
-/// value set. The three single-item writes name the member path and the rejected value over the
-/// set that form publishes, and the clause is settled before the table is looked up.
+/// value set. The keyed update and the keyed delete name the member path and the rejected value
+/// over the set that form publishes, the single-item put states the requirement alone over the
+/// set THAT form publishes, and the clause is settled before the table is looked up.
 #[tokio::test]
 async fn the_combining_members_value_set_clause_follows_its_form_on_either_table() {
     let router = seeded().await;
@@ -273,12 +274,20 @@ async fn the_combining_members_value_set_clause_follows_its_form_on_either_table
     // wrong case — because the clause is about the set and not about the spelling refused.
     for value in ["XOR", "and"] {
         for (operation, build) in WRITES {
-            // The clause that names the member path and the value it refused, over the set
-            // that form publishes.
-            let expected = format!(
-                "{ENVELOPE}Value '{value}' at 'conditionalOperator' failed to satisfy \
-                 constraint: Member must satisfy enum value set: [AND, OR]"
-            );
+            // The clause each write states: the member path and the value it refused over the
+            // set that form publishes, and for the single-item put the requirement alone over
+            // the set the requirement-alone form publishes.
+            let expected = if operation == "PutItem" {
+                format!(
+                    "{ENVELOPE}Failed to satisfy constraint: Member must satisfy enum value set: \
+                     [ALL, OR]"
+                )
+            } else {
+                format!(
+                    "{ENVELOPE}Value '{value}' at 'conditionalOperator' failed to satisfy \
+                     constraint: Member must satisfy enum value set: [AND, OR]"
+                )
+            };
             for table in [TABLE, ABSENT] {
                 let case = format!("{operation} carrying {value:?} against {table:?}");
                 let condition = json!({"ConditionalOperator": value, "Expected": two.clone()});

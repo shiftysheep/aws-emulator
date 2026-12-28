@@ -275,19 +275,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::LifecycleOutcome::Accepted | crate::state::LifecycleOutcome::Repeat => {
                 None
             }
-            crate::state::LifecycleOutcome::Conflict => {
-                Some(crate::state::durable_pause::status_conflict_message(
-                    &input.durable_execution_arn,
-                    &execution.status,
-                    crate::state::durable_pause::RESUME_ADMITTED_FROM,
-                ))
-            }
-            crate::state::LifecycleOutcome::InProgress => {
-                Some(crate::state::durable_pause::in_progress_conflict_message(
-                    &input.durable_execution_arn,
-                    crate::state::durable_pause::RESUME_OPERATION,
-                ))
-            }
+            // Both refusals are the same condition read twice — an execution no pause of this
+            // emulator's is in effect on, and one a resume is already falling due on — so each
+            // is worded from the condition the execution is in and carries nothing of the
+            // request (`crate::state::durable_pause::resume_conflict_message`).
+            crate::state::LifecycleOutcome::Conflict
+            | crate::state::LifecycleOutcome::InProgress => Some(
+                crate::state::durable_pause::resume_conflict_message(execution),
+            ),
         };
         drop(store);
         if let Some(message) = refusal {
@@ -295,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ResumeDurableExecutionErrorModeled::ResourceConflictException(
                     ResourceConflictException {
                         r#type: None,
-                        message: Some(message),
+                        message: Some(message.to_string()),
                     },
                 )
                 .into(),

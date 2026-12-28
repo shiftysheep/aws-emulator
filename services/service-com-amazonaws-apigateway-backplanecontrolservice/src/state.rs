@@ -3442,10 +3442,10 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
     /// One lookup for every tag operation, so what a tag read reports and what a tag
     /// write edits can never be two different records. `Err` carries the
     /// `NotFoundException` message for an ARN that is well formed and that no stored
-    /// record answers to, in the wording this service already uses for the same
-    /// unresolvable identifier: the record the ARN NAMES, which for a stage ARN is the
-    /// stage ([`Self::api_and_stage`]) and not the API half of its resource portion — only
-    /// an ARN whose own record IS the API reports the API identifier.
+    /// record answers to, naming the record the ARN NAMES — which for a stage ARN is the
+    /// stage, reported with the pair the ARN spelled
+    /// ([`tagged_stage_not_found`]) rather than as the API half of its resource portion:
+    /// only an ARN whose own record IS the API reports the API identifier.
     pub fn tags_of(&self, resource: &TaggedResource) -> Result<&BTreeMap<String, String>, String> {
         match resource {
             TaggedResource::RestApi { rest_api_id } => self
@@ -3457,8 +3457,11 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
                 rest_api_id,
                 stage_name,
             } => self
-                .api_and_stage(rest_api_id, stage_name)
-                .map(|(_, stage)| &stage.tags),
+                .rest_apis
+                .get(rest_api_id)
+                .and_then(|api| api.stages.get(stage_name))
+                .map(|stage| &stage.tags)
+                .ok_or_else(|| tagged_stage_not_found(rest_api_id, stage_name)),
             TaggedResource::ApiKey { api_key_id } => self
                 .api_keys
                 .get(api_key_id)
@@ -3522,8 +3525,11 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
                 rest_api_id,
                 stage_name,
             } => self
-                .stage_mut(rest_api_id, stage_name)
-                .map(|stage| &mut stage.tags),
+                .rest_apis
+                .get_mut(rest_api_id)
+                .and_then(|api| api.stages.get_mut(stage_name))
+                .map(|stage| &mut stage.tags)
+                .ok_or_else(|| tagged_stage_not_found(rest_api_id, stage_name)),
             TaggedResource::ApiKey { api_key_id } => self
                 .api_keys
                 .get_mut(api_key_id)
@@ -4950,3 +4956,15 @@ pub mod edge_certificate_region;
 /// as `crate::state::…`.
 pub mod tag_key_origin;
 pub use tag_key_origin::*;
+
+/// How the TAG operations report an ARN of a stage no record of the account answers to, which
+/// is not the sentence the stage operations answer for a `stageName` path label; re-exported
+/// whole, so a handler still reaches each name as `crate::state::…`.
+mod tagged_stage_not_found;
+pub use tagged_stage_not_found::*;
+
+/// WHICH endpoint type a REST API can be moved to from the one it is served at, and the sentence
+/// a move it cannot make is refused with; re-exported whole, so a handler still reaches each name
+/// as `crate::state::…`.
+mod rest_api_endpoint_type_migration;
+pub use rest_api_endpoint_type_migration::*;

@@ -532,6 +532,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The options for managing connection authorization for new client connections"
+        // (`$ClientConnectOptions`) name "the Lambda function used for connection
+        // authorization" (`ClientConnectOptions$LambdaFunctionArn`): the endpoint AUTHORIZES
+        // every new connection by invoking that function, so a handler naming a function the
+        // account does not hold is an authorization path that can never run. Resolved by ASKING
+        // the service that owns functions, beside the certificates above and under the same
+        // rules — before this service's own store is locked, and refusing nothing when that
+        // service could not be asked ([`crate::state::lambda_functions`]).
+        if let Some(refusal) = state::client_connect_handler_refusal(
+            ctx,
+            &region,
+            input.client_connect_options.as_ref(),
+        )
+        .await
+        {
+            return Err(refusal);
+        }
+
         // "Checks whether you have the required permissions for the action" was answered at
         // the top of this handler, and the certificates were resolved above, so from here on
         // the request is one that would write.

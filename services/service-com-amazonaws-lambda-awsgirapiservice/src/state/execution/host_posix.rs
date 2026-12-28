@@ -485,10 +485,67 @@ pub(super) const ENVIRONMENT_SYSTEM: &str = "Linux";
 /// ([`super::guest_machine`]).
 pub(super) const ENVIRONMENT_OPERATING_SYSTEM: &str = "GNU/Linux";
 
-/// Which environment variable names the EXECUTION ENVIRONMENT itself, which is the host name
-/// a run reports: the log stream one invocation's environment writes its log to is that
-/// environment's own, which is the same reading the node runtime reports as `os.hostname()`.
+/// Which environment variable names the EXECUTION ENVIRONMENT itself, which is what the machine
+/// a run happens on answers to when no runtime stated a host name for it: the log stream one
+/// invocation's environment writes its log to is that environment's own ([`run_host_name`], which
+/// is the one reading of both variables).
 const ENVIRONMENT_NAME_VARIABLE: &str = "AWS_LAMBDA_LOG_STREAM_NAME";
+
+/// Which environment variable the RUNTIME that started a program states the HOST NAME it runs
+/// that program ON in.
+///
+/// Every runtime of this workspace states it in that one variable — a container runtime puts the
+/// container's own host name there, as does every other place that runs a program on a host of
+/// its own — and it is the value the `hostname` utility of a shell in the same place answers and
+/// the value `socket.gethostname()` reads ([`super::guest_http`]). So where a runtime states it,
+/// it is the value the POSIX node name answers too: a program on a named host reads ONE name
+/// however it asks for it.
+pub(super) const HOST_NAME_VARIABLE: &str = "HOSTNAME";
+
+/// The name of the host a run performed with `environment` is running ON, as that environment
+/// states it.
+///
+/// A READ of the run's own identity: the host name the runtime that started it stated
+/// ([`HOST_NAME_VARIABLE`]), trimmed of the whitespace an environment carries around a value the
+/// way the guest's own `socket.gethostname()` trims it ([`super::guest_http`]'s `_own_hostname`,
+/// which is the SAME rule read on the guest side of the boundary, so a program on a named host is
+/// told one name whichever of the two it asks).
+///
+/// A run whose runtime stated NO host name is on no host of its own, and the two readings part
+/// there, each answering what its own call is documented to answer and neither inventing a host:
+///
+/// * what the MACHINE answers to is the execution environment the run happens in
+///   ([`ENVIRONMENT_NAME_VARIABLE`]) — a managed runtime's sandbox is named by the log stream of
+///   the invocation it serves, which is what `os.uname()` carries as its `nodename` and nothing
+///   else knows. Empty for a run that is nobody's invocation — a script run of another service —
+///   because `uname` states every field no value is known for as the empty string, and naming
+///   this process's own host would report the HOST rather than the run's environment;
+/// * what the SOCKET call answers is the only host such a program can reach at all, this
+///   process's own loopback host, which is the reading `crate`'s `tests/all/sandbox_host_name.rs`
+///   pins: `socket.gethostname()` may not raise, and a function has no network of its own.
+///
+/// `pub(crate)` because this is the one reading of the node name wherever a program asks for it:
+/// the run's own `os.uname()` ([`install_environment_identity`]) and the `uname -n` of a child
+/// process it starts ([`super::guest_machine`]), which may not disagree about the host they are
+/// both on.
+#[must_use]
+pub(crate) fn run_host_name(
+    environment: &::std::collections::BTreeMap<String, String>,
+) -> String {
+    environment
+        .get(HOST_NAME_VARIABLE)
+        .map(|stated| stated.trim())
+        .filter(|stated| !stated.is_empty())
+        .map_or_else(
+            || {
+                environment
+                    .get(ENVIRONMENT_NAME_VARIABLE)
+                    .cloned()
+                    .unwrap_or_default()
+            },
+            str::to_string,
+        )
+}
 
 /// The machine name a POSIX `uname` gives the instruction set an `Architectures` entry names.
 ///
@@ -553,9 +610,9 @@ pub(crate) fn built_type(
 }
 
 /// Install the identity of the EXECUTION ENVIRONMENT a run is in, which [`module::uname`]
-/// answers from: the operating system a managed runtime runs on, the environment's own name
-/// as `environment` states it, no kernel release or version of its own, and the machine the
-/// function's `architecture` names.
+/// answers from: the operating system a managed runtime runs on, the name of the host the run
+/// is performed on as `environment` states it ([`run_host_name`]), no kernel release or version
+/// of its own, and the machine the function's `architecture` names.
 ///
 /// Written by the HOST, before any guest code runs, for exactly the reason the environment
 /// mapping is: what a run is told about the environment it is in is this emulator's own
@@ -572,13 +629,10 @@ pub(crate) fn install_environment_identity(
     architecture: &str,
 ) -> ::rustpython_vm::PyResult<()> {
     let system = vm.import("posix", 0)?;
-    let named = environment
-        .get(ENVIRONMENT_NAME_VARIABLE)
-        .map(String::as_str)
-        .unwrap_or_default();
+    let named = run_host_name(environment);
     let identity: Vec<::rustpython_vm::PyObjectRef> = [
         ENVIRONMENT_SYSTEM,
-        named,
+        named.as_str(),
         "",
         "",
         machine_of(architecture),

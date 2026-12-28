@@ -2489,8 +2489,11 @@ impl RegionState {
     /// This is the scoping every optionally-application-scoped listing of this service
     /// shares — `ListComponents` over the components of those applications and
     /// `ListDatabases` over their SAP HANA databases — so ONE rule decides which
-    /// applications such a listing reaches and how it refuses an id that reaches none,
-    /// and each handler lifts the refusal into its own modelled error variant. The same
+    /// applications such a listing reaches, and the id it narrows to is resolved and
+    /// refused by the one place the 404 family answers that condition from
+    /// ([`Self::existing_application`]), which the calls whose `ApplicationId` is required
+    /// ask directly. Each handler lifts the refusal into its own modelled error variant.
+    /// The same
     /// convention [`validate_filters`] holds for the filter rule,
     /// [`application_control_available`] for the control gate and
     /// [`Self::registered_application`] for the same id rule at the 400 family: the rule
@@ -2505,22 +2508,44 @@ impl RegionState {
         application_id: Option<&str>,
     ) -> Result<Vec<&StoredApplication>, ResourceNotFoundException> {
         match application_id {
-            Some(application_id) => {
-                let application = self
-                    .applications
-                    .get(application_id)
-                    .ok_or_else(|| not_found(application_not_found_message(application_id)))?;
-                Ok(vec![application])
-            }
+            Some(application_id) => Ok(vec![self.existing_application(application_id)?]),
             None => Ok(self.applications.values().collect()),
         }
+    }
+
+    /// The application of this Region an `ApplicationId` names, or the modelled
+    /// `ResourceNotFoundException` (HTTP 404, [`application_not_found_message`]) when the
+    /// id is registered in this Region for no application.
+    ///
+    /// The ONE place the 404 family answers that condition from: the lookup is this
+    /// partition's own `ApplicationId` map and the refusal is worded once, so every call
+    /// whose `ApplicationId` is REQUIRED and that models a `ResourceNotFoundException` —
+    /// the control calls, the settings update, the configuration-check start and the
+    /// application-scoped listings — decides and words it identically, and the
+    /// optionally-scoped listings reach it through [`Self::listed_applications`], which
+    /// scopes with it. Each handler lifts what comes back into the variant its own model
+    /// declares, so the rule lives here and the error channel stays the handler's, exactly
+    /// as [`Self::registered_application`] holds for the 400 family and
+    /// [`application_control_available`] for the control gate.
+    ///
+    /// A caller that only needs to know the id resolves discards the record this hands
+    /// back; one that goes on to change the application clones it rather than looking the
+    /// id up a second time. An application of another Region resolves to nothing here,
+    /// since the lookup is the partition's own map.
+    pub fn existing_application(
+        &self,
+        application_id: &str,
+    ) -> Result<&StoredApplication, ResourceNotFoundException> {
+        self.applications
+            .get(application_id)
+            .ok_or_else(|| not_found(application_not_found_message(application_id)))
     }
 
     /// The application of this Region an `ApplicationId` names, or the modelled
     /// `ValidationException` (HTTP 400, [`no_registered_application`]) when the id is
     /// registered in this Region for no application.
     ///
-    /// The same convention [`Self::listed_applications`] holds for the 404 family: ONE
+    /// The same convention [`Self::existing_application`] holds for the 404 family: ONE
     /// rule decides whether an `ApplicationId` names an application registered here and
     /// ONE place words the refusal, while the error channel stays the handler's — each
     /// call that models no `ResourceNotFoundException` lifts what comes back into its own
@@ -4404,11 +4429,21 @@ pub enum ApplicationControl {
 
 impl ApplicationControl {
     /// How this call states what it could not do while the application is busy.
+    ///
+    /// WHICH of the two wordings a call uses follows from what that call itself does to
+    /// the application's own `Status` ([`ControlRefusal`] states the criterion): a start
+    /// and a stop move it — they are the two calls that ask
+    /// [`application_status_move_available`] — so each of them quotes the status; a
+    /// refresh, a settings update and a configuration-check start all leave the `Status`
+    /// the application is in exactly where it was, so each of them names the operation in
+    /// flight instead. A refresh belongs on that side because it re-runs the
+    /// application's DISCOVERY and reports what that came to in `DiscoveryStatus`, which
+    /// is a different member from the one the transition wording quotes.
     const fn refusal(self) -> ControlRefusal {
         match self {
             Self::Start => ControlRefusal::Transition("started"),
             Self::Stop => ControlRefusal::Transition("stopped"),
-            Self::Refresh => ControlRefusal::Transition("refreshed"),
+            Self::Refresh => ControlRefusal::Outstanding("it cannot be refreshed"),
             Self::SettingsUpdate => ControlRefusal::Outstanding("its settings cannot be updated"),
             Self::ConfigurationChecks => {
                 ControlRefusal::Outstanding("configuration checks cannot be started")
@@ -4423,9 +4458,11 @@ enum ControlRefusal {
     /// action it could not take, because that status is what the work in flight already
     /// reports to every reader.
     Transition(&'static str),
-    /// A call that leaves the `Status` where it is — the settings an update leaves
-    /// outstanding, the runs a check start would file — names the operation in flight
-    /// instead, and the clause that operation blocks.
+    /// A call that leaves the `Status` where it is — the discovery a refresh re-runs, the
+    /// settings an update leaves outstanding, the runs a check start would file — names
+    /// the operation in flight instead, and the clause that operation blocks, because the
+    /// status such an application reports is the settled one it already held and says
+    /// nothing about the work the caller is waiting for.
     Outstanding(&'static str),
 }
 
@@ -4632,6 +4669,26 @@ pub const OPERATION_FILTER_NAMES: &[&str] = &[
 /// [`OperationEventRecord::filter_attribute`].
 pub const OPERATION_EVENT_FILTER_NAMES: &[&str] = &["status", "resourceID", "resourceType"];
 
+/// Every filtered listing of this service, each with the `Filter$Name` catalogue it hands
+/// [`validate_filters`] — the ONE census of which listings the shared filter rule governs,
+/// keyed by the model input shape whose `Filters` member makes that listing filtered.
+///
+/// One place, so a reader extending the shared rule — a further check on the name, a
+/// per-listing operator wording, another bound — has the whole set of listings to keep in
+/// step rather than a sentence that has to be re-counted. That the census is complete is
+/// not a claim this doc makes alone: `tests/all/filter_listing_census.rs` reads the shipped
+/// model and checks these rows against every input the model gives a `Filters` member, so a
+/// listing the model gains joins the census instead of going unnamed.
+pub const FILTER_NAME_CATALOGUES: &[(&str, &[&str])] = &[
+    ("ListApplicationsInput", FILTER_NAMES),
+    (
+        "ListConfigurationCheckOperationsInput",
+        CONFIGURATION_CHECK_FILTER_NAMES,
+    ),
+    ("ListOperationEventsInput", OPERATION_EVENT_FILTER_NAMES),
+    ("ListOperationsInput", OPERATION_FILTER_NAMES),
+];
+
 /// `FilterOperator` for exact equality; one of the model's `FilterOperator` values
 /// (see [`crate::ops::types::FILTER_OPERATOR_VALUES`]).
 pub const FILTER_OPERATOR_EQUALS: &str = "Equals";
@@ -4642,28 +4699,32 @@ pub const FILTER_OPERATOR_GREATER_THAN_OR_EQUALS: &str = "GreaterThanOrEquals";
 /// `FilterOperator` for "at or before" the given value.
 pub const FILTER_OPERATOR_LESS_THAN_OR_EQUALS: &str = "LessThanOrEquals";
 
-/// The longest `Filter$Value` a `ListApplications` request may carry.
+/// The longest `Filter$Value` a request to any filtered listing of this service
+/// ([`FILTER_NAME_CATALOGUES`]) may carry.
 ///
 /// The model gives `FilterValue` `@length(min: 1, max: 64)`
 /// (`smithy_query(query="shape", shape="FilterValue")`), so the boundary validator
 /// already refuses a longer value; [`filters_within_bounds`] re-states the bound HERE
 /// so the work filtering does is bounded by something this crate can point at rather
-/// than by a check that lives elsewhere.
+/// than by a check that lives elsewhere. Every listing's `Filters` member targets the one
+/// `FilterList`, so this is one bound for all of them rather than one listing's.
 pub const FILTER_VALUE_MAX_LENGTH: usize = 64;
 
-/// The longest `Filter$Name` a `ListApplications` request may carry: the model gives
-/// `FilterName` `@length(min: 1, max: 32)`.
+/// The longest `Filter$Name` a request to any filtered listing of this service
+/// ([`FILTER_NAME_CATALOGUES`]) may carry: the model gives `FilterName`
+/// `@length(min: 1, max: 32)`.
 pub const FILTER_NAME_MAX_LENGTH: usize = 32;
 
-/// How many filters one `ListApplications` request may carry: the model gives
-/// `FilterList` `@length(min: 1, max: 10)`.
+/// How many filters one request to any filtered listing of this service
+/// ([`FILTER_NAME_CATALOGUES`]) may carry: the model gives `FilterList`
+/// `@length(min: 1, max: 10)`.
 pub const MAX_FILTERS: usize = 10;
 
 /// The most pieces splitting one `Filter$Value` on `,` can yield, derived from
 /// [`FILTER_VALUE_MAX_LENGTH`]: a value of `n` characters splits into at most `n + 1`
 /// pieces. With [`MAX_FILTERS`] filters and at most [`APPLICATIONS_QUOTA`] applications,
-/// the work [`filter_matches`] does for one request is bounded by a constant,
-/// independent of the request body's size.
+/// the work the shared comparison ([`filter_matches_attribute`]) does for one request is
+/// bounded by a constant, independent of the request body's size.
 ///
 /// It is a CEILING on the split, never a truncation of the caller's list: a value the
 /// model accepts cannot hold more pieces than this, so no value a caller sends is ever
@@ -4673,8 +4734,10 @@ pub const MAX_FILTER_VALUES_PER_FILTER: usize = FILTER_VALUE_MAX_LENGTH + 1;
 /// Refuse a filter list that exceeds the bounds the model declares.
 ///
 /// `Ok(())` when every filter is within them. The boundary validator enforces the same
-/// bounds from the model, so this cannot normally fire; it is here so the cost of
-/// [`filter_matches`] over the whole store is bounded by a check in this crate.
+/// bounds from the model, so this cannot normally fire; it is here so the cost of the
+/// shared comparison ([`filter_matches_attribute`]) over the whole store is bounded by a
+/// check in this crate. It is the first step of [`validate_filters`], so it runs for every
+/// filtered listing of this service ([`FILTER_NAME_CATALOGUES`]).
 ///
 /// A string `@length` is declared in CHARACTERS, so the two length bounds are measured
 /// with [`str::chars`] — the unit the constraint is declared in, as
@@ -4751,10 +4814,12 @@ impl FilterOperators<'_> {
 /// carries them, an operator the listing offers (`operators`) and a `Name` in
 /// `allowed_names` — the attributes that listing reports, which are what
 /// [`filter_matches_attribute`] can then compare. A listing passes its own name
-/// catalogue ([`FILTER_NAMES`], [`CONFIGURATION_CHECK_FILTER_NAMES`],
-/// [`OPERATION_EVENT_FILTER_NAMES`]) and lifts the refusal into its own modelled
-/// `ValidationException`. The name is checked by [`value_within_catalogue`], the one
-/// place this service refuses a value outside a catalogue.
+/// catalogue — one per filtered listing of this service, and [`FILTER_NAME_CATALOGUES`]
+/// is the census of them ([`FILTER_NAMES`], [`CONFIGURATION_CHECK_FILTER_NAMES`],
+/// [`OPERATION_EVENT_FILTER_NAMES`], [`OPERATION_FILTER_NAMES`]) — and lifts the refusal
+/// into its own modelled `ValidationException`. The name is checked by
+/// [`value_within_catalogue`], the one place this service refuses a value outside a
+/// catalogue.
 pub fn validate_filters(
     filters: &[Filter],
     operators: FilterOperators<'_>,
@@ -4793,10 +4858,13 @@ pub fn filter_matches(application: &StoredApplication, filter: &Filter) -> bool 
 /// record reports for `filter.name` and `None` means the record has no such attribute
 /// (which nothing matches).
 ///
-/// This is the comparison every filtered listing of this service shares — see
-/// [`filter_matches`] for `ListApplications` and
-/// [`StoredConfigurationCheckOperation::filter_attribute`] for the configuration check
-/// listing — so one rule decides what a `FilterOperator` means whatever is being listed.
+/// This is the comparison every filtered listing of this service shares — one
+/// `filter_attribute` per listing drives it, and [`FILTER_NAME_CATALOGUES`] is the census
+/// of those listings: [`filter_matches`] over [`StoredApplication::filter_attribute`] for
+/// `ListApplications`, [`StoredConfigurationCheckOperation::filter_attribute`] for the
+/// configuration check listing, [`StoredOperation::filter_attribute`] for `ListOperations`
+/// and [`OperationEventRecord::filter_attribute`] for `ListOperationEvents` — so one rule
+/// decides what a `FilterOperator` means whatever is being listed.
 pub fn filter_matches_attribute(actual: Option<&str>, filter: &Filter) -> bool {
     let Some(actual) = actual else {
         return false;

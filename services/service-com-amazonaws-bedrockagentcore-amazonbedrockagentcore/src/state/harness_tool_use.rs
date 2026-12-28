@@ -229,7 +229,11 @@ pub fn final_message_requests_a_tool(messages: &[HarnessMessage]) -> bool {
 /// prefix every tool request of this emulator carries followed by the invocation's own
 /// sequence value in hexadecimal — minted here, which is what lets a `toolResult` be
 /// checked against a request this service really issued.
-fn mint_tool_use_id(seq: u64) -> String {
+///
+/// The one place a tool call of this service is identified: a call the RUNTIME itself carries
+/// out is reported under an id derived from this one ([`super::skills_tool_runs`]), so no two
+/// calls of one invocation carry the same id.
+pub(crate) fn mint_tool_use_id(seq: u64) -> String {
     format!("tooluse_{seq:016x}")
 }
 

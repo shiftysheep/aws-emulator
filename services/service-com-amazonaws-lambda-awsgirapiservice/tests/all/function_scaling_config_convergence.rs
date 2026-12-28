@@ -4,15 +4,15 @@
 //! `PutFunctionScalingConfig` request once it has been APPLIED.
 //!
 //! The rule under test: `RequestedFunctionScalingConfig` is "the scaling configuration that
-//! was requested for the function" — an OUTSTANDING request — so the response carries it
-//! while the request is still waiting to take effect and NOT once it has taken effect, when
-//! the bounds it asked for are `AppliedFunctionScalingConfig`, "the scaling configuration that
-//! is currently applied to the function ... the actual scaling settings in effect". The
-//! member's DISAPPEARANCE is what tells a client reconciling the bounds that its request
-//! landed, and a qualifier nobody has asked anything for carries no such member either. A
-//! further call re-opens the window: the
-//! new bounds are reported as requested again until the clock applies them, while the
-//! previous ones stay in effect.
+//! was requested for the function" — the bounds most recently ASKED FOR — so the response
+//! carries it both while the request is still waiting to take effect and once it has taken
+//! effect, when the bounds it asked for are `AppliedFunctionScalingConfig` too, "the scaling
+//! configuration that is currently applied to the function ... the actual scaling settings in
+//! effect". The two members AGREEING is what tells a client reconciling the bounds that its
+//! request landed, and a qualifier nobody has asked anything for carries both members as the
+//! service-managed configuration. A further call re-opens the gap: the
+//! new bounds are reported as requested at once while the previous ones stay in effect until
+//! the clock applies them.
 //!
 //! Every row drives real HTTP requests through the router and reads the configuration back
 //! through `GetFunctionScalingConfig`, so a member that is answered but not stored fails
@@ -388,10 +388,10 @@ fn cases() -> Vec<Case> {
 
 /// Every row: while the last request is outstanding the response carries it as the
 /// requested configuration beside the service-managed one still in effect; once the clock
-/// has applied it the response carries the ARN and the bounds in effect alone, with nothing
-/// outstanding left to report.
+/// has applied it the response carries the ARN and those same bounds as both the requested
+/// and the applied configuration.
 #[tokio::test]
-async fn an_applied_request_leaves_the_bounds_in_effect_and_nothing_outstanding() {
+async fn an_applied_request_is_reported_as_both_requested_and_in_effect() {
     for case in cases() {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
@@ -424,8 +424,8 @@ async fn an_applied_request_leaves_the_bounds_in_effect_and_nothing_outstanding(
 
         make_scaling_applied(&engine);
 
-        // Applied: the bounds the request asked for are the ones in effect, and there is no
-        // outstanding request left to report.
+        // Applied: the bounds the request asked for are the ones in effect, and they are
+        // still the ones that were asked for.
         let applied = get_scaling(&router, function, case.qualifier).await;
         assert_eq!(
             applied.status,
@@ -437,8 +437,8 @@ async fn an_applied_request_leaves_the_bounds_in_effect_and_nothing_outstanding(
         );
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "case {:?}: an applied request leaves nothing outstanding to report, got {}",
+            reported(last),
+            "case {:?}: an applied request is still the configuration that was requested, got {}",
             case.name,
             applied.text()
         );
@@ -454,8 +454,9 @@ async fn an_applied_request_leaves_the_bounds_in_effect_and_nothing_outstanding(
             json!({
                 "FunctionArn": expected_arn(function, case.qualifier),
                 "AppliedFunctionScalingConfig": reported(last),
+                "RequestedFunctionScalingConfig": reported(last),
             }),
-            "case {:?}: expected the ARN and the bounds in effect alone, got {}",
+            "case {:?}: expected the ARN and the two agreeing configurations, got {}",
             case.name,
             applied.text()
         );
@@ -473,9 +474,9 @@ async fn an_applied_request_leaves_the_bounds_in_effect_and_nothing_outstanding(
     }
 }
 
-/// A further request re-opens the window: it is reported as requested again until the
-/// clock applies it, the bounds in effect stay the previous ones until then, and the two
-/// agree once more when it lands.
+/// A further request re-opens the gap: it is reported as requested at once, the bounds in
+/// effect stay the previous ones until the clock applies it, and the two agree once more
+/// when it lands.
 #[tokio::test]
 async fn a_further_request_is_reported_until_it_too_is_applied() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -506,8 +507,8 @@ async fn a_further_request_is_reported_until_it_too_is_applied() {
         let settled = get_scaling(&router, function, LATEST_PUBLISHED).await;
         assert_eq!(
             settled.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "request {bounds:?}: once applied it is outstanding no longer, got {}",
+            reported(*bounds),
+            "request {bounds:?}: once applied it is still what was requested, got {}",
             settled.text()
         );
         assert_eq!(
@@ -521,15 +522,16 @@ async fn a_further_request_is_reported_until_it_too_is_applied() {
 }
 
 /// RULE, over the three states one qualifier passes through: `RequestedFunctionScalingConfig`
-/// reports an OUTSTANDING request, so a qualifier NOBODY has configured reports no requested
-/// configuration at all, a qualifier with a request the clock has not applied yet reports that
-/// request, and a qualifier whose request HAS been applied reports no outstanding request
-/// again — while the bounds in effect are reported at every one of the three.
+/// reports the configuration most recently ASKED FOR, so a qualifier NOBODY has configured
+/// reports the service-managed configuration as the requested one, a qualifier with a request
+/// the clock has not applied yet reports that request beside the bounds still in effect, and a
+/// qualifier whose request HAS been applied reports it as both — and the member is never left
+/// out of a served read.
 ///
 /// The rows span the bounds the request asks for (each published bound of the modelled range,
 /// one bound alone, both) and the qualifier it is set on.
 #[tokio::test]
-async fn the_requested_configuration_is_reported_only_while_a_request_is_outstanding() {
+async fn the_requested_configuration_is_reported_at_every_instant() {
     let rows: &[(&str, &str, u32, Bounds)] = &[
         (
             "the published view of the unpublished configuration, both bounds",
@@ -557,16 +559,17 @@ async fn the_requested_configuration_is_reported_only_while_a_request_is_outstan
         create_function_with_versions(&router, &engine, function, *versions).await;
 
         // Nothing asked for yet: the service's own configuration is what is in effect, and
-        // there is no request outstanding for the answer to report.
+        // it is what the answer reports as requested as well.
         let unconfigured = get_scaling(&router, function, qualifier).await;
         assert_eq!(
             unconfigured.json(),
             json!({
                 "FunctionArn": expected_arn(function, qualifier),
                 "AppliedFunctionScalingConfig": service_managed(),
+                "RequestedFunctionScalingConfig": service_managed(),
             }),
-            "case {case:?}: expected the service-managed configuration in effect and nothing \
-             reported as requested, got {}",
+            "case {case:?}: expected the service-managed configuration reported as both the one \
+             in effect and the one requested, got {}",
             unconfigured.text()
         );
 
@@ -578,13 +581,19 @@ async fn the_requested_configuration_is_reported_only_while_a_request_is_outstan
             "case {case:?}: an outstanding request {bounds:?} must be reported, got {}",
             outstanding.text()
         );
+        assert_eq!(
+            outstanding.at("/AppliedFunctionScalingConfig"),
+            service_managed(),
+            "case {case:?}: the service-managed bounds must still be in effect, got {}",
+            outstanding.text()
+        );
 
         make_scaling_applied(&engine);
         let applied = get_scaling(&router, function, qualifier).await;
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            Value::Null,
-            "case {case:?}: an applied request is outstanding no longer, got {}",
+            reported(*bounds),
+            "case {case:?}: an applied request is still the one that was requested, got {}",
             applied.text()
         );
         assert_eq!(

@@ -22,33 +22,6 @@ use crate::ops::types::UserSettings;
 /// so the create and every reader mint and match the same ARN.
 pub const USER_PROFILE_ARN_KIND: &str = "user-profile";
 
-/// `UserSettings$AutoMountHomeEFS`'s resolved value for a user profile whose write path named
-/// none: the profile FOLLOWS ITS DOMAIN, which is what the `DefaultAsDomain` value says — that
-/// value "is only supported for user profiles. Do not use the `DefaultAsDomain` value when
-/// setting this parameter for a domain" (`smithy_query(query="doc", shape="UserSettings",
-/// member="AutoMountHomeEFS")`), so it is the one value of the enumeration that says of a
-/// PROFILE what no value says of a domain — recorded behaviour for a profile created now.
-pub const DEFAULT_PROFILE_AUTO_MOUNT_HOME_EFS: &str = "DefaultAsDomain";
-
-/// The `UserSettings` a user profile CARRIES, i.e. what every reader of the profile reports:
-/// the settings the write path sent, with each member SageMaker resolves for a profile filled
-/// in.
-///
-/// A reader of a profile reports the configuration the profile CARRIES, not the subset of it the
-/// request happened to mention, so the one member SageMaker resolves for a profile —
-/// `AutoMountHomeEFS`, whether its home volume is auto-mounted
-/// ([`DEFAULT_PROFILE_AUTO_MOUNT_HOME_EFS`]) — is resolved ONCE here, on the write path, as a
-/// domain's own defaults are ([`resolved_default_user_settings`]).
-///
-/// Every value the request DID carry is kept exactly as it was sent: this fills the gap and
-/// overrides nothing.
-pub fn resolved_user_settings(mut settings: UserSettings) -> UserSettings {
-    settings
-        .auto_mount_home_efs
-        .get_or_insert_with(|| DEFAULT_PROFILE_AUTO_MOUNT_HOME_EFS.to_string());
-    settings
-}
-
 /// See [`DOMAIN_QUOTA`]. Bounds the user-profile store the same way, and is what
 /// `CreateUserProfile` answers `ResourceLimitExceeded` past, so a caller creating profile
 /// after profile cannot grow the store without end.
@@ -272,11 +245,11 @@ pub struct UserProfile {
     pub single_sign_on_user_identifier: Option<String>,
     pub single_sign_on_user_value: Option<String>,
     /// The `UserSettings` this profile carries: the collection its CREATE carried — or, once an
-    /// update has replaced it, the one that update sent — with each member SageMaker RESOLVES
-    /// for a profile filled in ([`resolved_user_settings`]). `Some` for every profile a write
-    /// path has touched, because the service resolves at least one member for every profile.
+    /// update has replaced it, the one that update sent — exactly as it was sent. `None` for a
+    /// profile no write path ever gave settings, and a reader of such a profile reports no
+    /// `UserSettings` member at all.
     ///
-    /// Nothing else is resolved into it: every other member under `UserSettings` is an optional
+    /// Nothing is resolved into it: every member under `UserSettings` is an optional
     /// input the CALLER states and the model gives it no default, so a reader reports the
     /// collection the profile was given and omits a member nothing gave it. (A DOMAIN's
     /// `DefaultUserSettings` is a different member: it is required on that create, and the

@@ -10,8 +10,9 @@
 //! [`crate::state::glyph_pbf`]). A range
 //! is served as a STORED object of the asset bucket, so it carries that
 //! bucket's object headers — see `crate::service::wire` — and is delivered
-//! under the media type of the document it is: the glyph protobuf
-//! ([`crate::state::GLYPH_MEDIA_TYPE`]).
+//! under that bucket's generic object media type
+//! ([`crate::state::ASSET_OBJECT_MEDIA_TYPE`]) rather than under the format of
+//! the protobuf inside it.
 //!
 //! ## Shape of an operation
 //!
@@ -164,9 +165,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // measured with, and a stack it knows none of is measured with the
         // catalog's fallback metrics, because this operation models no
         // error to refuse it with. The media type comes from the same read:
-        // a glyph range IS the glyph protobuf, so it is delivered under the
-        // media type the catalog states for that document
-        // ([`crate::state::AssetDeliveryRecord::glyph_content_type`]).
+        // a glyph range is an object of the asset bucket, so it is announced
+        // under that bucket's object media type
+        // ([`crate::state::AssetDeliveryRecord::object_content_type`]).
         let (font, delivered_as) = {
             let catalog = state.lock();
             let font = input
@@ -176,15 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .find_map(|name| catalog.fonts.get(name))
                 .unwrap_or(&catalog.fallback_font)
                 .clone();
-            (font, catalog.asset_delivery.glyph_content_type.clone())
+            (font, catalog.asset_delivery.object_content_type.clone())
         };
 
         let body = assets::glyph_range_bytes(&font, &input.font_stack, start, end);
         Ok(GetGlyphsOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the body is the glyph protobuf, so that is the
-            // format it is announced under.
+            // response", and the model pins no value for it: a glyph range is
+            // a stored object of the asset bucket, so it is announced under
+            // that bucket's generic object media type. The protobuf itself
+            // stays discoverable from the body.
             content_type: Some(delivered_as),
             cache_control: Some(font.cache_control.clone()),
             blob: Some(body),

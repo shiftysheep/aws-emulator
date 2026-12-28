@@ -10,8 +10,18 @@
 //! KMS's key policy quota (`crate::state::MAX_KEY_POLICY_BYTES`). That judgement
 //! includes the POLICY LOCKOUT SAFETY CHECK: a document leaving the calling principal no
 //! path to a subsequent `PutKeyPolicy` on this key is refused unless
-//! `BypassPolicyLockoutSafetyCheck` is set, the member's own documented default. A
+//! `BypassPolicyLockoutSafetyCheck` is set, the member's own documented default — and the
+//! resolution of every PRINCIPAL the document names against this account's IAM, since "the
+//! principals in the key policy must exist and be visible to KMS". A
 //! refused request persists nothing: the key keeps the policy it had.
+//!
+//! WHO may replace the policy is that policy's own decision: "Required permissions:
+//! kms:PutKeyPolicy (key policy)" (`smithy_query(query="doc",shape="PutKeyPolicy")`), so the
+//! request is judged by the gate every key-scoped decision of this service goes through
+//! ([`crate::state::authorization::authorize_by_policy`]) — the document in force on the
+//! key, the account's delegation of it to the caller's identity-based policies, and no
+//! grant, a grant carrying only cryptographic operations. A key Amazon Web Services manages
+//! is administered by the service that owns it and never by this account.
 //!
 //! ## Shape of an operation
 //!
@@ -235,6 +245,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = crate::state::authorization::caller(&*self.engine, ctx);
 
         let region = crate::state::request_region(ctx);
+        // What IAM answers about the principals the submitted document names, asked BEFORE
+        // this service's store is locked: the ask travels to IAM
+        // (`crate::state::resolve_key_policy_principals`).
+        let principals = crate::state::resolve_key_policy_principals(
+            ctx,
+            &region,
+            &caller,
+            &input.policy,
+        )
+        .await;
         let mut state = state.lock();
 
         // "Specify the key ID or key ARN of the KMS key"
@@ -249,18 +269,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let key = match state.resolve_mut(&region, &input.key_id) {
-            crate::state::KeyRefMut::Found(key) => key,
-            crate::state::KeyRefMut::UnauthorizedAccount => {
+        let key = match state.resolve(&region, &input.key_id) {
+            crate::state::KeyRef::Found(key) => key,
+            crate::state::KeyRef::UnauthorizedAccount => {
                 return Err(crate::state::unauthorized_account(Self::NAME));
             }
-            crate::state::KeyRefMut::MalformedArn => {
+            crate::state::KeyRef::MalformedArn => {
                 return Err(PutKeyPolicyErrorModeled::InvalidArnException(InvalidArnException {
                     message: Some(crate::state::invalid_arn_message(&input.key_id)),
                 })
                 .into());
             }
-            crate::state::KeyRefMut::NotFound => {
+            crate::state::KeyRef::NotFound => {
                 return Err(PutKeyPolicyErrorModeled::NotFoundException(NotFoundException {
                     message: Some(crate::state::key_not_found_message(&region, &input.key_id)),
                 })
@@ -273,6 +293,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // permission for it and the key keeps the policy it had
         // (`crate::state::authorization::authorize_key_administration`).
         crate::state::authorization::check_key_administration(&caller, key, Self::NAME)?;
+
+        // And for a key the ACCOUNT manages, whether this caller may replace the policy is
+        // the policy's own decision: "Required permissions: kms:PutKeyPolicy (key policy)"
+        // (`smithy_query(query="doc",shape="PutKeyPolicy")`) — a permission a key policy
+        // grants, which is why a document that withholds it from the caller is refused by
+        // the safety check below. It is the gate every other key-scoped decision of this
+        // service makes, asked WITHOUT any grant
+        // (`crate::state::authorization::authorize_by_policy`), since a grant carries only
+        // cryptographic operations and never the administration of a key. A statement
+        // naming the account delegates the decision to the caller's identity-based
+        // policies, which is what makes the default key policy serve the account's own
+        // administration of the key.
+        if let Err(message) = crate::state::authorization::authorize_by_policy(
+            &caller,
+            &state,
+            &region,
+            key,
+            Self::NAME,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
 
         // A key holds a policy under ONE name only, and the member's own documentation
         // says so ("The only valid value is default"), so any other name is a value this
@@ -316,6 +357,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &caller,
             &key.arn,
             input.bypass_policy_lockout_safety_check,
+            principals,
         ) {
             return Err(PutKeyPolicyErrorModeled::MalformedPolicyDocumentException(
                 MalformedPolicyDocumentException {
@@ -332,7 +374,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stores the document in the one layout it reports a policy in
         // (`crate::state::Cmk::attach_policy`), so re-attaching what `GetKeyPolicy`
         // served stores the same text again.
-        key.attach_policy(&input.policy);
+        //
+        // The record is reached again here because every judgement above read the store
+        // while the key was borrowed for reading; the identifier resolves to the same key.
+        let key_id = key.key_id.clone();
+        if let Some(key) = state.key_mut_in(&region, &key_id) {
+            key.attach_policy(&input.policy);
+        }
 
         Ok(PutKeyPolicyOutput)
     }

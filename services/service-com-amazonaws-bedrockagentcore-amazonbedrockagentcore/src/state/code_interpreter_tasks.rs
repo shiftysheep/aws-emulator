@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ASYNCHRONOUS half of a code interpreter session's command plane: the tasks
-//! `startCommandExecution` submits, `getTask` reports and `stopTask` cancels.
+//! `startCommandExecution` submits, `getTask` reports and `stopTask` ends.
 //!
 //! `startCommandExecution` answers at once with a task id and a non-terminal status, so the
 //! command it names is work the session OWES rather than work it has already done. That is
@@ -14,10 +14,11 @@
 //! task converges the way every other clock-owed transition here does, materialised by the
 //! first caller to look after the instant it was owed. Its effect on the workspace lands with
 //! it, so a file the task's command wrote is one the session's file tools read from that
-//! instant on. A `stopTask` before that instant STOPS it: the command is never performed, so
-//! the task settles in `canceled` ([`CommandTaskRecord::stop`]) — RECORDED: a cancelled task
-//! reports that status with nothing on either stream, and no exit code and no execution time,
-//! because nothing ran for it to have either.
+//! instant on. A `stopTask` KILLS the task's command chain ([`CommandTaskRecord::stop`]): the
+//! chain is signalled rather than withdrawn, so the command never reaches its own end and the
+//! task settles in the status a killed command leaves — RECORDED: `failed`, carrying the exit
+//! code a process killed by that signal reports ([`KILLED_TASK_EXIT_CODE`]) and nothing on
+//! either stream, because the output of a command cut short never arrived.
 //!
 //! `TaskStatus`'s values are the whole lifecycle (source: smithy_query query="shape"
 //! shape="TaskStatus", values submitted | working | completed | canceled | failed) and
@@ -32,14 +33,18 @@ pub const TASK_STATUS_SUBMITTED: &str = "submitted";
 pub const TASK_STATUS_WORKING: &str = "working";
 /// `TaskStatus` for a task whose command ran to success.
 pub const TASK_STATUS_COMPLETED: &str = "completed";
-/// `TaskStatus` for a task a `stopTask` call cancelled before its command ran.
-///
-/// RECORDED: a stop ENDS the task without performing its command, and every later read of it
-/// reports this status — with no exit code and no execution time, which are what a command
-/// that RAN leaves behind ([`CommandTaskRecord::stop`]).
-pub const TASK_STATUS_CANCELED: &str = "canceled";
-/// `TaskStatus` for a task whose command ran and ended with a non-zero status.
+/// `TaskStatus` for a task whose command ran and ended with a non-zero status, which is also
+/// the status a task a `stopTask` KILLED settles in ([`CommandTaskRecord::stop`]).
 pub const TASK_STATUS_FAILED: &str = "failed";
+
+/// The status a task whose command chain a `stopTask` KILLED reports having exited with.
+///
+/// RECORDED: a stop signals the chain rather than withdrawing it, and a command killed that
+/// way exits with the status a POSIX shell reports for a command its signal ended — 128 plus
+/// the signal's own number, which for the kill signal (9) is this value. It is the one thing
+/// that tells a caller the task was CUT SHORT rather than having chosen its own status, so
+/// every read of a stopped task carries it.
+pub const KILLED_TASK_EXIT_CODE: i32 = 137;
 
 /// How long after it is submitted a task's command falls due.
 ///
@@ -106,9 +111,9 @@ pub struct CommandTaskRecord {
     /// When this task's command falls due, which is [`COMMAND_TASK_SPAN`] after it was
     /// submitted.
     pub due_at: SystemTime,
-    /// When a `stopTask` call stopped this task, or `None` while none has. The stop also
-    /// writes the [`Self::outcome`] a killed command leaves, which is what the task's status
-    /// and its exit code are then read off.
+    /// When a `stopTask` call stopped this task, or `None` while none has. A task this is set
+    /// on was KILLED: its status and the code it reports having exited with are read off the
+    /// kill rather than off any run of its own ([`Self::stop`]).
     pub stopped_at: Option<SystemTime>,
     /// What performing the command came to, or `None` while it has not been performed.
     pub outcome: Option<CommandTaskOutcome>,
@@ -140,10 +145,11 @@ impl CommandTaskRecord {
     /// This task's `TaskStatus` at `now`, read off its own state and the clock.
     #[must_use]
     pub fn status_as_of(&self, now: SystemTime) -> &'static str {
-        // A task a stop ENDED is cancelled, whatever the clock would otherwise have made of
-        // it: the stop is what settled it, and no command of it was ever performed.
+        // A task a stop ENDED was killed, whatever the clock would otherwise have made of it:
+        // its command chain was signalled rather than left to reach its own end, so the task
+        // settles in the status a killed command leaves.
         if self.stopped_at.is_some() {
-            return TASK_STATUS_CANCELED;
+            return TASK_STATUS_FAILED;
         }
         match &self.outcome {
             // A command that has been performed but whose own program asked to take longer
@@ -197,13 +203,14 @@ impl CommandTaskRecord {
     /// stop: a task that has reached a status nothing moves it out of — one whose command has
     /// already run, or one an earlier stop already ended — has not.
     ///
-    /// The stop ENDS the task in `canceled`: its command is never performed, so the task has
-    /// no run at all — nothing on either stream, no status anything exited with and no time
-    /// anything spent — and every later read of it reports that status with none of those.
+    /// The stop KILLS the task's command chain, so the task settles in [`TASK_STATUS_FAILED`]
+    /// reporting [`KILLED_TASK_EXIT_CODE`]: the command never reaches its own end, so it wrote
+    /// nothing on either stream and spent no time a completed run would be timed by, and every
+    /// later read of the task reports it that way.
     pub fn stop(&mut self, now: SystemTime) -> bool {
         if matches!(
             self.status_as_of(now),
-            TASK_STATUS_COMPLETED | TASK_STATUS_FAILED | TASK_STATUS_CANCELED
+            TASK_STATUS_COMPLETED | TASK_STATUS_FAILED
         ) {
             return false;
         }

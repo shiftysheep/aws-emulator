@@ -42,7 +42,7 @@ async fn a_reference_on_a_published_address_resolves_in_the_registry_that_addres
     let manifest = json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-        "layers": [],
+        "layers": [{"size": 1}],
     })
     .to_string();
 

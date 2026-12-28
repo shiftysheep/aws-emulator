@@ -17,12 +17,11 @@
 //! row's place in the page and hands the client a reference no other call of the catalog
 //! resolves, so a client joining the catalog to its own records joins on nothing.
 //!
-//! The rows below span what the rule generalises over: the objective (four of one domain),
-//! the SIZE of its published common-control set (two, two, two and four rows), whether the
-//! publication's name for a row is held by this project, the listing the row is read through
-//! (its own filter and the whole unfiltered listing) and the page size the listing is walked
-//! with. The objective rows span, in the same way, an objective whose page this project can
-//! name in full and one the publication puts a further record under.
+//! The rows below span what the rule generalises over: the objective (five of one domain),
+//! the SIZE of its published common-control set (two, two, two, four rows and one set this
+//! project records no record of), whether the publication's name for a row is held by this
+//! project, the listing the row is read through (its own filter and the whole unfiltered
+//! listing) and the page size the listing is walked with.
 //!
 //! The session, the ARN form, the page sizes and the paginated walk come from the
 //! `controlcatalog_published_asset_library` suite rather than a second copy of them.
@@ -55,9 +54,10 @@ const PUBLISHED_OBJECTIVES: &[&str] = &[
     "h9ksc6g04mhzx2ewthrtktco",
     // Incident reporting and communication.
     "a6ihee17qsvu28p9orr72ri00",
-    // Incident metrics and continuous improvement, whose paragraph and common-control set no
-    // source in this project states, so this project does not serve it: the set here is what
-    // the page may carry, not what it must.
+    // Incident metrics and continuous improvement, which this project serves under the
+    // publication's own identifier with its published name and paragraph; the records the
+    // publication puts UNDER it are not held here, so its page carries none (the census in
+    // `controlcatalog_published_asset_library` names it).
     "710tiwdcbaqxcewwfhpfu40xx",
 ];
 

@@ -211,6 +211,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         credentials: &::emulator_server::CredentialStore,
         overrides: &lambda_triggers::TokenOverrides,
         authentication: &Authentication,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         self.mint_tokens(
@@ -229,6 +230,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // [`Self::mint_tokens`] gives a generation that names none.
             None,
             authentication,
+            activity,
         )
     }
 
@@ -248,6 +250,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         presented_refresh_token: &str,
         credentials: &::emulator_server::CredentialStore,
         overrides: &lambda_triggers::TokenOverrides,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let continued = self.continued_sign_in(presented_refresh_token);
         // The tokens continue a SIGN-IN, so they state the authentication that sign-in
@@ -272,6 +275,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             device_key.as_deref(),
             None,
             &authentication,
+            activity,
         )
     }
 
@@ -293,6 +297,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         now: SystemTime,
         presented_refresh_token: &str,
         overrides: &lambda_triggers::TokenOverrides,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let continued = self.continued_sign_in(presented_refresh_token);
         let authentication = self.recorded_authentication(presented_refresh_token);
@@ -308,6 +313,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             device_key.as_deref(),
             None,
             &authentication,
+            activity,
         )
     }
 
@@ -461,6 +467,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                 // a sign-in was made from.
                 device_key: None,
                 rotated_out_at: None,
+                // Issued to the app client rather than to a user, so it belongs to no
+                // session whose activity a listing could report.
+                activity: SessionActivity::unobserved(),
             },
         );
 
@@ -514,6 +523,11 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// `authentication` is what AUTHENTICATED this sign-in, which the identity token
     /// states as its `acr` and `amr` claims and every record of the triple holds, so a
     /// refresh of it states the same authentication ([`Authentication`]).
+    ///
+    /// `activity` is what the request minting these tokens was made from
+    /// ([`SessionActivity`]), which every record of the generation holds: the session they
+    /// belong to is reported as last active from the activity of its LATEST generation, so
+    /// a refresh and a rotation move it the way the model states they do.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn mint_tokens(
         &mut self,
@@ -527,6 +541,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         device_key: Option<&str>,
         granted_scopes: Option<&[String]>,
         authentication: &Authentication,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         // The authentication EVENT this generation's tokens belong to: both tokens of one
         // sign-in carry its id, and so does the record the pool's threat protection logs
@@ -863,6 +878,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                     // ([`Self::track_sign_in_device`]).
                     device_key: device_key.map(str::to_string),
                     rotated_out_at: None,
+                    // What the request that minted this generation was made from, which
+                    // the session these tokens belong to is reported as last active from.
+                    activity: activity.clone(),
                 },
             ));
         }

@@ -40,6 +40,12 @@
 //! insight is resolved, and no cursor is handed out — one call answers for the
 //! whole derived graph.
 //!
+//! The window is judged against the crate's one check and against the bound this
+//! read publishes on how far BACK it may point: its `StartTime` "can't be more
+//! than 30 days old" ([`crate::state::MAX_INSIGHT_LOOKBACK_DAYS`]), which is the
+//! interval insights are searched over, so an older start is refused rather than
+//! answered over a period nothing was looked at in.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -218,10 +224,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The crate's ONE window check, so every operation taking a required
         // `[StartTime, EndTime]` refuses the same windows with the same wording.
-        if let Err(window) =
-            crate::state::validate_window(start, end, crate::state::now_epoch_seconds())
-        {
+        let now = crate::state::now_epoch_seconds();
+        if let Err(window) = crate::state::validate_window(start, end, now) {
             return Err(refuse(window.message(start, end)));
+        }
+        // And the bound this read publishes on how far BACK its window may
+        // point: the `StartTime` "is inclusive of the value provided and can't
+        // be more than 30 days old"
+        // (`smithy_query(query="shape",shape="GetInsightImpactGraphRequest")`),
+        // the same interval the insight reads are searched over, so a start
+        // older than it is refused rather than answered over a period nothing
+        // was looked at in.
+        if let Err(message) = crate::state::validate_window_lookback(
+            "StartTime",
+            start,
+            now,
+            crate::state::MAX_INSIGHT_LOOKBACK_DAYS,
+        ) {
+            return Err(refuse(message));
         }
         if end - start > MAX_IMPACT_GRAPH_WINDOW_SECONDS {
             return Err(refuse(IMPACT_GRAPH_WINDOW_TOO_WIDE.to_string()));

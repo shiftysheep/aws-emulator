@@ -450,17 +450,15 @@ fn rows() -> Vec<Row> {
             served: false,
         },
         // The key policy grants the actions to ANOTHER principal only, so nothing in it
-        // reaches this role.
+        // reaches this role. The principal is a role of ANOTHER account, because KMS resolves
+        // every principal a key policy names against THIS account's IAM before it stores the
+        // document: the row is about WHO the document names, not about whether that identity
+        // exists here.
         Row {
             case: "channel-key-policy-names-another-principal",
             key_policy: Some(key_policy(
                 "Allow",
-                json!({
-                    "AWS": format!(
-                        "arn:aws:iam::{}:role/another-delivery-role",
-                        engine::EMULATOR_ACCOUNT_ID
-                    )
-                }),
+                json!({ "AWS": "arn:aws:iam::210987654321:role/another-delivery-role" }),
                 &DELIVERY_ACTIONS,
             )),
             role_policy: allowing(&DELIVERY_ACTIONS),

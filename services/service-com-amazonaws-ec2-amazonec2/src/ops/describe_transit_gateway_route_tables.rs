@@ -381,9 +381,11 @@ const MIN_MAX_RESULTS: usize = 5;
 /// smithy_query(query="doc",shape="DescribeTransitGatewayRouteTablesRequest",member="Filters",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
 /// ```
 ///
-/// That list is the whole catalog this operation answers — unlike `DescribeTransitGateways`,
-/// whose own list publishes the `tag-key` and `tag:<key>` family, this one publishes no tag
-/// filter — and every entry must be answered by [`filter_values`].
+/// Every entry must be answered by [`filter_values`]. The TAG family is not listed here: a
+/// reported record that carries tags is narrowed by it whether or not the operation's own
+/// list enumerates it, and that family is resolved in ONE place for the whole crate
+/// ([`crate::state::is_tag_filter_name`]) — `TransitGatewayRouteTable$Tags` ("Any tags assigned to
+/// the route table") is such a member.
 const ROUTE_TABLE_FILTERS: [&str; 5] = [
     "default-association-route-table",
     "default-propagation-route-table",
@@ -392,10 +394,11 @@ const ROUTE_TABLE_FILTERS: [&str; 5] = [
     "transit-gateway-route-table-id",
 ];
 
-/// Is `name` a filter this operation documents? "Filter names are case-sensitive"
-/// (`Filter$Name`), so the comparison is exact.
+/// Is `name` a filter this operation answers? "Filter names are case-sensitive"
+/// (`Filter$Name`), so the comparison is exact — and a `tag:` prefix with no key names no tag,
+/// so it is as unsupported as any other misspelling.
 fn is_documented_filter(name: &str) -> bool {
-    ROUTE_TABLE_FILTERS.contains(&name)
+    ROUTE_TABLE_FILTERS.contains(&name) || crate::state::is_tag_filter_name(name)
 }
 
 /// The values the EC2 filter `name` compares against this route table.
@@ -404,6 +407,13 @@ fn is_documented_filter(name: &str) -> bool {
 /// it selects nothing — the same answer AWS gives for any attribute a resource holds no
 /// value for. `name` is a name [`is_documented_filter`] admitted.
 fn filter_values<'a>(route_table: &'a TransitGatewayRouteTable, name: &str) -> Vec<Cow<'a, str>> {
+    // The tag family first, off the tags the reported record carries, through the one resolver
+    // the whole crate answers it with.
+    if let Some(values) =
+        crate::state::tag_filter_values(name, route_table.tags.as_deref().unwrap_or_default())
+    {
+        return values;
+    }
     // A boolean attribute is filtered on the value a client sends for it, which is how the
     // wire renders it: `true` or `false` — the two values the filter's own documentation
     // publishes for both default-role filters. A table whose flag is not set carries no

@@ -455,10 +455,17 @@ impl AttachedPolicy {
 /// attach a resource-based policy while creating a table, the policy application is
 /// strongly consistent" (`CreateTable$ResourcePolicy`) — [`Self::seeded`].
 ///
-/// That span is a property of what a READ reports and of nothing else: it is no lock on the
-/// resource, so a later WRITE — a further attach, a removal, or the deletion of the table
-/// carrying the policy — is decided on [`Self::stored`], the revision the writes have left,
-/// however recently the previous write landed.
+/// Until that application falls due the resource is PENDING its previous policy update, and
+/// the service holds it: every further policy write against the resource, and the deletion of
+/// the table that owns it, is refused `ResourceInUseException` — "you tried to update a
+/// resource that was already being updated. When appropriate, wait for the ongoing update to
+/// complete and attempt the request again" (the `ResourceInUseException` doc, which both
+/// policy writes and `DeleteTable` model). [`Self::update_pending`] is that hold, and it
+/// clears of itself the instant the write comes into force — nothing sleeps for it.
+///
+/// A write the slot applies without changing anything (re-attaching the document the resource
+/// already carries, removing a policy from a resource carrying none) starts no application, so
+/// it leaves no hold behind.
 #[derive(Debug, Default)]
 pub struct ResourcePolicySlot {
     /// The revision the writes have left on the resource: what the next write reads and
@@ -487,6 +494,13 @@ impl ResourcePolicySlot {
     /// never what a reporting operation reports, which is [`Self::visible`].
     pub fn stored(&self) -> Option<&AttachedPolicy> {
         self.stored.as_ref()
+    }
+
+    /// Whether the newest write on this resource is still being applied at `now`, which is
+    /// what makes the resource pending its previous policy update (see the type docs): true
+    /// from the write until its application falls due, and false ever after.
+    pub fn update_pending(&self, now: SystemTime) -> bool {
+        self.applied_at.is_some_and(|due| now < due)
     }
 
     /// The revision an eventually consistent read reports at `now`, and the one the data
@@ -830,6 +844,31 @@ pub fn policy_revision_mismatch_message(
              {expected_revision_id}, but table {table} has no associated policy."
         ),
     }
+}
+
+/// The clause every `ResourceInUseException` of this service is stated behind, whichever
+/// resource is still in use and whatever holds it.
+pub const RESOURCE_IN_USE_CLAUSE: &str = "Attempt to change a resource which is still in use";
+
+/// How a further POLICY WRITE against a resource whose previous policy write has not come
+/// into force yet is refused: the in-use clause over the state the resource is in, naming the
+/// table the request's `ResourceArn` addressed.
+///
+/// Fixed text throughout; the one variable part is the table name, read off the resource the
+/// request named — a policy write against a table's STREAM is a write against a resource of
+/// that table, so it is the table this sentence names either way.
+pub fn policy_update_pending_message(table: &str) -> String {
+    format!(
+        "{RESOURCE_IN_USE_CLAUSE}: Table is pending previous resource-based policy update: \
+         {table}"
+    )
+}
+
+/// How the DELETION of a table whose own or whose stream's policy write has not come into
+/// force yet is refused: the same in-use clause, worded for the table rather than for its
+/// policy, with the table named by the request the only variable part.
+pub fn table_policy_update_pending_message(table: &str) -> String {
+    format!("{RESOURCE_IN_USE_CLAUSE}: Table: {table} has a pending resource-based policy update.")
 }
 
 /// How a document past the documented size limit is refused: the size limit on a

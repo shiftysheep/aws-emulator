@@ -803,6 +803,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                         // sign-in completed on it: what the tokens state as the
                         // authentication they came from.
                         &crate::state::Authentication::by_password(),
+                        // What this sign-in was made from, which the session it opens is
+                        // reported as last active from.
+                        &crate::state::SessionActivity::of_request(ctx.parts()),
                     )
                     .ok_or_else(internal_error)?;
                 // The sign-in is complete, so the device it came from is now part
@@ -1104,6 +1107,9 @@ async fn refresh_sign_in(
             now,
             &refresh_token,
             &overrides,
+            // The refresh is activity ON the session it continues, so the session is
+            // reported as last active from what THIS request was made from.
+            &crate::state::SessionActivity::of_request(ctx.parts()),
         )
         .ok_or_else(internal_error)?;
     Ok(AdminInitiateAuthOutput {
@@ -1287,6 +1293,9 @@ async fn custom_sign_in(
                     // function, whose steps this service states no authentication
                     // method reference for ([`crate::state::Authentication`]).
                     &crate::state::Authentication::unstated(),
+                    // What this sign-in was made from, which the session it opens is
+                    // reported as last active from.
+                    &crate::state::SessionActivity::of_request(ctx.parts()),
                 )
                 .ok_or_else(internal_error)?;
             guard.track_sign_in_device(

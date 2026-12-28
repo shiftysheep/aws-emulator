@@ -360,6 +360,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .map(|arn| arn.region.to_string())
             .unwrap_or_default();
         let mut environment: BTreeMap<String, String> = BTreeMap::new();
+        // The session runs INSIDE the container, so it starts from the environment the
+        // container's IMAGE declares, under everything stated for the container itself — the
+        // same order the container's own run composes
+        // ([`super::super::container_runtime`]).
+        environment.extend(container.image_declared_environment.iter().cloned());
         // The HOME directory of the user the container runs as, which the container runtime puts
         // in the environment of a session inside it exactly as it does for the container's own
         // program ([`super::super::container_runtime::HOME_VARIABLE`]).

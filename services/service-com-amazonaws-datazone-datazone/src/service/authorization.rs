@@ -352,14 +352,13 @@ fn caller<Eng: Send + Sync + 'static>(engine: &Eng, ctx: &OperationContext<'_>) 
         return caller;
     };
     let store = iam.lock();
-    if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)
-    {
+    if ::service_common::iam_role::assumed_role_session_role_name(&caller.arn).is_some() {
         // An assumed-role session's permissions are the ROLE's ("the temporary security
         // credentials … have the permissions of the role", `AssumeRole`), and the role is
         // addressed by the ARN the account holds it under — which carries its PATH, where the
-        // session ARN does not.
-        if let Some(held) = store.roles.get(&iam_store::name_key(role_name)) {
-            let role_arn = held.arn.clone();
+        // session ARN does not. Read through this crate's ONE resolution of that
+        // ([`crate::state::session_role_arn`], which the attribution path takes too).
+        if let Some(role_arn) = crate::state::session_role_arn(&store, &caller.arn) {
             caller.principals.push(role_arn.clone());
             caller.read_policies_of(&store, &role_arn);
         }

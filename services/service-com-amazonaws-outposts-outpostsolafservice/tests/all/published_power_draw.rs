@@ -39,16 +39,17 @@ const WHOLE_CATALOG: &str = "?MaxResults=1000";
 /// the configuration each is published for.
 ///
 /// Source: the figures the service's own published catalog carries for these codes
-/// (`CatalogConfiguration::power_kva`). Each row spans a different decimal shape — two
-/// and three decimal places, a figure below and above ten kVA, and a figure that ends
-/// in a tenth — and none of them is exactly representable in single precision, which
-/// is what makes the single-precision rendering observable at all.
+/// (`CatalogConfiguration::power_kva`). Each row spans a different decimal shape — one,
+/// two and three decimal places, a figure below and above ten kVA, and a figure that
+/// ends in a tenth — and none of them is exactly representable in single precision,
+/// which is what makes the single-precision rendering observable at all.
 const PUBLISHED_POWER_DRAWS: &[(&str, f64)] = &[
     ("OR-FWTFFXJ", 6.39),
     ("OR-H2X6KJ3", 14.162),
     ("OR-HSZHMMF", 14.53),
     ("OR-O5R8AD6", 13.16),
     ("OR-OSG3N6V", 14.378),
+    ("OR-P4PM9LO", 13.2),
     ("OR-J5QK9WN", 15.6),
 ];
 

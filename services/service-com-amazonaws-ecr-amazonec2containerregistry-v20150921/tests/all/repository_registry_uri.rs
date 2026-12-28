@@ -375,7 +375,10 @@ async fn a_pull_at_the_reported_uri_reaches_the_repository_it_names() {
                 "digest": config,
                 "size": config_bytes.len(),
             },
-            "layers": [],
+            // An image has to have at least one layer, and this one's is that same blob: a
+            // manifest naming one blob as its configuration and as its only layer is what
+            // the recorded probe images push.
+            "layers": [{"digest": config, "size": config_bytes.len()}],
         })
         .to_string();
         ok_in_region(
@@ -669,7 +672,10 @@ async fn a_pull_with_each_regions_credential_reaches_that_regions_own_image() {
                     "digest": config,
                     "size": config_bytes.len(),
                 },
-                "layers": [],
+                // An image has to have at least one layer, and this one's is that same
+                // blob: a manifest naming one blob as its configuration and as its only
+                // layer is what the recorded probe images push.
+                "layers": [{"digest": config, "size": config_bytes.len()}],
             })
             .to_string();
             ok_in_region(
@@ -1100,7 +1106,10 @@ async fn the_reported_uri_is_the_reference_a_client_pulls_the_image_by() {
                 "digest": config,
                 "size": config_bytes.len(),
             },
-            "layers": [],
+            // An image has to have at least one layer, and this one's is that same blob: a
+            // manifest naming one blob as its configuration and as its only layer is what
+            // the recorded probe images push.
+            "layers": [{"digest": config, "size": config_bytes.len()}],
         })
         .to_string();
         ok_in_region(

@@ -592,6 +592,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instances_at_start = i32::try_from(pending_instance_ids.len()).unwrap_or(i32::MAX);
         let preferences =
             crate::state::refresh_preferences::effective(input.preferences.as_ref(), group);
+        // And what the group's WARM POOL holds, for a group that has one: the refresh replaces
+        // those instances too, once the group's own are done
+        // ([`crate::state::warm_pool_refresh`]). Read off the same group this record is taken
+        // against, before the store is borrowed to write it.
+        let warm_pool = crate::state::WarmPoolRefreshProgress::starting(group);
 
         let instance_refresh_id =
             state.push_instance_refresh(crate::state::StoredInstanceRefresh {
@@ -613,6 +618,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 replaced_instance_ids: Vec::new(),
                 percentage_complete: 0,
                 instances_to_update: instances_at_start,
+                // And what the group's WARM POOL holds, read above.
+                warm_pool,
                 // Nobody has asked to roll this refresh back.
                 rollback: None,
                 // And nothing is in flight: the first move of the first replacement is

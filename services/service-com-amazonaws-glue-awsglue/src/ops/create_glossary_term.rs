@@ -9,6 +9,11 @@
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::glossary_terms`]), which `GetGlossaryTerm`
 //! reads back by id.
 //!
+//! A term's NAME is its identity within its glossary, so a create under a name that glossary
+//! already holds is refused with the modelled `AlreadyExistsException` whatever `ClientToken`
+//! it carries — a create repeating the token of the term already stored included, exactly as
+//! the glossary's own create answers a replay of its token (`src/ops/create_glossary.rs`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,31 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // "A unique, case-sensitive identifier that you provide to ensure the idempotency
-        // of the request" (`ClientToken`): a retry of the very same create — same token,
-        // same glossary, same name — is answered with the term that create already stored,
-        // so the retry neither mints a second record nor is refused as a duplicate name.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(stored) = store
-                .glossary_terms
-                .values()
-                .find(|term| {
-                    term.client_token.as_deref() == Some(token)
-                        && term.glossary_id == input.glossary_identifier
-                        && term.name == input.name
-                })
-                .cloned()
-            {
-                return Ok(CreateGlossaryTermOutput {
-                    id: Some(stored.id),
-                    glossary_id: Some(stored.glossary_id),
-                    name: Some(stored.name),
-                    short_description: stored.short_description,
-                    long_description: stored.long_description,
-                });
-            }
-        }
-
         // A term is created WITHIN a glossary, so the glossary the request names must be
         // one this account holds: there is no container to put the term in otherwise.
         if store.glossary(&input.glossary_identifier).is_none() {
@@ -221,6 +201,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // per name: a create under a name that glossary already holds is refused rather
         // than minting a second term the caller could not tell apart. The same name in
         // ANOTHER glossary is a different term, and is free.
+        //
+        // That holds whatever `ClientToken` the create carries, and a create REPEATING the
+        // token of the term already stored is refused on the name like any other: the name
+        // is this resource's identity within its glossary and a create cannot have it twice,
+        // exactly as the glossary's own create answers a replay of its token
+        // (`src/ops/create_glossary.rs`).
         if store
             .glossary_term_by_name(&input.glossary_identifier, &input.name)
             .is_some()

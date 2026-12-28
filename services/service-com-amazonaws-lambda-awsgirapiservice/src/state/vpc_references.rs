@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the subnets and security groups a function's VPC configuration NAMES are
-//! references Amazon EC2 can resolve at all.
+//! Whether the subnets and security groups a VPC placement NAMES are references Amazon EC2 can
+//! resolve at all.
 //!
-//! "To connect a function to a VPC, Lambda creates an elastic network interface for each
-//! subnet in your function's VPC configuration" ([`VpcConfig`](crate::ops::types::VpcConfig)):
-//! before Lambda can create anything it has to READ those resources, and it reads them the
-//! only way anything reads them — from EC2, the service that owns subnets and security groups
-//! (`service_common::network`). A reference EC2 refuses to read is a configuration that can
-//! never be stood up, so the call that WRITES the configuration settles it first, before
-//! anything is persisted, and relays what EC2 answered:
+//! Lambda is handed subnets and security groups in two places — a function's own
+//! ([`VpcConfig`](crate::ops::types::VpcConfig): "to connect a function to a VPC, Lambda creates
+//! an elastic network interface for each subnet in your function's VPC configuration") and a
+//! capacity provider's
+//! ([`CapacityProviderVpcConfig`](crate::ops::types::CapacityProviderVpcConfig): "a list of
+//! subnet IDs where the capacity provider launches compute instances" and "a list of security
+//! group IDs that control network access for compute instances managed by the capacity
+//! provider") — and both are placements Lambda has to STAND UP in that network. Before it can
+//! create anything there it has to READ those resources, and it reads them the only way anything
+//! reads them — from EC2, the service that owns subnets and security groups
+//! (`service_common::network`). A reference EC2 refuses to read is a placement that can never be
+//! stood up, so the call that WRITES it settles that first, before anything is persisted, and
+//! relays what EC2 answered:
 //!
 //! ```text
 //! Error occurred while DescribeSubnets. EC2 Error Code: InvalidSubnetID.NotFound. \
@@ -36,6 +42,15 @@
 //! nothing — no member, or the empty lists that "remove the function's VPC configuration" —
 //! names no reference and is never refused for one.
 //!
+//! ONE wording for every placement Lambda resolves ([`relayed_ec2_refusal`]): the question is
+//! about the ids themselves rather than about the shape that carries them, so a subnet the
+//! account does not have is refused in the same words wherever Lambda was handed it — a
+//! function's own configuration here, and a capacity provider's in
+//! [`super::capacity_provider::subnets`]. Both resolve the same fact out of the same inventory,
+//! so they cannot disagree about which subnets the account has; they differ only in what an
+//! emulator with no EC2 mounted does, which is the difference `service_common::network` draws
+//! between a service that PLACES the resource and one that only GATES on its existence.
+//!
 //! LOCKING. The EC2 store's guard is taken for the resolution and dropped before returning,
 //! after this service's own; the order is the one [`super::vpc_interfaces`] states.
 
@@ -44,11 +59,11 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 use crate::ops::types::VpcConfig;
 
-/// The EC2 read that resolves the subnets a configuration names.
-const DESCRIBE_SUBNETS: &str = "DescribeSubnets";
+/// The EC2 read that resolves the subnets a placement names, as the relayed clause names it.
+pub const DESCRIBE_SUBNETS: &str = "DescribeSubnets";
 
-/// The EC2 read that resolves the security groups a configuration names.
-const DESCRIBE_SECURITY_GROUPS: &str = "DescribeSecurityGroups";
+/// The EC2 read that resolves the security groups a placement names.
+pub const DESCRIBE_SECURITY_GROUPS: &str = "DescribeSecurityGroups";
 
 /// The sentence Lambda refuses a configuration with whose references EC2 would not resolve,
 /// or `None` when every reference resolves — or when nothing of the kind can be shown (see
@@ -121,10 +136,22 @@ fn relayed(call: &str, refusal: Ec2Refusal<()>) -> Option<String> {
     let Ec2Refusal::ServiceError(error) = refusal else {
         return None;
     };
-    Some(format!(
-        "Error occurred while {call}. EC2 Error Code: {}. EC2 Error Message: {}",
-        error.code, error.message
-    ))
+    Some(relayed_ec2_refusal(call, error.code, &error.message))
+}
+
+/// The ONE wording of a relayed EC2 refusal: fixed text around the read Lambda made (`call`), the
+/// error `code` EC2 answered and EC2's own `message`, whose only variable part is the value from
+/// the request EC2 could not resolve.
+///
+/// Stated once because Lambda is handed a VPC placement in more than one place and relays one
+/// sentence for all of them: a function's own configuration, resolved against the account's EC2
+/// inventory in process above, and a capacity provider's, resolved by ASKING EC2 over the
+/// in-process callback ([`super::capacity_provider::subnets`]). Nothing of the sentence is
+/// invented here — the code and the text are the ones EC2 answered — so what a caller is told
+/// cannot drift from what a client calling EC2 directly would be told.
+#[must_use]
+pub fn relayed_ec2_refusal(call: &str, code: &str, message: &str) -> String {
+    format!("Error occurred while {call}. EC2 Error Code: {code}. EC2 Error Message: {message}")
 }
 
 #[cfg(test)]

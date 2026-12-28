@@ -446,6 +446,21 @@ impl Provisioner {
             Self::RedshiftEventSubscription => {
                 delete_event_subscription(ctx, region, physical_resource_id).await
             }
+            // A snapshot schedule, a scheduled action and a manual snapshot are each addressed
+            // by the identifier they were created under, which is this resource's physical id;
+            // a usage limit by the id Amazon Redshift minted for it, which is the same thing.
+            Self::RedshiftSnapshotSchedule => {
+                delete_snapshot_schedule(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftUsageLimit => {
+                delete_usage_limit(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftScheduledAction => {
+                delete_redshift_scheduled_action(ctx, region, physical_resource_id).await
+            }
+            Self::RedshiftSnapshot => {
+                Box::pin(delete_cluster_snapshot(ctx, region, physical_resource_id)).await
+            }
             Self::RdsDbSubnetGroup => {
                 delete_db_subnet_group(ctx, region, physical_resource_id, RDS_SDK_SERVICE).await
             }
@@ -1470,6 +1485,16 @@ impl Provisioner {
                 resource,
             ))
             .await,
+            // An app block and an application are removed by the name their declaration gave
+            // them, and each of the other five by the values that identify it, so the whole
+            // record travels here for every one of them.
+            Self::AppStreamEstate(resource_kind) => Box::pin(delete_appstream_estate_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+            ))
+            .await,
             // The delete addresses the EC2 Image Builder resource by the ARN that service
             // minted for it, which is this resource's physical id and the identifier every
             // call of that service on it takes.
@@ -1662,6 +1687,16 @@ impl Provisioner {
             // resource's physical id.
             Self::CodeGuruProfilerProfilingGroup => {
                 delete_codeguruprofiler_profiling_group(ctx, region, physical_resource_id).await
+            }
+            // A monitor is addressed by the name it was created under, which is this resource's
+            // physical id.
+            Self::InternetMonitorMonitor => {
+                Box::pin(delete_internetmonitor_monitor(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             // Each Security Hub V2 resource is addressed by the ARN that service answered for
             // it, which is this resource's physical id — the subscription by its account and
@@ -1944,6 +1979,30 @@ impl Provisioner {
             // that reach a service through another of this emulator's own are.
             Self::TranscribeResource(kind) => {
                 Box::pin(delete_transcribe_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Both Amazon Translate deletes address their resource by the NAME it was created
+            // under, which is the one its physical id carries. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::TranslateResource(kind) => {
+                Box::pin(delete_translate_resource(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Each AWS Glue DataBrew delete addresses its resource by the NAME it was created
+            // under, which is the one this resource's physical id carries. Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::DataBrewResource(kind) => {
+                Box::pin(delete_databrew_resource(
                     ctx,
                     region,
                     kind,

@@ -567,7 +567,10 @@ async fn a_dry_run_answers_the_verdict_and_writes_nothing() {
                 indexed("AddNetworkService", &["amazon-dnsx"]),
             ]
             .concat(),
-            Some((400, "InvalidParameterValue")),
+            // The value is held to the catalog the model declares for that member, and the
+            // request is not made, so nothing ever reads it: the probe is answered first
+            // (`dry_run_precedes_modelled_value_rules.rs` owns that rule).
+            None,
         ),
     ];
 

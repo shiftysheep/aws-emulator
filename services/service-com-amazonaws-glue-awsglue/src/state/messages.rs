@@ -343,6 +343,10 @@ pub const IDENTITY_CENTER_INSTANCE_NOT_IN_ACCOUNT: &str =
 /// which is "a version range … of the format: a single version number, 5 a range, 5-8" and so
 /// carries numbers and the range separator alone ([`super::parse_version_span`]).
 ///
+/// This is the sentence for the CHARACTERS a value carries. A value made of the characters the
+/// member admits that spells a number the service cannot count with is a different fault and
+/// carries a different sentence ([`invalid_number`]).
+///
 /// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
 /// spells it. The value the caller sent is withheld, so the refusal discloses nothing of
 /// the request back to it.
@@ -351,6 +355,20 @@ pub fn parameter_value_not_valid(parameter: &str) -> String {
         "The parameter value contains one or more characters that are not valid. \
              Parameter Name: {parameter}"
     )
+}
+
+/// Any operation refusing a request member that must spell a NUMBER whose value is made of
+/// the digits that member's form admits yet names a number outside the range this service
+/// numbers the resource with — the `Versions` of `DeleteSchemaVersions` at an end past the
+/// highest number a schema version is numbered with
+/// ([`super::MAX_SCHEMA_VERSION_NUMBER`], the `@range` the modelled version number declares).
+///
+/// RECORDED template: fixed text plus ONE variable part, the MEMBER's name as the model
+/// spells it, exactly as the character-set refusal beside it names the member
+/// ([`parameter_value_not_valid`]) — the two faults are told apart by the SENTENCE rather
+/// than by the member it names. The value the caller sent is withheld.
+pub fn invalid_number(parameter: &str) -> String {
+    format!("Invalid Number. Parameter Name: {parameter}")
 }
 
 /// Any schema-registry operation refusing a member whose value is outside the `@length`
@@ -1363,6 +1381,18 @@ pub fn iceberg_metadata_not_written(detail: &str) -> String {
 const ICEBERG_METADATA_NOT_WRITTEN_LEAD: &str =
     "Exception occurred while writing metadata file to S3";
 
+/// An open-table-format write whose Iceberg METADATA FILE the object store did not PERMIT: the
+/// file is written with the CALLER's own credentials, so a caller the policies in force do not
+/// permit that write to cannot have it made, and what the catalog write failed on is an
+/// authorization decision rather than anything about the request or the location.
+///
+/// RECORDED constant, and the WHOLE message: no principal, ARN, bucket, key, request id, status
+/// or service name is interpolated into it — the refusal states the authorization failure itself
+/// rather than quoting the store's answer, which is why it is not worded through
+/// [`iceberg_metadata_not_written`].
+pub const ICEBERG_METADATA_ACCESS_DENIED: &str =
+    "Access denied while creating metadata file in s3";
+
 /// The object store's own answer for a bucket it holds none of — what
 /// [`iceberg_metadata_not_written`] quotes as the reason a write could not be made.
 ///
@@ -1751,6 +1781,14 @@ pub const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token.";
 /// token is the caller's, and a refusal that quoted it back would be the only place a forged
 /// cursor is reflected.
 pub const INVALID_MARKER_STRING: &str = "Invalid marker string";
+
+/// The BUSINESS-METADATA catalog's ASSET TYPE listing handed a `NextToken` this account's store
+/// did not issue for it (`crate::ops::list_asset_types`).
+///
+/// RECORDED constant, and another wording of that one refusal — Glue words it per surface, as
+/// the ones above already show. Entirely fixed text, with nothing of the value echoed, for the
+/// reason they carry none.
+pub const MALFORMED_PAGINATION_TOKEN: &str = "The token is malformed";
 
 /// A SCHEMA REGISTRY listing handed a `NextToken` it cannot resolve to a position of its own
 /// enumeration (`crate::ops::list_schemas`).
@@ -2409,39 +2447,40 @@ pub fn members_must_not_be_null(member_paths: &[&str]) -> String {
         .unwrap_or_else(|| clauses.concat())
 }
 
-/// [`members_must_not_be_null`] for a surface whose clauses WITHHOLD the value: the same
-/// report with the `Value null ` half of every clause dropped, which is how an operation in
-/// [`crate::service`]'s withholding set states a constraint its request broke.
+/// Glue's own sentence for a member the SERVICE itself requires and whose admissible values
+/// it names in that very sentence, supplied with no value at all:
+/// `<Member> must be <value> or <value>.`
 ///
-/// Reached by the SERVICE rather than by the layer in front of it — an operation that judges
-/// a member the model declares no `@required` trait for, so the validating walk lets a
-/// request carrying none of it through — and carried by that operation's own modelled
-/// `InvalidInputException`, which is the class this service judges a value it was given in.
-/// Everything else is [`members_must_not_be_null`]'s: the clause is the framework's own
-/// rendering of an absent member with its value half dropped by the shared renderer
-/// (`::service_common::validation_message::valueless_clause`), and the counting envelope
-/// around the clauses is the cross-service one, so the two spellings of a null-member clause
-/// cannot drift apart.
-pub fn members_must_not_be_null_withholding(member_paths: &[&str]) -> String {
-    let clauses: Vec<String> = member_paths
-        .iter()
-        .map(|path| {
-            let absent = ::aws_smithy_schema_server::Violation {
-                path: (*path).to_string(),
-                kind: ::aws_smithy_schema_server::ViolationKind::MissingRequiredMember,
-                // A member supplied no value has none for the clause to quote.
-                value: None,
-                sensitive: false,
-            };
-            // The drop is the shared renderer's; a clause it cannot take that half from is
-            // stated whole, which states the same requirement.
-            ::service_common::validation_message::valueless_clause(&absent)
-                .unwrap_or_else(|| absent.message())
-        })
-        .collect();
-    // See [`members_must_not_be_null`] on the envelope's one `None`.
-    ::service_common::validation_message::envelope_over(&clauses)
-        .unwrap_or_else(|| clauses.concat())
+/// RECORDED template: fixed text over two variable parts — the member, spelled as this API
+/// spells it rather than as the framework's walk spells a violation path, and the values it
+/// accepts, listed in the order the model declares them. It quotes nothing of the request,
+/// because a request that supplied no value gave the sentence nothing to quote.
+///
+/// Reached by the OPERATION rather than by the layer in front of it: such a member carries no
+/// `@required` trait, so the validating walk admits a request carrying none of it, and the
+/// operation that reads the member states the requirement in its own modelled
+/// `InvalidInputException` — the class this service judges an input it was given in. That is
+/// the same layering every other requirement this service words itself follows
+/// (`crate::service`'s own sentences for the catalog's name members), and it is NOT the
+/// generic null-member clause: that clause belongs to a value which broke a MODELLED
+/// constraint, not to a member the service itself demands.
+///
+/// The value set comes from the generated values of the enumerated type the member targets
+/// (`crate::ops::types::CATALOG_DISCOVERY_MODE_VALUES` and its siblings), so a value the model
+/// gains reaches this sentence with the model.
+pub fn member_must_be_one_of(member: &str, values: &[&str]) -> String {
+    let admitted = match values.split_last() {
+        // Every value but the last in the model's own order, then the word that states a
+        // choice between them: `A or B`, and `A, B or C` for a longer set.
+        Some((last, listed_first)) if !listed_first.is_empty() => {
+            format!("{} or {last}", listed_first.join(", "))
+        }
+        Some((only, _)) => (*only).to_string(),
+        // Unreachable over a generated value set, which every enumerated type has at least one
+        // of; the sentence still states the member it is about.
+        None => String::new(),
+    };
+    format!("{member} must be {admitted}.")
 }
 
 /// An entity read (`ListEntities`) that names no connection to read the entities of. The
@@ -3700,52 +3739,46 @@ pub fn ml_task_run_not_found(task_run_id: &str, transform_id: &str) -> String {
     )
 }
 
+/// A task over a machine learning transform that the transform's state does not admit yet —
 /// `StartMLEvaluationTaskRun` against a transform that holds no labels
-/// ([`super::ml_transform_is_ready_to_evaluate`]): an evaluation learns from some of the
-/// labelled examples and tests the transform against the rest, so a transform nobody has
-/// taught has neither half of what the task needs.
+/// ([`super::ml_transform_is_ready_to_evaluate`]), which an evaluation needs because it learns
+/// from some of the labelled examples and tests the transform against the rest.
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `MLTransformNotReadyException`, "the machine learning transform is not ready to run", and
-/// no task run started — and the sentence names the whole address of the transform the way
-/// this surface's other per-transform templates do ([`ml_transform_not_found`]), then the
-/// condition that is not met. It echoes nothing else of the request, so one wording answers
-/// every unlabelled transform.
-pub fn ml_transform_not_ready_to_evaluate(transform_id: &str) -> String {
-    format!(
-        "MLTransform in account {} with handle {transform_id} has no labels and is not ready \
-         to be evaluated",
-        ::engine::emulator_account_id()
-    )
-}
+/// RECORDED constant, and the WHOLE message: the sentence states the state a transform has to
+/// stand in for such a call to be served and has no variable part at all — neither the account
+/// whose namespace holds the transform, nor the handle the request addressed it by, nor which
+/// of the readiness conditions is the one that is not met — so one wording answers every
+/// transform that is not ready. A DIFFERENT sentence from the transform's own miss
+/// ([`ml_transform_not_found`]), which names the handle, because that one is about an address
+/// nothing answers to where this one is about the state of a transform that does exist. The
+/// refusal is the operation's modelled `MLTransformNotReadyException`, "the machine learning
+/// transform is not ready to run", with no task run recorded.
+pub const ML_TRANSFORM_NOT_IN_READY_STATE: &str =
+    "This operation can only be applied to a transform that is in a READY state";
 
 /// The label file path a label task run names (`StartImportLabelsTaskRun$InputS3Path`,
-/// `StartExportLabelsTaskRun$OutputS3Path`) when it is no Amazon S3 path at all: the
-/// labels travel in an object, so a value naming no bucket names nowhere to read them from
-/// or write them to.
+/// `StartExportLabelsTaskRun$OutputS3Path`) when it names no object store location the
+/// labels can travel through: the labels travel in an object, so a value naming no bucket
+/// names nowhere to read them from or write them to.
 ///
-/// RECORDED template: the fixed text is the SDK's own reading of such a value — a URI it
-/// could not take a host out of — and the variable part is the path the request filled the
-/// member in with, stated at the end. The member the value arrived in is not named, because
-/// what answers is the reading of the URI rather than a validation of that member. WHERE the
-/// object store could not serve an otherwise well-formed path is a condition on the RUN,
-/// reported as the status that run comes to rest in rather than as a refusal of the start.
+/// RECORDED template: the fixed text is the SDK's own reading of such a value, and the
+/// variable part is the path the request filled the member in with, stated at the end. Which
+/// fixed text answers is which PART of the location the reading of the URI could not take out
+/// of the value: under the `s3` scheme the bucket IS the URI's authority, so a value carrying
+/// that scheme and no authority is a URI with no bucket
+/// ([`super::s3_uri_without_bucket`]), while any other value the labels cannot travel through
+/// left the reading no authority to take a host out of. The member the value arrived
+/// in is not named by either, because what answers is the reading of the URI rather than a
+/// validation of that member. WHERE the object store could not serve an otherwise well-formed
+/// path is a condition on the RUN, reported as the status that run comes to rest in rather
+/// than as a refusal of the start.
 pub fn invalid_label_file_path(path: &str) -> String {
-    format!("Invalid S3 URI: no hostname: {path}")
+    if super::s3_uri_without_bucket(path) {
+        format!("Invalid S3 URI: no bucket: {path}")
+    } else {
+        format!("Invalid S3 URI: no hostname: {path}")
+    }
 }
-
-/// `CancelMLTaskRun` against a task run whose task the service is no longer working
-/// through ([`super::MlTaskRunEntry::is_cancellable`]): a run that has already stopped,
-/// finished or been terminated, and one already stopping, has no task left for a cancel
-/// to stop.
-///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException` — and the wording follows the one this service already states
-/// the same rule in for a run of a JOB ([`JOB_RUN_CANNOT_BE_STOPPED`]), one resource kind
-/// over, which states neither the status the run stands in nor the ids the request
-/// addressed it by.
-pub const ML_TASK_RUN_CANNOT_BE_CANCELLED: &str =
-    "Task run cannot be cancelled in current state.";
 
 /// `CreateMLTransform` for a `Name` this account already holds a transform under.
 ///
@@ -3902,17 +3935,35 @@ pub fn execution_window_out_of_order() -> String {
     invalid_request("ExecutionCompletedOn should be before ExecutionStartedOn")
 }
 
-/// The two reads of the anomaly-detection model (`GetDataQualityModel`,
-/// `GetDataQualityModelResult`) for an address they can resolve no model result at: a
-/// `ProfileId` no statistics run of this account minted, a `StatisticId` the addressed
-/// profile holds no datapoint of, and — for the read of the result itself — a model whose
-/// training has produced nothing yet.
+/// An address the reads of the anomaly-detection model can resolve no MODEL RESULT at: a
+/// `StatisticId` the addressed profile holds no datapoint of, and — for
+/// `GetDataQualityModelResult`, whose address is the result of one statistic and which needs
+/// both of its ids to name one — every part of that address, the `ProfileId` included, plus a
+/// model whose training has produced nothing yet.
 ///
 /// RECORDED constant, and the whole message: the model reads state that the result was not
 /// found and echo back neither the profile nor the statistic the request addressed, so one
-/// wording answers every address that resolves to no model result. The refusal is the
-/// operations' modelled `EntityNotFoundException`.
+/// wording answers every address that resolves to no model result. A `ProfileId` no run of
+/// this account minted is a different class on the read whose address is the PROFILE itself
+/// ([`data_quality_model_profile_not_found`]). The refusal is the operations' modelled
+/// `EntityNotFoundException`.
 pub const DATA_QUALITY_MODEL_RESULT_NOT_FOUND: &str = "Unable to find Model Result";
+
+/// The read of a profile's model training status (`GetDataQualityModel`) for a `ProfileId` no
+/// statistics run of this account minted — a well-formed id, since a value outside the mint's
+/// grammar is the malformed request [`invalid_data_quality_profile_id`] answers.
+///
+/// RECORDED template: the fixed text states that no data profile was found and its one
+/// variable part is the `ProfileId` the request itself sent, which is the whole address of a
+/// profile and the member this read is addressed by — so the refusal names the profile that is
+/// missing. It is a DIFFERENT class from the model-result miss
+/// ([`DATA_QUALITY_MODEL_RESULT_NOT_FOUND`]) the same operation answers for a statistic the
+/// profile holds no datapoint of, because an id the service never handed out is permanent
+/// where a model result that is not there yet is not, and both carry the same modelled
+/// `EntityNotFoundException`, so the message is all a caller has to tell them apart by.
+pub fn data_quality_model_profile_not_found(profile_id: &str) -> String {
+    format!("No data profile found with profileId {profile_id}")
+}
 
 /// `PutDataQualityProfileAnnotation` for a `ProfileId` no statistics run of this account
 /// minted.

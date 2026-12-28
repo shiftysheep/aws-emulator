@@ -3,23 +3,21 @@
 //! End-to-end coverage of ONE rule about the FEATURE STATUS a hosted-zone projection
 //! reports for a zone nothing has configured: `AcceleratedRecoveryStatus` is "the current
 //! status of accelerated recovery for the hosted zone"
-//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`) and is an OPTIONAL member, so it reports
-//! a feature that has been CONFIGURED — a zone no `UpdateHostedZoneFeatures` has asked a
-//! setting of carries no such member, whether it is public or private, and that absence is
-//! what tells a never-configured zone from one configured and off.
+//! (`HostedZoneFeatures$AcceleratedRecoveryStatus`), so a zone no `UpdateHostedZoneFeatures`
+//! has asked a setting of reports the OFF status — the status such a zone is in — while a
+//! PRIVATE zone, which the feature does not apply to, reports no such member at all.
 //!
-//! The WRITE path reads a zone holding no setting as one whose feature is off: a disable
-//! asked for on such a zone asks for no change and is refused as invalid input rather than
-//! served as a no-op — so absence is not a third setting, only the report that nothing has
-//! configured the feature.
+//! The WRITE path reads a zone holding no setting as one whose feature is off, exactly as
+//! the read reports it: a disable asked for on such a zone asks for no change and is refused
+//! as invalid input rather than served as a no-op.
 //!
 //! One zone and one reader are ONE row of that class, so the tables below span it: zones
 //! differing in label count, in trailing dot, in whether they carry a comment, in whether
 //! the config block names the public flag at all and in public/private, each asserted on
 //! EVERY projection of a `HostedZone` — the create, the single read, the comment update and
 //! both listings — because the rule is about the projection of the zone's state, not about
-//! one operation. The contrast is the zone an accepted update DID configure, which is the
-//! only zone any reader reports a status for at all.
+//! one operation. The contrast is the zone an accepted update DID configure, whose status
+//! moves off the one every unconfigured zone reports.
 //!
 //! Every test drives the service through the real router, using the SAME harness the
 //! sibling hosted-zone suites use, so what is asserted is the HTTP/restXml behaviour a
@@ -78,13 +76,14 @@ impl ZoneRow {
     }
 
     /// The `AcceleratedRecoveryStatus` any projection of this row's zone must report while
-    /// nothing has configured the feature on it: NOTHING, on a public zone as on a private
-    /// one, because the member reports a setting the zone holds and such a zone holds none.
+    /// nothing has configured the feature on it: the OFF status on a public zone, because the
+    /// member reports the status the zone is IN and such a zone's feature is off, and nothing
+    /// at all on a private one, which the feature does not apply to.
     ///
     /// Kept a row accessor so a table row names what a projection of THAT row must carry
     /// in one place.
     fn expected_status(&self) -> Option<&'static str> {
-        None
+        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
     }
 }
 
@@ -197,7 +196,7 @@ fn assert_container(case: &str, reader: &str, reply: &Reply) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_projection_of_a_zone_nothing_configured_reports_no_status_for_the_feature() {
+async fn every_projection_of_a_zone_nothing_configured_reports_the_off_status_for_the_feature() {
     // The rule: the member reports a feature that has been CONFIGURED on the zone, so no
     // projection of a zone nothing has configured carries it — not of a public zone and not
     // of a private one. The rows span the zone; the readers span every single-zone
@@ -252,8 +251,9 @@ async fn every_projection_of_a_zone_nothing_configured_reports_no_status_for_the
         "every row of the table must have created its zone, got {ids:?}"
     );
 
-    // The account-wide listing's summary ROW reports the status its own zone holds, so a
-    // listing of zones none of which hold a setting carries the member for none of them.
+    // The account-wide listing's summary ROW reports the status its own zone is in, so a
+    // listing of zones none of which hold a setting reports the off status for each zone the
+    // feature applies to.
     let expected_rows: Vec<&str> = rows
         .iter()
         .filter_map(|row| row.expected_status())

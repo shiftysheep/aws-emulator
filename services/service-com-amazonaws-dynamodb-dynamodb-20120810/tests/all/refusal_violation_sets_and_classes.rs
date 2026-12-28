@@ -323,15 +323,15 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
 /// gives a value of `WriteRequests`, itself `@length{min:1,max:25}`).
 const MAX_WRITE_REQUESTS: usize = 25;
 
-/// RULE 2: a per-table list PAST that bound is refused against that entry's own list, naming
-/// the path down to it and echoing nothing.
+/// RULE 2: a per-table list OUTSIDE that bound is refused against the MAP MEMBER, quoting the
+/// whole submitted map and stating the value shape's whole requirement set.
 #[tokio::test]
-async fn a_batch_write_list_past_its_bound_states_the_entry_and_echoes_nothing() {
+async fn a_batch_write_list_past_its_bound_states_the_map_member_and_quotes_the_map() {
     let router = seeded().await;
 
     // Each row: how many write requests the list carries, whether they are puts or deletes, and
-    // the key form the map holds the entry under — the clause names that entry whichever form
-    // the key took and whatever the list holds.
+    // the key form the map holds the entry under — the clause quotes the whole submitted map
+    // whichever form the key took and whatever the list holds.
     let rows: [(&str, usize, bool); 4] = [
         ("one request past the bound, deletes", MAX_WRITE_REQUESTS + 1, false),
         ("one request past the bound, puts", MAX_WRITE_REQUESTS + 1, true),
@@ -348,16 +348,19 @@ async fn a_batch_write_list_past_its_bound_states_the_entry_and_echoes_nothing()
                                                           "sk": {"N": at.to_string()}}}}),
             })
             .collect();
+        let request_items = json!({PAIR: requests});
         let stated = refusal(
             &router,
             case,
             "BatchWriteItem",
-            json!({"RequestItems": {PAIR: requests}}),
+            json!({"RequestItems": request_items.clone()}),
         )
         .await;
         let expected = format!(
-            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
-             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
+            "{ONE_CLAUSE}Value '{}' at 'requestItems' failed to satisfy constraint: Map value \
+             must satisfy constraint: [Member must have length less than or equal to \
+             {MAX_WRITE_REQUESTS}, Member must have length greater than or equal to 1]",
+            crate::coral_value_rendering::write_request_items(&request_items)
         );
         assert_eq!(
             stated, expected,

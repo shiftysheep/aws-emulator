@@ -27,6 +27,13 @@
 //! — each of the three ways the address can fail (an unresolvable API with a stored child
 //! label, a stored API with an unresolvable child label, and both unresolvable), and
 //! unknown identifiers differing in length, alphabet and case.
+//!
+//! WHERE the rule's sentence differs: a tag call is addressed by a `resourceArn` rather than
+//! by the URI labels of the record's own operations, and for a stage it reports the record it
+//! could not find by its modelled type and the pair the ARN spelled
+//! (`state::tagged_stage_not_found`) — the sibling
+//! `fixed_control_plane_refusal_sentences` suite owns that sentence. The record reported is
+//! still the STAGE, which is what the rows below assert of those three operations.
 
 use serde_json::{json, Value};
 
@@ -40,6 +47,13 @@ use crate::tag_reads_by_arn::{apigateway_arn, encode_label, get_tags};
 /// The sentence this service states for a stage address that resolves to no stage
 /// (`state::NO_SUCH_STAGE`).
 const NO_SUCH_STAGE: &str = "Invalid stage identifier specified";
+
+/// The sentence the TAG operations state for a stage ARN that resolves to no stage
+/// (`state::tagged_stage_not_found`): the same record, reported by its modelled type and the
+/// pair the submitted ARN spelled.
+fn tagged_stage_not_found(rest_api_id: &str, stage_name: &str) -> String {
+    format!("Stage {stage_name} on RestApi {rest_api_id} was not found")
+}
 
 /// The sentence this service states for a resource address that resolves to no resource
 /// (`state::NO_SUCH_RESOURCE`).
@@ -309,11 +323,12 @@ async fn a_stage_addressed_call_reports_the_stage_it_cannot_resolve() {
                 let answer = gateway.call(method, &uri, body).await;
                 assert_reports(&answer, &case, NO_SUCH_STAGE);
             }
-            // The tag calls address the same stage by its ARN.
+            // The tag calls address the same stage by its ARN, and report it in the sentence
+            // those operations word a missing record with.
             for (operation, method, uri, body) in stage_arn_requests(api, stage) {
                 let case = format!("{operation} [{method} {uri}]");
                 let answer = gateway.call(method, &uri, body).await;
-                assert_reports(&answer, &case, NO_SUCH_STAGE);
+                assert_reports(&answer, &case, &tagged_stage_not_found(api, stage));
             }
         }
     }

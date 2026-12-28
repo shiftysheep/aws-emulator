@@ -10,11 +10,11 @@
 //! around the ARN branch, and `LayerNameOrArn`, a name OR a layer ARN of at most 2048
 //! characters whose alternation splices the 140-character bound into both branches. WHICH of
 //! the two an operation holds the member to is the operation's own, and the recorded answers
-//! are what say so: the LISTING of a layer's versions and the READ of one version —
-//! `ListLayerVersions` and `GetLayerVersion` — answer the first reading, the unbounded spelling
-//! with a name past 140 characters refused for that BOUND, while every other layer operation
-//! answers the reading its input member TARGETS, quoting the model's own text, where a name
-//! past 140 characters breaks that text's bounded runs and so earns the grammar clause (see
+//! are what say so: the LISTING of a layer's versions — `ListLayerVersions` — answers the first
+//! reading, the unbounded spelling with a name past 140 characters refused for that BOUND, while
+//! every other layer operation, the READ of one version among them, answers the reading its
+//! input member TARGETS, quoting the model's own text, where a name past 140 characters breaks
+//! that text's bounded runs and so earns the grammar clause (see
 //! `src/service/published_patterns.rs`).
 //!
 //! The rows differ along what the rule generalises over: the OPERATION the member was carried
@@ -198,8 +198,8 @@ async fn every_layer_operation_quotes_the_layer_name_expression_it_reads() {
 
 /// The operations whose validator holds the layer-name member to the 140-character reading,
 /// which the recorded answers name (`src/service/published_patterns.rs`): the LISTING of a
-/// layer's versions and the READ of one version.
-const READ_THE_BOUNDED_LAYER_NAME: [&str; 2] = ["ListLayerVersions", "GetLayerVersion"];
+/// layer's versions.
+const READ_THE_BOUNDED_LAYER_NAME: [&str; 1] = ["ListLayerVersions"];
 
 /// Whether `operation` holds the member to that reading.
 fn reads_the_bounded_layer_name(operation: &str) -> bool {

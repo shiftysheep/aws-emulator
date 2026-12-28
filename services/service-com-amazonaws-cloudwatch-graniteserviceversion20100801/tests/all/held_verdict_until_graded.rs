@@ -31,8 +31,8 @@
 //!
 //! The second test is the recorded case at its own cadence: a one-minute metric-math alarm over
 //! two source metrics, whose sources are stored at the minute — so the minute the client published
-//! into can hold no further value and its range covers it at once — driven through both legs: the
-//! OK verdict over the computed ratio, and the `ALARM` one the raised numerator produces while
+//! into is graded by the first evaluation that runs once it has CLOSED — driven through both legs:
+//! the OK verdict over the computed ratio, and the `ALARM` one the raised numerator produces while
 //! every raw input stays below the threshold, read back out of `DescribeAlarmHistory`.
 
 use std::time::{Duration, Instant};
@@ -509,19 +509,15 @@ async fn a_verdict_waits_for_the_datapoint_the_evaluation_has_not_reached_yet() 
 /// The period the recorded case's alarm is evaluated on.
 const MINUTE_PERIOD_SECS: i32 = 60;
 
-/// How far into a minute the recorded leg may start.
+/// How much of the minute the recorded leg needs still ahead of it when it publishes.
 ///
 /// A one-minute alarm's rolling range ends at the newest minute boundary the clock has passed, so
-/// the minute the clock is in is outside that range until it closes — which is the phase in which
-/// a client publishing into that minute and polling at once reads a verdict nothing graded.
-const FRESH_MINUTE_SECS: f64 = 2.0;
-
-/// Wait until the clock is inside the first [`FRESH_MINUTE_SECS`] of a minute.
-async fn wait_for_a_fresh_minute() {
-    while now_secs().rem_euclid(f64::from(MINUTE_PERIOD_SECS)) >= FRESH_MINUTE_SECS {
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
-}
+/// the minute the clock is in is outside that range until it closes — which is the phase in which a
+/// client publishing into that minute and polling at once reads a verdict nothing graded. This is
+/// the room that publish, the alarm write and the read after the evaluation delay have inside that
+/// minute; nothing is asserted about how long they take, and a minute that closed meanwhile is
+/// only the next thing the leg waits for anyway.
+const OPEN_MINUTE_ROOM_SECS: f64 = 8.0;
 
 /// The recorded case's query array, over the two source metrics of `namespace`.
 fn recorded_metrics(namespace: &str) -> Value {
@@ -598,8 +594,8 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     let case = "a one-minute alarm on a ratio of two sources";
 
     // The phase the recorded flow starts in: the minute the client is about to publish into has
-    // only just opened, so it is still outside the range the next evaluation covers.
-    wait_for_a_fresh_minute().await;
+    // room left for the leg below, and is still outside the range the next evaluation covers.
+    wait_for_period_room(f64::from(MINUTE_PERIOD_SECS), OPEN_MINUTE_ROOM_SECS).await;
     let minute =
         (now_secs() / f64::from(MINUTE_PERIOD_SECS)).floor() * f64::from(MINUTE_PERIOD_SECS);
     publish_sources(&router, namespace, 5.0, minute).await;
@@ -620,10 +616,9 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
     .await;
 
     // The first evaluation has run. The minute the client published into is the one the clock is
-    // in, and a regular-resolution series can hold no further value inside it — "CloudWatch stores
-    // at 1-minute resolution" — so this alarm's rolling range covers it and the verdict is already
-    // the one over the computed expression rather than what its `notBreaching` arm makes of a
-    // window holding nothing.
+    // in, which is still being published into, so no window of this alarm's range covers it yet:
+    // what the alarm reports is what its `notBreaching` arm makes of the closed windows, which
+    // hold nothing at all, and the record of a state an arm decided names no datapoint.
     wait_for_evaluation();
     let alarm = described_alarm(&router, AlarmKind::Metric, name)
         .await
@@ -634,16 +629,16 @@ async fn a_minute_long_metric_math_alarm_reaches_its_verdicts_over_the_computed_
         "case {case:?}: the computed ratio is under the threshold, so the alarm is in OK whether \
          the verdict came from the expression or from the arm, got {alarm}"
     );
-    assert_eq!(
-        cited_datapoints(case, &alarm),
-        vec![25.0],
-        "case {case:?}: the first evaluation already grades the minute the sources were \
-         published into, so its record names the computed ratio over them, got {alarm}"
+    assert!(
+        cited_datapoints(case, &alarm).is_empty(),
+        "case {case:?}: while the minute the sources were published into is still open, the \
+         verdict is the arm's and its record names no datapoint, got {alarm}"
     );
 
-    // The OK verdict over the expression replaces the one the arm had reached: one value per
-    // evaluation period, the ratio of the two sources, with the alarm's own threshold echoed
-    // beside it — the state is the same, so only this record tells the two verdicts apart.
+    // Once that minute has closed, the OK verdict over the expression replaces the one the arm had
+    // reached: one value per evaluation period, the ratio of the two sources, with the alarm's own
+    // threshold echoed beside it — the state is the same, so only this record tells the two
+    // verdicts apart.
     let alarm = awaited_window(&router, name, case, &[25.0]).await;
     assert_eq!(
         alarm.get("StateValue").and_then(Value::as_str),

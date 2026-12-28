@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Amazon Inspector's ON-DEMAND SCAN routes on the ASSEMBLED emulator, beside the other
-//! service of the Inspector family that shares its path space.
+//! Amazon Inspector's routes on the ASSEMBLED emulator, beside the other service of the
+//! Inspector family that shares its path space.
 //!
 //! RULE under test: **a request reaches the service its SigV4 credential scope names, and
-//! only that service** — so the three routes Amazon Inspector's on-demand scans are served
-//! at (`POST /ondemand/scan`, `/ondemand/scan/status`, `/ondemand/scans`) are answered by
-//! `inspector2` when it is mounted beside `inspector-scan`, and a request carrying
-//! `inspector-scan`'s own signing name is not answered from `inspector2`'s store, even
-//! though it names a path only `inspector2` serves.
+//! only that service** — so the routes Amazon Inspector serves are answered by `inspector2`
+//! when it is mounted beside `inspector-scan`, what a write there records is what a read
+//! there reports, and a request carrying `inspector-scan`'s own signing name is not answered
+//! from `inspector2`'s store, even though it names a path only `inspector2` serves.
 //!
-//! Why it lives beside the router's suites rather than in one service crate: the invariant
+//! Two route families are driven through that one rule: the ON-DEMAND SCANS (`POST
+//! /ondemand/scan`, `/ondemand/scan/status`, `/ondemand/scans`) and the SCAN CONFIGURATION
+//! (`POST /configuration/update`, `/configuration/get`). They were two suites, each with its
+//! own copy of the router and the signed-request helper below; they are one suite because
+//! the rule is one, and because this crate's single integration-test target links every
+//! service crate of the workspace and its compiled code has to stay inside the link budget.
+//!
+//! Why this lives beside the router's suites rather than in one service crate: the invariant
 //! is about which of two services mounted in ONE router claims a path, which no
-//! single-service test target can observe. The behaviour of the operations themselves —
-//! what a started scan records, what a read reports and how the list pages — is owned by
+//! single-service test target can observe. The behaviour of the operations themselves — what
+//! a started scan records, what a read reports, how the list pages, every configuration
+//! member's round trip and the span a change is applied over — is owned by
 //! `services/service-com-amazonaws-inspector2-inspector2/tests/all/filters_and_enablement.rs`.
 
 use std::sync::Arc;
@@ -35,6 +42,16 @@ const STATUS_URI: &str = "/ondemand/scan/status";
 /// Source: `smithy_query(query="operation", operation="ListOnDemandScans")` — `POST
 /// /ondemand/scans`.
 const LIST_URI: &str = "/ondemand/scans";
+
+/// `UpdateConfiguration`'s route.
+/// Source: `smithy_query(query="operation", operation="UpdateConfiguration")` — `POST
+/// /configuration/update`.
+const UPDATE_URI: &str = "/configuration/update";
+
+/// `GetConfiguration`'s route.
+/// Source: `smithy_query(query="operation", operation="GetConfiguration")` — `POST
+/// /configuration/get`.
+const GET_URI: &str = "/configuration/get";
 
 /// Amazon Inspector's SigV4 signing name.
 /// Source: `smithy_query(query="service_info")` of its model — `sigv4Name` `inspector2`.
@@ -118,6 +135,21 @@ fn read_body(scan_id: Option<&str>) -> Value {
     body
 }
 
+/// The update the configuration half of this suite writes: targeted AMI scanning,
+/// restricted to the images created within a published window.
+/// Source: `smithy_query(query="shape", shape="AmiConfiguration,AmiScanMode,AmiScanDuration")`.
+fn ami_update() -> Value {
+    json!({
+        "amiConfiguration": {
+            "createdWithin": "DAYS_60",
+            "scanModeConfiguration": {
+                "scanMode": "TARGET_SCANNING",
+                "tags": [{ "key": "Fleet", "value": "assembled" }],
+            },
+        }
+    })
+}
+
 #[tokio::test]
 async fn the_on_demand_scan_routes_are_claimed_by_inspector2_alone() {
     let router = emulator();
@@ -192,4 +224,63 @@ async fn the_on_demand_scan_routes_are_claimed_by_inspector2_alone() {
         Some(vec![scan_id.as_str()]),
         "a request no service claimed must record nothing, got {after}"
     );
+}
+
+#[tokio::test]
+async fn the_scan_configuration_routes_are_claimed_by_inspector2_alone() {
+    let router = emulator();
+
+    // Signed for Amazon Inspector: the write is served, and the read reports what it wrote.
+    let (status, written) = post(&router, INSPECTOR2, UPDATE_URI, &ami_update()).await;
+    assert_eq!(
+        status, 200,
+        "UpdateConfiguration signed for {INSPECTOR2}: expected 200, got {status} / {written}"
+    );
+
+    let (status, read) = post(&router, INSPECTOR2, GET_URI, &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "GetConfiguration signed for {INSPECTOR2}: expected 200, got {status} / {read}"
+    );
+    let ami = &read["amiConfiguration"];
+    assert_eq!(
+        ami["createdWithin"],
+        json!("DAYS_60"),
+        "expected the window the update wrote, got {read}"
+    );
+    assert_eq!(
+        ami["scanModeConfiguration"]["scanMode"],
+        json!("TARGET_SCANNING"),
+        "expected the mode the update wrote, got {read}"
+    );
+    assert_eq!(
+        ami["scanModeConfiguration"]["tags"],
+        json!([{ "key": "Fleet", "value": "assembled" }]),
+        "expected the tag filter the update wrote, got {read}"
+    );
+
+    // Signed for the sibling service, which serves neither route: neither is answered from
+    // Amazon Inspector's store, and the configuration it holds is unchanged.
+    for (route, body) in [(UPDATE_URI, ami_update()), (GET_URI, json!({}))] {
+        let (status, answered) = post(&router, INSPECTOR_SCAN, route, &body).await;
+        assert!(
+            !(200..300).contains(&status),
+            "case {route}: a request scoped to {INSPECTOR_SCAN} must not be answered from \
+             {INSPECTOR2}'s store, got {status} / {answered}"
+        );
+    }
+
+    let (status, after) = post(&router, INSPECTOR2, GET_URI, &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "GetConfiguration after the unclaimed requests: expected 200, got {status} / {after}"
+    );
+    // The values in force, not the status the setting reports: a change is applied over a
+    // span, so comparing whole answers would compare instants rather than values.
+    for member in ["createdWithin", "scanModeConfiguration"] {
+        assert_eq!(
+            after["amiConfiguration"][member], ami[member],
+            "a request no service claimed must change nothing, got {after} after {read}"
+        );
+    }
 }

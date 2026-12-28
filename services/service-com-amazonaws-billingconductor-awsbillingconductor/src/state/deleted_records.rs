@@ -76,15 +76,9 @@ impl<Record: VersionedResource> DeletedRecord<Record> {
     /// OLDEST generation still kept answers for the periods before it, so it is reported
     /// whenever any period reports the resource at all.
     pub fn reported_versions(&self) -> Vec<Record::Generation> {
-        let (Some(created), Some(deleted)) = (
-            billing_period_key(&self.record.creation_billing_period()),
-            billing_period_key(&self.deletion_billing_period()),
-        ) else {
+        let Some((_, deleted)) = self.reported_period_bounds() else {
             return Vec::new();
         };
-        if created >= deleted {
-            return Vec::new();
-        }
         self.record
             .versions()
             .into_iter()
@@ -108,6 +102,23 @@ impl<Record: VersionedResource> DeletedRecord<Record> {
             billing_period_key(&self.record.creation_billing_period())?,
             billing_period_key(&self.deletion_billing_period())?,
         ))
+    }
+
+    /// The half-open stretch of billing periods a read can still REPORT this deleted
+    /// record over — the period it was created in, up to but not including the period the
+    /// delete was made in — as the month counts [`billing_period_key`] reads them, or
+    /// `None` when NO period reports it: either bound is not a billing period at all, and
+    /// so names no period, or the delete was made in the very period the record was
+    /// created in, which leaves the stretch empty.
+    ///
+    /// The ONE reader of that pair, so every question about the periods a deleted record
+    /// is still reported in ([`Self::reported_versions`],
+    /// [`DeletedPricingPlanRecord::reports_rule_association`]) is answered from the same
+    /// bounds and they cannot drift.
+    fn reported_period_bounds(&self) -> Option<(i64, i64)> {
+        let created = billing_period_key(&self.record.creation_billing_period())?;
+        let deleted = billing_period_key(&self.deletion_billing_period())?;
+        (created < deleted).then_some((created, deleted))
     }
 }
 
@@ -234,18 +245,13 @@ impl DeletedPricingPlanRecord {
     /// are filtered by), which is also every association this store prunes rather than
     /// keeps.
     pub fn reports_rule_association(&self, rule_arn: &str) -> bool {
-        let (Some(created), Some(deleted)) = (
-            billing_period_key(&self.record.creation_billing_period()),
-            billing_period_key(&self.deletion_billing_period()),
-        ) else {
+        // The periods this deleted plan is still reported over, read through the one
+        // helper every such question goes through ([`Self::reported_period_bounds`]): a
+        // record whose delete was made in the very period it was created in is reported by
+        // no period at all, so it reports no association either.
+        let Some((created, deleted)) = self.reported_period_bounds() else {
             return false;
         };
-        // A record whose delete was made in the very period it was created in is reported
-        // by no period at all, the guard [`Self::reported_versions`] states for the
-        // generations of the same record.
-        if created >= deleted {
-            return false;
-        }
         self.record
             .pricing_rule_associations
             .iter()

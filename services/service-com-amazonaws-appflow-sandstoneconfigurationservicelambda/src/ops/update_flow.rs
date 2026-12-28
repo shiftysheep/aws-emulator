@@ -251,6 +251,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.source_flow_config,
                 &input.destination_flow_config_list,
             )
+        })
+        // And the same catalog rule `CreateFlow` holds a definition to: a re-definition
+        // asking for its output to be cataloged has to name a destination path a
+        // registration can stand on, so a re-definition cannot leave behind a flow
+        // `CreateFlow` would have refused.
+        .or_else(|| {
+            crate::state::uncatalogable_destination_path(
+                input.metadata_catalog_config.as_ref(),
+                &input.destination_flow_config_list,
+            )
+            .map(|reason| {
+                crate::state::request_failed(crate::state::UPDATE_FLOW_REQUEST, reason)
+            })
         }) {
             return Err(UpdateFlowErrorModeled::ValidationException(ValidationException {
                 message: Some(reason),

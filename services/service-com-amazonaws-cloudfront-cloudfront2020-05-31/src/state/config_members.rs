@@ -1028,7 +1028,29 @@ fn geo_restriction_refusal(config: &DistributionConfig) -> Option<ConfigMemberRe
 /// The refusal the first cache behaviour of `config` with an unusable cache key carries, or
 /// `None` when every behaviour's is usable.
 fn behavior_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
+    // A member a MULTI-TENANT distribution may not state at all is refused for its tenancy
+    // ([`super::multi_tenant_direct_only_member`]) rather than for the cache key it describes:
+    // the deprecated group below is exactly the set that rule names, so a multi-tenant
+    // configuration stating one of them is answered there and this walk leaves it alone.
+    let multi_tenant = is_multi_tenant(config);
     for behavior in behavior_members(config) {
+        // A behaviour caches under ONE cache key — "a `DefaultCacheBehavior` must include
+        // either a `CachePolicyId` or `ForwardedValues`" — so a behaviour that ATTACHES a
+        // cache policy describes its cache key there, and the deprecated group is no part of
+        // it: the group's members are read from the policy instead, which is what makes them
+        // deprecated ("we recommend that you use the `MinTTL` field in a cache policy instead
+        // of this field"). A behaviour stating both says two things about one cache key, so
+        // the configuration is refused naming the member that cannot be there
+        // ([`cache_policy_conflicting_member_message`]), before anything is stored.
+        if !multi_tenant {
+            if let Some(member) = behavior.cache_policy_conflicting_member() {
+                return Some(ConfigMemberRefusal::InvalidArgument(
+                    crate::ops::types::InvalidArgument {
+                        message: Some(cache_policy_conflicting_member_message(member)),
+                    },
+                ));
+            }
+        }
         if let Some(forwarded) = behavior.forwarded_values {
             let keys = forwarded
                 .query_string_cache_keys
@@ -1119,6 +1141,27 @@ impl BehaviorMembers<'_> {
         attached_identifier(cache_policy)
     }
 
+    /// The deprecated cache-key member THIS behaviour states beside the cache policy it
+    /// attaches, or `None` when it attaches no policy or states none of them
+    /// ([`behavior_member_refusal`] states the rule).
+    ///
+    /// The members are read in the order the two behaviour shapes declare them —
+    /// `ForwardedValues`, then `MinTTL`, `DefaultTTL` and `MaxTTL`
+    /// (`smithy_query(query="shape",shape="DefaultCacheBehavior")`) — so a behaviour stating
+    /// several is always refused for the same one.
+    fn cache_policy_conflicting_member(&self) -> Option<&'static str> {
+        self.cache_policy_id()?;
+        let [min, default, max] = self.ttls;
+        [
+            (self.forwarded_values.is_some(), "ForwardedValues"),
+            (min.is_some(), "MinTTL"),
+            (default.is_some(), "DefaultTTL"),
+            (max.is_some(), "MaxTTL"),
+        ]
+        .into_iter()
+        .find_map(|(stated, member)| stated.then_some(member))
+    }
+
     /// The deprecated cache-key member THIS behaviour had to state and did not
     /// ([`missing_legacy_cache_key_member`] states the rule), or `None` when it attaches a
     /// cache policy or states both of them.
@@ -1189,6 +1232,19 @@ pub fn is_http_token(value: &str) -> bool {
 /// The punctuation an HTTP token carries beside the ASCII letters and digits, as RFC 9110
 /// states `tchar`.
 pub const HTTP_TOKEN_PUNCTUATION: &str = "!#$%&'*+-.^_`|~";
+
+/// The sentence CloudFront refuses a cache behaviour that states a deprecated cache-key member
+/// beside the cache policy it attaches with, on the wire.
+///
+/// The fixed text states which cache key is in force — the policy's — and the one variable part
+/// is the member that cannot be there, as the MODEL names it, which is what the caller has to
+/// remove. Recorded behaviour.
+pub fn cache_policy_conflicting_member_message(member: &str) -> String {
+    format!(
+        "The parameter {member} cannot be used when a cache policy is associated to the cache \
+         behavior."
+    )
+}
 
 /// The sentence CloudFront refuses a cache tag header name that is no header field name with,
 /// on the wire.

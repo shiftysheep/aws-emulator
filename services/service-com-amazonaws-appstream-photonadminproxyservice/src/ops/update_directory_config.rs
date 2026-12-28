@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDirectoryConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDirectoryConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDirectoryConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: applies the stated members to the [`crate::state::DirectoryConfigRecord`]
+//! this service's store holds under the `DirectoryName`, IN PLACE — a member the request
+//! does not state is left as it stands — and returns the modelled `DirectoryConfig`
+//! rendered from the updated record. A name this account holds no Directory Config object
+//! under answers `ResourceNotFoundException` (HTTP 404).
 //!
 //! ## Shape of an operation
 //!
@@ -162,20 +158,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDirectoryConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDirectoryConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDirectoryConfig"))
+        // See `create_stack.rs` for why an engine without this service's store answers "not
+        // written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::not_implemented("UpdateDirectoryConfig")
+        })?;
+        let mut state = state.lock();
+
+        let Some(record) = state.directory_configs.get_mut(&input.directory_name) else {
+            return Err(
+                UpdateDirectoryConfigErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::DIRECTORY_CONFIG_KIND,
+                            &input.directory_name,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // An update states the members it changes: each of the three optional ones replaces
+        // what the record carries, and one the request leaves out leaves that part of the
+        // object as it stands. The `DirectoryName` is what the object is addressed by, so it
+        // is never changed by an update of it.
+        if let Some(organizational_unit_distinguished_names) =
+            input.organizational_unit_distinguished_names
+        {
+            record.organizational_unit_distinguished_names =
+                organizational_unit_distinguished_names;
+        }
+        if let Some(service_account_credentials) = input.service_account_credentials {
+            record.service_account_credentials = Some(service_account_credentials);
+        }
+        if let Some(certificate_based_auth_properties) = input.certificate_based_auth_properties {
+            record.certificate_based_auth_properties = Some(certificate_based_auth_properties);
+        }
+
+        Ok(UpdateDirectoryConfigOutput {
+            directory_config: Some(record.to_directory_config()),
+        })
     }
 }

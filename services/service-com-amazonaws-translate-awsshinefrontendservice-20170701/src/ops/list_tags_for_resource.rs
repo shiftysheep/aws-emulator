@@ -131,14 +131,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let store = state.lock();
-        let record = store
-            .terminology_for_arn(&input.resource_arn)
+        let tags = store
+            .tags_for_arn(&input.resource_arn)
             .ok_or_else(|| WireRefusal::not_found(resource_not_found()))?;
 
         // Reported from the stored record, so a resource carrying no tags
         // answers with an empty list rather than with no member at all.
         Ok(ListTagsForResourceOutput {
-            tags: Some(record.tags.clone()),
+            tags: Some(tags.clone()),
         })
     }
 }

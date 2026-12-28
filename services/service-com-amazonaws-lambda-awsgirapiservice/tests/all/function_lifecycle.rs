@@ -264,7 +264,7 @@ pub(crate) async fn seed_image(
     let manifest = serde_json::json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-        "layers": [],
+        "layers": [{"size": 1}],
         "annotations": { "org.opencontainers.image.ref.name": image_uri },
     })
     .to_string();

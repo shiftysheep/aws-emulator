@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes metadata tags from the DataBrew resource its `ResourceArn` addresses: every key
+//! the request names is taken out of that resource's OWN tag map — the map its create
+//! stored and every read of it answers from
+//! ([`crate::state::ComAmazonawsDatabrewAwsgluedatabrewState::tags_of_mut`]) — and the keys
+//! it does not name are left exactly as they were. A key the resource does not carry is
+//! nothing to remove, so naming one is served: the resource ends up without that key either
+//! way.
+//!
+//! The resource is addressed by ARN and by nothing else, so a value that addresses no
+//! DataBrew resource at all is refused on the member (400) and an ARN addressing a resource
+//! this account does not hold is refused 404 in the tag plane's own fixed sentence — the
+//! same classification and the same wording the tag READ applies
+//! ([`crate::state::not_found_message_stated_by`]).
 //!
 //! ## Shape of an operation
 //!
@@ -131,25 +136,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UntagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // `UntagResourceResponse` declares no member, so a served tag removal leaves its caller
+    // nothing to parse and is answered `204 No Content` rather than the 200 that promises a
+    // document — the status this API answers a tag removal with, where the model leaves the
+    // operation at the protocol's 200 fallback.
+    const SUCCESS_STATUS: u16 = 204u16;
 
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // `ResourceArn` is the Amazon Resource Name of a DataBrew resource (model:
+        // `UntagResourceRequest$ResourceArn`), so a value that addresses no DataBrew
+        // resource at all is a bad input rather than a missing resource — the
+        // classification the tag READ and the tag WRITE apply to the same member.
+        let Some(addressed) = crate::state::addressed_resource(&input.resource_arn) else {
+            return Err(UntagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::resource_arn_not_a_resource_message(
+                        "ResourceArn",
+                    )),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // The resource's OWN tag map, so a key removed here is gone from every read of that
+        // resource.
+        let Some(tags) = store.tags_of_mut(&addressed) else {
+            // The tag plane refuses about the ARN rather than about a named resource, so
+            // the sentence is the fixed one this site is worded in and carries nothing the
+            // request supplied.
+            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message_stated_by(
+                        Self::NAME,
+                        addressed.kind.in_prose(),
+                        addressed.name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "The tag keys (names) of one or more tags to be removed" (model:
+        // `UntagResourceRequest$TagKeys`): each named key is taken out and every other key
+        // the resource carries stays. A key the resource does not carry removes nothing.
+        for key in &input.tag_keys {
+            tags.remove(key);
+        }
+
+        Ok(UntagResourceOutput {})
     }
 }

@@ -251,6 +251,35 @@ pub fn pattern_violation_message(
     envelope(&[pattern_violation(member, modelled_pattern, shown_value)]).unwrap_or_default()
 }
 
+/// The whole `message` of the refusal of ONE member whose value is outside its modelled
+/// `@length`: the framework's validation envelope over the clause it states for the bound
+/// that was missed, with the member named alone.
+///
+/// `least` is the bound a value shorter than it misses and `most` the one a longer value
+/// misses; the clause is about the bound the value is outside, so exactly one of them is
+/// passed by a caller that has measured the value. RULE 4's reading of a non-pattern clause
+/// applies: it names the member and the requirement and withholds the value, so a length
+/// refusal this service makes for a shape the request boundary cannot check reads exactly as
+/// one the boundary makes for a shape it can.
+#[must_use]
+pub fn length_violation_message(member: &str, least: Option<i64>, most: Option<i64>) -> String {
+    let kind = match (least, most) {
+        (Some(least), _) => ViolationKind::MinLength(least),
+        (None, Some(most)) => ViolationKind::MaxLength(most),
+        // A caller that names no bound at all describes no length violation; the member is
+        // still reported, as the required-member clause reports one.
+        (None, None) => ViolationKind::MissingRequiredMember,
+    };
+    // One violation always renders, so the envelope is never absent here.
+    envelope(&[Violation {
+        path: member.to_string(),
+        kind,
+        value: None,
+        sensitive: true,
+    }])
+    .unwrap_or_default()
+}
+
 /// Whether the clause the framework states for `violation` INLINES the value it refused —
 /// which is what RULE 4 drops.
 fn states_the_rejected_value(violation: &Violation) -> bool {

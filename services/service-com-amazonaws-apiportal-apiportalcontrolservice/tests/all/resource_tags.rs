@@ -9,6 +9,9 @@
 //! no record of with the `ResourceNotFoundException` the model declares, all three
 //! resolving that ARN exactly alike. Every resource of this service that carries tags is
 //! addressed that way: a product, one of its pages, and the sharing policy it carries.
+//! Because that address is ONE resource-agnostic path, the refusal is one fixed,
+//! resource-independent sentence: it names no resource type and echoes nothing of the
+//! request, so the same refusal reads identically whichever resource kind the ARN named.
 //!
 //! The tables span the class rather than one request: the tag sets differ in count
 //! (none, one, several, both published `Tags` bounds), in key and value length (both
@@ -150,29 +153,18 @@ async fn list_tags_for_resource_reports_the_tags_the_create_persisted() {
     }
 }
 
-/// An ARN the request may carry, the refusal it earns, and the whole message that
-/// refusal states — written out here rather than imported, so an assertion cannot agree
-/// with a constant that is wrong.
+/// An ARN the request may carry: built from the ARN of a product that EXISTS, so each row
+/// differs from a resolvable ARN in exactly the part named.
 struct RefusalCase {
     case: &'static str,
-    /// Built from the ARN of a product that EXISTS, so each row differs from a
-    /// resolvable ARN in exactly the part named.
     resource_arn: fn(&str) -> String,
-    message: fn(&str) -> String,
 }
 
-/// The sentence this service states for an ARN that names no resource kind it holds.
-const RESOURCE_NOT_FOUND: &str = "Resource not found";
-
-/// The sentence it states for a page of a product it holds no such page of.
-const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
-
-/// The sentence it states for a product it does not hold — fixed text, in the same form
-/// as the two above.
-const PRODUCT_NOT_FOUND: &str = "Product not found";
-
-/// The sentence it states for a portal it does not hold, in that same form.
-const PORTAL_NOT_FOUND: &str = "Portal not found";
+/// The whole message EVERY tagging refusal states, whichever resource the ARN named —
+/// written out here rather than imported, so an assertion cannot agree with a constant
+/// that is wrong. The tagging operations share one resource-agnostic path
+/// (`/tags/{resourceArn}`), so the sentence names no resource type and echoes no id.
+const TAGGING_RESOURCE_NOT_FOUND: &str = "Resource was not found";
 
 /// The `productId` a product ARN ends in.
 fn product_id_of(arn: &str) -> &str {
@@ -186,47 +178,36 @@ fn refusal_cases() -> Vec<RefusalCase> {
         RefusalCase {
             case: "an ARN of another service entirely",
             resource_arn: |_| "arn:aws:s3:::an-example-bucket-name".to_string(),
-            message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "an ARN of another service in this account and region",
             resource_arn: |_| {
                 format!("arn:aws:apigateway:{REGION}:{ACCOUNT_ID}:/restapis/abcdefghij")
             },
-            message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "an API Portal ARN naming a product id the store does not hold",
             resource_arn: |_| {
                 format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:products/zzzzzzzzzz")
             },
-            // A product ARN names the product resource as missing, in the same fixed
-            // sentence every product read of this service states.
-            message: |_| PRODUCT_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "the ARN of an existing product under another account",
             resource_arn: |arn| arn.replace(ACCOUNT_ID, "123456789012"),
-            message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "an API Portal ARN naming a portal id the store does not hold",
             resource_arn: |_| format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:portals/abcdefghij"),
-            // A portal ARN names the portal resource as missing, in the same fixed
-            // sentence every portal read of this service states.
-            message: |_| PORTAL_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "an API Portal ARN naming a resource type the store holds none of",
             resource_arn: |_| {
                 format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:managedapis/abcdefghij")
             },
-            message: |_| RESOURCE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "a page ARN under an existing product that holds no such page",
             resource_arn: |arn| format!("{arn}/productpages/pg00000099"),
-            message: |_| PRODUCT_PAGE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "a page ARN under a product the store does not hold",
@@ -235,27 +216,30 @@ fn refusal_cases() -> Vec<RefusalCase> {
                     "arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:products/zzzzzzzzzz/productpages/pg00000099"
                 )
             },
-            message: |_| PRODUCT_PAGE_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "the sharing-policy ARN of an existing product that carries no policy",
             resource_arn: |arn| format!("{arn}/sharingpolicy"),
-            // The sub-resource the ARN addresses is the one thing missing, so the
-            // refusal is the sentence every read of that sub-resource states.
-            message: |_| SHARING_POLICY_NOT_FOUND.to_string(),
         },
         RefusalCase {
             case: "a sharing-policy ARN under a product the store does not hold",
             resource_arn: |_| {
                 format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:products/zzzzzzzzzz/sharingpolicy")
             },
-            message: |_| SHARING_POLICY_NOT_FOUND.to_string(),
+        },
+        RefusalCase {
+            case: "an API Portal ARN whose resource portion names no type at all",
+            resource_arn: |_| format!("arn:aws:apiportal:{REGION}:{ACCOUNT_ID}:zzzzzzzzzz"),
         },
     ]
 }
 
+/// Every tagging operation refuses an ARN this store holds no record under with ONE
+/// resource-independent sentence: the same 404 `ResourceNotFoundException` and the same
+/// whole message, whichever resource kind the ARN named and whichever part of it named
+/// nothing — the resource type is not named and no id from the request is echoed.
 #[tokio::test]
-async fn list_tags_for_resource_refuses_an_arn_that_names_no_resource() {
+async fn the_tagging_surface_refuses_an_unresolvable_arn_with_one_fixed_sentence() {
     let emulator = Emulator::new();
     let create = emulator
         .create_product(&json!({"displayName": "tagged", "tags": {"team": "payments"}}))
@@ -278,20 +262,44 @@ async fn list_tags_for_resource_refuses_an_arn_that_names_no_resource() {
 
     for case in refusal_cases() {
         let resource_arn = (case.resource_arn)(&existing_arn);
-        let answer = emulator.list_tags_for_resource(&resource_arn).await;
-        assert_eq!(
-            (answer.status, answer.error_code(), answer.message()),
+        // All three operations of the tagging surface, which share the one path and so
+        // state the one refusal.
+        let answers = [
             (
-                404,
-                "ResourceNotFoundException",
-                (case.message)(&resource_arn).as_str()
+                "ListTagsForResource",
+                emulator.list_tags_for_resource(&resource_arn).await,
             ),
-            "case {:?}: {resource_arn} must be refused as a resource this store holds no \
-             record of, got {} {:?}",
-            case.case,
-            answer.status,
-            answer.body
-        );
+            (
+                "TagResource",
+                emulator
+                    .tag_resource(&resource_arn, &json!({"stage": "blue"}))
+                    .await,
+            ),
+            (
+                "UntagResource",
+                emulator.untag_resource(&resource_arn, &["stage"]).await,
+            ),
+        ];
+        for (operation, answer) in answers {
+            assert_eq!(
+                (answer.status, answer.error_code(), answer.message()),
+                (404, "ResourceNotFoundException", TAGGING_RESOURCE_NOT_FOUND),
+                "case {:?}: {operation} on {resource_arn} must be refused with the tagging \
+                 surface's own fixed sentence, got {} {:?}",
+                case.case,
+                answer.status,
+                answer.body
+            );
+            // Nothing of the request is echoed: the sentence has no slot for an id, so a
+            // second ARN of the same kind earns a message identical to this one.
+            assert!(
+                !answer.message().contains("zzzzzzzzzz")
+                    && !answer.message().contains("pg00000099"),
+                "case {:?}: {operation} must not echo an id from the request, got {:?}",
+                case.case,
+                answer.message()
+            );
+        }
     }
 }
 
@@ -356,9 +364,6 @@ fn sharing_policy_document() -> String {
     })
     .to_string()
 }
-
-/// The sentence this service states for a product that carries no sharing policy.
-const SHARING_POLICY_NOT_FOUND: &str = "Sharing policy does not exist";
 
 /// `UntagResource` removes exactly the keys the request names from the resource its ARN
 /// addresses, on every kind of resource the tagging surface addresses.
@@ -470,7 +475,7 @@ async fn the_tagging_surface_addresses_a_products_sharing_policy() {
     let policy_arn = format!("{product_arn}/sharingpolicy");
 
     // Before the put there is no policy under that product, so its ARN names nothing —
-    // the sub-resource is what is missing, not the product.
+    // and the tagging surface states its own resource-independent sentence for it.
     for (case, answer) in [
         (
             "ListTagsForResource",
@@ -489,9 +494,13 @@ async fn the_tagging_surface_addresses_a_products_sharing_policy() {
     ] {
         assert_eq!(
             (answer.status, answer.error_code(), answer.message()),
-            (404, "ResourceNotFoundException", SHARING_POLICY_NOT_FOUND),
-            "case {case:?}: an unshared product's policy ARN must be refused as the \
-             missing sub-resource, got {} {:?}",
+            (
+                404,
+                "ResourceNotFoundException",
+                TAGGING_RESOURCE_NOT_FOUND
+            ),
+            "case {case:?}: an unshared product's policy ARN must be refused as a resource \
+             this store holds no record of, got {} {:?}",
             answer.status,
             answer.body
         );
@@ -566,7 +575,11 @@ async fn the_tagging_surface_addresses_a_products_sharing_policy() {
     let gone = emulator.list_tags_for_resource(&policy_arn).await;
     assert_eq!(
         (gone.status, gone.error_code(), gone.message()),
-        (404, "ResourceNotFoundException", SHARING_POLICY_NOT_FOUND),
+        (
+            404,
+            "ResourceNotFoundException",
+            TAGGING_RESOURCE_NOT_FOUND
+        ),
         "a removed policy's ARN must name nothing, got {} {:?}",
         gone.status,
         gone.body

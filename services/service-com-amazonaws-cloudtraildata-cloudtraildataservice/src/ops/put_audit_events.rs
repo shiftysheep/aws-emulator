@@ -34,9 +34,16 @@
 //! another account owns, and an `externalId` the channel's resource policy does not admit
 //! — are worded alike and neither tells the caller which of them the registry decided. A
 //! refusal this service's model declares a
-//! shape for travels as that shape, under the status the model gives it; the
-//! identity-based denial the gate in front of this operation takes is the only answer here
-//! that does not, and it carries neither `successful` nor `failed`.
+//! shape for travels as that shape, under the status the model gives it; a fault the model
+//! declares NO shape for travels as the common error AWS names for its class, and this
+//! operation has exactly TWO of those: the identity-based denial the gate in front of it
+//! takes (`AccessDeniedException`, HTTP 403, see [`crate::service::authorization`]), and
+//! the refusal of a request outside a bound the model does not express as a constraint
+//! (`ValidationException`, HTTP 400 — the per-request `eventData` budget charged by the
+//! handler below, and every constraint refusal the layer in front of it states, see
+//! [`crate::service`]'s `validation`). So the answers a caller of this operation can meet
+//! are the shapes the model declares plus those two codes, whichever layer answered, and
+//! neither of the two carries `successful` or `failed`.
 //!
 //! The channel's ingest log is the emulator's own record of what it accepted, bounded by
 //! the retention limits in [`crate::state`] (oldest evicted first) so repeated calls
@@ -223,6 +230,17 @@ fn over_budget_message(charged: usize) -> String {
 /// more than one request may, so it was refused whole and nothing of it was persisted.
 const OVER_BUDGET_DETAIL: &str =
     "the batch asks to add more eventData than one request may; nothing was persisted";
+
+/// The refusal of a request outside a bound this service holds it to that the model does
+/// not express as a constraint: `ValidationException` ([`VALIDATION_EXCEPTION_CODE`], HTTP
+/// 400) carrying `message`, which is the code the layer in FRONT of this handler states
+/// such a refusal under too.
+///
+/// The ONE place this handler answers a code this service's model declares no shape for,
+/// so the answer set the module doc above states is the one the code below produces.
+fn outside_an_unmodelled_bound(message: String) -> PutAuditEventsError {
+    crate::scaffolded::Scaffolded::validation(message)
+}
 
 /// The error code the wire carries for a channel reference that is not a channel ARN.
 /// Named here, beside the handler that answers it, so `crate::service`'s refusal
@@ -800,7 +818,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing and a caller cannot have part of a batch accepted and have to work out
         // which part. The model declares no error for a request outside a bound it does
         // not express as a constraint, so the refusal is the one this service states for
-        // every such request (`ValidationException`, 400): the request has to be split
+        // every such request (`ValidationException`, 400 — the one answer of this handler
+        // that travels as no shape the model declares, as the module doc above states):
+        // the request has to be split
         // before it can be served, which is a fault in the request and not in the channel
         // or in the caller's grants.
         let charged: usize = input
@@ -817,9 +837,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 VALIDATION_EXCEPTION_CODE,
                 OVER_BUDGET_DETAIL,
             );
-            return Err(crate::scaffolded::Scaffolded::validation(
-                over_budget_message(charged),
-            ));
+            return Err(outside_an_unmodelled_bound(over_budget_message(charged)));
         }
 
         // Per-event outcome, recorded against the channel whichever way it goes: an
@@ -877,5 +895,444 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         );
         Ok(PutAuditEventsOutput { successful, failed })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::smithy_server_runtime::MultiServiceRouter;
+    use ::std::collections::BTreeSet;
+    use ::std::sync::Arc;
+
+    /// The Region these calls are made in, which is also the Region of the channel ARNs
+    /// they name.
+    const REGION: &str = "us-east-1";
+
+    /// The access key id every call below signs with: a key neither STS nor IAM holds a
+    /// record for, which is the position the account's own published credential is in, so
+    /// what the decision in front of the operation turns on is the resource alone.
+    const ACCESS_KEY_ID: &str = "AKIAEMULATORTEST";
+
+    /// An account that is not this emulator's: no identity-based document of this account
+    /// reaches a resource of another one.
+    const ANOTHER_ACCOUNT: &str = "111122223333";
+
+    /// The error codes this operation's model declares, which are the only codes a fault
+    /// it models may reach a caller under: the shapes bound to the operation
+    /// (`smithy_query(query="operation", operation="PutAuditEvents")`, whose `errors` are
+    /// these six, which are also this service's `common_errors`). A generated client has a
+    /// handler for these and for nothing else.
+    const MODELLED_ERROR_CODES: &[&str] = &[
+        "ChannelInsufficientPermission",
+        "ChannelNotFound",
+        "ChannelUnsupportedSchema",
+        "DuplicatedAuditEventId",
+        "InvalidChannelARN",
+        "UnsupportedOperationException",
+    ];
+
+    /// The status the model gives every one of those shapes (`httpError` 400 on each, from
+    /// the same query).
+    const MODELLED_ERROR_STATUS: u16 = 400;
+
+    /// The codes a caller can meet that the model declares NO shape for: the identity-based
+    /// denial the gate in front of this operation takes, and the refusal of a request
+    /// outside a bound the model does not express as a constraint. Two, and these two.
+    const UNMODELLED_ERROR_CODES: &[&str] = &[
+        crate::scaffolded::ACCESS_DENIED_CODE,
+        VALIDATION_EXCEPTION_CODE,
+    ];
+
+    /// One `eventData` payload carrying the content CloudTrail's open audit event schema
+    /// requires ([`AUDIT_EVENT_SCHEMA`] above, plus the member that names the schema
+    /// itself), so nothing about the event decides a call that is about something else.
+    const AUDIT_EVENT: &str = r#"{"version":"1.0.0","userIdentity":{"type":"CustomUser","principalId":"principal-1"},"eventSource":"custom.app","eventTime":"2026-01-01T00:00:00Z","UID":"8d1f8c6e-0b1a-4f3c-9a2d-5e6f70819203"}"#;
+
+    /// [`AUDIT_EVENT`] with the members of `extra` written over it; a member whose value is
+    /// `null` is REMOVED, which is how a case drops one the schema requires.
+    fn audit_event_with(extra: ::serde_json::Value) -> String {
+        let mut payload: ::serde_json::Map<String, ::serde_json::Value> =
+            ::serde_json::from_str(AUDIT_EVENT).expect("the base payload is a JSON object");
+        if let ::serde_json::Value::Object(members) = extra {
+            for (name, value) in members {
+                if value.is_null() {
+                    payload.remove(&name);
+                } else {
+                    payload.insert(name, value);
+                }
+            }
+        }
+        ::serde_json::Value::Object(payload).to_string()
+    }
+
+    /// A channel ARN, as the CloudTrail control plane mints one:
+    /// `arn:aws:cloudtrail:<region>:<account>:channel/<id>`.
+    fn channel_arn(account: &str, channel_id: &str) -> String {
+        format!("arn:aws:cloudtrail:{REGION}:{account}:channel/{channel_id}")
+    }
+
+    /// A channel ARN of this emulator's own account.
+    fn own_channel_arn(channel_id: &str) -> String {
+        channel_arn(::engine::emulator_account_id(), channel_id)
+    }
+
+    /// What one request carries: a batch of `(id, eventData)` pairs, or a body written
+    /// verbatim for a request no batch can express.
+    enum Payload {
+        Batch(Vec<(String, String)>),
+        Body(&'static str),
+    }
+
+    impl Payload {
+        /// One event carrying the schema's required content.
+        fn one_good_event() -> Self {
+            Self::Batch(vec![("evt-1".to_string(), AUDIT_EVENT.to_string())])
+        }
+
+        /// The request body this payload is sent as.
+        fn rendered(&self) -> Vec<u8> {
+            match self {
+                Self::Batch(events) => {
+                    let batch: Vec<::serde_json::Value> = events
+                        .iter()
+                        .map(|(id, data)| ::serde_json::json!({ "id": id, "eventData": data }))
+                        .collect();
+                    ::serde_json::to_vec(&::serde_json::json!({ "auditEvents": batch }))
+                        .expect("serialize the request body")
+                }
+                Self::Body(body) => body.as_bytes().to_vec(),
+            }
+        }
+    }
+
+    /// One answer of this operation to assert.
+    struct Case {
+        case: &'static str,
+        /// A channel to register before the call, with the external id its resource policy
+        /// requires when it has one.
+        register: Option<(String, Option<&'static str>)>,
+        /// The value the request binds to `channelArn`.
+        channel: String,
+        external_id: Option<&'static str>,
+        payload: Payload,
+        status: u16,
+        /// The wire error code, or `""` for the request this service serves.
+        code: &'static str,
+    }
+
+    /// Mount this service on a shared engine of its own, so what one case stored says
+    /// nothing about another's.
+    fn mounted() -> (Arc<::engine::InMemoryEngine>, MultiServiceRouter) {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
+        (engine, router)
+    }
+
+    /// Seed a channel, the way the CloudTrail control plane's `CreateChannel` does: into
+    /// this service's store in the engine the mount shares.
+    fn register(engine: &::engine::InMemoryEngine, arn: &str, external_id: Option<&str>) {
+        let channel = crate::state::Channel::from_arn(arn, "Custom").expect("a channel ARN");
+        let channel = match external_id {
+            Some(required) => channel.requiring_external_id(required),
+            None => channel,
+        };
+        crate::state::service_state(engine)
+            .expect("the shared engine holds this service's state")
+            .lock()
+            .register_channel(channel);
+    }
+
+    /// One `PutAuditEvents` call, spelled the way an SDK spells it: the operation's own
+    /// path, the channel reference and the external id in the query, the batch in the body,
+    /// and a SigV4 credential scope naming this service, which is what routes the request.
+    async fn put(
+        router: &MultiServiceRouter,
+        channel: &str,
+        external_id: Option<&str>,
+        body: Vec<u8>,
+    ) -> (u16, ::serde_json::Value) {
+        let mut uri = format!("/PutAuditEvents?channelArn={channel}");
+        if let Some(external_id) = external_id {
+            uri.push_str("&externalId=");
+            uri.push_str(external_id);
+        }
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential={ACCESS_KEY_ID}/20260101/{REGION}/\
+                     cloudtrail-data/aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .header("content-type", "application/json")
+            .body(::bytes::Bytes::from(body))
+            .expect("a well-formed request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = ::serde_json::from_slice(response.body()).unwrap_or(::serde_json::Value::Null);
+        (status, body)
+    }
+
+    /// The wire error code this protocol carries in `__type`, empty on a success.
+    fn error_code(body: &::serde_json::Value) -> String {
+        body.get("__type")
+            .and_then(::serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The prose of a refusal: this service's modelled shapes spell that member `message`,
+    /// and the layer that answers an unmodelled refusal spells it `Message`.
+    fn stated_sentence(body: &::serde_json::Value) -> String {
+        for member in ["message", "Message"] {
+            if let Some(text) = body.get(member).and_then(::serde_json::Value::as_str) {
+                return text.to_string();
+            }
+        }
+        String::new()
+    }
+
+    /// An engine this service's store cannot be reached from: [`crate::state::service_state`]
+    /// answers by downcasting to the shared engine, so a mount built on any other engine
+    /// holds no store for this service and can ingest nothing.
+    #[derive(Debug, Default)]
+    struct EngineHoldingNoStore;
+
+    /// RULE: a refusal this service's model declares a shape for travels as that shape under
+    /// the status the model gives it, and a fault the model declares no shape for travels as
+    /// the common error AWS names for its class — of which this operation has exactly two,
+    /// the gate's `AccessDeniedException` (403) and `ValidationException` (400) for a request
+    /// outside a bound the model does not express as a constraint. So the answers a caller
+    /// can meet are the modelled error set plus those two codes, whichever layer answered,
+    /// and a refusal carries neither `successful` nor `failed`.
+    ///
+    /// The rows span the fault CLASSES this operation can be answered under and the layers
+    /// that answer them: the gate in front of the operation, the layer that states a refusal
+    /// found before the handler ran (a constraint the model declares, and a body its codec
+    /// cannot read), the handler itself (the channel registry, the batch's event ids, the
+    /// event content, and the per-request `eventData` budget the model does not express as a
+    /// constraint) and the mount. The served call is the control. The assertion after the
+    /// table is the rule's other half: the codes the table observed are EXACTLY the modelled
+    /// set plus those two, so neither a third unmodelled code nor only one of the two passes.
+    #[tokio::test]
+    async fn the_answer_set_is_the_modelled_shapes_plus_two_common_errors() {
+        let held = own_channel_arn("7d8e9f01-1223-4344-8556-677889900aab");
+        let guarded = own_channel_arn("8e9f0112-2334-4455-8667-78899a00bbcc");
+        let ingesting = own_channel_arn("9f011223-3445-4566-8778-899a00bbccdd");
+        let duplicating = own_channel_arn("a0112233-4556-4677-8889-9a00bbccddee");
+        let schemaless = own_channel_arn("b1223344-5667-4788-899a-ab00ccddeeff");
+        let budgeted = own_channel_arn("c2334455-6778-4899-8aab-bc00ddeeff00");
+        let empty_batch = own_channel_arn("d3445566-7889-490a-8bbc-cd00eeff0011");
+        let unreadable = own_channel_arn("e4556677-899a-4a1b-8ccd-de00ff001122");
+
+        // An event whose payload declares no audit event schema at all.
+        let no_schema = audit_event_with(::serde_json::json!({ "version": null }));
+        // Two events that each fit the budget of one request and together run past it, so
+        // the refusal is the request's charge and not either event's own size.
+        let two_thirds: Vec<(String, String)> = (0..2)
+            .map(|index| {
+                (
+                    format!("evt-{index}"),
+                    audit_event_with(::serde_json::json!({
+                        "pad": "p".repeat(MAX_REQUEST_EVENT_DATA_BYTES * 2 / 3)
+                    })),
+                )
+            })
+            .collect();
+
+        let rows: Vec<Case> = vec![
+            Case {
+                case: "a batch this service ingests",
+                register: Some((ingesting.clone(), None)),
+                channel: ingesting.clone(),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: 200,
+                code: "",
+            },
+            Case {
+                case: "a reference outside the member's modelled expression",
+                register: None,
+                channel: "not-a-channel-reference".to_string(),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: MODELLED_ERROR_STATUS,
+                code: "InvalidChannelARN",
+            },
+            Case {
+                case: "an arn: value that names no channel",
+                register: None,
+                channel: "arn:aws:s3:::a-bucket-name".to_string(),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: MODELLED_ERROR_STATUS,
+                code: "InvalidChannelARN",
+            },
+            Case {
+                case: "a channel ARN this emulator does not hold",
+                register: None,
+                channel: held.clone(),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: MODELLED_ERROR_STATUS,
+                code: "ChannelNotFound",
+            },
+            Case {
+                case: "a channel whose policy requires an external id the request omits",
+                register: Some((guarded.clone(), Some("a-passphrase"))),
+                channel: guarded.clone(),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: MODELLED_ERROR_STATUS,
+                code: "ChannelInsufficientPermission",
+            },
+            Case {
+                case: "a batch repeating an event id",
+                register: Some((duplicating.clone(), None)),
+                channel: duplicating.clone(),
+                external_id: None,
+                payload: Payload::Batch(vec![
+                    ("evt-1".to_string(), AUDIT_EVENT.to_string()),
+                    ("evt-1".to_string(), AUDIT_EVENT.to_string()),
+                ]),
+                status: MODELLED_ERROR_STATUS,
+                code: "DuplicatedAuditEventId",
+            },
+            Case {
+                case: "an event whose payload declares no audit event schema",
+                register: Some((schemaless.clone(), None)),
+                channel: schemaless.clone(),
+                external_id: None,
+                payload: Payload::Batch(vec![("evt-1".to_string(), no_schema)]),
+                status: MODELLED_ERROR_STATUS,
+                code: "ChannelUnsupportedSchema",
+            },
+            Case {
+                case: "a batch past the eventData budget of one request",
+                register: Some((budgeted.clone(), None)),
+                channel: budgeted.clone(),
+                external_id: None,
+                payload: Payload::Batch(two_thirds),
+                status: 400,
+                code: VALIDATION_EXCEPTION_CODE,
+            },
+            Case {
+                case: "an empty batch, under the member's declared minimum",
+                register: Some((empty_batch.clone(), None)),
+                channel: empty_batch.clone(),
+                external_id: None,
+                payload: Payload::Body(r#"{"auditEvents":[]}"#),
+                status: 400,
+                code: VALIDATION_EXCEPTION_CODE,
+            },
+            Case {
+                case: "a body this protocol's codec cannot build the input from",
+                register: Some((unreadable.clone(), None)),
+                channel: unreadable.clone(),
+                external_id: None,
+                payload: Payload::Body(r#"{"auditEvents":7}"#),
+                status: 400,
+                code: VALIDATION_EXCEPTION_CODE,
+            },
+            Case {
+                case: "a channel ARN of another account",
+                register: None,
+                channel: channel_arn(ANOTHER_ACCOUNT, "f5667788-9aab-4b2c-8dde-ef0011223344"),
+                external_id: None,
+                payload: Payload::one_good_event(),
+                status: crate::scaffolded::ACCESS_DENIED_STATUS,
+                code: crate::scaffolded::ACCESS_DENIED_CODE,
+            },
+        ];
+
+        let mut observed: BTreeSet<String> = BTreeSet::new();
+        for row in &rows {
+            let case = row.case;
+            let (engine, router) = mounted();
+            if let Some((arn, external_id)) = &row.register {
+                register(&engine, arn, *external_id);
+            }
+            let (status, body) = put(
+                &router,
+                &row.channel,
+                row.external_id,
+                row.payload.rendered(),
+            )
+            .await;
+            let code = error_code(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (row.status, row.code),
+                "case {case:?}: expected ({}, {:?}), got ({status}, {code:?}) with body {body}",
+                row.status,
+                row.code
+            );
+            if row.code.is_empty() {
+                // The served call is the control: both result lists, and no error code.
+                for member in ["successful", "failed"] {
+                    assert!(
+                        body.get(member).and_then(::serde_json::Value::as_array).is_some(),
+                        "case {case:?}: a served call carries {member:?}, got body {body}"
+                    );
+                }
+                continue;
+            }
+            observed.insert(code.clone());
+            // A refusal states a sentence, and reports neither half of a result it never
+            // produced.
+            assert!(
+                !stated_sentence(&body).is_empty(),
+                "case {case:?}: a refusal states a sentence, got body {body}"
+            );
+            for member in ["successful", "failed"] {
+                assert!(
+                    body.get(member).is_none(),
+                    "case {case:?}: a refusal carries no {member:?}, got body {body}"
+                );
+            }
+        }
+
+        // The last refusal of this operation, decided by the MOUNT rather than by the
+        // request: an engine holding no store for this service can ingest nothing, which is
+        // the fault the model declares `UnsupportedOperationException` for.
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(crate::EmulatedService::with_engine(Arc::new(
+            EngineHoldingNoStore,
+        )));
+        let (status, body) = put(
+            &router,
+            &own_channel_arn("00112233-4455-4667-8899-aabbccddeeff"),
+            None,
+            Payload::one_good_event().rendered(),
+        )
+        .await;
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (MODELLED_ERROR_STATUS, "UnsupportedOperationException"),
+            "case \"a mount holding no store for this service\": expected the modelled \
+             refusal, got ({status}, {code:?}) with body {body}"
+        );
+        observed.insert(code);
+
+        // THE RULE: the codes those answers took are exactly the shapes the model declares
+        // plus the two common errors — so a third unmodelled code, or only one of the two,
+        // fails here.
+        let expected: BTreeSet<String> = MODELLED_ERROR_CODES
+            .iter()
+            .chain(UNMODELLED_ERROR_CODES)
+            .map(|code| (*code).to_string())
+            .collect();
+        assert_eq!(
+            observed, expected,
+            "the answers of this operation must be the modelled shapes plus \
+             {UNMODELLED_ERROR_CODES:?}, got {observed:?}"
+        );
     }
 }

@@ -14,6 +14,11 @@
 //! on each entry of the batch read. A client that iterates `assets.documents` or reads the
 //! owning account off any of the three therefore gets a list and a value rather than a null.
 //!
+//! A scoped document is reported RESOLVED: beside the descriptor the request supplied it
+//! carries what the document is there for and, when its location names an S3 object, the
+//! bucket and the key of that object — so a client that re-submits the documents a read gave
+//! it back loses neither.
+//!
 //! Every call goes through the real `MultiServiceRouter` the emulator boots, as a `restJson1`
 //! `POST /<OperationName>`; the harness is `crate::support`. The owning account is read back
 //! out of the store — off the agent space the threat model lives in — rather than spelled out
@@ -23,8 +28,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
-    array, assets_as_reported, member, ok, threat_model_title, REPORTED_ASSET_LISTS,
-    SCOPE_DOCUMENT_PURPOSE_DEFAULT,
+    array, assets_as_reported, member, ok, scope_documents_as_reported, threat_model_title,
+    REPORTED_ASSET_LISTS, SCOPE_DOCUMENT_PURPOSE_DEFAULT,
 };
 
 /// The IAM role the agent space of this suite associates with itself, and so the role a
@@ -303,6 +308,160 @@ async fn a_job_reports_the_purpose_of_every_scoped_document() {
                  {expected_purpose:?}, got {document}"
             );
         }
+    }
+}
+
+/// One row of the location table below: the case, the scoped document a request supplies, and
+/// the `location` the create echo and the batch read must report for it — `None` where the
+/// descriptor names no S3 object at all.
+type ScopeDocumentRow = (&'static str, Value, Option<Value>);
+
+/// The scoped documents the location case drives, as `(case, document, expected location)`.
+///
+/// The rows differ along the FORM of the location a document names: an object at a bucket
+/// root, one under a nested prefix, a key carrying a character a URL reader would take as
+/// something other than key text, a URI naming a place rather than an object, an authority
+/// Amazon S3 holds no bucket under, and the two descriptors that name no S3 object at all (an
+/// artifact of the agent space and a document of an integrated provider). The expectations are
+/// the suite's own reading of the published `s3://<bucket>/<key>` grammar — the authority is
+/// the bucket, which Amazon S3 holds only under a lower-case, dot-or-hyphen-separated name,
+/// and the key is everything after the one separator — rather than anything read off the
+/// service's own reader. The descriptors themselves come from `DocumentInfo`
+/// (`smithy_query(query="shape",shape="DocumentInfo,IntegratedDocument",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`),
+/// whose three members are `s3Location`, `artifactId` and `integratedDocument`.
+///
+/// The expectation is stated ROW BY ROW rather than taken from
+/// [`crate::support::scope_documents_as_reported`] because the table deliberately spans the
+/// locations that name no object: that helper states the `s3://` URI's SHAPE only, so by its
+/// own note a case about an authority Amazon S3 holds no bucket under states its expectation
+/// itself. Where a row DOES name an object, the case below additionally holds the reported
+/// entry against that shared helper, so this table and every other suite that compares a
+/// supplied document list against a reported one cannot disagree.
+fn scope_document_rows() -> Vec<ScopeDocumentRow> {
+    vec![
+        (
+            "an object at the root of a bucket",
+            json!({"s3Location": "s3://sec-agent/scope.md"}),
+            Some(json!({"bucket": "sec-agent", "key": "scope.md"})),
+        ),
+        (
+            "an object under a nested prefix, with a purpose of its own",
+            json!({
+                "s3Location": "s3://sec-agent/designs/2026/overview.md",
+                "purpose": "architecture overview",
+            }),
+            Some(json!({"bucket": "sec-agent", "key": "designs/2026/overview.md"})),
+        ),
+        (
+            "a key carrying a character a URL reader would take as a fragment",
+            json!({"s3Location": "s3://sec-agent/notes#2.md"}),
+            Some(json!({"bucket": "sec-agent", "key": "notes#2.md"})),
+        ),
+        (
+            "a URI naming a bucket and nothing under it",
+            json!({"s3Location": "s3://sec-agent"}),
+            None,
+        ),
+        (
+            "an authority Amazon S3 holds no bucket under",
+            json!({"s3Location": "s3://SEC-Agent/scope.md"}),
+            None,
+        ),
+        (
+            "an artifact of the agent space, which lives in no bucket of the caller's",
+            json!({"artifactId": "art-7", "purpose": "threat library"}),
+            None,
+        ),
+        (
+            "a document of an integrated provider",
+            json!({"integratedDocument": {"integrationId": "int-5", "resourceId": "page-9"}}),
+            None,
+        ),
+    ]
+}
+
+/// RULE: a scoped document is reported, on the create echo and on the batch read alike, under
+/// the descriptor the request supplied plus what the document is there for and WHERE it lives
+/// — the bucket and the key of the S3 object its location names — so a document naming no S3
+/// object carries no location at all and nothing is invented beside what the request sent.
+#[tokio::test]
+async fn every_scoped_document_is_reported_where_it_lives() {
+    let router = crate::support::emulator();
+    let agent_space = create_agent_space(&router, "threat-model-scope-locations").await;
+
+    for (case, document, expected_location) in scope_document_rows() {
+        let created = ok(
+            &router,
+            "CreateThreatModel",
+            &json!({
+                "agentSpaceId": agent_space.agent_space_id,
+                "title": threat_model_title(&format!("scope location {case}")),
+                "serviceRole": LISTED_ROLE,
+                "scopeDocs": [document.clone()],
+            }),
+            case,
+        )
+        .await;
+        let threat_model_id = member(&created, "threatModelId")
+            .unwrap_or_else(|| panic!("case {case:?}: the create returned no threatModelId"));
+        let read =
+            read_threat_model(&router, &agent_space.agent_space_id, &threat_model_id, case).await;
+
+        for (source, answered) in [("the create echo", &created), ("the batch read", &read)] {
+            let case = &format!("{case}: {source}");
+            let reported = array(answered, "scopeDocs", case);
+            let reported = reported.first().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the scoped document to be reported: {answered}")
+            });
+            // The descriptor the request supplied comes back member for member.
+            for (name, supplied) in document.as_object().expect("the document is an object") {
+                assert_eq!(
+                    reported.get(name),
+                    Some(supplied),
+                    "case {case:?}: expected the supplied {name} {supplied} to be reported \
+                     back, got {reported}"
+                );
+            }
+            // Where the document lives: the object its location names, or no location where
+            // it names none.
+            assert_eq!(
+                reported.get("location"),
+                expected_location.as_ref(),
+                "case {case:?}: expected the location {expected_location:?}, got {reported}"
+            );
+            // Where the location names an object, the whole entry is what the tree's one
+            // reading of a supplied document list expects, member for member.
+            if expected_location.is_some() {
+                let expected = scope_documents_as_reported(&json!([document.clone()]));
+                let expected = expected
+                    .as_array()
+                    .and_then(|entries| entries.first())
+                    .expect("the shared projection answers one entry per supplied document");
+                assert_eq!(
+                    reported, expected,
+                    "case {case:?}: expected the shared projection {expected}, got {reported}"
+                );
+            }
+            // And what it is there for, which the service states whether or not the request
+            // did.
+            let expected_purpose = document
+                .get("purpose")
+                .and_then(Value::as_str)
+                .unwrap_or(SCOPE_DOCUMENT_PURPOSE_DEFAULT);
+            assert_eq!(
+                member(reported, "purpose").as_deref(),
+                Some(expected_purpose),
+                "case {case:?}: expected the purpose {expected_purpose:?}, got {reported}"
+            );
+        }
+
+        // The two answers are the one record: the read reports the created document exactly.
+        assert_eq!(
+            created.get("scopeDocs"),
+            read.get("scopeDocs"),
+            "case {case:?}: expected the read to report the created scopeDocs, got {read}"
+        );
     }
 }
 

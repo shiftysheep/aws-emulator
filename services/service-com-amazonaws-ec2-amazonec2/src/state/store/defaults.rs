@@ -331,9 +331,11 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             image_usage_report_available_at: BTreeMap::new(),
             image_usage_report_client_tokens: HashMap::new(),
             // A fresh account has created no flex cost allocation policy, so no token names
-            // one either.
+            // one either, and nothing is associated with one.
             flex_cost_allocation_policies: BTreeMap::new(),
             flex_cost_allocation_policy_client_tokens: HashMap::new(),
+            flex_cost_allocation_policy_association_client_tokens: HashMap::new(),
+            flex_cost_allocation_policy_associations: BTreeMap::new(),
             export_tasks: BTreeMap::new(),
             bundle_tasks: BTreeMap::new(),
             secondary_subnets: BTreeMap::new(),

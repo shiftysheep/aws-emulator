@@ -309,7 +309,10 @@ async fn a_client_holding_only_the_published_uri_pulls_what_the_push_stored() {
                     "digest": config,
                     "size": config_bytes.len(),
                 },
-                "layers": [],
+                // An image has to have at least one layer, and this one's is that same
+                // blob: a manifest naming one blob as its configuration and as its only
+                // layer is what the recorded probe images push.
+                "layers": [{"digest": config, "size": config_bytes.len()}],
             })
             .to_string();
             ok_in_region(

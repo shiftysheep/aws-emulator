@@ -9,22 +9,20 @@
 //! puts no charset, encoding or canonical form on any of them: `Metadata` is a map of plain
 //! strings documented only as "A map of metadata to store with the object in S3".
 //!
-//! RULE: an object's user metadata is the caller's own, and a read reports the value the write
-//! stored byte for byte — with ONE normalisation. Text outside US-ASCII cannot travel in a header
-//! field value as plain ASCII, so a client that wants it carried that way states it as an RFC 2047
-//! encoded word (`=?<charset>?<encoding>?<text>?=`, in the `B` or the `Q` encoding); whichever
-//! spelling it chose states the same TEXT, and a read reports that text in the ONE canonical
-//! spelling — the `B` word over its UTF-8 bytes — so a value written as that word reads back
-//! byte-identical and the `Q` word of the same text reads back as that very value. Every value
-//! that is no such word — plain ASCII, a base64 blob, a digest over the metadata, a word in a
-//! charset no reading recovers, or a string the client compares with what it wrote — comes back
-//! exactly as it was sent.
+//! RULE: an object's user metadata is the caller's own OPAQUE bytes, and a read reports the value
+//! the write stored byte for byte — with no normalisation at all. Text outside US-ASCII cannot
+//! travel in a header field value as plain ASCII, so a client that wants it carried that way
+//! states it as an RFC 2047 encoded word (`=?<charset>?<encoding>?<text>?=`, in the `B` or the `Q`
+//! encoding); WHICH spelling it chose is part of the value, because nothing here reads the word,
+//! so each spelling reads back as itself and the two are two values. Every other value — plain
+//! ASCII, a base64 blob, a digest over the metadata, a word in a charset no reading recovers, or a
+//! string the client compares with what it wrote — comes back exactly as it was sent for the same
+//! reason.
 //!
-//! Why it matters: two writers that encode the same label differently (an SDK that prefers base64
-//! and a tool that prefers quoted-printable) must not produce objects whose metadata compares
-//! unequal — deduplication, conditional copies and metadata-driven routing would split one logical
-//! value in two — while a client that stores a signature, a digest or a filename that is no
-//! encoded word still compares what it reads with what it wrote, byte for byte.
+//! Why it matters: a client that stores a signature, a digest, a filename or an already-encoded
+//! label compares what it reads with what it wrote, byte for byte — and a value whose encoded
+//! bytes are themselves an encoding of other text loses a layer of it the moment the service
+//! decodes and re-spells it.
 //!
 //! The same rule over the OTHER writes that carry these pairs is pinned beside this suite
 //! ([`super::object_user_metadata_encoded_words`]). Its other boundary — a stored value no
@@ -80,12 +78,12 @@ pub(crate) fn b_word(text: &str) -> String {
     )
 }
 
-/// The ONE word a read states an encoded word's text in: the `B` word over the text's UTF-8
-/// bytes, which is the spelling every encoded word of one text reads back as.
+/// The value a read states for an encoded word a client wrote: that very word, because nothing
+/// reads it — the pair is an opaque byte channel.
 ///
-/// `pub(crate)`: the suites beside this one expect the same one value for a word they send.
-pub(crate) fn canonical_word(text: &str) -> String {
-    b_word(text)
+/// `pub(crate)`: the suites beside this one expect the same value for a word they send.
+pub(crate) fn canonical_word(word: &str) -> String {
+    word.to_string()
 }
 
 /// `text` spelled as an RFC 2047 `Q` encoded word over UTF-8, under the charset label `charset`:
@@ -131,8 +129,7 @@ pub(crate) fn carried(answer: &Answer, name: &str) -> Option<Vec<u8>> {
         .map(|value| value.as_bytes().to_vec())
 }
 
-/// RULE: a read reports the value the write stored, with every encoded word of one text reported
-/// as the one canonical word of that text.
+/// RULE: a read reports the value the write stored, byte for byte, whatever spelling it is in.
 ///
 /// The rows differ along what the rule generalises over: the ENCODING a value outside US-ASCII is
 /// spelled in (`B` and `Q` words of the same text), the CHARSET LABEL's case, a word whose own
@@ -151,27 +148,27 @@ async fn a_read_reports_the_value_the_write_stored() {
         (
             "the B word of text outside US-ASCII",
             b_word(TEXT),
-            canonical_word(TEXT),
+            b_word(TEXT),
         ),
         (
             "the Q word of that same text",
             q_word("UTF-8", TEXT),
-            canonical_word(TEXT),
+            q_word("UTF-8", TEXT),
         ),
         (
             "a lower-cased charset, whose word states the same text",
             b_word(TEXT).replace("UTF-8", "utf-8"),
-            canonical_word(TEXT),
+            b_word(TEXT).replace("UTF-8", "utf-8"),
         ),
         (
             "a lower-cased charset and encoding, over another text",
             "=?utf-8?q?caf=C3=A9?=".to_string(),
-            canonical_word("café"),
+            "=?utf-8?q?caf=C3=A9?=".to_string(),
         ),
         (
             "a B word whose own text is US-ASCII",
             b_word("plain note"),
-            canonical_word("plain note"),
+            b_word("plain note"),
         ),
         (
             "a word in a charset no reading recovers",
@@ -257,23 +254,28 @@ async fn a_read_reports_the_value_the_write_stored() {
         }
     }
 
-    // And the two spellings of one text are ONE value, because each states the same text: the
-    // objects written with the `B` and the `Q` word of [`TEXT`] read back identically.
+    // And the two spellings of one text are TWO values, because the value is the bytes and not
+    // the text they encode: the objects written with the `B` and the `Q` word of [`TEXT`] read
+    // back as the words they were written with.
     let (b_key, q_key) = ("objects/0.txt", "objects/1.txt");
     let b_read = get_object(&router, bucket_name, b_key, "", &[]).await;
     let q_read = get_object(&router, bucket_name, q_key, "", &[]).await;
     let (b_value, q_value) = (carried(&b_read, NOTE_HEADER), carried(&q_read, NOTE_HEADER));
     assert_eq!(
         b_value.as_deref(),
-        Some(canonical_word(TEXT).as_bytes()),
+        Some(b_word(TEXT).as_bytes()),
         "case \"one text in two spellings\": the B word must come back as sent, got {:?}",
         b_value.as_deref().map(String::from_utf8_lossy)
     );
     assert_eq!(
+        q_value.as_deref(),
+        Some(q_word("UTF-8", TEXT).as_bytes()),
+        "case \"one text in two spellings\": the Q word must come back as sent, got {:?}",
+        q_value.as_deref().map(String::from_utf8_lossy)
+    );
+    assert_ne!(
         q_value, b_value,
-        "case \"one text in two spellings\": the Q word of that text must read back as the same \
-         one value, got {:?} against {:?}",
-        q_value.as_deref().map(String::from_utf8_lossy),
+        "case \"one text in two spellings\": each spelling is its own value, got {:?} for both",
         b_value.as_deref().map(String::from_utf8_lossy)
     );
 
@@ -317,7 +319,7 @@ async fn every_pair_of_one_write_is_reported_as_stored() {
 
     // (the name the pair travels under, the value sent for it, the value every read must report).
     let pairs: Vec<(&str, String, String)> = vec![
-        ("note", b_word(TEXT), canonical_word(TEXT)),
+        ("note", b_word(TEXT), b_word(TEXT)),
         (
             "owner",
             COMPANION_VALUE.to_string(),
@@ -326,7 +328,7 @@ async fn every_pair_of_one_write_is_reported_as_stored() {
         (
             "label",
             q_word("UTF-8", "naïve"),
-            canonical_word("naïve"),
+            q_word("UTF-8", "naïve"),
         ),
     ];
 

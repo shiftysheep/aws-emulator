@@ -141,18 +141,27 @@ pub fn organization_member_accounts(
 /// it is for every other member documented to name an account of that
 /// organization.
 ///
-/// LOCK ORDER: `roster` is [`caller_organization_accounts`], read by the caller
-/// BEFORE this store's guard is taken, so this takes it as a value and holds
-/// only the guard it was handed `store` under.
+/// `organizational_units` is the other half of what Organizations holds about
+/// that organization: which of its units hold which of its accounts
+/// ([`super::caller_organization_account_units`]), which is what the
+/// `OrganizationalUnitScope` of the administrative scope in force is read
+/// against.
+///
+/// LOCK ORDER: `roster` is [`caller_organization_accounts`] and
+/// `organizational_units` [`super::caller_organization_account_units`], both read
+/// by the caller BEFORE this store's guard is taken, so this takes them as
+/// values and holds only the guard it was handed `store` under.
 pub fn policy_scope_in_organization(
     store: &ComAmazonawsFmsAwsfms20180101State,
     policy: &Policy,
     roster: Option<BTreeSet<String>>,
+    organizational_units: &super::AccountOrganizationalUnits,
     now: SystemTime,
 ) -> BTreeSet<String> {
     store.policy_scope_accounts_within(
         policy,
         organization_member_accounts(roster, store.member_accounts(now)),
+        organizational_units,
         now,
     )
 }
@@ -171,9 +180,11 @@ pub fn policy_applies_to_organization_account(
     policy: &Policy,
     account: &str,
     roster: Option<BTreeSet<String>>,
+    organizational_units: &super::AccountOrganizationalUnits,
     now: SystemTime,
 ) -> bool {
-    policy_scope_in_organization(store, policy, roster, now).contains(account)
+    policy_scope_in_organization(store, policy, roster, organizational_units, now)
+        .contains(account)
 }
 
 /// The refusal of a request member documented to name an account of the caller's

@@ -370,11 +370,11 @@ async fn a_started_run_is_read_back_through_get_data_quality_rule_recommendation
         let run_id = start_run(&router, &start_body(&data_source, extra.clone())).await;
         let minted = run_id.strip_prefix("dqrun-").unwrap_or_default();
         assert!(
-            minted.len() == 32
+            minted.len() == 40
                 && minted
                     .bytes()
                     .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
-            "case {case:?}: the run id must be 'dqrun-' and 32 lowercase hex characters, got \
+            "case {case:?}: the run id must be 'dqrun-' and 40 lowercase hex characters, got \
              {run_id:?}"
         );
 

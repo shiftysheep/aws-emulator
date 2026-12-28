@@ -271,8 +271,25 @@ pub fn denied_on_repository<Eng: Send + Sync + 'static, E>(
     operation: &str,
     repository_name: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
-    denied(engine, ctx, operation, &[repository_resource(repository_name)])
-        .or_else(|| denied_by_repository_policy(engine, ctx, operation, repository_name))
+    repository_refusal(engine, ctx, operation, repository_name)
+        .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// The MESSAGE [`denied_on_repository`] carries, computed without the operation's own error
+/// enum.
+///
+/// The decision is the same whatever operation asks it, so the body that makes it is compiled
+/// once rather than once per operation: only the thin wrapper above, which puts the message
+/// into that operation's error channel, is generic in `E`. (The same split is why
+/// [`refusal`] hands a message back rather than a refusal.)
+fn repository_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    repository_name: &str,
+) -> Option<String> {
+    refusal(engine, ctx, operation, &[repository_resource(repository_name)])
+        .or_else(|| repository_policy_refusal(engine, ctx, operation, repository_name))
 }
 
 /// The refusal a repository-scoped action gets from the policy attached to the REPOSITORY,
@@ -298,6 +315,18 @@ pub fn denied_by_repository_policy<Eng: Send + Sync + 'static, E>(
     operation: &str,
     repository_name: &str,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
+    repository_policy_refusal(engine, ctx, operation, repository_name)
+        .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// The MESSAGE [`denied_by_repository_policy`] carries, computed without the operation's own
+/// error enum ([`repository_refusal`] says why that split is made).
+fn repository_policy_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    repository_name: &str,
+) -> Option<String> {
     let state = super::service_state(engine)?;
     let (account_id, policy_text) = {
         let store = state.lock();
@@ -314,7 +343,7 @@ pub fn denied_by_repository_policy<Eng: Send + Sync + 'static, E>(
     {
         return None;
     }
-    Some(denied_by_resource_policy(
+    Some(resource_policy_refusal(
         engine,
         ctx,
         operation,
@@ -331,17 +360,29 @@ pub fn denied_on_repositories<Eng: Send + Sync + 'static, E>(
     operation: &str,
     repository_names: &[String],
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
+    repositories_refusal(engine, ctx, operation, repository_names)
+        .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// The MESSAGE [`denied_on_repositories`] carries, computed without the operation's own error
+/// enum ([`repository_refusal`] says why that split is made).
+fn repositories_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    repository_names: &[String],
+) -> Option<String> {
     let resources: Vec<String> = repository_names
         .iter()
         .map(|name| repository_resource(name))
         .collect();
-    denied(engine, ctx, operation, &resources).or_else(|| {
+    refusal(engine, ctx, operation, &resources).or_else(|| {
         // Each named repository's own attached policy is evaluated too, in the order the
         // request named them: the policy on one repository decides the action against THAT
         // repository, which is the whole of what a resource-based policy can say.
         repository_names
             .iter()
-            .find_map(|name| denied_by_repository_policy(engine, ctx, operation, name))
+            .find_map(|name| repository_policy_refusal(engine, ctx, operation, name))
     })
 }
 
@@ -386,6 +427,19 @@ pub fn denied_by_resource_policy<Eng: Send + Sync + 'static, E>(
     operation: &str,
     resource: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::access_denied(resource_policy_refusal(
+        engine, ctx, operation, resource,
+    ))
+}
+
+/// The MESSAGE [`denied_by_resource_policy`] carries, computed without the operation's own
+/// error enum ([`repository_refusal`] says why that split is made).
+fn resource_policy_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+) -> String {
     let action = action_for(operation);
     let principal = caller(engine, ctx).arn;
     // Logged for the reason an identity-based refusal is (see [`refusal`]): the refusal is
@@ -401,9 +455,7 @@ pub fn denied_by_resource_policy<Eng: Send + Sync + 'static, E>(
         outcome = "refused_access_denied",
         "a resource-based policy in force on the resource explicitly denies this call"
     );
-    crate::scaffolded::Scaffolded::access_denied(not_authorized_by_resource_policy(
-        &principal, &action, resource,
-    ))
+    not_authorized_by_resource_policy(&principal, &action, resource)
 }
 
 /// The principal this request speaks for, and the identity-based policies in force on it.

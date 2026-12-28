@@ -17,8 +17,12 @@
 //! that listener), both template spellings, all the ways a service's declaration can name
 //! its cluster (a cluster of the same template by `Ref`, one named by a template parameter,
 //! and not at all — which is the `default` cluster), two of the three load balancer types, a
-//! named and an unnamed resource, a declaration naming NO parent and one naming a value that
-//! is not an ARN (which must not be turned into one), and an attribute nothing publishes.
+//! named and an unnamed resource, and a declaration naming a value that is not an ARN (which
+//! must not be turned into one). An output READING AN ATTRIBUTE THE TYPE DOES NOT PUBLISH is
+//! not one of them: such a read can never resolve, so the deployment it belongs to is rolled
+//! back with CloudFormation's own sentence for it
+//! (`crate::output_attribute_reads`, and `crate::vpc_endpoint_attribute_reads` for the same
+//! rule under another type), and a stack carrying one publishes no outputs at all.
 //!
 //! A service is CREATED in the cluster its declaration names, and Amazon ECS holds no cluster
 //! nothing created, so every row declares the cluster its services run on —
@@ -100,8 +104,6 @@ enum Expect {
     /// which is also what a nested resource keeps when its declaration names no parent:
     /// `<stack name>-<logical id>-<unique id>`.
     Generated { prefix: String },
-    /// Reported with its key and NO value, because nothing here can compute it.
-    NoValue,
 }
 
 impl Expect {
@@ -143,7 +145,6 @@ impl Expect {
                 }),
                 format!("{prefix:?} + a {GENERATED_NAME_CHARACTERS}-character unique id"),
             ),
-            Self::NoValue => (value.is_none(), "no OutputValue at all".to_string()),
         }
     }
 }
@@ -422,8 +423,7 @@ fn cases() -> Vec<Case> {
                  "NlbRef":{"Value":{"Ref":"Nlb"}},
                  "ListenerRef":{"Value":{"Fn::GetAtt":["Listener","ListenerArn"]}},
                  "ByArnRef":{"Value":{"Ref":"ByArn"}},
-                 "SoloRef":{"Value":{"Ref":"Solo"}},
-                 "SoloStatus":{"Value":{"Fn::GetAtt":["Solo","Status"]}}}}"#
+                 "SoloRef":{"Value":{"Ref":"Solo"}}}}"#
             .to_string(),
             parameters: Vec::new(),
             expected: vec![
@@ -452,10 +452,6 @@ fn cases() -> Vec<Case> {
                     "SoloRef",
                     Expect::Exact(ecs_arn("service/default/solo-service")),
                 ),
-                // The complement: a service's RUNNING state is not an attribute the type
-                // publishes, so the output is reported with its key and no value rather
-                // than an invented one.
-                ("SoloStatus", Expect::NoValue),
             ],
         },
         Case {

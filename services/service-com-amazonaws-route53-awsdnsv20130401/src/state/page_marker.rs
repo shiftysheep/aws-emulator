@@ -4,43 +4,27 @@
 //! issues, and where the page a caller sends one back resumes.
 //!
 //! Every listing of this API that pages on that pair walks a store keyed by the listed
-//! resource's own id, so the order is total and a cursor is one of those ids. Two rules decide
+//! resource's own id, so the order is total and a marker is a POSITION in it. Two rules decide
 //! what a caller sees, and both live here so no two listings can word them differently:
 //!
 //! * the marker a truncated page ISSUES is the id of the LAST record that page served, and the
 //!   page fetched with it resumes STRICTLY AFTER that record — so a caller keeping a cursor of
 //!   its own ("the last id I saw") resumes where the service does, and no record is served
 //!   twice;
-//! * a marker the listing did NOT issue identifies no page of it, so it is refused
-//!   ([`INVALID_MARKER_MESSAGE`], the modelled `InvalidInput`, HTTP 400) before any page is
-//!   assembled — never answered with the empty page that tells a caller its walk finished.
+//! * a marker is judged as that position and not as a membership claim: a value the listing
+//!   never issued still names the place it would sort at, so the page resumes at the first
+//!   record past it — which for a marker beyond every id of the order is the empty final page.
 //!
-//! The listings that page on an opaque `NextToken` rather than on a marker answer a token they
-//! never minted from here too ([`invalid_pagination_token`]), so the two cursor families cannot
-//! word that refusal differently.
+//! A marker is a position because it is spelled in the listed resource's own id, which the
+//! caller can read off the page it was handed; the listings that page on an opaque `NextToken`
+//! resume at a cursor the service MINTS instead, so one of those the service never minted names
+//! no page at all and is refused ([`invalid_pagination_token`]).
 //!
 //! A marker is judged against the SAME order the page is taken from, filters included: a
 //! cursor positions a listing, and a listing scoped to a delegation set, to a health check
 //! source or to anything else is a different order from the account-wide one.
 
 use super::InvalidInput;
-
-/// The sentence this service refuses a marker that names no position in a listing with.
-///
-/// FIXED TEXT for the class: the whole sentence is a constant with no variable part at all —
-/// it names neither the marker that arrived nor the member it arrived in — so a value a caller
-/// made up is never reflected back into the error body.
-pub const INVALID_MARKER_MESSAGE: &str = "The specified marker is not valid.";
-
-/// The modelled `InvalidInput` (HTTP 400) worded as [`INVALID_MARKER_MESSAGE`]: the ONE place
-/// this service words a cursor that identifies no page, so every listing refuses one
-/// identically.
-#[must_use]
-pub fn invalid_marker() -> InvalidInput {
-    InvalidInput {
-        message: Some(INVALID_MARKER_MESSAGE.to_string()),
-    }
-}
 
 /// The modelled `InvalidInput` (HTTP 400) a listing paged by an opaque `NextToken` refuses a
 /// token it never minted with.
@@ -79,13 +63,17 @@ impl<T> MarkedPage<T> {
     }
 }
 
-/// The page of `records` a request carrying `marker` is served, or the refusal a marker the
-/// listing never issued earns.
+/// The page of `records` a request carrying `marker` is served.
 ///
-/// `records` is the listing in its own order, each record paired with the id this listing's
-/// markers are spelled in; `marker` is the cursor as the request carried it, resolved to that
-/// id form by the caller (an empty marker asks for the first page), and `page_size` the number
-/// of records the response may carry.
+/// `records` is the listing in its own order — the order of the id this listing's markers are
+/// spelled in, which is the order the store is keyed by — each record paired with that id;
+/// `marker` is the cursor as the request carried it, resolved to that id form by the caller (an
+/// empty marker asks for the first page), and `page_size` the number of records the response
+/// may carry.
+///
+/// The marker is a POSITION in that order: the page holds the records whose id sorts strictly
+/// past it, so the marker a truncated page issued resumes after the record it named, and a
+/// marker this listing never issued resumes where its value sorts rather than being refused.
 ///
 /// The walk is bounded by the position of the marker plus one page: it stops at the first
 /// record past the page, which is what tells a truncated page from the final one.
@@ -93,18 +81,20 @@ pub fn marked_page<T>(
     records: impl IntoIterator<Item = (String, T)>,
     marker: &str,
     page_size: usize,
-) -> Result<MarkedPage<T>, InvalidInput> {
+) -> MarkedPage<T> {
     // A listing resumed at nothing starts at its first record; one resumed at a marker starts
-    // after the record that marker names, which it has to FIND first — a marker naming no
-    // record of this order is one this listing never issued.
+    // past the position that marker names — the record it names where the listing holds one,
+    // and the place its value sorts at where it does not.
     let mut resumed = marker.is_empty();
     let mut items = Vec::new();
     let mut last_served = None;
     let mut more_follow = false;
     for (id, record) in records {
         if !resumed {
-            resumed = id == marker;
-            continue;
+            if id.as_str() <= marker {
+                continue;
+            }
+            resumed = true;
         }
         if items.len() >= page_size {
             more_follow = true;
@@ -113,15 +103,12 @@ pub fn marked_page<T>(
         last_served = Some(id);
         items.push(record);
     }
-    if !resumed {
-        return Err(invalid_marker());
-    }
-    Ok(MarkedPage {
+    MarkedPage {
         // The marker a truncated page issues names the last record IT served, so a caller
         // reconciling the cursor against the page it was handed finds it there.
         next_marker: more_follow.then_some(last_served).flatten(),
         items,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -153,8 +140,7 @@ mod tests {
                 let mut marker = String::new();
                 let mut pages = 0;
                 loop {
-                    let page = marked_page(listing(records), &marker, page_size)
-                        .unwrap_or_else(|_| panic!("case {case:?}: an issued marker is valid"));
+                    let page = marked_page(listing(records), &marker, page_size);
                     assert!(
                         page.items.len() <= page_size,
                         "case {case:?}: a page served {} record(s)",
@@ -184,7 +170,7 @@ mod tests {
         // position in the listing.
         for page_size in 1..4usize {
             let case = format!("{page_size} record(s) per page");
-            let page = marked_page(listing(5), "", page_size).expect("a first page");
+            let page = marked_page(listing(5), "", page_size);
             let expected = char::from(b'a' + u8::try_from(page_size - 1).expect("a small page"));
             assert_eq!(
                 page.next_marker.as_deref(),
@@ -192,8 +178,7 @@ mod tests {
                 "case {case:?}: expected the last id served, got {:?}",
                 page.next_marker
             );
-            let resumed = marked_page(listing(5), &expected.to_string(), page_size)
-                .expect("the marker the page issued");
+            let resumed = marked_page(listing(5), &expected.to_string(), page_size);
             assert_eq!(
                 resumed.items.first().copied(),
                 Some(page_size),
@@ -204,36 +189,30 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_this_listing_never_issued_is_refused() {
-        // The rows differ along HOW the marker departs from the ids of the order: a value no
-        // id resembles, the id of a record of another order, an id past every one and the id
-        // of a record left out of this order — plus, as the other half of the rule, the ids
-        // the listing DID issue, which are served.
+    fn a_marker_this_listing_never_issued_names_the_position_its_value_sorts_at() {
+        // A marker is a POSITION in the order, not a claim that the listing holds a record
+        // under it: the page resumes at the first record past that position. The rows differ
+        // along WHERE the marker sorts relative to the ids of the order — before every one of
+        // them, between two, past every one, and at a value no id resembles — plus, as the
+        // other half of the rule, the ids the listing DID issue, which resume after themselves.
         let served = listing(3);
-        let refused = [
-            ("a marker no id resembles", "not-a-marker"),
-            ("a marker past every id", "z"),
-            ("a marker below every id", "A"),
-            ("an empty-looking marker of blanks", " "),
+        let positions = [
+            ("a marker below every id", "A", vec![0, 1, 2]),
+            ("a marker between two ids", "ab", vec![1, 2]),
+            ("a marker past every id", "z", vec![]),
+            ("a marker no id resembles", "not-a-marker", vec![]),
+            ("an empty-looking marker of blanks", " ", vec![0, 1, 2]),
         ];
-        for (case, marker) in refused {
-            let answered = marked_page(served.clone(), marker, 1);
-            let message = match &answered {
-                Ok(page) => panic!(
-                    "case {case:?}: expected a refusal, got a page of {:?}",
-                    page.items
-                ),
-                Err(refusal) => refusal.message.clone(),
-            };
+        for (case, marker, expected) in positions {
+            let page = marked_page(served.clone(), marker, 3);
             assert_eq!(
-                message.as_deref(),
-                Some(INVALID_MARKER_MESSAGE),
-                "case {case:?}: expected the fixed sentence, got {message:?}"
+                page.items, expected,
+                "case {case:?}: expected the records past the marker, got {:?}",
+                page.items
             );
         }
         for (id, index) in &served {
-            let page = marked_page(served.clone(), id, 3)
-                .unwrap_or_else(|_| panic!("case {id:?}: an id of the order is a valid marker"));
+            let page = marked_page(served.clone(), id, 3);
             assert_eq!(
                 page.items,
                 (index + 1..served.len()).collect::<Vec<usize>>(),
@@ -246,13 +225,13 @@ mod tests {
     fn the_final_page_of_a_listing_issues_no_marker() {
         // Nothing follows it, so there is nothing to resume after — including the page a
         // marker naming the last record of the listing serves, which is empty.
-        let page = marked_page(listing(2), "", 2).expect("the whole listing");
+        let page = marked_page(listing(2), "", 2);
         assert!(
             page.next_marker.is_none() && !page.is_truncated(),
             "case \"a page holding the whole listing\": expected no marker, got {:?}",
             page.next_marker
         );
-        let tail = marked_page(listing(2), "b", 2).expect("the last record's own id");
+        let tail = marked_page(listing(2), "b", 2);
         assert!(
             tail.items.is_empty() && tail.next_marker.is_none(),
             "case \"resumed after the last record\": expected an empty final page, got {:?}",

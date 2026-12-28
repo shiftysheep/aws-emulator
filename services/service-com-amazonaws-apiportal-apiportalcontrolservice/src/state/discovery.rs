@@ -294,6 +294,29 @@ impl DiscoveryConfiguration {
             .collect()
     }
 
+    /// The sources discovery is CRAWLING for this configuration: each source it names whose
+    /// run has reached [`DISCOVERY_STATUS_RUNNING`].
+    ///
+    /// `StartDiscovery` "starts the API discovery process"
+    /// (`smithy_query(query="doc", shape="StartDiscovery")`) and a source's
+    /// `DiscoveryStatusValue` is the state of that process for it, so a source nothing has
+    /// started, one still provisioning and one a stop has halted are sources nothing is
+    /// crawling — and an API is in the inventory because discovery FOUND it
+    /// (`smithy_query(query="doc", shape="ApiInventoryItemDetail")`).
+    pub fn crawled_sources(&self) -> std::collections::BTreeSet<String> {
+        self.runs
+            .iter()
+            .filter(|(_, run)| run.status == DISCOVERY_STATUS_RUNNING)
+            .map(|(source, _)| source.clone())
+            .collect()
+    }
+
+    /// The `ResourceArn`s this configuration leaves "out of discovery", as a set: a resource
+    /// it excludes contributes no inventory item however many APIs it serves.
+    pub fn excluded_resource_set(&self) -> std::collections::BTreeSet<String> {
+        self.excluded_resources.iter().cloned().collect()
+    }
+
     /// The `DiscoveryConfigurationStatus` this configuration reports: see
     /// [`DISCOVERY_CONFIGURATION_STATUS_ENABLED`] and its `DISABLED` counterpart.
     pub fn status(&self) -> String {

@@ -314,8 +314,9 @@ async fn described_in(
     page[0].clone()
 }
 
-/// The `AdditionalRegions` a description reports, or `None` where the member is absent —
-/// which is what a directory replicated nowhere reports.
+/// The `AdditionalRegions` a description reports, or `None` where the member is absent.
+/// A directory replicated nowhere reports the EMPTY list, since the member is part of every
+/// `RegionsInfo` this service reports.
 fn additional_regions(described: &Value) -> Option<Vec<String>> {
     described["RegionsInfo"]["AdditionalRegions"]
         .as_array()
@@ -331,8 +332,8 @@ fn additional_regions(described: &Value) -> Option<Vec<String>> {
 /// `DirectoryDescription$RegionsInfo` reports the Region the directory was CREATED in as
 /// `PrimaryRegion` ("the Region where the ... directory was originally created") and the
 /// Regions a replication was added for as `AdditionalRegions` ("the Regions where the
-/// directory has been replicated, excluding the primary Region"), which stays absent until
-/// an add records one.
+/// directory has been replicated, excluding the primary Region"), which is the empty list
+/// until an add records one.
 ///
 /// The rows differ along what the rule generalises over: the Region the create was issued
 /// in, the create operation, the directory type and the edition — and every description is
@@ -399,7 +400,7 @@ async fn a_directory_describes_the_region_it_was_created_in_and_the_ones_it_repl
         );
         assert_eq!(
             additional_regions(&described),
-            None,
+            Some(Vec::new()),
             "case {case:?}: expected no additional Region before any add, got {described}"
         );
         // The Region inventory reads the same record, so the two cannot disagree about
@@ -430,7 +431,7 @@ async fn a_directory_describes_the_region_it_was_created_in_and_the_ones_it_repl
     let described = described_in(&emulator, HOME_REGION, &replicated, case).await;
     assert_eq!(
         additional_regions(&described),
-        None,
+        Some(Vec::new()),
         "case {case:?}: expected no additional Region before any add, got {described}"
     );
 

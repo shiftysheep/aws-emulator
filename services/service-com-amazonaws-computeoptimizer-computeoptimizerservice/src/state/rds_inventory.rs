@@ -235,6 +235,10 @@ struct AnalysedCandidate {
     engine_version: Option<String>,
     /// `DBClusterIdentifier` for a cluster member, `None` for a standalone instance.
     db_cluster_identifier: Option<String>,
+    /// `PromotionTier`, the order the cluster promotes its members in, as the inventory
+    /// reports it: `Some` for a member of a DB cluster and `None` for a standalone instance,
+    /// which belongs to no cluster to be promoted within.
+    promotion_tier: Option<i32>,
     /// The storage the inventory holds for the instance, as `DBStorageConfiguration` states it.
     allocated_storage: Option<i32>,
     /// See [`AnalysedCandidate::allocated_storage`].
@@ -309,6 +313,7 @@ fn analysed_candidates(
             engine: record.engine.clone(),
             engine_version: record.engine_version.clone(),
             db_cluster_identifier: record.db_cluster_identifier.clone(),
+            promotion_tier: record.promotion_tier(),
             allocated_storage: record.allocated_storage,
             storage_type: record.storage_type.clone(),
             iops: record.iops,
@@ -428,9 +433,10 @@ fn analysed_database(
         rds_database: Some(RdsDatabaseDetail {
             engine: Some(record.engine.clone()),
             engine_version: record.engine_version.clone(),
-            // The Amazon RDS inventory records no promotion tier for an instance, so the
-            // analysis has none to report.
-            promotion_tier: None,
+            // The promotion tier the Amazon RDS inventory holds for the instance, which that
+            // store reports for exactly the databases the order applies to: the members of a
+            // DB cluster.
+            promotion_tier: record.promotion_tier,
             db_cluster_identifier: record.db_cluster_identifier.clone(),
             current_db_instance_class: Some(record.db_instance_class.clone()),
             // Only where the analysis would MOVE the database: a class it would keep is no

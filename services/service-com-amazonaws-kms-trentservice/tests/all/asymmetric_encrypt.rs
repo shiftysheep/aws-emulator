@@ -246,10 +246,14 @@ async fn an_asymmetric_ciphertext_opens_only_under_the_key_and_algorithm_that_ma
         ),
         (
             // An asymmetric ciphertext is no envelope, so a request that names no key
-            // says nothing about which key pair should open it.
+            // says nothing about which key pair should open it — and naming an algorithm
+            // other than the symmetric default is what says the ciphertext was produced
+            // under an asymmetric key, so the pair of members is judged as the malformed
+            // request it is BEFORE any blob is read
+            // (`super::decrypt_algorithm_key_identifier` spans that rule).
             "presented with no KeyId at all",
             json!({"CiphertextBlob": &first, "EncryptionAlgorithm": "RSAES_OAEP_SHA_256"}),
-            "InvalidCiphertextException",
+            "ValidationException",
         ),
     ];
 

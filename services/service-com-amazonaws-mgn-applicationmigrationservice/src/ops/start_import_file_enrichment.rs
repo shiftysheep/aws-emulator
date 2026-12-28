@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartImportFileEnrichment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartImportFileEnrichment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reads the comma-separated network import file the request points at, resolves the subnet
+//! of the account each of its server rows' private address falls inside, writes the enriched
+//! copy of that file into the target Amazon S3 object the request names, and answers the
+//! `jobID` of the job that did it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartImportFileEnrichment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An enrichment "processes and enriches network migration import files with additional
+//! metadata and IP assignment strategies": what it ADDS to a row is the placement of the
+//! private address that row asks for its first launch network interface — the subnet the
+//! address falls inside, and, for an address no subnet covers, the remark that says so and
+//! points at the subnet-sizing rules
+//! ([`crate::state::import_file_enrichment_sheet`] is the ONE reading and writing of that
+//! file). A subnet is Amazon EC2's resource, so which subnets the account HAS is asked of
+//! EC2 (`crate::state::ec2_subnets`) rather than held or derived here, and both objects are
+//! read and written through this emulator's own Amazon S3, because Amazon S3 is the service
+//! that owns objects: a job reports an enriched file only for bytes that store took.
+//!
+//! The enriched file is written as the job starts, so the object a caller reads back is there
+//! from that moment; what the clock owes is the job's own settlement, read from
+//! `crate::state::IMPORT_FILE_ENRICHMENT_SETTLES_AFTER` rather than stored, so a caller that
+//! lists the job straight after starting it still sees it running. A source object that could
+//! not be read, and a target the object store would not take the file into, leave the job
+//! settling `FAILED` carrying the one detail that says why — the job is still the answer,
+//! because the request itself was well formed.
+//!
+//! `clientToken` is modelled `@idempotencyToken`: a repeat under a token a job was already
+//! started with answers THAT job and starts nothing when it carries the same arguments, and is
+//! refused with the modelled `ConflictException` when it carries different ones. The store is
+//! bounded by `crate::state::IMPORT_FILE_ENRICHMENT_QUOTA` and refuses past it with the
+//! modelled `ServiceQuotaExceededException` (402).
 //!
 //! ## Shape of an operation
 //!
@@ -94,7 +114,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `StartImportFileEnrichmentError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#StartImportFileEnrichment")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#StartImportFileEnrichment",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartImportFileEnrichmentErrorModeled {
     AccessDeniedException(AccessDeniedException),
@@ -102,6 +125,7 @@ pub enum StartImportFileEnrichmentErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -148,25 +172,449 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "StartImportFileEnrichment";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_IMPORT_FILE_ENRICHMENT_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_IMPORT_FILE_ENRICHMENT_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 202u16;
+    // The status the service ANSWERS a started job with: `201 Created`, for the job this call
+    // created. The model's `@http` trait carries 202 for this operation
+    // (`smithy_query(query="operation",operation="StartImportFileEnrichment")`), and the two
+    // disagree; what a client reads is the wire, where Application Migration Service answers
+    // 201 — so that is what this operation answers, and the model's code is noted here rather
+    // than followed.
+    const SUCCESS_STATUS: u16 = 201u16;
 
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartImportFileEnrichment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartImportFileEnrichmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartImportFileEnrichment"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartImportFileEnrichmentErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // `StartImportFileEnrichment` models no `accountID`, so the job runs for the account
+        // the request is signed for.
+        let account = crate::state::account_key(None);
+        let region = crate::state::request_region(ctx.parts());
+        let started_at = ::std::time::SystemTime::now();
+        let source = input.s3_bucket_source.clone();
+        let target = input.s3_bucket_target.clone();
+        let strategy = input
+            .ip_assignment_strategy
+            .as_deref()
+            .filter(|strategy| !strategy.is_empty())
+            .map(str::to_string);
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+
+        // Both S3 configurations NAME the account that owns the bucket they point at
+        // (`s3BucketOwner`, which the model makes required), and this emulator serves ONE
+        // account: a request naming any other account is asking this job to read or write a
+        // bucket of an account this service does not act for, which is an access check it
+        // fails HERE — ahead of the store lock and ahead of either hop — so no object of
+        // another account is read and no enriched copy of one is delivered anywhere. The
+        // expected owner each hop carries is then the account the request is signed for, and
+        // the object store compares it with the bucket's own owner as a second guard.
+        // `AccessDeniedException` is the modelled refusal for this class: "Operation denied
+        // due to a file permission or access check error" (HTTP 403).
+        for (member, named) in [
+            (SOURCE_BUCKET_OWNER_MEMBER, source.s3_bucket_owner.as_str()),
+            (TARGET_BUCKET_OWNER_MEMBER, target.s3_bucket_owner.as_str()),
+        ] {
+            if named != account {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    member,
+                    "refused: AccessDeniedException",
+                );
+                return Err(StartImportFileEnrichmentErrorModeled::AccessDeniedException(
+                    crate::state::bucket_owner_denied(member, named),
+                )
+                .into());
+            }
+        }
+
+        // The checks that decide whether this call runs at all are taken under the store,
+        // which is released again before either object store is asked anything: nothing here
+        // holds a store guard across a hop.
+        {
+            let store = state.lock();
+
+            // `@idempotencyToken`: a repeat under a token a job was already started with is
+            // about THAT job. Carrying the same arguments it is a retry of the call that
+            // started it, so it answers that job and starts nothing; carrying different ones
+            // it is a different request reusing the token, which is the modelled conflict.
+            if let Some(token) = client_token.as_deref() {
+                if let Some(existing) = store.import_file_enrichment_with_token(&account, token) {
+                    if existing.was_started_by(&source, &target, strategy.as_deref()) {
+                        let replayed = existing.job_id.clone();
+                        crate::state::audit(
+                            ctx.parts(),
+                            Self::NAME,
+                            &account,
+                            &replayed,
+                            "replayed",
+                        );
+                        return Ok(StartImportFileEnrichmentOutput {
+                            job_id: Some(replayed),
+                        });
+                    }
+                    crate::state::audit(
+                        ctx.parts(),
+                        Self::NAME,
+                        &account,
+                        &existing.job_id,
+                        "refused: ConflictException",
+                    );
+                    return Err(StartImportFileEnrichmentErrorModeled::ConflictException(
+                        crate::state::idempotent_arguments_inconsistent(),
+                    )
+                    .into());
+                }
+            }
+
+            // The store is bounded per account AND in total, and the bound is read ahead of
+            // reading or writing anything: see
+            // `crate::state::IMPORT_FILE_ENRICHMENT_QUOTA`.
+            if store.import_file_enrichment_store_is_full(&account) {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &source.s3_bucket,
+                    "refused: ServiceQuotaExceededException",
+                );
+                return Err(
+                    StartImportFileEnrichmentErrorModeled::ServiceQuotaExceededException(
+                        crate::state::import_file_enrichment_quota_exceeded(&account),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The whole enrichment — read the import file, place every address, write the
+        // enriched file — runs with no store guard held, because every step of it is a hop
+        // into the service that owns what it asks about.
+        let outcome = enrich(ctx, &region, &source, &target).await;
+
+        let mut store = state.lock();
+        // Re-read under the borrow the record is written with: the token and the bound both
+        // hold however many enrichments are in flight. Two starts carrying one token answer the
+        // ONE job the first of them recorded — the second has written the same enriched file
+        // to the same object, which is the same bytes, and records no second job for it.
+        if let Some(token) = client_token.as_deref() {
+            if let Some(existing) = store.import_file_enrichment_with_token(&account, token) {
+                if existing.was_started_by(&source, &target, strategy.as_deref()) {
+                    return Ok(StartImportFileEnrichmentOutput {
+                        job_id: Some(existing.job_id.clone()),
+                    });
+                }
+                return Err(StartImportFileEnrichmentErrorModeled::ConflictException(
+                    crate::state::idempotent_arguments_inconsistent(),
+                )
+                .into());
+            }
+        }
+        if store.import_file_enrichment_store_is_full(&account) {
+            return Err(
+                StartImportFileEnrichmentErrorModeled::ServiceQuotaExceededException(
+                    crate::state::import_file_enrichment_quota_exceeded(&account),
+                )
+                .into(),
+            );
+        }
+
+        let job_id = store.mint_import_file_enrichment_job_id();
+        let job = crate::state::ImportFileEnrichmentRecord {
+            job_id: job_id.clone(),
+            account_id: account.clone(),
+            s3_bucket_source: source,
+            s3_bucket_target: target,
+            ip_assignment_strategy: strategy,
+            client_token,
+            started_at,
+            settles_at: started_at + crate::state::IMPORT_FILE_ENRICHMENT_SETTLES_AFTER,
+            outcome,
+        };
+        let stored_nothing = matches!(
+            job.outcome,
+            crate::state::EnrichmentOutcome::Unstored { .. }
+        );
+        // The store answers whether it took the record, and a success is reported only for a
+        // record it holds.
+        if !store.insert_import_file_enrichment(job) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &job_id,
+                "refused: InternalServerException",
+            );
+            return Err(
+                StartImportFileEnrichmentErrorModeled::InternalServerException(
+                    crate::state::import_file_enrichment_not_stored(),
+                )
+                .into(),
+            );
+        }
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &job_id,
+            if stored_nothing {
+                "started: no enriched file was stored"
+            } else {
+                "started"
+            },
+        );
+        Ok(StartImportFileEnrichmentOutput {
+            job_id: Some(job_id),
+        })
+    }
+}
+
+/// The modelled member each expected bucket owner comes from, as the model spells the path:
+/// what a refusal of that value names, so a caller is told which of the two configurations it
+/// was.
+const SOURCE_BUCKET_OWNER_MEMBER: &str = "s3BucketSource.s3BucketOwner";
+const TARGET_BUCKET_OWNER_MEMBER: &str = "s3BucketTarget.s3BucketOwner";
+
+/// Run the enrichment: read the import file `source` points at, place every server row's
+/// private address in a subnet of the account, and store the enriched file at `target`.
+///
+/// Answers what the job DID — the hash of the bytes the object store took and how many rows
+/// were placed, or the one detail that says why nothing was stored. Every outcome is grounded
+/// in what another service ANSWERED: the object store about each object, Amazon EC2 about the
+/// account's subnets.
+///
+/// Call it with NO state guard held — it awaits.
+async fn enrich(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    source: &EnrichmentSourceS3Configuration,
+    target: &EnrichmentTargetS3Configuration,
+) -> crate::state::EnrichmentOutcome {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    // The import file is the object's BYTES, so it is read from the object store that owns
+    // them — this emulator's own Amazon S3, over the in-process callback — and what that
+    // store ANSWERED decides what the job can enrich.
+    let read = fetch(ctx, region, source).await;
+    let bytes = match read {
+        ObjectRead::Served(bytes) => bytes,
+        ObjectRead::Absent => {
+            return crate::state::EnrichmentOutcome::Unstored {
+                detail: crate::state::absent_source_detail(source),
+            }
+        }
+        ObjectRead::Denied => {
+            return crate::state::EnrichmentOutcome::Unstored {
+                detail: crate::state::denied_source_detail(source),
+            }
+        }
+        ObjectRead::Unreadable | ObjectRead::Unanswered => {
+            return crate::state::EnrichmentOutcome::Unstored {
+                detail: crate::state::unreadable_source_detail(source),
+            }
+        }
+    };
+    let rows = match crate::state::import_file_enrichment_sheet::read_sheet(
+        &bytes,
+        crate::state::MAX_ENRICHMENT_SOURCE_ROWS,
+    ) {
+        Ok(rows) => rows,
+        Err(fault) => {
+            return crate::state::EnrichmentOutcome::Unstored {
+                detail: crate::state::unparsable_source_detail(source, &fault),
+            }
+        }
+    };
+
+    // Which subnets the account HAS is Amazon EC2's answer, asked once for the whole file so
+    // every row of one enrichment is placed against the same network.
+    let subnets = crate::state::ec2_subnets::account_subnets(ctx, region).await;
+    let (enriched, unplaced) = place(&rows, &subnets);
+
+    let Some(file) = crate::state::import_file_enrichment_sheet::write_sheet(&enriched) else {
+        return crate::state::EnrichmentOutcome::Unstored {
+            detail: crate::state::unwritable_target_detail(target),
+        };
+    };
+    let hash = crate::state::enriched_file_hash(file.as_bytes());
+    if deliver(ctx, region, target, file).await {
+        crate::state::EnrichmentOutcome::Enriched { hash, unplaced }
+    } else {
+        crate::state::EnrichmentOutcome::Unstored {
+            detail: crate::state::unwritable_target_detail(target),
+        }
+    }
+}
+
+/// The enriched rows `rows` become against `subnets`, with how many of them carry the remark
+/// that no subnet covers their address.
+///
+/// A row whose address falls inside a subnet of the account carries that subnet's id and no
+/// remark; a row whose address no subnet covers carries the remark and no subnet, because a
+/// subnet id is Amazon EC2's to report and there is none to report. A row that asks for no
+/// address at all is about no placement, so it carries neither — the enrichment has nothing to
+/// say about it.
+fn place(
+    rows: &[crate::state::import_file_enrichment_sheet::SourceServerRow],
+    subnets: &[crate::state::ec2_subnets::AccountSubnet],
+) -> (
+    Vec<crate::state::import_file_enrichment_sheet::EnrichedRow>,
+    usize,
+) {
+    use crate::state::import_file_enrichment_sheet::{unmatched_subnet_remark, EnrichedRow};
+
+    let mut enriched: Vec<EnrichedRow> = Vec::new();
+    let mut unplaced = 0usize;
+    for row in rows {
+        // A blank line of the file is about no server, so it enriches nothing.
+        if row.is_blank() {
+            continue;
+        }
+        let mut row = EnrichedRow {
+            user_provided_id: row.user_provided_id.clone(),
+            private_ip: row.private_ip.clone(),
+            remarks: String::new(),
+            subnet_id: String::new(),
+        };
+        if row.private_ip.is_empty() {
+            enriched.push(row);
+            continue;
+        }
+        match crate::state::ec2_subnets::subnet_covering(subnets, &row.private_ip) {
+            Some(subnet_id) => {
+                row.subnet_id = subnet_id.to_string();
+            }
+            None => {
+                unplaced = unplaced.saturating_add(1);
+                row.remarks = unmatched_subnet_remark(&row.private_ip);
+            }
+        }
+        enriched.push(row);
+    }
+    (enriched, unplaced)
+}
+
+/// Read the import file `source` names through this emulator's own Amazon S3, answering what
+/// the store established about it.
+///
+/// The read is PINNED to the account the request names as the source bucket's owner
+/// (`EnrichmentSourceS3Configuration$s3BucketOwner`, which the model makes required): the
+/// object store compares that account with the bucket's owner and refuses a read of a bucket
+/// owned by anyone else, which is the same comparison [`deliver`] has the store make on the
+/// write. A job must not be able to read one account's object and deliver its enriched copy
+/// into a bucket of another's.
+///
+/// The hop is the shared in-process client construction (`service_common::s3_client`) and the
+/// read is RANGED to `crate::state::MAX_ENRICHMENT_SOURCE_BYTES`, so at most that many bytes
+/// plus the one byte that shows the object is past the bound is ever buffered; what the
+/// store's refusal established is read by the one classification of such an answer
+/// (`service_common::s3_object_read::answered_refusal`), so this service does not decide for
+/// itself what a code meant. The tree's shared read
+/// (`service_common::s3_object_read::read_object`) takes no expected owner, which is why the
+/// request is made here.
+///
+/// Call it with NO state guard held — it awaits.
+async fn fetch(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    source: &EnrichmentSourceS3Configuration,
+) -> ::service_common::s3_object_read::ObjectRead {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    // The Region reaches the endpoint URL's authority, so a value that is not a Region LABEL
+    // is no address to read from and nothing is asked of any store for it.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return ObjectRead::Unanswered;
+    };
+    // The same address check the shared read makes: a bucket name Amazon S3 holds no bucket
+    // under names no object anywhere, so the store is not asked about it.
+    if !::service_common::s3_bucket_name::is_well_formed(source.s3_bucket.trim()) {
+        return ObjectRead::Absent;
+    }
+    let max_bytes = crate::state::MAX_ENRICHMENT_SOURCE_BYTES;
+    let read = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .get_object()
+        .bucket(&source.s3_bucket)
+        .key(&source.s3_key)
+        .expected_bucket_owner(&source.s3_bucket_owner)
+        .range(format!("bytes=0-{max_bytes}"));
+    let answered = match read.send().await {
+        Ok(answered) => answered,
+        Err(error) => return ::service_common::s3_object_read::answered_refusal(&error),
+    };
+    let body = match answered.body.collect().await {
+        Ok(body) => body.into_bytes(),
+        Err(error) => {
+            ::tracing::warn!(
+                error = %error,
+                "an import file did not arrive in full from the emulator's Amazon S3"
+            );
+            return ObjectRead::Unanswered;
+        }
+    };
+    if body.len() > max_bytes {
+        ::tracing::debug!(
+            bytes = body.len(),
+            "an import file is larger than one enrichment reads"
+        );
+        return ObjectRead::Unreadable;
+    }
+    ObjectRead::Served(body.to_vec())
+}
+
+/// Store `file` as the object `target` names through this emulator's own Amazon S3, answering
+/// whether the store took it.
+///
+/// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
+/// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
+/// is opened, no name is resolved and the only caller-supplied values that reach it are the
+/// bucket name, the object key and the expected owner the request named — the Region is
+/// narrowed to a Region LABEL (`service_common::arn::region_label`) before it can reach the
+/// endpoint's authority.
+///
+/// The write carries a SHA-256 checksum of the enriched file, so the object store holds the
+/// digest of the bytes it took and a client that reads the object back can verify it.
+///
+/// Call it with NO state guard held — it awaits.
+async fn deliver(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    target: &EnrichmentTargetS3Configuration,
+    file: String,
+) -> bool {
+    // The Region reaches the endpoint URL's authority, so a value that is not a Region LABEL
+    // is no address to write to and nothing is asked of any store for it.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return false;
+    };
+    let write = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .put_object()
+        .bucket(&target.s3_bucket)
+        .key(&target.s3_key)
+        // The account the request names as that bucket's owner: the object store compares it
+        // with the bucket's owner and refuses a write to a bucket owned by anyone else.
+        .expected_bucket_owner(&target.s3_bucket_owner)
+        .checksum_algorithm(::aws_sdk_s3::types::ChecksumAlgorithm::Sha256)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            file.into_bytes(),
+        ));
+    match write.send().await {
+        Ok(_) => true,
+        Err(error) => {
+            ::tracing::debug!(
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the enriched file could not be stored"
+            );
+            false
+        }
     }
 }

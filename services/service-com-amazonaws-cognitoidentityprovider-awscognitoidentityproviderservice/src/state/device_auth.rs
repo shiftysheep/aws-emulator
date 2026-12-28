@@ -453,6 +453,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         credentials: &::emulator_server::CredentialStore,
         overrides: &lambda_triggers::TokenOverrides,
         authentication: &Authentication,
+        activity: &SessionActivity,
     ) -> Option<AuthenticationResultType> {
         let refresh_token = mint_refresh_token(credentials, self.refresh_token_key())?;
         self.mint_tokens(
@@ -466,6 +467,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             Some(device_key),
             None,
             authentication,
+            activity,
         )
     }
 }

@@ -142,24 +142,17 @@ async fn an_entry_naming_no_document_refuses_the_whole_batch() {
     }
 }
 
-/// RULE 1, the other side: a batch whose every entry names a document this endpoint holds
-/// is served, and an entry that is unsound for any OTHER reason is still reported per entry.
+/// RULE 1, the other side: a batch whose every entry names a document this endpoint holds is
+/// served, and an entry unsound for any other reason the REQUEST is at fault for refuses the
+/// call in whole with that reason's own modelled error.
 #[tokio::test]
 async fn a_batch_whose_documents_all_resolve_is_served() {
     let router = router();
-    let case = "two sound entries beside one unsound for another reason";
+    let case = "two sound entries";
     let (status, response) = call(
         &router,
         "CreateAssociationBatch",
-        &json!({
-            "Entries": [
-                sound(NODE),
-                sound(OTHER_NODE),
-                // The document resolves; the SCHEDULE is in neither form an expression
-                // takes, which is a property of the entry and is reported as one.
-                json!({ "Name": AGENT, "ScheduleExpression": "every 5 minutes" }),
-            ],
-        }),
+        &json!({ "Entries": [sound(NODE), sound(OTHER_NODE)] }),
     )
     .await;
     assert_eq!(
@@ -173,14 +166,38 @@ async fn a_batch_whose_documents_all_resolve_is_served() {
         "case {case:?}: the two sound entries are created, got {response}"
     );
     assert_eq!(
-        response["Failed"].as_array().map(Vec::len),
-        Some(1),
-        "case {case:?}: the unsound entry is reported per entry, got {response}"
-    );
-    assert_eq!(
         held(&router, case).await,
         2,
         "case {case:?}: exactly the created entries are held"
+    );
+
+    // The same batch with one entry whose document resolves and whose SCHEDULE is in neither
+    // form an expression takes: a fault of the REQUEST, so the call is refused in whole and
+    // the sound entries beside it are not created either.
+    let refusing = crate::parameter_store::router();
+    let case = "two sound entries beside one whose schedule is no schedule";
+    let (status, response) = call(
+        &refusing,
+        "CreateAssociationBatch",
+        &json!({
+            "Entries": [
+                sound(NODE),
+                sound(OTHER_NODE),
+                json!({ "Name": AGENT, "ScheduleExpression": "every 5 minutes" }),
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "InvalidSchedule"),
+        "case {case:?}: expected the call refused with InvalidSchedule, got {status} with \
+         {response}"
+    );
+    assert_eq!(
+        held(&refusing, case).await,
+        0,
+        "case {case:?}: a refused batch persists nothing"
     );
 }
 

@@ -198,10 +198,13 @@ async fn an_integer_outside_its_documented_range_is_refused_naming_the_bound_it_
             "Max results can not be greater than 100",
         ),
         (
+            // `ListAccountSettings` words the same refusal with both words of the member
+            // capitalised, where the other listings capitalise only the first: which words a
+            // refusal is written in belongs to the operation that answers it.
             "a narrower page above its own range",
             "ListAccountSettings",
             json!({ "maxResults": 11 }),
-            "Max results can not be greater than 10",
+            "Max Results can not be greater than 10",
         ),
         (
             "a daemon list page below the range",

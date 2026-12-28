@@ -91,6 +91,12 @@ const DATA_KEY_SPEC: ::aws_sdk_kms::types::DataKeySpec = ::aws_sdk_kms::types::D
 /// is DRAWN from the customer managed key.
 const DATA_KEY_OPERATION: &str = "GenerateDataKey";
 
+/// The other operation a start performs on the key, spelled the same way: before anything is
+/// drawn the key itself is READ, because what state a key is in decides whether any cryptographic
+/// operation can be performed under it at all. It carries no encryption context — a read of a key
+/// encrypts nothing — so a statement scoped to one does not govern it.
+const DESCRIBE_KEY_OPERATION: &str = "DescribeKey";
+
 /// The error code the key service answers a cryptographic operation no authority in force
 /// reaches for, which is the one class of answer a start is refused on.
 const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
@@ -98,73 +104,82 @@ const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 /// The `KeyState` a key has to be in for any cryptographic operation to be performed under it.
 const STATE_ENABLED: &str = ::service_common::kms_key::STATE_ENABLED;
 
-/// Why the key a request named cannot be used for the job it names — one refusal per class,
-/// each carrying the sentence this service words it with.
+/// Why the key a request named cannot be used for the job it names — one class per answer, each
+/// carrying the FACTS that answer is stated from rather than a sentence of its own.
+///
+/// The classes are three because what a caller has to repair is three different things, and a
+/// caller is told which: the KEY, whose state admits no cryptographic operation; the authority
+/// THIS SERVICE is missing on it, which is a `kmsKeyArn` naming a key the job could never be run
+/// under and so a bad parameter; and the authority the CALLER itself is missing on it, which is
+/// the request's own authorization failing rather than its parameter being wrong.
+///
+/// The SENTENCE belongs to the operation that answers, not to this module: AWS words a refusal
+/// per operation, so each handler states its own from these facts and from the wording helpers
+/// below.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyUnusable {
     /// The key service holds the key in a state that admits no cryptographic operation, so
-    /// nothing this job writes could be encrypted under it.
-    NotEnabled(String),
-    /// The authorities in force on the key do not reach the operation the job needs — for this
-    /// service acting for the job, or for the caller having it do so.
-    CannotUse(String),
+    /// nothing this job writes could be encrypted under it: the key, and the `KeyState` the key
+    /// service reported for it.
+    NotEnabled {
+        key_arn: String,
+        key_state: String,
+    },
+    /// The authorities in force on the key do not let THIS SERVICE draw the data key the job's
+    /// data would be sealed under.
+    ServiceCannotEncrypt { key_arn: String },
+    /// The authorities in force on the key do not let the CALLER have this service use the key on
+    /// its behalf.
+    CallerCannotUse { key_arn: String },
 }
 
 impl KeyUnusable {
-    /// The sentence a client is told, whichever class this is.
+    /// The key every class of this refusal is about, which every sentence stating one names.
     #[must_use]
-    pub fn message(&self) -> &str {
+    pub fn key_arn(&self) -> &str {
         match self {
-            Self::NotEnabled(message) | Self::CannotUse(message) => message,
+            Self::NotEnabled { key_arn, .. }
+            | Self::ServiceCannotEncrypt { key_arn }
+            | Self::CallerCannotUse { key_arn } => key_arn,
         }
     }
 }
 
-/// How this service states a key the key service holds in a state that admits no cryptographic
-/// operation: the key the request named, the state it is in, and what to provide instead.
+/// How a BATCH EVALUATION start states a key the key service holds in a state that admits no
+/// cryptographic operation: the key the request named and the state it is in.
 ///
-/// The variable parts are the key ARN taken from the request and the `KeyState` the key service
-/// reported; the rest is fixed for the class, so a key pending deletion and a disabled key are
-/// worded the same way with their own state named.
+/// The variable parts are the key ARN, unquoted, and the `KeyState` the key service reported;
+/// the rest is fixed for the class, so a key pending deletion and a disabled key are worded the
+/// same way with their own state named. Nothing else is added: a refusal states what the service
+/// found, and advice a client never receives from AWS is advice it cannot match on.
 #[must_use]
 pub fn not_enabled_message(key_arn: &str, key_state: &str) -> String {
-    format!(
-        "The KMS key '{key_arn}' is not enabled (current state: {key_state}). Provide an \
-         enabled KMS key."
-    )
+    format!("The KMS key {key_arn} is not in an enabled state (current state: {key_state})")
 }
 
-/// How it states a key the authorities in force on it do not let this service ENCRYPT a job's
-/// data under: the key the request named, the encryption it could not perform, and the
-/// permissions that have to allow it.
+/// How it states a key whose own authorities do not let this service ENCRYPT a job's data under
+/// it: the key the request named, the encryption its policy does not reach, and the permission
+/// that has to be added for the service to perform it.
 ///
-/// The key ARN is the one variable part, taken from the request; what a caller repairs is the
-/// key's own policy or a grant on it, which is what the sentence names — beside the two
-/// permissions a job's envelope encryption needs on the key.
+/// The key ARN, unquoted, is the one variable part, taken from the request.
 #[must_use]
 pub fn cannot_encrypt_message(key_arn: &str) -> String {
     format!(
-        "The KMS key '{key_arn}' cannot be used for encryption. Verify that the key policy or a \
-         grant on the key allows the kms:GenerateDataKey and kms:Encrypt permissions for \
-         {AGENTCORE_SERVICE_PRINCIPAL} and for the calling principal on this resource."
+        "The KMS key {key_arn} key policy does not grant the service permission to encrypt. Add \
+         kms:GenerateDataKey permission for the service role."
     )
 }
 
-/// How it states a key the CALLER may no longer open a job's data key under, which is what a read
-/// of an encrypted job has to do: the key the job is held under, and the answer the key service
-/// gave about the caller's use of it.
+/// How it states a key the CALLER may not have this service use on its behalf — the start's own
+/// use of the key, and the opening of a job's data key a read of an encrypted job has to perform.
 ///
-/// The fixed text names the key, which is what a caller has to repair the permission on;
-/// `stated` is the key service's own sentence for the refusal — which names the principal it
-/// refused and the action it was refused — relayed after it, and left out where the key service
-/// worded none.
+/// The key is the one variable part and the whole of what the sentence carries: the key-service
+/// layer's own account of the refusal — the principal it refused, the action, the document that
+/// withheld it — belongs to a call the caller did not make, so it is traced for an operator
+/// rather than relayed to the client.
 #[must_use]
-pub fn key_use_denied_message(key_arn: &str, stated: Option<&str>) -> String {
-    let head = format!("The caller does not have permission to use the KMS key: {key_arn}.");
-    match stated.map(str::trim).filter(|stated| !stated.is_empty()) {
-        Some(stated) => format!("{head} {stated}"),
-        None => head,
-    }
+pub fn key_use_denied_message(key_arn: &str) -> String {
+    format!("The caller does not have permission to use the KMS key: {key_arn}")
 }
 
 /// The encryption context one cryptographic operation for the job `resource_arn` names is
@@ -219,10 +234,10 @@ pub async fn data_key_for<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
             .as_deref()
             .filter(|state| *state != STATE_ENABLED)
         {
-            return Err(KeyUnusable::NotEnabled(not_enabled_message(
-                &described.key_arn,
-                state,
-            )));
+            return Err(KeyUnusable::NotEnabled {
+                key_arn: described.key_arn.clone(),
+                key_state: state.to_string(),
+            });
         }
     }
     let context = encryption_context(context_key, resource_arn);
@@ -246,14 +261,20 @@ pub async fn data_key_for<Eng: ::std::marker::Send + ::std::marker::Sync + 'stat
 ///
 /// TWO judgements, both the key service's own
 /// ([`::service_com_amazonaws_kms_trentservice::state::authorization::authorize_use`]) over the
-/// key policy, the grants on the key and the identity-based policies in force:
+/// key policy, the grants on the key and the identity-based policies in force — and each its OWN
+/// refusal, because the two are missing permissions of different parties:
 ///
 /// * for THIS SERVICE acting for the job — the identity a statement or a grant written for
 ///   Bedrock AgentCore names, with `aws:SourceArn` naming the job it is acting for, so a key
 ///   that grants this service nothing and one whose grant is scoped to another job both withhold
-///   the encryption;
+///   the encryption ([`KeyUnusable::ServiceCannotEncrypt`]);
 /// * for the CALLER having this service use the key, with `kms:ViaService` naming this service's
-///   path to it, so a key policy that denies the caller the use of the key withholds it too.
+///   path to it, over EVERY operation the start performs on the caller's behalf — the read of the
+///   key and the draw of the data key — so a key policy that denies the caller any one of them
+///   withholds the start ([`KeyUnusable::CallerCannotUse`]).
+///
+/// The read of the key carries no encryption context, because reading a key encrypts nothing; the
+/// draw carries the one naming the job.
 ///
 /// A READ of both stores: it asks and judges, and changes nothing in either.
 fn key_use_violation<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
@@ -281,43 +302,66 @@ fn key_use_violation<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     if key.key_manager != ::service_com_amazonaws_kms_trentservice::state::KEY_MANAGER_CUSTOMER {
         return None;
     }
-    let withheld = [
-        (
-            &acting_for_the_job,
-            ::service_com_amazonaws_kms_trentservice::state::authorization::RequestedUse::direct(
-                DATA_KEY_OPERATION,
-            ),
-        ),
-        (
-            &caller,
-            ::service_com_amazonaws_kms_trentservice::state::authorization::RequestedUse::through_service(
-                DATA_KEY_OPERATION,
-                &via_service(key_region),
-            ),
-        ),
-    ]
-    .into_iter()
-    .find_map(|(judged, requested)| {
+    let judge = |judged, requested, context: Option<&HashMap<String, String>>| {
         ::service_com_amazonaws_kms_trentservice::state::authorization::authorize_use(
             judged,
             &store,
             key_region,
             key,
             requested,
-            Some(context),
+            context,
             None,
         )
         .err()
-    });
-    withheld.map(|denial| {
-        // WHICH of the two halves withheld it, and how, is diagnostic: what a caller repairs is
-        // the authority on the key, which is what the refusal states.
+    };
+
+    // This service drawing the data key for the job.
+    if let Some(denial) = judge(
+        &acting_for_the_job,
+        ::service_com_amazonaws_kms_trentservice::state::authorization::RequestedUse::direct(
+            DATA_KEY_OPERATION,
+        ),
+        Some(context),
+    ) {
+        // HOW the authority fell short is diagnostic: what a caller repairs is the key's own
+        // policy or a grant on it, which is what the refusal states.
         ::tracing::debug!(
             kms_key = %key_arn,
             denial = %denial,
-            "the authorities on this key do not let a job's data be encrypted under it"
+            "the authorities on this key do not let this service encrypt a job's data under it"
         );
-        KeyUnusable::CannotUse(cannot_encrypt_message(key_arn))
+        return Some(KeyUnusable::ServiceCannotEncrypt {
+            key_arn: key_arn.to_string(),
+        });
+    }
+
+    // ...and the CALLER having this service perform each of those operations on its behalf.
+    let through_this_service = via_service(key_region);
+    let caller_performs = [
+        (DESCRIBE_KEY_OPERATION, None),
+        (DATA_KEY_OPERATION, Some(context)),
+    ];
+    let withheld = caller_performs
+        .into_iter()
+        .find_map(|(operation, carried)| {
+            judge(
+                &caller,
+                ::service_com_amazonaws_kms_trentservice::state::authorization::RequestedUse::through_service(
+                    operation,
+                    &through_this_service,
+                ),
+                carried,
+            )
+        });
+    withheld.map(|denial| {
+        ::tracing::debug!(
+            kms_key = %key_arn,
+            denial = %denial,
+            "the authorities on this key do not let the caller have this service use it"
+        );
+        KeyUnusable::CallerCannotUse {
+            key_arn: key_arn.to_string(),
+        }
     })
 }
 
@@ -368,7 +412,9 @@ async fn drawn_data_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'static
 }
 
 /// Whether the key service refuses the CALLER opening the data key `wrapped` holds, which is what
-/// a read of an encrypted job's report has to do before it can report anything.
+/// a read of an encrypted job's report has to do before it can report anything — answered as the
+/// KEY that refusal is about, which is the one class of refusal a read can meet: the caller's own
+/// use of the key, never the key's state and never this service's own authority on it.
 ///
 /// The same forward access session the start's own question was put in, so the read is decided for
 /// the principal making THAT read: a caller whose permission on the key has been taken away since
@@ -383,7 +429,7 @@ pub async fn decrypt_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'st
     context_key: &str,
     resource_arn: &str,
     wrapped: &[u8],
-) -> Option<KeyUnusable> {
+) -> Option<String> {
     if wrapped.is_empty() || !::service_common::kms_key::could_name_a_key(key_arn) {
         return None;
     }
@@ -403,8 +449,16 @@ pub async fn decrypt_denial<Eng: ::std::marker::Send + ::std::marker::Sync + 'st
         // The data key is opened for this one read and dropped with it: what the job keeps is the
         // wrapped copy, exactly as the start left it.
         Ok(_) => None,
-        Err(error) => refused_sentence(&error, "open a job's data key")
-            .map(|stated| KeyUnusable::CannotUse(key_use_denied_message(key_arn, Some(&stated)))),
+        Err(error) => refused_sentence(&error, "open a job's data key").map(|stated| {
+            // The key service's own account of the refusal is traced rather than relayed: it
+            // names a call the caller did not make.
+            ::tracing::debug!(
+                kms_key = %key_arn,
+                denial = %stated,
+                "the authorities on this key no longer let the caller open a job's data key"
+            );
+            key_arn.to_string()
+        }),
     }
 }
 
@@ -553,14 +607,15 @@ mod tests {
         }
     }
 
-    /// RULE: a key the key service holds in a state that admits no cryptographic operation is
-    /// stated with the key the request named and the state it is in, and a key whose authorities
-    /// do not reach the operation is stated with the key and the key service's own sentence.
+    /// RULE: each refusal states the fixed sentence of its own class with only its variable parts
+    /// filled in from the request and from what the key service reported — the key, unquoted, and
+    /// the state it is in — and nothing else: no advice, and no account of a key-service call the
+    /// caller never made.
     ///
-    /// The rows differ along the STATE reported, along whether the key service worded a sentence
-    /// of its own, and along the key named.
+    /// The rows differ along the CLASS of refusal, along the state reported, and along the key
+    /// named.
     #[test]
-    fn each_refusal_states_the_key_and_what_the_key_service_said() {
+    fn each_refusal_states_the_key_and_nothing_a_client_never_receives() {
         let account = ::engine::emulator_account_id();
         let first = format!("arn:aws:kms:us-west-2:{account}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
         let second = format!("arn:aws:kms:eu-west-1:{account}:key/abcd1234-12ab-34cd-56ef-1234567890ab");
@@ -569,18 +624,15 @@ mod tests {
                 "a disabled key",
                 first.as_str(),
                 "Disabled",
-                format!(
-                    "The KMS key '{first}' is not enabled (current state: Disabled). Provide an \
-                     enabled KMS key."
-                ),
+                format!("The KMS key {first} is not in an enabled state (current state: Disabled)"),
             ),
             (
                 "a key pending deletion",
                 second.as_str(),
                 "PendingDeletion",
                 format!(
-                    "The KMS key '{second}' is not enabled (current state: PendingDeletion). \
-                     Provide an enabled KMS key."
+                    "The KMS key {second} is not in an enabled state (current state: \
+                     PendingDeletion)"
                 ),
             ),
         ] {
@@ -591,30 +643,85 @@ mod tests {
             );
         }
 
-        for (case, stated, expected) in [
+        for (case, key_arn, expected) in [
             (
-                "a refusal the key service worded",
-                Some("User: arn:aws:iam::000000000000:root is not authorized"),
+                "the service's encryption withheld",
+                first.as_str(),
                 format!(
-                    "The caller does not have permission to use the KMS key: {first}. User: \
-                     arn:aws:iam::000000000000:root is not authorized"
+                    "The KMS key {first} key policy does not grant the service permission to \
+                     encrypt. Add kms:GenerateDataKey permission for the service role."
                 ),
             ),
             (
-                "a refusal it worded nothing for",
-                None,
-                format!("The caller does not have permission to use the KMS key: {first}."),
-            ),
-            (
-                "a refusal whose sentence is empty",
-                Some("   "),
-                format!("The caller does not have permission to use the KMS key: {first}."),
+                "the same for another key",
+                second.as_str(),
+                format!(
+                    "The KMS key {second} key policy does not grant the service permission to \
+                     encrypt. Add kms:GenerateDataKey permission for the service role."
+                ),
             ),
         ] {
-            let message = key_use_denied_message(&first, stated);
+            let stated = cannot_encrypt_message(key_arn);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+
+        for (case, key_arn) in [
+            ("the caller's own use withheld", first.as_str()),
+            ("the same for another key", second.as_str()),
+        ] {
+            let expected =
+                format!("The caller does not have permission to use the KMS key: {key_arn}");
+            let message = key_use_denied_message(key_arn);
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE: every class of refusal is about ONE key — the key the request named — which is what
+    /// the operation answering it words its sentence from, whichever class it is.
+    ///
+    /// The rows differ along the CLASS and along the key named.
+    #[test]
+    fn every_refusal_is_about_the_key_the_request_named() {
+        let account = ::engine::emulator_account_id();
+        let first =
+            format!("arn:aws:kms:us-west-2:{account}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
+        let second =
+            format!("arn:aws:kms:eu-west-1:{account}:key/abcd1234-12ab-34cd-56ef-1234567890ab");
+        let rows = [
+            (
+                "a key in a state admitting nothing",
+                KeyUnusable::NotEnabled {
+                    key_arn: first.clone(),
+                    key_state: "Disabled".to_string(),
+                },
+                first.as_str(),
+            ),
+            (
+                "a key withholding the encryption from this service",
+                KeyUnusable::ServiceCannotEncrypt {
+                    key_arn: second.clone(),
+                },
+                second.as_str(),
+            ),
+            (
+                "a key withholding the caller's own use",
+                KeyUnusable::CallerCannotUse {
+                    key_arn: first.clone(),
+                },
+                first.as_str(),
+            ),
+        ];
+        for (case, unusable, expected) in rows {
+            let named = unusable.key_arn();
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected the refusal to be about {expected:?}, got {named:?}"
             );
         }
     }

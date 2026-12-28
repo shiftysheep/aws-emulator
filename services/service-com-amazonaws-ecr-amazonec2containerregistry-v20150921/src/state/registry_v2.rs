@@ -39,6 +39,11 @@
 //! list names: ECR "will not record the pull time if an excluded principal pulls an image"
 //! (`RegisterPullTimeUpdateExclusion`). The count is not — the exclusion is about the pull
 //! TIME of an image, not about whether the repository was pulled from.
+//!
+//! The pull TIME is not refreshed on the request path: ECR records it asynchronously, so a
+//! read taken straight after a pull still reports the member absent and one taken later
+//! reports the instant of the pull ([`PULL_TIME_RECORDING_DELAY`]). The pull count is
+//! published as the pull happens, which is what a client polling the series sees.
 
 use super::*;
 
@@ -194,9 +199,11 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// Record the pull of the image `image_digest` of `repository_name`, made by the
     /// principal `principal_arns` names at `now`.
     ///
-    /// The image's `lastRecordedPullTime` becomes `now`, unless that principal is excluded
-    /// from pull time recording — in which case the pull happened and nothing about its
-    /// time is written down, which is exactly what the exclusion means.
+    /// The pull is taken down against the image and its `lastRecordedPullTime` is REFRESHED
+    /// from it once [`PULL_TIME_RECORDING_DELAY`] has passed
+    /// ([`ImageRecord::settle_recorded_pull_time`] materialises it), unless that principal
+    /// is excluded from pull time recording — in which case the pull happened and nothing
+    /// about its time is written down, which is exactly what the exclusion means.
     pub fn record_image_pull(
         &mut self,
         region: &str,
@@ -213,7 +220,61 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
             .ok()
             .and_then(|repo| repo.images.get_mut(image_digest))
         {
-            image.last_recorded_pull_time = Some(now);
+            image.recorded_pull = Some(RecordedPull {
+                pulled_at: now,
+                refresh_due_at: now + PULL_TIME_RECORDING_DELAY,
+            });
+        }
+    }
+}
+
+/// How long after a pull the refresh of the pulled image's `lastRecordedPullTime` falls due.
+///
+/// ECR refreshes that member ASYNCHRONOUSLY: the pull is served off the registry endpoint
+/// and the record of its time appears on the image a measurable interval later, so a read
+/// taken straight after a pull still reports the member absent. AWS publishes no duration
+/// for it, so the span is this emulator's own, as every clock-owed transition here is: never
+/// zero, so the interval is observable, and short enough that nothing waits on it. The
+/// instant the refresh falls due is STORED ([`RecordedPull::refresh_due_at`]) and
+/// materialised by whoever next reads the image; nothing sleeps for it.
+pub const PULL_TIME_RECORDING_DELAY: Duration = Duration::from_secs(3);
+
+/// A pull this registry has taken down whose refresh of the image's `lastRecordedPullTime`
+/// the clock has not made due yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedPull {
+    /// When the pull was served, which is the instant the refresh writes down as the
+    /// image's `lastRecordedPullTime`.
+    pub pulled_at: SystemTime,
+    /// When that refresh falls due. See [`PULL_TIME_RECORDING_DELAY`].
+    pub refresh_due_at: SystemTime,
+}
+
+impl ImageRecord {
+    /// Materialise the pull-time refresh the clock has already made due at `now`.
+    ///
+    /// The refresh is owed by the clock, not by a call: it falls due whether or not anybody
+    /// asks, so a read of the image writes down what was already due before reporting it. A
+    /// pull taken down after this one overwrites the pending refresh, since what the member
+    /// reports is the LAST pull this registry recorded.
+    pub fn settle_recorded_pull_time(&mut self, now: SystemTime) {
+        let Some(recorded) = self.recorded_pull else {
+            return;
+        };
+        if recorded.refresh_due_at <= now {
+            self.last_recorded_pull_time = Some(recorded.pulled_at);
+            self.recorded_pull = None;
+        }
+    }
+}
+
+impl Repo {
+    /// Materialise every image's clock-owed pull-time refresh at `now` (see
+    /// [`ImageRecord::settle_recorded_pull_time`]), so a read reports what was already due
+    /// before it looked.
+    pub fn settle_recorded_pull_times(&mut self, now: SystemTime) {
+        for image in self.images.values_mut() {
+            image.settle_recorded_pull_time(now);
         }
     }
 }

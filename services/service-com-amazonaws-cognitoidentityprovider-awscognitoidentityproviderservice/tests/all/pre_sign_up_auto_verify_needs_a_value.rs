@@ -21,7 +21,10 @@
 //! submitted (each way round, so the sentence names the attribute that has no value), the
 //! bypass asked for alone, and the stage that drops what the reply asked for.
 //! Each refused row also asserts the other half: the pool holds no account the refused
-//! registration proposed.
+//! registration proposed. Every reply that asks for a verification bypasses the registrant's
+//! own confirmation too, which is the combination a verifying reply has to state at all
+//! (`crate::pre_sign_up_auto_verify_needs_auto_confirm`, the suite that owns that rule), so
+//! each row here is decided by the value it names alone.
 //!
 //! The second suite is the other half of the same rule, over time: because the refusal is
 //! decided BEFORE anything is stored, the username the refused registration proposed is still
@@ -52,6 +55,12 @@ const PHONE_NUMBER: &str = "+12065550100";
 
 /// The handler every row runs: it asks for the members the registration's own
 /// `ValidationData` named, which is the one place a row states what the reply says.
+///
+/// A reply that asks for a verification also bypasses the registrant's own confirmation
+/// wherever the row's own question is the VALUE the reply vouches for: a reply that verifies
+/// without that bypass is refused for the combination alone, before the value it names is
+/// looked for at all (`crate::pre_sign_up_auto_verify_needs_auto_confirm`, the suite that owns
+/// that rule), so the rows here state both and leave that question to it.
 const ASKING_HANDLER: &str = r#"
 ASKABLE = ("autoConfirmUser", "autoVerifyEmail", "autoVerifyPhone")
 
@@ -134,7 +143,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
     let rows: &[Row] = &[
         Row {
             case: "a reply verifying the email of a registration carrying none",
-            asked: &["autoVerifyEmail"],
+            asked: &["autoConfirmUser", "autoVerifyEmail"],
             submitted: &[],
             administrative: false,
             served: false,
@@ -142,7 +151,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying the email of a registration carrying one",
-            asked: &["autoVerifyEmail"],
+            asked: &["autoConfirmUser", "autoVerifyEmail"],
             submitted: &[("email", "registrant@example.test")],
             administrative: false,
             served: true,
@@ -150,7 +159,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying the phone number of a registration carrying none",
-            asked: &["autoVerifyPhone"],
+            asked: &["autoConfirmUser", "autoVerifyPhone"],
             submitted: &[],
             administrative: false,
             served: false,
@@ -158,7 +167,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying the phone number of a registration carrying one",
-            asked: &["autoVerifyPhone"],
+            asked: &["autoConfirmUser", "autoVerifyPhone"],
             submitted: &[("phone_number", PHONE_NUMBER)],
             administrative: false,
             served: true,
@@ -166,7 +175,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying both values where only the email was submitted",
-            asked: &["autoVerifyEmail", "autoVerifyPhone"],
+            asked: &["autoConfirmUser", "autoVerifyEmail", "autoVerifyPhone"],
             submitted: &[("email", "half@example.test")],
             administrative: false,
             served: false,
@@ -174,7 +183,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying both values where only the phone number was submitted",
-            asked: &["autoVerifyEmail", "autoVerifyPhone"],
+            asked: &["autoConfirmUser", "autoVerifyEmail", "autoVerifyPhone"],
             submitted: &[("phone_number", PHONE_NUMBER)],
             administrative: false,
             served: false,
@@ -182,7 +191,7 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
         },
         Row {
             case: "a reply verifying both values where both were submitted",
-            asked: &["autoVerifyEmail", "autoVerifyPhone"],
+            asked: &["autoConfirmUser", "autoVerifyEmail", "autoVerifyPhone"],
             submitted: &[
                 ("email", "both@example.test"),
                 ("phone_number", PHONE_NUMBER),
@@ -294,7 +303,11 @@ async fn a_reply_verifying_an_unset_attribute_registers_nobody() {
                 { "Name": "email", "Value": "flagged@example.test" },
                 { "Name": "phone_number", "Value": PHONE_NUMBER },
             ],
-            "ValidationData": validation_data(&["autoVerifyEmail", "autoVerifyPhone"]),
+            "ValidationData": validation_data(&[
+                "autoConfirmUser",
+                "autoVerifyEmail",
+                "autoVerifyPhone",
+            ]),
         }),
     )
     .await;

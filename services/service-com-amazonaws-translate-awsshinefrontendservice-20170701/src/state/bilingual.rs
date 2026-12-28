@@ -29,7 +29,9 @@
 //! reduces both the text's word and the table's to the form they share, so an
 //! English plural, past or gerund reaches the entry of the word it is a form of.
 //! The word WRITTEN is always a word the table states; a stem is only how one is
-//! found.
+//! found. A language the crate implements no stemmer for is matched by spelling
+//! alone, which is what a language that inflects by something other than a
+//! suffix is read by.
 //!
 //! The one setting that decides WHICH word a language writes is the formality of
 //! the output: several of these languages distinguish a formal second person
@@ -59,7 +61,10 @@ pub struct Table {
 }
 
 /// Every lexicon table this service holds.
-const TABLES: &[&Table] = &[&super::western_european::TABLE];
+const TABLES: &[&Table] = &[
+    &super::western_european::TABLE,
+    &super::hindi_japanese::TABLE,
+];
 
 /// The FORMAL second person each language writes, where it distinguishes one
 /// from the plain form its table holds.
@@ -90,6 +95,18 @@ pub const FORMAL_REGISTER: &[(&str, &[(&str, &str)])] = &[
     (
         "it",
         &[("you", "Lei"), ("your", "Suo"), ("yours", "Suo")],
+    ),
+    (
+        "hi",
+        &[("you", "आप"), ("your", "आपका"), ("yours", "आपका अपना")],
+    ),
+    (
+        "ja",
+        &[
+            ("you", "あなた"),
+            ("your", "あなたの"),
+            ("yours", "あなたのもの"),
+        ],
     ),
 ];
 
@@ -226,24 +243,6 @@ pub fn formal_register(code: &str) -> &'static [(&'static str, &'static str)] {
         .iter()
         .find(|(known, _)| *known == base_language(code))
         .map_or(&[], |(_, register)| *register)
-}
-
-/// What a request naming a pair this service holds no lexicon for is refused
-/// with: that no translation of that pair is implemented here, and for which
-/// pair.
-///
-/// The wording says "not written yet", not "Amazon Translate does not support
-/// this": Amazon Translate serves every pair of the languages it names, and it
-/// is this emulator that holds a lexicon for only some of them — so a caller
-/// reading the refusal learns which it is, and nobody mistakes it for the
-/// modelled `UnsupportedLanguagePairException` that reports a pair the SERVICE
-/// does not serve.
-pub fn no_lexicon(source_language_code: &str, target_language_code: &str) -> String {
-    format!(
-        "this emulator holds no bilingual lexicon for {source_language_code} into \
-         {target_language_code}, so a translation of that language pair is not implemented \
-         here"
-    )
 }
 
 /// Which lexicons one pair is translated through.
@@ -414,6 +413,33 @@ mod tests {
         }
     }
 
+    /// RULE: a language this service holds a lexicon for writes a word for every
+    /// headword the lexicons state, so one text is translated into any of them
+    /// with the same coverage rather than into some of them word by word and
+    /// into the rest not at all.
+    ///
+    /// Every headword of every table is a case, in every lexicon language, so
+    /// adding a language to a table without its words fails here.
+    #[test]
+    fn every_lexicon_language_writes_a_word_for_every_headword() {
+        let headwords: Vec<&str> = TABLES
+            .iter()
+            .flat_map(|table| table.rows.iter().filter_map(|row| row.first().copied()))
+            .collect();
+        for table in TABLES {
+            for code in table.codes {
+                let dictionary = Dictionary::for_pair(PIVOT_LANGUAGE, code, false);
+                for headword in &headwords {
+                    let rendered = dictionary.word(headword);
+                    assert!(
+                        rendered.is_some(),
+                        "case {code:?}/{headword:?}: expected a rendering, got {rendered:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// RULE: a word the lexicon has no entry for has no rendering, so the
     /// caller carries it through as it was written rather than answering a word
     /// the lexicon cannot account for — and a pair this service holds no lexicon
@@ -429,9 +455,9 @@ mod tests {
             );
         }
         for (case, source, target) in [
-            ("into a language with no lexicon", "en", "ja"),
-            ("out of a language with no lexicon", "ja", "en"),
-            ("between two of them", "ja", "ar"),
+            ("into a language with no lexicon", "en", "ko"),
+            ("out of a language with no lexicon", "ko", "en"),
+            ("between two of them", "ko", "ar"),
             ("one language on both sides", "en", "en"),
         ] {
             let absent = Dictionary::for_pair(source, target, false);

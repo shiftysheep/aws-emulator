@@ -211,6 +211,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A call stating NO `ClientToken` is SERVED: the model leaves the member optional
+        // (`@idempotencyToken`, not `@required`, "the SDK generates one automatically when the
+        // field is omitted"), so leaving it out breaks no rule the model states and what the
+        // absence costs the caller is replay alone — a rotation idempotent on no token is the
+        // rotation of no retry (`crate::service::idempotency_token`).
+        //
         // The token a request DOES state decides replay
         // (`crate::state::idempotency_token_of`).
         let Some(store) = crate::state::service_state(&*self.engine) else {

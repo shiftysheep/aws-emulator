@@ -6,17 +6,16 @@
 //! The rule, one level above the recorded case that filed the issue (a client reading the
 //! endpoint back and posting to it):
 //!
-//! > The ingestion endpoint this service publishes for a pipeline NAMES that pipeline — the
-//! > pipeline's own name and a minted id as the leading DNS label, then the Region, then this
-//! > service's own label, then a zone this emulator answers in — carrying the port this
-//! > emulator's own endpoint is served on and no URI scheme, no path and no zone AWS serves. A
-//! > client that follows `IngestEndpointUrls` verbatim — "the ingestion endpoints for the
-//! > pipeline, which you can send data to" — composes `https://<entry><the path its own Data
-//! > Prepper `http` source declares>` and writes the entry as its `Host`, so that composed
-//! > address is the one this emulator answers that source at. The value is resolved once at
-//! > creation, so `CreatePipeline` and `GetPipeline` report the one endpoint — and a POST of
-//! > records to it is written into the sink that configuration names, where a reader of that
-//! > sink finds it.
+//! > The ingestion endpoint this service publishes for a pipeline is an ADDRESS THIS EMULATOR
+//! > ANSWERS that pipeline at — the `host:port` of the socket opened for it, on an interface
+//! > this emulator is reached at, with no URI scheme, no path and no name minted in a zone
+//! > nothing on a client's machine resolves. A client that follows `IngestEndpointUrls`
+//! > verbatim — "the ingestion endpoints for the pipeline, which you can send data to" —
+//! > composes `https://<entry><the path its own Data Prepper `http` source declares>`, writes
+//! > the entry as its `Host` and dials it, so that composed address is the one this emulator
+//! > answers that source at. The value is resolved once at creation, so `CreatePipeline` and
+//! > `GetPipeline` report the one endpoint — and a POST of records to it is written into the
+//! > sink that configuration names, where a reader of that sink finds it.
 //!
 //! Every case drives the service the way a client does — one HTTP request per call, through
 //! the same `MultiServiceRouter` the emulator boots, with this emulator's own Amazon S3
@@ -28,10 +27,10 @@
 //! one POST carries.
 //!
 //! The PATH-style addressing of the same plane, which this emulator serves on its own endpoint
-//! for reachability and publishes in no modelled member (`/_aws/osis/<pipeline>` and the source
-//! path below it), is what the later suites here drive — and the last one dials the socket this
-//! emulator opens beside the published endpoint, on the wire, as a client outside this process
-//! does.
+//! for a client that resolves no name but the endpoint it is configured with (`/_aws/osis/
+//! <pipeline>` and the source path below it), is what the later suites here drive — and the
+//! last one dials the address the pipeline published, on the wire, as a client outside this
+//! process does.
 
 use std::sync::Arc;
 
@@ -460,10 +459,16 @@ fn published_endpoint(case: &str, reporter: &str, answer: &Answer) -> String {
         .to_string()
 }
 
-/// Assert `published` is the ingestion endpoint this row's client must be given, and answer
-/// the authority a client posts records to it at.
-fn assert_published(row: &Row, pipeline: &str, reporter: &str, published: &str) -> String {
-    let case = row.case;
+/// Assert `published` is the ingestion endpoint this row's client must be given — an ADDRESS
+/// THIS EMULATOR ANSWERS that pipeline at, which is the socket opened for it — and answer the
+/// authority a client posts records to it at.
+fn assert_published(
+    aws: &Aws,
+    case: &str,
+    pipeline: &str,
+    reporter: &str,
+    published: &str,
+) -> String {
     // An ADDRESS and nothing else: a client composes its request target by appending the path
     // its own source declares to the entry and DIALS it, so a scheme or a path in it composes
     // no address at all.
@@ -472,33 +477,37 @@ fn assert_published(row: &Row, pipeline: &str, reporter: &str, published: &str) 
         "case {case:?}: {reporter} must publish a bare ingestion-endpoint address, with no \
          scheme and no path, got {published:?}"
     );
-    // The HOST names the pipeline: its own name and a minted id lead it, then the Region the
-    // pipeline lives in, then this service's own label, then the zone the endpoint is served
-    // in. A bare interface literal names none of those.
+    // It is the address of the socket this emulator opened for THIS pipeline: the one address
+    // of this emulator's own that answers that pipeline's sources, which a client handed the
+    // value opens a connection to as it stands.
+    let socket = aws.socket_authority(pipeline).unwrap_or_else(|| {
+        panic!("case {case:?}: the create must open a socket for {pipeline}")
+    });
+    assert_eq!(
+        published, socket,
+        "case {case:?}: {reporter} must publish the address this emulator answers {pipeline} \
+         at, got {published:?}"
+    );
+    // Which carries the PORT it is dialled on, on an interface this emulator is reached at.
     let host = published
         .rsplit_once(':')
-        .map_or(published, |(host, port)| match port.parse::<u16>() {
-            Ok(_) => host,
-            Err(_) => published,
+        .and_then(|(host, port)| port.parse::<u16>().ok().map(|_| host))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: {reporter} must publish the port the endpoint is dialled on, got \
+                 {published:?}"
+            )
         });
-    let labels: Vec<&str> = host.split('.').collect();
     assert!(
-        labels.len() > 3
-            && labels[0].starts_with(&format!("{pipeline}-"))
-            && labels[0].len() > pipeline.len() + 1
-            && labels[1] == REGION
-            && labels[2] == SIGNING_NAME,
-        "case {case:?}: {reporter} must publish <{pipeline}>-<id>.{REGION}.{SIGNING_NAME}.<zone>, \
-         got {published:?}"
+        ::emulator_server::is_loopback_host(host.trim_matches(['[', ']'])),
+        "case {case:?}: {reporter} must publish an address this emulator is reached at, got \
+         {published:?}"
     );
+    // Never a name this emulator minted in a zone of its own, and never one AWS serves: nothing
+    // on the machine a client runs on resolves either.
     assert!(
-        host.parse::<std::net::IpAddr>().is_err(),
-        "case {case:?}: {reporter} must publish a pipeline-named host, not an interface \
-         literal, got {published:?}"
-    );
-    assert!(
-        !published.contains(".amazonaws.com"),
-        "case {case:?}: {reporter} must not publish an address in a zone AWS serves, got \
+        !host.contains(&format!(".{SIGNING_NAME}.")) && !host.ends_with(".amazonaws.com"),
+        "case {case:?}: {reporter} must publish no name a client cannot resolve, got \
          {published:?}"
     );
     published.to_string()
@@ -571,7 +580,12 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
             created.summary()
         );
         let published = published_endpoint(case, "CreatePipeline", &created);
-        let authority = assert_published(&row, &pipeline, "CreatePipeline", &published);
+        let authority = assert_published(&aws, case, &pipeline, "CreatePipeline", &published);
+        // The address it published is one a client opens a connection to right now.
+        assert!(
+            dialable(&authority).await,
+            "case {case:?}: the published endpoint {authority:?} must accept a connection"
+        );
         // This emulator resolves the value it published to THIS service, so a client inside it
         // that was handed the endpoint reaches this pipeline rather than nothing.
         let answering = aws.answering_service(&authority);
@@ -664,10 +678,10 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
     }
 }
 
-/// RULE: the endpoint a pipeline publishes NAMES that pipeline, so two pipelines of one
-/// emulator publish two different endpoints and a POST addressed to one reaches the pipeline
-/// its host names and no other — which is what a client that routes, signs and asserts by the
-/// published endpoint relies on.
+/// RULE: each pipeline publishes the address THIS EMULATOR answers IT at, so two pipelines of
+/// one emulator publish two different endpoints and a POST addressed to one reaches the pipeline
+/// that address belongs to and no other — which is what a client that routes, signs and asserts
+/// by the published endpoint relies on.
 #[tokio::test]
 async fn two_pipelines_of_one_emulator_are_told_apart_by_the_endpoint_they_publish() {
     let case = "two pipelines of one emulator";
@@ -716,7 +730,13 @@ async fn two_pipelines_of_one_emulator_are_told_apart_by_the_endpoint_they_publi
             created.summary()
         );
         let value = published_endpoint(case, "CreatePipeline", &created);
-        published.push(assert_published(&row, pipeline, "CreatePipeline", &value));
+        published.push(assert_published(
+            &aws,
+            case,
+            pipeline,
+            "CreatePipeline",
+            &value,
+        ));
     }
     assert_ne!(
         published[0], published[1],
@@ -821,7 +841,13 @@ async fn a_deleted_pipeline_is_served_at_its_published_endpoint_no_longer() {
         created.summary()
     );
     let published = published_endpoint("a deleted pipeline", "CreatePipeline", &created);
-    let authority = assert_published(&row, pipeline, "CreatePipeline", &published);
+    let authority = assert_published(
+        &aws,
+        "a deleted pipeline",
+        pipeline,
+        "CreatePipeline",
+        &published,
+    );
     // While the pipeline exists the socket opened beside the published endpoint is one a
     // client opens a connection to.
     let socket = aws
@@ -1637,12 +1663,9 @@ async fn a_pipelines_own_socket_serves_its_ingest_surface_on_the_wire() {
             created.summary()
         );
         let published = published_endpoint(case, "CreatePipeline", &created);
-        let _named = assert_published(&row, &pipeline, "CreatePipeline", &published);
-        // The address the pipeline's own socket answers at, dialled EXACTLY as it stands: no
-        // scheme stripped, no port guessed, no path prepended.
-        let address = aws
-            .socket_authority(&pipeline)
-            .unwrap_or_else(|| panic!("case {case:?}: the create must open a socket"));
+        // The address the pipeline PUBLISHED, dialled EXACTLY as it stands: no scheme stripped,
+        // no port guessed, no path prepended — which is what a client handed the member does.
+        let address = assert_published(&aws, case, &pipeline, "CreatePipeline", &published);
         let posted = records(index, dial.records);
         let (status, answered) = exchanged(
             dialled(&address).await,

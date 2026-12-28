@@ -250,6 +250,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::monitored_alarm`]).
         let monitored_alarm = monitored_alarm::configuration(&*self.engine, &config);
 
+        // An alarm-reading health check is healthy or not as the alarm it names is, so the
+        // alarm has to be one the account holds: configuring the check with that alarm
+        // RESOLVES the `AlarmIdentifier` against CloudWatch, and a configuration naming an
+        // alarm that is not there describes a check that would evaluate nothing. Only the
+        // alarm-reading type carries an identifier by now — every other type's is refused as
+        // a member foreign to it, and that type's absent one is refused as missing, both by
+        // the gate above. Read with this service's store still unlocked, and refused BEFORE
+        // anything is persisted, so a refused create leaves no health check behind and
+        // leaves the caller reference free for the next attempt — the same resolution, and
+        // the same sentence, the update applies.
+        let unresolved_alarm = config.alarm_identifier.as_ref().and_then(|identifier| {
+            monitored_alarm::unresolved_alarm_refusal(&*self.engine, identifier)
+        });
+        if let Some(message) = unresolved_alarm {
+            return Err(CreateHealthCheckErrorModeled::InvalidInput(InvalidInput {
+                message: Some(message),
+            })
+            .into());
+        }
+
         // The write, under the store guard, in a scope of its own: the guard is
         // gone by the time the assessment below AWAITS, because a probe of this
         // health check's endpoint is a call into another service of this emulator

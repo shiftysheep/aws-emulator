@@ -833,3 +833,88 @@ async fn a_directory_bucket_listing_serves_only_what_that_bucket_type_supports()
         );
     }
 }
+
+/// RULE: `ListDirectoryBuckets` is a REGIONAL listing — "for directory buckets, you must make
+/// requests for this API operation to the Regional endpoint" (this operation's own
+/// documentation), and a directory bucket is placed in a zone OF one Region
+/// (`CreateBucketConfiguration$Location`) — so a Region's endpoint reports the directory buckets
+/// of THAT Region and no other.
+///
+/// The rows differ along the Region the listing is asked of, with buckets of several zones in
+/// each so what the filter selects is the REGION rather than one zone, and with a Region that
+/// holds none of them as the negative control.
+#[tokio::test]
+async fn the_directory_listing_reports_the_buckets_of_the_region_it_is_asked_of() {
+    let router = router();
+
+    // (the Region, the buckets to place in it, each with its zone)
+    let regions: [(&str, [(&str, &str); 2]); 2] = [
+        (
+            "us-west-2",
+            [
+                ("dirscope-a--usw2-az1--x-s3", "usw2-az1"),
+                ("dirscope-b--usw2-az3--x-s3", "usw2-az3"),
+            ],
+        ),
+        (
+            "us-east-1",
+            [
+                ("dirscope-c--use1-az4--x-s3", "use1-az4"),
+                ("dirscope-d--use1-az5--x-s3", "use1-az5"),
+            ],
+        ),
+    ];
+    for (region, buckets) in regions {
+        for (name, zone) in buckets {
+            let created = create_directory_bucket_on_the_control_endpoint(
+                &router,
+                region,
+                name,
+                &directory_configuration("AvailabilityZone", zone, "SingleAvailabilityZone"),
+            )
+            .await;
+            assert_eq!(
+                created.status,
+                200,
+                "the directory bucket {name:?} must be created in {region}, got {} with body \
+                 {:?}",
+                created.status,
+                text(&created)
+            );
+        }
+    }
+
+    for (region, buckets) in regions {
+        let expected: Vec<String> = buckets
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        let listed = list_directory_buckets_in(&router, region, "").await;
+        assert_eq!(
+            listed.status,
+            200,
+            "case {region:?}: expected HTTP 200, got {} with body {:?}",
+            listed.status,
+            text(&listed)
+        );
+        assert_eq!(
+            listed_names(&listed),
+            expected,
+            "case {region:?}: the listing must report that Region's directory buckets alone, \
+             got {:?}",
+            listed_names(&listed)
+        );
+    }
+
+    // And a Region holding none of them reports none: the listing is the Region's own, not the
+    // account's whole set filtered by nothing.
+    let elsewhere = list_directory_buckets_in(&router, "eu-west-1", "").await;
+    assert_eq!(
+        (elsewhere.status, listed_names(&elsewhere)),
+        (200, Vec::new()),
+        "case \"a Region holding no directory bucket\": expected an empty listing, got {} and \
+         {:?}",
+        elsewhere.status,
+        listed_names(&elsewhere)
+    );
+}

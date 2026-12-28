@@ -8,7 +8,8 @@
 //! exactly what the create and the tag writes left. An ARN this account holds no resource
 //! under is a `ResourceNotFoundException`, and a write that would take the resource past
 //! the tags-per-resource ceiling is a `ServiceQuotaExceededException` rather than a partial
-//! write.
+//! write. A key in the `aws:` namespace AWS reserves for itself is not a caller's to write,
+//! so a request carrying one is refused whole with the modeled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -161,6 +162,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The `aws:` namespace holds AWS's own tag keys, not the account's, so a caller
+        // cannot write one ([`crate::state::reserved_tag_key_refusal`]). Refused on the
+        // request alone, before the store is even reached, and refused WHOLE: none of the
+        // tags the call carries is written, as for the per-resource ceiling below.
+        if let Some(refused) =
+            crate::state::reserved_tag_key_refusal(Self::NAME, input.tags.keys().map(String::as_str))
+        {
+            return Err(TagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refused),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // "Adds the specified tags to the specified resource": the resource is the one the

@@ -435,6 +435,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A record's public identifier is minted from the record's own name and the kind its
+        // type gives, so an edit that changes either changes the identifier the record's
+        // publisher association assigns it. It is re-derived here, under the placement the
+        // association was made with, and held to the same uniqueness making an association
+        // is: two registry records cannot hold one public identifier, so a rename whose
+        // identifier another record already holds is refused with the sentence that states
+        // exactly that, and the record is left as it was.
+        let patched_name = input.name.clone().unwrap_or_else(|| record.name.clone());
+        let associated_record_arn = record.record_arn.clone();
+        let reminted_public_identifier = state.reminted_public_identifier(
+            &associated_record_arn,
+            &patched_name,
+            &patched_record_type,
+        );
+        if let Some(public_identifier) = reminted_public_identifier.as_deref() {
+            if let Some(holder) =
+                state.public_identifier_holder(public_identifier, &associated_record_arn)
+            {
+                return Err(UpdateRegistryRecordErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::public_identifier_taken_message(
+                            public_identifier,
+                            &holder.record_arn,
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
         // The descriptors this edit would leave on the record: the stored set with the
         // patch applied. A descriptor's content is "serialized as descriptor payload data"
         // and validated against the protocol schema of the descriptor's type, so a patch
@@ -626,6 +656,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // complete for one.
             authorization_data: None,
         };
+        // The record's name and type are written, so the public identifier its publisher
+        // association assigns it is written with them: a read of the record, of the
+        // publisher's associations, or of the identifier's uniqueness all report the
+        // identifier the record as it NOW stands mints, rather than one naming values it no
+        // longer has. A record that holds no association has none to re-derive.
+        if let Some(public_identifier) = reminted_public_identifier {
+            state.store_public_identifier(&associated_record_arn, public_identifier);
+        }
         // The archives this store retains are bounded in aggregate, not only per upload: an
         // edit that carried the total past the budget releases the bytes of the least
         // recently written archives, under this same lock, before it answers. The records

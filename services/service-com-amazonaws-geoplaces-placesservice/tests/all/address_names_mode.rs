@@ -164,15 +164,76 @@ fn sub_region_name(item: &Value) -> String {
 
 /// `Address.SubRegion.Name` overwritten with `name`: the one member the naming is
 /// allowed to change, so that two bodies differing in nothing else compare equal.
+///
+/// A result renders the places it reports BESIDE it — its main address, the
+/// crossings near it — under its own naming, so the member appears at every
+/// address the item carries and is rewritten wherever it sits.
 fn with_sub_region_name(item: &Value, name: &str) -> Value {
     let mut rewritten = item.clone();
-    if let Some(sub_region) = rewritten
-        .get_mut("Address")
-        .and_then(|address| address.get_mut("SubRegion"))
-    {
-        sub_region["Name"] = json!(name);
-    }
+    rename_sub_regions(&mut rewritten, name);
     rewritten
+}
+
+/// Rewrite `SubRegion.Name` of every address nested anywhere in `value`.
+fn rename_sub_regions(value: &mut Value, name: &str) {
+    match value {
+        Value::Object(members) => {
+            if let Some(sub_region) = members
+                .get_mut("Address")
+                .and_then(|address| address.get_mut("SubRegion"))
+            {
+                // Only an `Address$SubRegion` — a structure with a `Name` — is
+                // renamed: a geocode item nests `Address.SubRegion` under
+                // `MatchScores` as a score and under `ParsedQuery` as the spans
+                // the query named, and neither carries a name to choose.
+                if sub_region.get("Name").is_some_and(Value::is_string) {
+                    sub_region["Name"] = json!(name);
+                }
+            }
+            for nested in members.values_mut() {
+                rename_sub_regions(nested, name);
+            }
+        }
+        Value::Array(values) => {
+            for nested in values {
+                rename_sub_regions(nested, name);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Every `Address.SubRegion.Name` an item carries, its own first and then those of
+/// the places it reports beside it — its main address, the crossings near it.
+fn nested_sub_region_names(value: &Value) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_sub_region_names(value, &mut names);
+    names
+}
+
+/// See [`nested_sub_region_names`].
+fn collect_sub_region_names(value: &Value, names: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            if let Some(sub_region) = members
+                .get("Address")
+                .and_then(|address| address.get("SubRegion"))
+            {
+                if let Some(name) = sub_region.get("Name").and_then(Value::as_str) {
+                    names.push(name.to_string());
+                }
+            }
+            for nested in members.values() {
+                collect_sub_region_names(nested, names);
+            }
+        }
+        Value::Array(values) => {
+            for nested in values {
+                collect_sub_region_names(nested, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// GetPlace reports the sub-region under the naming the request's
@@ -504,6 +565,21 @@ async fn reverse_geocode_names_the_components_beside_every_other_request_member(
             );
             if expected != normalized {
                 renamed_items += 1;
+            }
+            // The naming reaches every address the item carries, not its own
+            // alone: a place it reports beside itself — its main address — is
+            // rendered under the same naming, and belongs to the same sub-region,
+            // so one name answers for all of them.
+            for (names, expected) in [
+                (nested_sub_region_names(defaulted_item), &normalized),
+                (nested_sub_region_names(administrative_item), &expected),
+            ] {
+                assert!(
+                    names.iter().all(|name| name == expected),
+                    "case {}: expected every address of the item to name the sub-region \
+                     {expected:?}, got {names:?}",
+                    row.case
+                );
             }
             assert_eq!(
                 with_sub_region_name(administrative_item, &normalized),

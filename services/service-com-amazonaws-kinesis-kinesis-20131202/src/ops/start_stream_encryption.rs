@@ -13,7 +13,10 @@
 //! wrapped with the caller's key, so an identifier KMS holds no key for is refused
 //! `KMSNotFoundException` — the error this operation models for exactly that — a key KMS
 //! reports as not enabled is refused as a parameter that cannot be used, and either way the
-//! stream keeps the configuration it had.
+//! stream keeps the configuration it had. Ahead of that lookup sits the reading that needs
+//! none: an identifier the serving Region can resolve nothing from — another Region's key
+//! ARN, or a value in no form a key identifier takes — is refused with the sentence that
+//! fault earns ([`crate::state::unresolvable_key_id_message`]).
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request. `ctx`
 //! ([`smithy_server_runtime::OperationContext`]) carries request metadata only.
@@ -349,12 +352,14 @@ fn refusal_from_state(
     Ok(())
 }
 
-/// The modelled refusal for a `KeyId` KMS holds no key for: "The request was rejected
-/// because the specified entity or resource can't be found" (`KMSNotFoundException`). The
-/// identifier is echoed from the request, since that is the value that resolved to nothing.
-fn kms_not_found(key_id: &str) -> StartStreamEncryptionError {
+/// The modelled refusal for a `KeyId` this endpoint resolves no key from: "The request was
+/// rejected because the specified entity or resource can't be found" (`KMSNotFoundException`).
+/// The sentence is the caller's, since which way the identifier failed is what words it
+/// ([`crate::state::unresolvable_key_id_message`],
+/// [`crate::state::key_does_not_exist_message`]).
+fn kms_not_found(message: String) -> StartStreamEncryptionError {
     StartStreamEncryptionErrorModeled::KMSNotFoundException(KMSNotFoundException {
-        message: Some(format!("Key '{key_id}' does not exist")),
+        message: Some(message),
     })
     .into()
 }
@@ -414,6 +419,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // A `KeyId` the Region serving this call can resolve NOTHING from — another Region's
+        // key ARN, or an identifier in no form a key identifier takes — is refused on the
+        // identifier itself, with the sentence that fault earns: there is no key of this
+        // Region for a lookup to find, and a lookup whose answer could only ever have been
+        // "not found" grounds no refusal of its own.
+        if let Some(message) =
+            crate::state::unresolvable_key_id_message(&input.key_id, &region)
+        {
+            audit(&akid, &region, "refused");
+            return Err(kms_not_found(message));
+        }
+
         // Nothing is stored for a key this service would not be able to use: the stream
         // keeps the encryption configuration it had, so a stream AWS would have left
         // unencrypted is left unencrypted here too. The key is RESOLVED against KMS — the
@@ -425,7 +442,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match crate::state::key_state(ctx, &region, &input.key_id).await {
             crate::state::KeyState::NoSuchKey => {
                 audit(&akid, &region, "refused");
-                return Err(kms_not_found(&input.key_id));
+                return Err(kms_not_found(crate::state::key_does_not_exist_message(
+                    &input.key_id,
+                )));
             }
             crate::state::KeyState::Disabled(_) => {
                 audit(&akid, &region, "refused");

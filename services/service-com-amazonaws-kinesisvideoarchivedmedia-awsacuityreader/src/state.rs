@@ -531,10 +531,6 @@ pub struct ResolvedStream<'a> {
     /// The content type of the archived container, reported by
     /// `GetMediaForFragmentList$ContentType`.
     pub archive_content_type: String,
-    /// When the control plane created THIS stream record, in epoch milliseconds:
-    /// the first instant anything can have been stamped into its archive, which
-    /// is where its retention period begins ([`Self::retention_period_start_millis`]).
-    pub creation_time_millis: i64,
     /// This stream's archive, in ingestion order (ascending fragment number) —
     /// empty for a stream that retains no data, which holds no archive.
     pub fragments: &'a [StoredFragment],
@@ -554,15 +550,16 @@ impl ResolvedStream<'_> {
     /// PERIOD reaches at `now`, read on `origin`.
     ///
     /// A stream retains "the data in the stream" for its
-    /// `DataRetentionInHours`, so the period reaches that far back from the
-    /// present instant — and no further back than the stream ITSELF reaches,
-    /// because a stream retains only data it could have been sent, and nothing
-    /// could be sent to it before the control plane created it. The period
-    /// therefore begins at the LATER of the two: the retention span's own start
-    /// and the stream's creation, whichever is nearer the present.
+    /// `DataRetentionInHours`, so the period reaches exactly that far back from
+    /// the present instant. How long the stream RECORD itself has existed does
+    /// not narrow it: the retention a stream carries is a span of the timeline
+    /// measured from the present instant, and a window ending inside that span
+    /// is a window the stream may be asked about however recently the record
+    /// was created — the archive then answers it, with the absence each read
+    /// documents when it holds no fragment there.
     ///
-    /// The media the archive still HOLDS is inside the period whatever those two
-    /// say, because media a read can still serve is media the stream still
+    /// The media the archive still HOLDS is inside the period whatever the span
+    /// says, because media a read can still serve is media the stream still
     /// retains.
     #[must_use]
     pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now: SystemTime) -> i64 {
@@ -571,12 +568,11 @@ impl ResolvedStream<'_> {
             .max(0)
             .saturating_mul(MILLIS_PER_HOUR);
         let span_start = epoch_millis(now).saturating_sub(retained_for_millis);
-        let start = span_start.max(self.creation_time_millis);
         self.fragments
             .iter()
             .map(|fragment| epoch_millis(origin.of(fragment)))
             .min()
-            .map_or(start, |oldest_held| start.min(oldest_held))
+            .map_or(span_start, |oldest_held| span_start.min(oldest_held))
     }
 
     /// The refusal a request carries when the range it asks of THIS stream ends
@@ -593,6 +589,13 @@ impl ResolvedStream<'_> {
     /// restriction, and it carries [`out_of_retention_end_message`]. A range
     /// read on PRODUCER timestamps carries instants a producer stamped, which
     /// this service does not stamp and this period does not bound.
+    ///
+    /// The period is the RETENTION SPAN's, so an end inside that span is
+    /// admitted whatever the archive holds there and however recently the
+    /// stream record was created: a window the span admits that holds no
+    /// fragment — because nothing was ingested yet, because it falls in a gap,
+    /// or because it reaches behind the stream's own creation — is the absence
+    /// each operation reports as its `ResourceNotFoundException`.
     ///
     /// Only the START of the period bounds the end: nothing is retained ahead of
     /// the clock either, but a window reaching there is a window the archive
@@ -1607,7 +1610,7 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
 /// retention period holds carries, worded with that end in epoch milliseconds.
 ///
 /// The retention period of a stream starts its `DataRetentionInHours` before the
-/// present instant, and no earlier than the stream's own creation, so a range
+/// present instant, so a range
 /// ending before it asks for a stretch of the stream's timeline no retention
 /// period covers
 /// ([`ResolvedStream::out_of_retention_refusal`], the one caller). The
@@ -2059,7 +2062,6 @@ impl ComAmazonawsKinesisvideoarchivedmediaAwsacuityreaderState {
             name: registered.name,
             arn: registered.arn,
             data_retention_in_hours: registered.data_retention_in_hours,
-            creation_time_millis: registered.creation_time_millis,
             archive_content_type: archive.map_or_else(
                 || ARCHIVE_CONTENT_TYPE.to_string(),
                 |held| held.archive_content_type.clone(),
@@ -2199,8 +2201,6 @@ struct RegisteredStream {
     arn: String,
     /// The stream's retention AS OF THIS CALL.
     data_retention_in_hours: i64,
-    /// When the control plane created this record, in epoch milliseconds.
-    creation_time_millis: i64,
     /// The stream's `Status` AS OF THIS CALL, which decides whether the record
     /// is one an archived-media read may serve.
     status: String,
@@ -2252,7 +2252,6 @@ fn registered_stream<Eng: Send + Sync + 'static>(
         name: stream.stream_name.clone(),
         arn: stream.stream_arn.clone(),
         data_retention_in_hours: i64::from(stream.data_retention_in_hours),
-        creation_time_millis: stream.creation_time_millis,
         status: stream.status.clone(),
     })
 }
@@ -2278,12 +2277,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// One stream the retention rows below read: `retention_hours` of retention,
-    /// created `created_ago_millis` before `now`, holding one fragment per entry
-    /// of `held_ago_millis` (stamped there on BOTH clocks).
+    /// holding one fragment per entry of `held_ago_millis` (stamped there on
+    /// BOTH clocks).
     fn resolved(
         retention_hours: i64,
-        created_ago_millis: i64,
-        now: SystemTime,
         fragments: &[StoredFragment],
     ) -> ResolvedStream<'_> {
         ResolvedStream {
@@ -2292,7 +2289,6 @@ mod tests {
                 .to_string(),
             data_retention_in_hours: retention_hours,
             archive_content_type: "video/x-matroska".to_string(),
-            creation_time_millis: epoch_millis(now) - created_ago_millis,
             fragments,
         }
     }
@@ -2303,29 +2299,27 @@ mod tests {
         StoredFragment::new("9134385233318143200", at, at, 2_000, Vec::new())
     }
 
-    /// RULE: the period a server-stamped range END must fall inside starts at the
-    /// LATER of the stream's `DataRetentionInHours` before the present instant
-    /// and the stream's own creation — a stream retains nothing from before it
-    /// existed — and reaches back over media the archive still holds; an end
-    /// before that start is the argument refusal naming it, while an end the
-    /// period admits (an end ahead of the clock included, since the period is
-    /// bounded at its start alone) is admitted for the archive to answer.
+    /// RULE: the period a server-stamped range END must fall inside is the
+    /// stream's RETENTION SPAN — its `DataRetentionInHours` before the present
+    /// instant, reaching back over media the archive still holds — and nothing
+    /// narrows it: an end before that start is the argument refusal naming it,
+    /// while an end the span admits is admitted for the archive to answer,
+    /// whether or not the archive holds anything there and whether the end lies
+    /// behind the clock or ahead of it, since the period is bounded at its start
+    /// alone.
     ///
-    /// The rows differ along what the rule generalises over: which of the two
-    /// bounds decides the start (a young stream with long retention, an old
-    /// stream with short retention), how far the end lies from it (a
-    /// millisecond, minutes, days, before and after), whether the end lies ahead
-    /// of the clock, and whether the archive still holds media reaching behind
-    /// that start.
+    /// The rows differ along what the rule generalises over: how long the stream
+    /// retains (an hour, two hours, a year), how far the end lies from the
+    /// span's start (a millisecond, minutes, days, before it, exactly at it and
+    /// after it), whether the end lies ahead of the clock, and whether the
+    /// archive still holds media reaching behind that start.
     #[test]
-    fn a_server_stamped_end_is_bounded_by_the_later_of_the_retention_span_and_the_creation() {
+    fn a_server_stamped_end_is_bounded_by_the_streams_retention_span_alone() {
         /// One end asked of one stream, placed relative to the present instant.
         struct Row {
             case: &'static str,
             /// The `DataRetentionInHours` the addressed stream carries.
             retention_hours: i64,
-            /// How long before the present instant the stream was created.
-            created_ago_millis: i64,
             /// How long before the present instant each held fragment is stamped.
             held_ago_millis: &'static [i64],
             /// How long before the present instant the requested end lies; a
@@ -2340,73 +2334,64 @@ mod tests {
         const DAY: i64 = 24 * MILLIS_PER_HOUR;
         let rows: &[Row] = &[
             Row {
-                case: "a window ending minutes before a stream created moments ago",
+                case: "a window ending minutes back, inside a two-hour retention",
                 retention_hours: 2,
-                created_ago_millis: 2_059,
                 held_ago_millis: &[],
                 end_ago_millis: 302_496,
-                refused: true,
+                refused: false,
             },
             Row {
                 case: "a window ahead of the clock on that same stream",
                 retention_hours: 2,
-                created_ago_millis: 2_059,
                 held_ago_millis: &[],
                 end_ago_millis: -357_500,
                 refused: false,
             },
             Row {
-                case: "one millisecond before a stream created a minute ago",
+                case: "one millisecond before an hour-long retention reaches",
                 retention_hours: 1,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[],
-                end_ago_millis: MINUTE + 1,
+                end_ago_millis: MILLIS_PER_HOUR + 1,
                 refused: true,
             },
             Row {
-                case: "at the very instant that stream was created",
+                case: "at the very instant that retention span starts",
                 retention_hours: 1,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[],
-                end_ago_millis: MINUTE,
+                end_ago_millis: MILLIS_PER_HOUR,
                 refused: false,
             },
             Row {
-                case: "a millisecond after that stream was created",
+                case: "a millisecond after that retention span starts",
                 retention_hours: 1,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[],
-                end_ago_millis: MINUTE - 1,
+                end_ago_millis: MILLIS_PER_HOUR - 1,
                 refused: false,
             },
             Row {
-                case: "a hundred days behind a year-long retention's own stream",
+                case: "a hundred days behind a year-long retention",
                 retention_hours: 8_760,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[],
                 end_ago_millis: 100 * DAY,
-                refused: true,
-            },
-            Row {
-                case: "inside the span of a stream older than its retention",
-                retention_hours: 1,
-                created_ago_millis: 48 * MILLIS_PER_HOUR,
-                held_ago_millis: &[],
-                end_ago_millis: 30 * MINUTE,
                 refused: false,
             },
             Row {
-                case: "a minute before the span of a stream older than its retention",
+                case: "four hundred days behind that same year-long retention",
+                retention_hours: 8_760,
+                held_ago_millis: &[],
+                end_ago_millis: 400 * DAY,
+                refused: true,
+            },
+            Row {
+                case: "a minute before an hour-long retention reaches",
                 retention_hours: 1,
-                created_ago_millis: 48 * MILLIS_PER_HOUR,
                 held_ago_millis: &[],
                 end_ago_millis: MILLIS_PER_HOUR + MINUTE,
                 refused: true,
             },
             Row {
-                case: "over media the archive still holds, days behind both bounds",
+                case: "over media the archive still holds, days behind the span",
                 retention_hours: 1,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[3 * DAY],
                 end_ago_millis: 3 * DAY,
                 refused: false,
@@ -2414,9 +2399,15 @@ mod tests {
             Row {
                 case: "a second before the oldest media the archive holds",
                 retention_hours: 1,
-                created_ago_millis: MINUTE,
                 held_ago_millis: &[3 * DAY],
                 end_ago_millis: 3 * DAY + 1_000,
+                refused: true,
+            },
+            Row {
+                case: "a stream retaining nothing, asked about the present instant",
+                retention_hours: 0,
+                held_ago_millis: &[],
+                end_ago_millis: 1,
                 refused: true,
             },
         ];
@@ -2429,7 +2420,7 @@ mod tests {
                 .iter()
                 .map(|ago| held(*ago, now))
                 .collect();
-            let stream = resolved(row.retention_hours, row.created_ago_millis, now, &fragments);
+            let stream = resolved(row.retention_hours, &fragments);
             let end_millis = epoch_millis(now) - row.end_ago_millis;
             let actual = stream.out_of_retention_refusal(TimestampOrigin::Server, end_millis, now);
             let expected = refused.then(|| out_of_retention_end_message(end_millis));

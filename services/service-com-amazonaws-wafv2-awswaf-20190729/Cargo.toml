@@ -152,6 +152,11 @@ service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice 
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# `tests/all/guardrails_role_passed_by_a_minted_session.rs` signs its calls with a credential
+# the TOKEN SERVICE minted, so the principal a refusal blames is the session ARN that service
+# reported for it: `AssumeRole` is reached over the wire beside IAM and this service on one
+# engine. DEV-ONLY — nothing in `src/` asks the token service anything.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [lints]
 workspace = true

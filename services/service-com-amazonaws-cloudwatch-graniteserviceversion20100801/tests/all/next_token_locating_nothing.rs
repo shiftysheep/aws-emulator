@@ -7,9 +7,10 @@
 //! token returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where to
 //! continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a value no position of
-//! that enumeration can be placed for names no position at all, and a listing that serves such a
-//! value rather than refusing it IGNORES the member: it is read exactly as an absent one, so the
-//! FIRST page of the selection is answered (`crate::unresumable_page_token`).
+//! that enumeration can be placed for names no position INSIDE it, and a listing that serves such a
+//! value rather than refusing it answers the END of the enumeration: the item list present and
+//! EMPTY with no token, the page that ends the walk the value belongs to
+//! (`crate::unresumable_page_token`).
 //! A listing whose model declares the
 //! refusal it words itself still REFUSES such a value — the rule is about what a listing that
 //! serves a page does with it, not about which value it is.
@@ -177,7 +178,7 @@ fn locating_nothing(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_one() {
+async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serves_one() {
     // The page sizes: the member left out, one, and a size that cuts the three items in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -200,7 +201,8 @@ async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_o
         for page_size in page_sizes {
             // What the request is answered carrying NO token: the first page of the selection,
             // which is what the EMPTY member is answered too — and what a value that locates no
-            // position is answered as well, since such a value is read as an absent member.
+            // position must NOT be answered, since such a value asks for the end of the
+            // enumeration instead.
             let baseline = ok(
                 &router,
                 listing.operation(),
@@ -208,6 +210,7 @@ async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_o
             )
             .await;
             let first_page = (listing.delivered(&baseline), next_token(&baseline));
+            let ended = (Vec::<String>::new(), None);
 
             for (form, token) in locating_nothing(&minted) {
                 let case = format!("{listing:?} in pages of {page_size:?} with {form} ({token:?})");
@@ -219,8 +222,8 @@ async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_o
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served, first_page,
-                    "case {case:?}: expected the first page {first_page:?}, got {served:?} in \
+                    served, ended,
+                    "case {case:?}: expected the empty page that ends the walk, got {served:?} in \
                      {answered}"
                 );
                 // Reading a position consumes nothing: the same request answers the same page.
@@ -232,7 +235,7 @@ async fn a_next_token_locating_nothing_is_ignored_by_every_listing_that_serves_o
                 .await;
                 let served = (listing.delivered(&again), next_token(&again));
                 assert_eq!(
-                    served, first_page,
+                    served, ended,
                     "case {case:?}: expected the same page twice, got {served:?} in {again}"
                 );
             }

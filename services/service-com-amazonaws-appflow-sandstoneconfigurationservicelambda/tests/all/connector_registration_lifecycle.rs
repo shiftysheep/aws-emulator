@@ -13,7 +13,8 @@
 //! label resolves to nothing. A label the account holds no registration under is that one
 //! absence for both calls (`ResourceNotFoundException`, HTTP 404 —
 //! `smithy_query(query="operation", operation="UpdateConnectorRegistration,
-//! UnregisterConnector")`), and an unforced unregister of a connector a connector profile is an
+//! UnregisterConnector")`), each worded the way AppFlow words it for that operation, and an
+//! unforced unregister of a connector a connector profile is an
 //! instance of is the modelled `ConflictException` (HTTP 409), since `forceDelete` "indicates
 //! whether Amazon AppFlow should unregister the connector, even if it is currently in use in
 //! one or more connector profiles".
@@ -30,10 +31,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::ops::types::ConnectorProfileProperties;
 use service_com_amazonaws_appflow_sandstoneconfigurationservicelambda::state::{
-    connector_profile_arn, connector_profile_credentials_secret_name, new_credentials_secret_id,
-    no_connector_with_label, registered_connector_is_in_use, service_state,
-    ConnectorProfileRecord, CONNECTOR_TYPE_CUSTOM, CONNECTOR_TYPE_CUSTOM_TOKEN,
-    MANAGED_CONNECTOR_OWNER,
+    connector_profile_arn, connector_profile_credentials_secret_name,
+    connector_with_label_does_not_exist, new_credentials_secret_id, no_connector_with_label,
+    registered_connector_is_in_use, service_state, ConnectorProfileRecord, CONNECTOR_TYPE_CUSTOM,
+    CONNECTOR_TYPE_CUSTOM_TOKEN, DESIRED_RESOURCE_ABSENT, MANAGED_CONNECTOR_OWNER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -341,7 +342,8 @@ async fn an_unregister_takes_the_registration_away() {
 }
 
 /// Both calls refuse a label the account holds no registration under with the one absence —
-/// a label nothing was ever registered under, and one an unregister has already taken away.
+/// a label nothing was ever registered under, and one an unregister has already taken away —
+/// each stating it in the sentence AppFlow words for that operation.
 #[tokio::test]
 async fn a_label_that_resolves_to_nothing_is_refused_by_both_calls() {
     let router = appflow();
@@ -376,9 +378,16 @@ async fn a_label_that_resolves_to_nothing_is_refused_by_both_calls() {
                 (404, "ResourceNotFoundException"),
                 "case {case:?} on {uri:?}: expected the absence, got {answer:?}"
             );
+            // The absence is one; its WORDING is the operation's own — the update states
+            // AppFlow's label-free sentence, the unregister the one that carries the label.
+            let expected = if uri == UPDATE_CONNECTOR_REGISTRATION {
+                DESIRED_RESOURCE_ABSENT.to_string()
+            } else {
+                connector_with_label_does_not_exist(label)
+            };
             assert_eq!(
                 answer.string("message"),
-                no_connector_with_label(label),
+                expected,
                 "case {case:?} on {uri:?}: refused with {:?}",
                 answer.string("message")
             );

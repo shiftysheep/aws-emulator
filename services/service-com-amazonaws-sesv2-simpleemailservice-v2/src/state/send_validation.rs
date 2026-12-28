@@ -244,7 +244,12 @@ pub fn unsupported_header(name: &str) -> String {
 
 /// Whether `name` names a header field of the message SES composes itself, compared the way
 /// a header name is compared — "field names … are case-insensitive" (RFC 5322).
-fn is_reserved_header(name: &str) -> bool {
+///
+/// The one reading of that catalog for the whole service: a send's own header list is held
+/// to it ([`headers_defect`]), and so is any other surface that has to tell a header the
+/// SENDER supplies from one Amazon SES writes.
+#[must_use]
+pub fn is_reserved_header(name: &str) -> bool {
     RESERVED_HEADERS
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(name.trim()))

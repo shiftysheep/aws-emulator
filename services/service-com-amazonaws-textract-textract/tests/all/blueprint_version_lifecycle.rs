@@ -14,7 +14,8 @@
 //!   cut;
 //! * `ListBlueprints` reports a blueprint from the moment the create stores it until the
 //!   delete removes it, whether or not a version has ever been cut from it — an unversioned
-//!   blueprint is reported with its optional `BlueprintVersion` absent.
+//!   blueprint is reported with its optional `BlueprintVersion` absent. WHICH listing that
+//!   is — one naming no single `BlueprintArn` — is `crate::blueprint_listing_scope`' rule.
 //!
 //! The resolution every instant of this control plane is reported at is
 //! `crate::reported_instant_precision`' rule, not this suite's.
@@ -577,13 +578,19 @@ async fn the_listing_holds_a_blueprint_from_its_create_until_its_delete() {
     }
 
     // Each row's summary agrees with a read of the same ARN, and reports the latest cut or
-    // no version at all while none has been cut.
+    // no version at all while none has been cut. The listing is taken over the blueprints
+    // themselves (a listing that names ONE `BlueprintArn` enumerates that blueprint's
+    // versions instead — `crate::blueprint_listing_scope`' rule).
     for (case, name, arn, versions) in &subjects {
-        let summaries = listed_summaries(&router, &json!({ "BlueprintArn": arn.clone() })).await;
+        let summaries: Vec<Value> = listed_summaries(&router, &json!({}))
+            .await
+            .into_iter()
+            .filter(|entry| &string_member(entry, "BlueprintArn") == arn)
+            .collect();
         assert_eq!(
             summaries.len(),
             1,
-            "case {case:?}: an ARN filter must report that blueprint alone, got {summaries:?}"
+            "case {case:?}: the listing must report that blueprint once, got {summaries:?}"
         );
         let summary = &summaries[0];
         assert_eq!(

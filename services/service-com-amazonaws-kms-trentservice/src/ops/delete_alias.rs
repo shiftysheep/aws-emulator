@@ -188,6 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Who the request speaks for, read BEFORE this service's store is locked: whether
+        // this caller may take a name off the key it points at is a decision about that
+        // key, and the stores that answer for a principal are other services'.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
         let region = crate::state::request_region(ctx);
         let mut state = state.lock();
 
@@ -202,6 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .key_in(&region, &target_key_id)
                     .map(|key| key.arn.clone())
             });
+
+        // Taking a name off a key CHANGES that key's namespace, so it is administration of
+        // the key: on a key Amazon Web Services manages the account holds no permission for
+        // it and the alias stays as it was
+        // (`crate::state::authorization::authorize_key_administration`). A name this
+        // endpoint holds no alias for names no key to decide about, and is answered below as
+        // the missing alias it is.
+        if let Some(key) = state
+            .alias(&region, &input.alias_name)
+            .map(|alias| alias.target_key_id.clone())
+            .and_then(|target_key_id| state.key_in(&region, &target_key_id))
+        {
+            crate::state::authorization::check_key_administration(&caller, key, Self::NAME)?;
+        }
 
         // An alias is identified by its name in one Region of one account, so a name
         // this endpoint holds no alias for — one never created, one already deleted, or

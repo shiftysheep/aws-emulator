@@ -172,12 +172,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let created_at = crate::state::now();
         let mut store = state.lock();
+        // A write walks the connectors, so it is where the records of the deletes the clock
+        // has already settled are dropped: the name one of them held is free again and the
+        // ceiling below counts only what is still stored.
+        store.reclaim_deleted_network_connectors(created_at);
 
         // A connector is addressed by its name, so a second connector cannot take a name
         // that is already in use.
         if store
-            .network_connectors
-            .contains_key(&input.network_connector_name)
+            .network_connector(&input.network_connector_name, created_at)
+            .is_some()
         {
             return Err(conflict(crate::state::network_connector_exists_message(
                 &input.network_connector_name,

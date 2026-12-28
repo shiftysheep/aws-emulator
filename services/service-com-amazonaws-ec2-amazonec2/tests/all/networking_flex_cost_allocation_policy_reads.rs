@@ -14,11 +14,19 @@
 //!    a taggable resource answers — `tag:<key>`, `tag-key` and `tag-value` — whether or not the
 //!    operation's own `Filters` member enumerates it, while a name outside both is refused;
 //! 3. it pages in `FcaPolicyId` order, answering a `NextToken` only while a policy follows the
-//!    page.
+//!    page;
+//! 4. a request that names several filters selects a policy only when EVERY one of them holds,
+//!    while several values of ONE filter select a policy when ANY of them holds ("if you specify
+//!    multiple filters, the filters are joined with an AND", `Filter`), and the ids the request
+//!    names narrow the same answer rather than widening it — an id that resolves but whose policy
+//!    a filter excludes selects nothing and is no refusal;
+//! 5. the read leaves the store as it found it: the same request repeated is answered the same
+//!    way.
 //!
-//! Each row of the filter table is a distinct input along what rule 2 generalises over — which
-//! attribute is selected on, whether the filter is a documented name or one of the tag family,
-//! and whether the value matches — so no one row is the specification.
+//! Each row of the filter table is a distinct input along what rules 2 and 4 generalise over —
+//! which attribute is selected on, whether the filter is a documented name or one of the tag
+//! family, how many filters and how many values are named, and whether each holds — so no one row
+//! is the specification.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -45,17 +53,52 @@ async fn describe(router: &MultiServiceRouter, params: &[Param]) -> (u16, String
     .await
 }
 
-/// Create one NAT gateway policy carrying `tags`, and answer its id.
-async fn create_policy(
+/// The policy document member and one reporting granularity each network resource type's own
+/// document publishes: "specify the policy document that matches the resource type:
+/// `NatFcaPolicyDocument` for `natgw`, `InstanceFcaPolicyDocument` for `ec2`, or
+/// `PcxFcaPolicyDocument` for `pcx`"
+/// (`CreateNetworkingFlexCostAllocationPolicyRequest$NetworkResourceType`), each granularity
+/// taken from that document's own member:
+///
+/// ```text
+/// smithy_query(query="doc",shape="PcxFlexCostAllocationPolicyDocument",member="ReportingGranularity",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+const POLICY_DOCUMENTS: [(&str, &str, &str); 3] = [
+    ("natgw", "NatFcaPolicyDocument", "vpc"),
+    ("ec2", "InstanceFcaPolicyDocument", "eni"),
+    ("pcx", "PcxFcaPolicyDocument", "peering-id"),
+];
+
+/// Create one policy of `network_resource_type` carrying `tags`, and answer its id.
+///
+/// `show_back_enabled` is the flag the request names, or `None` for a request that names none and
+/// so gets the documented default.
+async fn create_policy_of(
     router: &MultiServiceRouter,
     case: &str,
+    network_resource_type: &str,
+    show_back_enabled: Option<bool>,
     tags: &[(&str, &str)],
 ) -> String {
+    let (_, member, granularity) = POLICY_DOCUMENTS
+        .iter()
+        .find(|(resource_type, _, _)| *resource_type == network_resource_type)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: no policy document recorded for {network_resource_type:?}")
+        });
     let mut params = vec![
-        param("NetworkResourceType", "natgw"),
-        param("NatFcaPolicyDocument.ReportingGranularity.1", "vpc"),
-        param("NatFcaPolicyDocument.Dimensions.1", "data-transfer"),
+        param("NetworkResourceType", network_resource_type),
+        param(&format!("{member}.ReportingGranularity.1"), granularity),
+        // "Policies can allocate data transfer charges for all three types"
+        // (`CreateNetworkingFlexCostAllocationPolicy`), so one dimension serves every row.
+        param(&format!("{member}.Dimensions.1"), "data-transfer"),
     ];
+    if let Some(enabled) = show_back_enabled {
+        params.push(param(
+            "ShowBackEnabled",
+            if enabled { "true" } else { "false" },
+        ));
+    }
     if !tags.is_empty() {
         params.push(param(
             "TagSpecifications.1.ResourceType",
@@ -90,6 +133,38 @@ async fn create_policy(
         "case {case:?}: expected a minted policy id, got {id:?} in body {body}"
     );
     id
+}
+
+/// Create one NAT gateway policy carrying `tags`, with the showback default the create fills in,
+/// and answer its id.
+async fn create_policy(router: &MultiServiceRouter, case: &str, tags: &[(&str, &str)]) -> String {
+    create_policy_of(router, case, "natgw", None, tags).await
+}
+
+/// One filter a request names: the filter's name and the values it compares against.
+type FilterEntry<'a> = (&'a str, Vec<&'a str>);
+
+/// One row of the filter table: the case, the filters the request names, and the ids they select.
+type FilterRow<'a> = (&'a str, Vec<FilterEntry<'a>>, Vec<String>);
+
+/// The form fields one `Filters` entry arrives as at position `index` (counting from 1).
+///
+/// This operation's `Filters` member carries no `@xmlName`
+/// (`smithy_query(query="operation",operation="DescribeNetworkingFlexCostAllocationPolicies")`),
+/// so ec2Query addresses it by the member name itself rather than by a singular alias.
+fn filter_params(entries: &[FilterEntry<'_>]) -> Vec<Param> {
+    let mut fields = Vec::new();
+    for (index, (name, values)) in entries.iter().enumerate() {
+        let position = index + 1;
+        fields.push(param(&format!("Filters.{position}.Name"), name));
+        for (ordinal, value) in values.iter().enumerate() {
+            fields.push(param(
+                &format!("Filters.{position}.Value.{}", ordinal + 1),
+                value,
+            ));
+        }
+    }
+    fields
 }
 
 /// The policy ids the describe reports for `params`, in the order it reported them.
@@ -323,5 +398,157 @@ async fn the_describe_pages_in_id_order() {
         status, 400,
         "case \"a token this service never minted\": expected HTTP 400, got {status} \
          with body {body}"
+    );
+}
+
+#[tokio::test]
+async fn filters_are_joined_with_and_and_their_values_with_or() {
+    let router = emulator();
+    let natgw = create_policy_of(
+        &router,
+        "a NAT gateway policy with the showback default",
+        "natgw",
+        None,
+        &[("Team", "net")],
+    )
+    .await;
+    let instance = create_policy_of(
+        &router,
+        "an EC2 instance policy with showback off",
+        "ec2",
+        Some(false),
+        &[("Team", "cost")],
+    )
+    .await;
+    let peering = create_policy_of(
+        &router,
+        "a peering connection policy with showback on",
+        "pcx",
+        Some(true),
+        &[("Team", "net")],
+    )
+    .await;
+    let sorted = |ids: &[&String]| {
+        let mut ids: Vec<String> = ids.iter().map(|id| (*id).clone()).collect();
+        ids.sort();
+        ids
+    };
+
+    // `(case, the filters the request names, the policies they select)` — the rows differ in how
+    // many filters are named, how many values each carries, and which of them hold.
+    let rows: Vec<FilterRow<'_>> = vec![
+        (
+            "one filter, one value",
+            vec![("network-resource-type", vec!["natgw"])],
+            sorted(&[&natgw]),
+        ),
+        (
+            "one filter, two values — either may hold",
+            vec![("network-resource-type", vec!["natgw", "pcx"])],
+            sorted(&[&natgw, &peering]),
+        ),
+        (
+            "two filters, both holding",
+            vec![
+                ("network-resource-type", vec!["pcx"]),
+                ("tag:Team", vec!["net"]),
+            ],
+            sorted(&[&peering]),
+        ),
+        (
+            "two filters, only one of them holding",
+            vec![
+                ("network-resource-type", vec!["natgw"]),
+                ("showback-enabled", vec!["false"]),
+            ],
+            Vec::new(),
+        ),
+        (
+            "three filters, every one of them holding",
+            vec![
+                ("managed-by", vec!["account"]),
+                ("showback-enabled", vec!["true"]),
+                ("tag-key", vec!["Team"]),
+            ],
+            sorted(&[&natgw, &peering]),
+        ),
+        (
+            "one filter whose values between them cover every policy",
+            vec![("showback-enabled", vec!["false", "true"])],
+            sorted(&[&natgw, &instance, &peering]),
+        ),
+        (
+            "a tag value beside the resource type that carries it",
+            vec![
+                ("tag-value", vec!["cost"]),
+                ("network-resource-type", vec!["ec2"]),
+            ],
+            sorted(&[&instance]),
+        ),
+        (
+            "the same tag value beside a resource type that does not carry it",
+            vec![
+                ("tag-value", vec!["cost"]),
+                ("network-resource-type", vec!["pcx"]),
+            ],
+            Vec::new(),
+        ),
+    ];
+    for (case, entries, expected) in rows {
+        let params = filter_params(&entries);
+        let reported = described_ids(&router, case, &params).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?} on the filters {entries:?}: expected {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn named_ids_narrow_with_the_filters_and_the_read_changes_nothing() {
+    let router = emulator();
+    let natgw = create_policy_of(&router, "a NAT gateway policy", "natgw", None, &[]).await;
+    let instance = create_policy_of(&router, "an EC2 instance policy", "ec2", None, &[]).await;
+
+    // The ids the request names and the filters it names narrow the SAME answer: a policy is
+    // reported only when it is among the ids and every filter holds for it.
+    let mut params = vec![
+        param("FcaPolicyIds.1", &natgw),
+        param("FcaPolicyIds.2", &instance),
+    ];
+    params.extend(filter_params(&[("network-resource-type", vec!["ec2"])]));
+    let case = "two ids narrowed to one resource type";
+    let reported = described_ids(&router, case, &params).await;
+    assert_eq!(
+        reported,
+        vec![instance.clone()],
+        "case {case:?}: expected only the EC2 instance policy, got {reported:?}"
+    );
+
+    // An id that RESOLVES but whose policy a filter excludes selects nothing, and is no refusal:
+    // the id check is about whether the account holds that policy, not about the filters.
+    let mut params = vec![param("FcaPolicyIds.1", &natgw)];
+    params.extend(filter_params(&[("network-resource-type", vec!["pcx"])]));
+    let case = "one id the filters exclude";
+    let reported = described_ids(&router, case, &params).await;
+    assert!(
+        reported.is_empty(),
+        "case {case:?}: expected no policy reported, got {reported:?}"
+    );
+
+    // The read reports the store without changing it, so the same request answers the same way
+    // however often it is made.
+    let mut expected = vec![natgw, instance];
+    expected.sort();
+    let first = described_ids(&router, "every policy", &[]).await;
+    assert_eq!(
+        first, expected,
+        "case \"every policy\": expected {expected:?}, got {first:?}"
+    );
+    let again = described_ids(&router, "every policy, read again", &[]).await;
+    assert_eq!(
+        again, first,
+        "case \"every policy, read again\": a read may not change what a later caller sees, \
+         expected {first:?}, got {again:?}"
     );
 }

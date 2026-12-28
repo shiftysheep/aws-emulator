@@ -15,8 +15,9 @@
 //! available, the owning project must be one of that domain's, and "the name must be
 //! unique within the domain".
 //!
-//! `createdBy`/`firstRevisionCreatedBy` are the DataZone user this emulator attributes
-//! every call to (`crate::state::caller_user_id`), not anything the request body carries. A
+//! `createdBy`/`firstRevisionCreatedBy` are the DataZone user the calling PRINCIPAL is in
+//! this domain (`crate::state::ComAmazonawsDatazoneDatazoneState::acting_user_id`), not
+//! anything the request body carries. A
 //! created product is at revision one and owes the clock no transition: `CREATED` is the
 //! status the model declares as the member's default, and a product's metadata is stored by
 //! the call that creates it.
@@ -201,12 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            absent_data_product_item, caller_user_id, name_conflict_message, now_ms,
+            absent_data_product_item, acting_identity_arn, name_conflict_message, now_ms,
             stored_data_product_items, stored_forms, DataProduct, DataProductRevisionRecord,
             ResourceKind, API_TYPE_NAME_DATA_PRODUCT, DATA_PRODUCT_STATUS_CREATED,
             DOMAIN_STATUS_AVAILABLE, FIRST_REVISION_NUMBER, MAX_DATA_PRODUCTS_PER_DOMAIN,
         };
-        let _ = ctx;
+
+        // WHO is calling, resolved before this service's own store is locked: that answer
+        // lives in the token service's and IAM's stores.
+        let acting_identity = acting_identity_arn(&*self.engine, ctx);
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateDataProductErrorModeled::InternalServerException(InternalServerException {
@@ -332,6 +336,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
+        // The DataZone user this create is attributed to: the profile the domain holds for the
+        // principal creating the product, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
         // A created data product IS its own first revision, made by the caller at this
         // instant.
         let first_revision = DataProductRevisionRecord {
@@ -342,7 +349,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             forms,
             items,
             status: DATA_PRODUCT_STATUS_CREATED.to_string(),
-            created_by: caller_user_id(),
+            created_by,
             created_at_ms: now,
             client_token: input.client_token,
         };

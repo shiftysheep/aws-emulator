@@ -889,12 +889,32 @@ async fn a_patch_this_operation_cannot_apply_is_refused_and_changes_nothing() {
 #[tokio::test]
 async fn an_id_no_stored_plan_answers_to_is_the_modelled_not_found() {
     let gateway = Gateway::new();
-    let stored = baseline(
+    // A usage plan's id is DRAWN from lowercase alphanumerics, so a draw can come out with
+    // no letter in it at all — and then the "stored id upper-cased" row below upper-cases to
+    // the stored id itself, which is a FOUND plan rather than a near miss, and the row
+    // asserts the opposite of what it means. Draw again until the id carries a letter, which
+    // the first draw almost always does; the bound is there so a minter that can only draw
+    // digits fails this test instead of spinning.
+    let mut stored = baseline(
         &gateway,
         "the stored plan",
         json!({ "name": "plan-stored", "description": "the stored plan" }),
     )
     .await;
+    let mut draws = 1;
+    while stored.to_uppercase() == stored {
+        assert!(
+            draws < 8,
+            "no minted usage plan id carried a letter in {draws} draws: {stored:?}"
+        );
+        stored = baseline(
+            &gateway,
+            "the stored plan",
+            json!({ "name": "plan-stored", "description": "the stored plan" }),
+        )
+        .await;
+        draws += 1;
+    }
     let operations = vec![replace("/name", "never applied")];
 
     // Rows differ along the form of the id: an id of the shape this service mints, a

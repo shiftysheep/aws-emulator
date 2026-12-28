@@ -417,14 +417,20 @@ fn resolves_to_a_scanned_package(component: &ScannedComponent) -> bool {
 /// duplicate of that entry, and a first occurrence never is one, so skipping
 /// the duplicates still rules on every distinct package the document carries.
 ///
-/// The coordinate is folded exactly as the advisory lookup folds it
-/// ([`crate::state::lookup_key`]) with the resolved release beside it, so two
-/// entries are one package here exactly when the lookup would read them as one.
+/// The coordinate is folded exactly as the advisory lookup folds it — its
+/// ecosystem, distribution and name through [`crate::state::lookup_key`] and
+/// its release through [`crate::state::release_key`], the same reduction
+/// [`crate::state::version_in_range`] matches an advisory's bounds against — so
+/// two entries are one package here exactly when the lookup would read them as
+/// one. A release an SBOM spells with a `v` prefix, a Debian epoch or a
+/// distribution release suffix is therefore the release it decorates, since the
+/// lookup matches it against the identical advisory set.
 /// The returned refs are the ones this scan ASSIGNED
 /// ([`ScannedComponent::bom_ref`]), which is how every other per-component
 /// decision of the report names a component.
 fn duplicate_component_refs(components: &[ScannedComponent]) -> BTreeSet<String> {
-    let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+    let mut seen: BTreeSet<(String, String, String, crate::state::ResolvedRelease)> =
+        BTreeSet::new();
     let mut duplicates: BTreeSet<String> = BTreeSet::new();
     for component in components {
         let (package_type, distribution, package_name) = crate::state::lookup_key(
@@ -436,7 +442,7 @@ fn duplicate_component_refs(components: &[ScannedComponent]) -> BTreeSet<String>
             package_type,
             distribution,
             package_name,
-            component.version.clone(),
+            crate::state::release_key(&component.version),
         );
         if !seen.insert(coordinate) {
             duplicates.insert(component.bom_ref.clone());
@@ -1039,6 +1045,35 @@ fn append_array(
     Ok(())
 }
 
+/// The value a submitted member carries, read as the type that member may
+/// hold: `None` when the object states no value there, `Some` when `read`
+/// yields a value off what it carries, and a refusal naming the member when it
+/// carries a value of another JSON type.
+///
+/// The ONE place the decision every `submitted_*` accessor takes BEFORE it
+/// looks at the type it accepts is stated: a member that is absent, or present
+/// as the JSON literal `null`, states NO VALUE and is read exactly as an absent
+/// member is; a value of any JSON type other than the one that member may hold
+/// is refused [`SbomDefect::InvalidValue`], naming the member it was found at.
+/// The accessors differ only in which value `read` accepts — an array
+/// ([`submitted_array`]), an object ([`submitted_object`]), a string
+/// ([`submitted_string`]), an integral number ([`submitted_bom_version`]) or
+/// either of the two forms CycloneDX allows a `metadata.tools`
+/// ([`submitted_tools`]) — so no two of them can disagree about what states no
+/// value, or about which member a refusal names.
+fn submitted_member<'o, T>(
+    object: &'o Map<String, Value>,
+    member: &'static str,
+    read: impl FnOnce(&'o Value) -> Option<T>,
+) -> Result<Option<T>, ScanSbomError> {
+    match object.get(member) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => read(value)
+            .map(Some)
+            .ok_or_else(|| invalid(SbomDefect::InvalidValue(member))),
+    }
+}
+
 /// The array a submitted member carries, `None` when the object states none,
 /// or a refusal when the member is present and is not an array.
 ///
@@ -1051,17 +1086,14 @@ fn append_array(
 /// refused for the member it is rather than reported with a member of a type no
 /// consumer of a CycloneDX document can read.
 ///
-/// A member present as `null` states no value, which is read as absent exactly
-/// as an absent member is.
+/// What states no value, and how a value of another type is refused, is
+/// [`submitted_member`]'s decision; this accessor states only that an array is
+/// the value.
 fn submitted_array<'o>(
     object: &'o Map<String, Value>,
     member: &'static str,
 ) -> Result<Option<&'o Vec<Value>>, ScanSbomError> {
-    match object.get(member) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(values)) => Ok(Some(values)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
-    }
+    submitted_member(object, member, Value::as_array)
 }
 
 /// The object a submitted member carries, `None` when the object states none,
@@ -1075,17 +1107,14 @@ fn submitted_array<'o>(
 /// member it is rather than reported with a member of a type no consumer of a
 /// CycloneDX document can read.
 ///
-/// A member present as `null` states no value, which is read as absent exactly
-/// as an absent member is.
+/// What states no value, and how a value of another type is refused, is
+/// [`submitted_member`]'s decision; this accessor states only that an object is
+/// the value.
 fn submitted_object<'o>(
     object: &'o Map<String, Value>,
     member: &'static str,
 ) -> Result<Option<&'o Map<String, Value>>, ScanSbomError> {
-    match object.get(member) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(value)) => Ok(Some(value)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
-    }
+    submitted_member(object, member, Value::as_object)
 }
 
 /// The submitted `metadata`, `None` when the document carries none, or a
@@ -1147,22 +1176,22 @@ enum SubmittedTools<'d> {
 /// them holds a copy of it. The MEMBERS of an accepted entry are read by the
 /// same rule one level down, where [`tool_component`] reads them through the
 /// accessors that state the types CycloneDX allows them.
+///
+/// What states no value — here [`SubmittedTools::Absent`] — and how a value of
+/// another type is refused, is [`submitted_member`]'s decision; this accessor
+/// states only that either of the two forms is the value, and an array ENTRY
+/// that is not a tool object is a value the member cannot hold.
 fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, ScanSbomError> {
-    match metadata.get("tools") {
-        None | Some(Value::Null) => Ok(SubmittedTools::Absent),
-        Some(Value::Object(tools)) => Ok(SubmittedTools::Object(tools)),
-        Some(Value::Array(entries)) => Ok(SubmittedTools::Entries(
-            entries
-                .iter()
-                .map(|entry| {
-                    entry
-                        .as_object()
-                        .ok_or_else(|| invalid(SbomDefect::InvalidValue("tools")))
-                })
-                .collect::<Result<Vec<&Map<String, Value>>, ScanSbomError>>()?,
-        )),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("tools"))),
-    }
+    let submitted = submitted_member(metadata, "tools", |value| match value {
+        Value::Object(tools) => Some(SubmittedTools::Object(tools)),
+        Value::Array(entries) => entries
+            .iter()
+            .map(Value::as_object)
+            .collect::<Option<Vec<&Map<String, Value>>>>()
+            .map(SubmittedTools::Entries),
+        _ => None,
+    })?;
+    Ok(submitted.unwrap_or(SubmittedTools::Absent))
 }
 
 /// The `services` array of a submitted 1.5 `metadata.tools`, `None` when it
@@ -1208,17 +1237,14 @@ fn submitted_vulnerabilities(
 /// and an unreadable `bom-ref` would escape the uniqueness rule the
 /// specification states for it.
 ///
-/// A member present as `null` states no value, which is read as absent exactly
-/// as an absent member is.
+/// What states no value, and how a value of another type is refused, is
+/// [`submitted_member`]'s decision; this accessor states only that a string is
+/// the value.
 fn submitted_string<'o>(
     object: &'o Map<String, Value>,
     member: &'static str,
 ) -> Result<Option<&'o str>, ScanSbomError> {
-    match object.get(member) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
-    }
+    submitted_member(object, member, Value::as_str)
 }
 
 /// The submitted `serialNumber`, `None` when the document carries none, or a
@@ -1247,17 +1273,18 @@ fn submitted_serial_number(document: &Map<String, Value>) -> Result<Option<&str>
 /// the report cannot carry as the integer the schema declares is not one this
 /// member can hold either — `1.0` and `1e3` are refused beside `1.5`.
 ///
-/// A member present as `null` states no value, which is read as absent exactly
-/// as an absent member is — so the report stamps the schema default over it
-/// rather than carrying a revision number the caller never asked for.
+/// What states no value, and how a value of another type is refused, is
+/// [`submitted_member`]'s decision; this accessor states only that an integral
+/// number is the value — so a document stating none has the schema's own
+/// default stamped over it rather than carrying a revision number the caller
+/// never asked for.
 fn submitted_bom_version(
     document: &Map<String, Value>,
 ) -> Result<Option<&serde_json::Number>, ScanSbomError> {
-    match document.get("version") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => Ok(Some(number)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("version"))),
-    }
+    submitted_member(document, "version", |value| match value {
+        Value::Number(number) if number.is_i64() || number.is_u64() => Some(number),
+        _ => None,
+    })
 }
 
 /// Refuse a submitted document that carries one of the members the report is

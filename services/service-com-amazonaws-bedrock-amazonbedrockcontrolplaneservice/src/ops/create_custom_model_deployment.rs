@@ -208,7 +208,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // `@idempotencyToken`: a replay answers with what the first request minted.
+        // The request this `@idempotencyToken` is bound to: every member a create of this
+        // deployment acts on, each named as the API names it
+        // ([`crate::state::create_request_bindings`]).
+        let bound_members = vec![
+            crate::state::token_member("modelDeploymentName", &input.model_deployment_name),
+            crate::state::token_member("modelArn", &input.model_arn),
+            crate::state::token_member("description", &input.description),
+            crate::state::token_member("tags", &input.tags),
+        ];
+
+        // A token already bound to ANOTHER request asks for a deployment this token has not
+        // been used for, so it is refused rather than answered with the deployment the first
+        // request minted; a token whose deployment is gone names none, so it is bound to
+        // nothing and mints again. This operation models no `ConflictException`
+        // (`smithy_query(query="operation",operation="CreateCustomModelDeployment")`), so the
+        // refusal is the modelled `ValidationException` worded about the token, as
+        // `CreatePromptRouter` words it
+        // ([`crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS`]).
+        //
+        // `@idempotencyToken`: a replay of the request the token was bound to answers with what
+        // the first request minted.
         let replayed = input
             .client_request_token
             .as_ref()
@@ -220,6 +240,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
         if let Some(minted) = replayed {
             if store.custom_model_deployments.contains_key(&minted) {
+                if store
+                    .create_request_bindings
+                    .changed_members(
+                        Self::NAME,
+                        &region,
+                        input.client_request_token.as_deref(),
+                        &bound_members,
+                    )
+                    .is_some()
+                {
+                    return Err(CreateCustomModelDeploymentErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                crate::state::CLIENT_TOKEN_USED_WITH_OTHER_PARAMETERS.to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
                 return Ok(CreateCustomModelDeploymentOutput {
                     custom_model_deployment_arn: minted,
                 });
@@ -314,7 +353,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .custom_model_deployment_create_tokens
-                .insert((region.clone(), token), arn.clone());
+                .insert((region.clone(), token.clone()), arn.clone());
+            // And the request that token now answers for, so a later create carrying it with
+            // other content is told the token is already bound.
+            store
+                .create_request_bindings
+                .bind(Self::NAME, &region, Some(&token), bound_members);
         }
         store
             .custom_model_deployment_names

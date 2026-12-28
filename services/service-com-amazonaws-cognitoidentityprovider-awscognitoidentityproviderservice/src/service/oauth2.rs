@@ -612,19 +612,37 @@ fn token(
     let Some(grant) = field(fields, GRANT_TYPE_FIELD) else {
         return error(400, INVALID_REQUEST);
     };
+    // What this exchange was made from, which the session the tokens it mints belong to is
+    // reported as last active from ([`crate::state::SessionActivity`]).
+    let activity = crate::state::SessionActivity::of(
+        req.headers().get(crate::state::USER_AGENT_HEADER),
+        req.headers().get(crate::state::FORWARDED_FOR_HEADER),
+    );
     match grant {
-        REFRESH_TOKEN_GRANT => {
-            refresh_grant(state, user_pool_id, &client_id, fields, credentials, now)
-        }
+        REFRESH_TOKEN_GRANT => refresh_grant(
+            state,
+            user_pool_id,
+            &client_id,
+            fields,
+            credentials,
+            now,
+            &activity,
+        ),
         CLIENT_CREDENTIALS_GRANT => {
             client_credentials_grant(state, user_pool_id, &client_id, fields, now)
         }
         // The code a pool's hosted sign-in pages handed this app client
         // ([`crate::service::hosted_ui`]), exchanged for the tokens of the sign-in that
         // authorized it.
-        AUTHORIZATION_CODE_GRANT => {
-            authorization_code_grant(state, user_pool_id, &client_id, fields, credentials, now)
-        }
+        AUTHORIZATION_CODE_GRANT => authorization_code_grant(
+            state,
+            user_pool_id,
+            &client_id,
+            fields,
+            credentials,
+            now,
+            &activity,
+        ),
         _ => error(400, UNSUPPORTED_GRANT_TYPE),
     }
 }
@@ -652,6 +670,7 @@ fn authorization_code_grant(
     fields: &[(String, String)],
     credentials: &::emulator_server::CredentialStore,
     now: ::std::time::SystemTime,
+    activity: &crate::state::SessionActivity,
 ) -> RtResponse {
     let Some(code) = field(fields, CODE_FIELD) else {
         return error(400, INVALID_REQUEST);
@@ -701,7 +720,8 @@ fn authorization_code_grant(
     if !crate::state::proof_key_satisfied(&granted, field(fields, CODE_VERIFIER_FIELD)) {
         return error(400, INVALID_GRANT);
     }
-    let Some(result) = state.issue_authorized_code_tokens(&granted, now, credentials) else {
+    let Some(result) = state.issue_authorized_code_tokens(&granted, now, credentials, activity)
+    else {
         return error(400, INVALID_GRANT);
     };
     let mut answered = ::serde_json::Map::new();
@@ -749,6 +769,7 @@ fn refresh_grant(
     fields: &[(String, String)],
     credentials: &::emulator_server::CredentialStore,
     now: ::std::time::SystemTime,
+    activity: &crate::state::SessionActivity,
 ) -> RtResponse {
     let Some(refresh_token) = field(fields, REFRESH_TOKEN_FIELD) else {
         return described_error(400, INVALID_REQUEST, INVALID_REFRESH_TOKEN_DESCRIPTION);
@@ -797,6 +818,7 @@ fn refresh_grant(
                 refresh_token,
                 credentials,
                 &overrides,
+                activity,
             )
         }
         None => state.refresh_tokens(
@@ -806,6 +828,7 @@ fn refresh_grant(
             now,
             refresh_token,
             &overrides,
+            activity,
         ),
     };
     let Some(result) = result else {

@@ -4,9 +4,10 @@
 //! will serve, and the refusals that follow from them.
 //!
 //! Each read that takes a `[StartTime, EndTime]` window publishes the widest
-//! window it serves, and how far ahead of the clock its `EndTime` may reach;
-//! a request outside either bound is refused rather than answered over part
-//! of it, because a client that must cut a long range into slices has to
+//! window it serves, how far ahead of the clock its `EndTime` may reach, and —
+//! where the service states one — how far BACK a bound of it may point;
+//! a request outside any of those bounds is refused rather than answered over
+//! part of it, because a client that must cut a long range into slices has to
 //! learn the bound from the service. The aggregated statistics read publishes
 //! the aggregation PERIODS it serves the same way.
 //!
@@ -81,6 +82,49 @@ pub fn validate_window_end_ahead(end: f64, now: f64, max_minutes: i64) -> Result
 #[must_use]
 pub fn window_too_far_ahead_message(max_minutes: i64) -> String {
     format!("End time cannot be later than {max_minutes} minutes in the future")
+}
+
+/// How far back the insight reads look, in whole days.
+///
+/// The bound the service publishes on the window members of the reads that
+/// report insights: "the start time can't be more than 30 days old"
+/// (`smithy_query(query="doc",shape="GetInsightSummariesRequest",member="StartTime")`,
+/// and the same sentence on its `EndTime` and on
+/// `GetInsightImpactGraphRequest$StartTime`). A bound older than this names an
+/// interval the service does not search, so the request is refused rather than
+/// answered over a period nothing was looked at in.
+pub const MAX_INSIGHT_LOOKBACK_DAYS: i64 = 30;
+
+/// How many seconds one day is, for a bound stated in days.
+const SECONDS_PER_DAY: f64 = 24.0 * 60.0 * 60.0;
+
+/// Whether the instant a window member names is inside the `max_days` a read
+/// looks back over.
+///
+/// `member` is the member being judged, which the refusal names; `Err` carries
+/// that refusal's message, which the calling operation lifts into its own
+/// modelled client-input error. A bound at or after the horizon passes, so the
+/// oldest window the read serves is the one beginning exactly `max_days` ago.
+pub fn validate_window_lookback(
+    member: &str,
+    at: f64,
+    now: f64,
+    max_days: i64,
+) -> Result<(), String> {
+    #[allow(clippy::cast_precision_loss)]
+    let lookback = max_days as f64 * SECONDS_PER_DAY;
+    if at < now - lookback {
+        return Err(window_too_old_message(member, max_days));
+    }
+    Ok(())
+}
+
+/// The refusal for a window bound older than the `max_days` a read looks back
+/// over: fixed text naming the member at fault and that bound, and nothing from
+/// the request.
+#[must_use]
+pub fn window_too_old_message(member: &str, max_days: i64) -> String {
+    format!("{member} parameter cannot be earlier than {max_days} days ago")
 }
 
 /// The aggregation periods `GetTimeSeriesServiceStatistics` serves, in seconds:

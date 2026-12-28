@@ -5,39 +5,38 @@
 //!
 //! The rule pinned here:
 //!
-//! > a `DeleteTable` is admitted for every table that stands under the name: the delete
-//! > DISCARDS the table rather than changing it, so the span this emulator holds a freshly
-//! > created table `CREATING` in — its stand-in for provisioning the recorded service
-//! > finishes inside the create call's own round trip — governs what the table REPORTS and
-//! > not whether its removal is admitted. The call answers 200 with a `TableDescription`
-//! > whose `TableStatus` is `DELETING`, and the name is released once the removal falls due,
-//! > from when `DescribeTable` answers `ResourceNotFoundException`. The refusals a delete
-//! > does carry are the ones about the delete itself rather than about the creation: an
-//! > unknown name is `ResourceNotFoundException`, a deletion already accepted is
-//! > `ResourceInUseException`, and a table whose deletion protection is on is refused
-//! > whatever its status.
+//! > a `DeleteTable` issued while the table it names is still `CREATING` is REFUSED with the
+//! > `ResourceInUseException` the operation's own model declares for exactly that state —
+//! > "You tried to delete a table currently in the CREATING state" (that shape's doc) — at
+//! > HTTP 400, carrying the sentence this service words an in-use table with: the fixed
+//! > `Attempt to change a resource which is still in use: Table is being created: ` followed
+//! > by the `TableName` the request carried. The refusal writes nothing, so the creation goes
+//! > on: the table still reports `CREATING`, settles to `ACTIVE` on its own, and the delete
+//! > issued once it has settled is accepted with `TableStatus` `DELETING`, after which the
+//! > name is released. A deletion already accepted is the same in-use conflict, worded
+//! > `Table is being deleted: <name>`, and the refusals a delete carries for its own sake —
+//! > an unknown name, a table protected against deletion — are unchanged.
 //!
-//! Why it matters: a teardown is unconditional for clients. A test fixture, a
-//! CloudFormation/CDK destroy or any resource manager that deletes the tables it created
-//! issues the delete straight after the create, and a refusal there leaves the name
-//! occupied for good.
+//! Why it matters: a client that races a cleanup or a redeploy against a create relies on the
+//! in-use class to learn that the table is still being provisioned and to retry once it is
+//! `ACTIVE`. Accepting that delete tears the table down mid-create, which is destructive and
+//! leaves the caller no way to tell an in-flight create from a finished one.
 //!
 //! What this adds to the suites beside it:
 //! `tests/all/transient_table_status_gates_the_control_plane.rs` pins which control-plane
-//! calls the transient statuses DO gate, and
-//! `tests/all/creating_table_window_is_readable.rs` the sentence each of those refusals
-//! carries; what is asserted here is that the delete is NOT one of them, and that everything
-//! downstream of an accepted delete — the released name, the reusable name, the retained
-//! refusals — follows.
+//! calls the transient statuses gate and the error class each answers; what is asserted here
+//! is the SENTENCE each `DeleteTable` refusal carries, that the refused call leaves the
+//! creation running, and that everything downstream of an accepted delete — the released
+//! name, the reusable name, the retained refusals — follows.
 //!
 //! Rules are asserted over a SET of inputs: the shape of the table the delete is issued
 //! against (on-demand with one partition key, the on-demand pair held warm, provisioned with
 //! a sort key and a global secondary index, and a local secondary index), each driven
-//! through the whole create-delete-recreate cycle. Nothing here sleeps for a span or asserts
-//! on elapsed time: a row is asserted on only while the reader still reports the window it
-//! was made in, and every terminal state is reached by the harness's bounded poll. Every
-//! request goes over the wire through the same `MultiServiceRouter` the emulator's front
-//! doors use.
+//! through the whole create-refuse-settle-delete-recreate cycle. Nothing here sleeps for a
+//! span or asserts on elapsed time: a row is asserted on only while the reader still reports
+//! the window it was made in, and every terminal state is reached by the harness's bounded
+//! poll. Every request goes over the wire through the same `MultiServiceRouter` the
+//! emulator's front doors use.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -52,6 +51,26 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// the create and the delete is not a defect — it only means that row proved the settled
 /// case instead of the one it is about.
 const ATTEMPTS: usize = 5;
+
+/// The error class `DeleteTable` declares for a table the service is already working on
+/// (`smithy_query(query="operation",operation="DeleteTable")` lists it beside
+/// `ResourceNotFoundException`), written out here so the case pins the code a client
+/// branches on.
+const RESOURCE_IN_USE: &str = "ResourceInUseException";
+
+/// The fixed part of the sentence this service words an in-use table with, written out
+/// rather than borrowed from the crate for the same reason.
+const IN_USE_PREFIX: &str = "Attempt to change a resource which is still in use: ";
+
+/// The whole sentence a delete of the table `name`, still being created, is refused with.
+fn being_created_message(name: &str) -> String {
+    format!("{IN_USE_PREFIX}Table is being created: {name}")
+}
+
+/// The whole sentence a SECOND delete of the table `name` is refused with.
+fn being_deleted_message(name: &str) -> String {
+    format!("{IN_USE_PREFIX}Table is being deleted: {name}")
+}
 
 /// One shape of table the rule is driven over.
 struct Shape {
@@ -162,10 +181,10 @@ async fn reported_status(router: &MultiServiceRouter, case: &str, name: &str) ->
 }
 
 #[tokio::test]
-async fn a_table_still_being_created_is_deleted_rather_than_refused() {
+async fn a_table_still_being_created_refuses_its_delete_and_goes_on_being_created() {
     for shape in shapes() {
         let case = shape.case;
-        let mut accepted: Option<(String, Value)> = None;
+        let mut refused: Option<(String, MultiServiceRouter, Value)> = None;
         for attempt in 1..=ATTEMPTS {
             let router = emulator();
             let name = format!("DeletedWhileCreating{attempt}");
@@ -187,46 +206,59 @@ async fn a_table_still_being_created_is_deleted_rather_than_refused() {
             let (status, answered) =
                 call(&router, "DeleteTable", json!({"TableName": &name})).await;
             // The row is asserted on only where the clock had not settled the creation by
-            // the time the delete was answered: a settled table's delete is served too, so
-            // such a row would prove the other case.
+            // the time the delete was answered: a settled table's delete IS served, so such
+            // a row would prove the other case.
             if span_opened.elapsed() >= STATUS_TRANSITION {
                 continue;
             }
             assert_eq!(
-                (status, answered["TableDescription"]["TableStatus"].clone()),
-                (200, json!("DELETING")),
+                (status, error_code(&answered), message(&answered)),
+                (400, RESOURCE_IN_USE.to_string(), being_created_message(&name)),
                 "case {case}: the delete of the table {name} still being created must be \
-                 accepted with TableStatus DELETING, got {status} with {answered}"
+                 refused as still in use, got {status} with {answered}"
             );
-            accepted = Some((name, answered));
+            refused = Some((name, router, answered));
             break;
         }
 
-        let (name, answered) = accepted.unwrap_or_else(|| {
+        let (name, router, answered) = refused.unwrap_or_else(|| {
             panic!(
                 "case {case}: the creating window never held for the delete in {ATTEMPTS} \
                  fresh tables"
             )
         });
+        assert!(
+            answered.get("TableDescription").is_none(),
+            "case {case}: a refused delete reports no TableDescription, got {answered}"
+        );
+        // The refusal wrote nothing: the creation the delete would have cancelled runs to
+        // its end, and the settled table's own delete is then accepted.
+        let settled = describe_when_active(&router, case, &name).await;
         assert_eq!(
-            answered["TableDescription"]["TableName"],
-            json!(&name),
-            "case {case}: the accepted delete describes the table it was issued against, got \
-             {answered}"
+            settled["TableStatus"],
+            json!("ACTIVE"),
+            "case {case}: the refused delete must leave the creation running, got {settled}"
+        );
+        let accepted = ok(&router, "DeleteTable", json!({"TableName": &name})).await;
+        assert_eq!(
+            accepted["TableDescription"]["TableStatus"],
+            json!("DELETING"),
+            "case {case}: the settled table's delete must be accepted, got {accepted}"
         );
     }
 }
 
 #[tokio::test]
-async fn the_name_a_delete_inside_the_creating_window_took_is_released_and_reusable() {
-    // What follows an accepted delete, whichever window it landed in: the removal falls due
-    // on its own, the reader then answers the not-found AWS words for a name nothing stands
-    // under, and the name is free for a table with a different schema.
+async fn the_name_a_delete_of_a_settled_table_took_is_released_and_reusable() {
+    // What follows an accepted delete: the removal falls due on its own, the reader then
+    // answers the not-found AWS words for a name nothing stands under, and the name is free
+    // for a table with a different schema.
     for (position, shape) in shapes().into_iter().enumerate() {
         let case = shape.case;
         let router = emulator();
         let name = format!("ReleasedName{position}");
         ok(&router, "CreateTable", create_body(&shape, &name)).await;
+        describe_when_active(&router, case, &name).await;
         let accepted = ok(&router, "DeleteTable", json!({"TableName": &name})).await;
         assert_eq!(
             accepted["TableDescription"]["TableStatus"],
@@ -272,10 +304,9 @@ async fn the_name_a_delete_inside_the_creating_window_took_is_released_and_reusa
 }
 
 #[tokio::test]
-async fn the_refusals_a_delete_does_carry_are_unchanged_by_the_window() {
-    // The negative controls: what admitting the delete of a table being created does NOT
-    // admit. Each row is driven while a table of that shape is still being created, so the
-    // window is never what decided the answer.
+async fn the_other_refusals_a_delete_carries_are_unchanged() {
+    // The rest of the delete's admission rules, each driven on its own table so the status
+    // the table is in is never what decided the answer.
     for (position, shape) in shapes().into_iter().enumerate() {
         let case = shape.case;
         let router = emulator();
@@ -298,12 +329,13 @@ async fn the_refusals_a_delete_does_carry_are_unchanged_by_the_window() {
              {missing}"
         );
 
-        // Deletion protection stands in the way whatever the table's status is: the flag is
-        // set at creation, so the refusal below is answered for a table being created too.
+        // Deletion protection stands in the way of a settled table's delete: the flag is set
+        // at creation, and clearing it is what the caller has to do first.
         let protected = format!("Protected{position}");
         let mut body = create_body(&shape, &protected);
         body["DeletionProtectionEnabled"] = json!(true);
         ok(&router, "CreateTable", body).await;
+        describe_when_active(&router, case, &protected).await;
         let (status, refused) =
             call(&router, "DeleteTable", json!({"TableName": &protected})).await;
         assert_eq!(
@@ -321,18 +353,12 @@ async fn the_refusals_a_delete_does_carry_are_unchanged_by_the_window() {
         // first, which is the in-use class a client serialises on.
         let twice = format!("DeletedTwice{position}");
         ok(&router, "CreateTable", create_body(&shape, &twice)).await;
+        describe_when_active(&router, case, &twice).await;
         ok(&router, "DeleteTable", json!({"TableName": &twice})).await;
         let (status, again) = call(&router, "DeleteTable", json!({"TableName": &twice})).await;
         assert_eq!(
             (status, error_code(&again), message(&again)),
-            (
-                400,
-                "ResourceInUseException".to_string(),
-                format!(
-                    "Attempt to change a resource which is still in use: Table is being \
-                     deleted: {twice}"
-                ),
-            ),
+            (400, RESOURCE_IN_USE.to_string(), being_deleted_message(&twice)),
             "case {case}: a second delete must conflict, got {status} with {again}"
         );
     }

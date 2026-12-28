@@ -179,36 +179,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetPolicyErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the policy store is unavailable".to_string()),
             })
         })?;
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // A policy, or the engine holding it, whose deletion the clock has
-        // already made due is gone before this read looks for it: the removal was
-        // owed at this instant whether or not anybody called, so the read
-        // materialises it rather than reporting a policy that no longer exists.
-        store.expire_deleted_policy_engines_and_policies(now);
+        let (output, fenced) = {
+            let mut store = state.lock();
+            // A policy, or the engine holding it, whose deletion the clock has
+            // already made due is gone before this read looks for it: the removal was
+            // owed at this instant whether or not anybody called, so the read
+            // materialises it rather than reporting a policy that no longer exists.
+            store.expire_deleted_policy_engines_and_policies(now);
 
-        // This route is addressed to the POLICY; the engine id in the path only
-        // routes the lookup to the engine that evaluates it. So a path that does
-        // not resolve is the modelled 404 for the POLICY, named by the `policyId`
-        // the request asked for — including when the path's engine id names no
-        // engine either, where reporting the engine instead would name a resource
-        // this route was not asked about.
-        let record = store
-            .policy_engines
-            .get(&input.policy_engine_id)
-            .and_then(|engine| engine.policies.get(&input.policy_id))
-            .ok_or_else(|| {
-                GetPolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
-                    &input.policy_id,
-                ))
-            })?;
+            // This route is addressed to the POLICY; the engine id in the path only
+            // routes the lookup to the engine that evaluates it. So a path that does
+            // not resolve is the modelled 404 for the POLICY, named by the `policyId`
+            // the request asked for — including when the path's engine id names no
+            // engine either, where reporting the engine instead would name a resource
+            // this route was not asked about.
+            let engine = store.policy_engines.get(&input.policy_engine_id);
+            let record = engine
+                .and_then(|engine| engine.policies.get(&input.policy_id))
+                .ok_or_else(|| {
+                    GetPolicyErrorModeled::ResourceNotFoundException(
+                        crate::state::policy_not_found(&input.policy_id),
+                    )
+                })?;
+            let fenced = engine.and_then(crate::state::policy_engine_key_fence);
+            (record.get_output(now), fenced)
+        };
 
-        Ok(record.get_output(now))
+        // A policy of an engine encrypted under a CUSTOMER MANAGED key is held wrapped under
+        // that key, so reporting the policy itself — its statement and everything else this
+        // read returns — decrypts that material for the caller making the read: a caller the
+        // key no longer admits is refused here rather than served what it could not open
+        // itself. The engine's and the policy's SUMMARIES carry nothing the key wraps, so
+        // they are served whatever the key admits
+        // (`crate::state::customer_managed_key`).
+        if let Some(refused) =
+            crate::state::policy_engine_read_denial(&*self.engine, ctx, fenced).await
+        {
+            return Err(GetPolicyErrorModeled::AccessDeniedException(refused).into());
+        }
+
+        Ok(output)
     }
 }

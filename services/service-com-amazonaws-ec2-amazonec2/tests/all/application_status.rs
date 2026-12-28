@@ -81,8 +81,17 @@ async fn described(router: &MultiServiceRouter, case: &str, params: &[(String, S
 }
 
 /// Launch one instance and report its id.
+///
+/// The launch names a current-generation instance type: a Region's newest zone offers only
+/// those (the `DescribeInstanceTypeOfferings` suite asserts that rule) and these launches
+/// reach every zone, while the type EC2 defaults to is a previous generation.
 async fn launch_one(router: &MultiServiceRouter, extra: &[(String, String)]) -> String {
-    let mut params = vec![p("ImageId", AMI), p("MinCount", "1"), p("MaxCount", "1")];
+    let mut params = vec![
+        p("ImageId", AMI),
+        p("MinCount", "1"),
+        p("MaxCount", "1"),
+        p("InstanceType", "t3.micro"),
+    ];
     params.extend_from_slice(extra);
     let (status, body) = ec2_query::call(router, REGION, "RunInstances", &params).await;
     assert_eq!(
@@ -969,9 +978,13 @@ async fn pages_cover_every_instance_exactly_once() {
     }
 }
 
-/// The refusals: an id that names no instance, a malformed one, a filter name this
-/// operation does not document, a token this service did not mint, a page size outside
-/// the modelled range, and `DryRun`.
+/// The refusals: a value EC2 cannot read as an instance id, a filter name this operation
+/// does not answer, a token this service did not mint, a page size outside the modelled
+/// range, and `DryRun`.
+///
+/// An id EC2 CAN read that the account holds no instance under is not among them: this read
+/// narrows by the ids it is given rather than resolving them, which
+/// [`an_id_the_account_holds_no_instance_under_selects_nothing`] pins.
 #[tokio::test]
 async fn bad_requests_are_refused_with_the_services_own_codes() {
     let (router, _engine) = ec2_query::emulator();
@@ -986,26 +999,26 @@ async fn bad_requests_are_refused_with_the_services_own_codes() {
 
     let refusals = vec![
         Refusal {
-            label: "an instance id nothing was launched for",
-            params: vec![p("InstanceId.1", "i-0123456789abcdef0")],
-            status: 400,
-            code: "InvalidInstanceID.NotFound",
-        },
-        Refusal {
-            label: "an instance id that is not one at all",
+            label: "a value EC2 cannot read as an instance id at all",
             params: vec![p("InstanceId.1", "instance-7")],
             status: 400,
             code: "InvalidInstanceID.Malformed",
         },
         Refusal {
-            label: "a filter this operation does not document",
-            params: ec2_query::filters(&[("instance-id", &["i-0123456789abcdef0"])]),
+            label: "an id of another resource kind",
+            params: vec![p("InstanceId.1", "vol-0123456789abcdef0")],
             status: 400,
-            code: "InvalidParameterValue",
+            code: "InvalidInstanceID.Malformed",
         },
         Refusal {
-            label: "a tag filter, which this operation documents no family for",
-            params: ec2_query::filters(&[("tag:Name", &["checkout"])]),
+            label: "an unreadable id beside one the account holds",
+            params: vec![p("InstanceId.1", known.clone()), p("InstanceId.2", "i-xyz")],
+            status: 400,
+            code: "InvalidInstanceID.Malformed",
+        },
+        Refusal {
+            label: "a filter this operation does not answer",
+            params: ec2_query::filters(&[("instance-id", &["i-0123456789abcdef0"])]),
             status: 400,
             code: "InvalidParameterValue",
         },
@@ -1049,4 +1062,185 @@ async fn bad_requests_are_refused_with_the_services_own_codes() {
              got {status} with body {body}"
         );
     }
+}
+
+/// THE RULE: this read NARROWS by the instance ids it is given rather than resolving them as
+/// resources — it reports the application status the account holds for the instances named, so
+/// an id EC2 can READ as an instance id that this Region holds no instance under selects
+/// nothing and the answer is `instanceSet` present and empty.
+///
+/// The rows span what the rule generalises over: which readable id form names nothing (the long
+/// form, the retired short form, the all-zero placeholder, a long form whose digits this service
+/// never minted), how many such ids one request names, and an unknown id beside one the account
+/// DOES hold — where the known instance is still reported, so the unknown one drops a row rather
+/// than the whole answer.
+#[tokio::test]
+async fn an_id_the_account_holds_no_instance_under_selects_nothing() {
+    let (router, _engine) = ec2_query::emulator();
+    let known = launch_one(&router, &[]).await;
+
+    // Every value here is one EC2 READS as an instance id — `i-` and 8 or 17 lowercase
+    // hexadecimal digits, the two forms it publishes — and that this account holds no instance
+    // under.
+    let unknown: [&str; 4] = [
+        "i-0123456789abcdef0",
+        "i-12345678",
+        "i-00000000000000000",
+        "i-1234567890abcdef0",
+    ];
+
+    for instance_id in unknown {
+        let answer = described(&router, instance_id, &[p("InstanceId.1", instance_id)]).await;
+        assert!(
+            answer.rows.is_empty(),
+            "case {instance_id:?}: an id naming no instance selects nothing, got {:?}",
+            answer.instance_ids()
+        );
+    }
+
+    // Several such ids at once, and one beside an instance the account holds.
+    let answer = described(
+        &router,
+        "every unknown id at once",
+        &ec2_query::indexed("InstanceId", &unknown),
+    )
+    .await;
+    assert!(
+        answer.rows.is_empty(),
+        "case \"every unknown id at once\": expected no rows, got {:?}",
+        answer.instance_ids()
+    );
+
+    let mut named: Vec<&str> = unknown.to_vec();
+    named.push(known.as_str());
+    let answer = described(
+        &router,
+        "an unknown id beside a known one",
+        &ec2_query::indexed("InstanceId", &named),
+    )
+    .await;
+    assert_eq!(
+        answer.instance_ids(),
+        vec![known.clone()],
+        "case \"an unknown id beside a known one\": expected only the instance the account \
+         holds, got {:?}",
+        answer.instance_ids()
+    );
+}
+
+/// One row of the tag-filter table: the case, the `Filters` fields the request carries, and the
+/// instances that must come back.
+type TagFilterCase = (&'static str, Vec<(String, String)>, Vec<String>);
+
+/// THE RULE: a describe narrows on the MEMBERS of the record it reports, so this read answers
+/// the tag family over `InstanceApplicationStatus$Tags` — the tags of the instance the row is
+/// about — whether or not its own `Filters` documentation enumerates them.
+///
+/// The rows span the three names of that family (`tag:<key>` on one key's value, `tag-key` on
+/// the keys whatever their value, `tag-value` on the values whatever their key), a value only
+/// one instance carries, a wildcard, the wrong case, a key nothing carries, and a tag filter
+/// joined with a documented one.
+#[tokio::test]
+async fn the_tag_filter_family_selects_on_the_tags_an_instance_carries() {
+    let (router, _engine) = ec2_query::emulator();
+    let checkout = launch_one(
+        &router,
+        &[
+            p("TagSpecification.1.ResourceType", "instance"),
+            p("TagSpecification.1.Tag.1.Key", "Name"),
+            p("TagSpecification.1.Tag.1.Value", "checkout"),
+            p("TagSpecification.1.Tag.2.Key", "Team"),
+            p("TagSpecification.1.Tag.2.Value", "payments"),
+        ],
+    )
+    .await;
+    let catalogue = launch_one(
+        &router,
+        &[
+            p("TagSpecification.1.ResourceType", "instance"),
+            p("TagSpecification.1.Tag.1.Key", "Name"),
+            p("TagSpecification.1.Tag.1.Value", "catalogue"),
+        ],
+    )
+    .await;
+    let untagged = launch_one(&router, &[]).await;
+
+    // (case, the filters as sent, the instances that must come back)
+    let cases: Vec<TagFilterCase> = vec![
+        (
+            "tag:Name on the value one instance carries",
+            ec2_query::filters(&[("tag:Name", &["checkout"])]),
+            vec![checkout.clone()],
+        ),
+        (
+            "tag:Name on the value another carries",
+            ec2_query::filters(&[("tag:Name", &["catalogue"])]),
+            vec![catalogue.clone()],
+        ),
+        (
+            "tag:Name with two values, joined with an OR",
+            ec2_query::filters(&[("tag:Name", &["checkout", "catalogue"])]),
+            vec![checkout.clone(), catalogue.clone()],
+        ),
+        (
+            "tag:Name with an EC2 wildcard",
+            ec2_query::filters(&[("tag:Name", &["cat*"])]),
+            vec![catalogue.clone()],
+        ),
+        (
+            // "Filter names and values are case-sensitive" (`$Filters`).
+            "tag:Name in the wrong case",
+            ec2_query::filters(&[("tag:Name", &["CHECKOUT"])]),
+            Vec::new(),
+        ),
+        (
+            "tag:<key> for a key no instance carries",
+            ec2_query::filters(&[("tag:Phase", &["checkout"])]),
+            Vec::new(),
+        ),
+        (
+            "tag-key on a key one instance carries",
+            ec2_query::filters(&[("tag-key", &["Team"])]),
+            vec![checkout.clone()],
+        ),
+        (
+            "tag-key on a key two instances carry",
+            ec2_query::filters(&[("tag-key", &["Name"])]),
+            vec![checkout.clone(), catalogue.clone()],
+        ),
+        (
+            "tag-value whatever key it is under",
+            ec2_query::filters(&[("tag-value", &["payments"])]),
+            vec![checkout.clone()],
+        ),
+        (
+            "a tag filter and a documented filter joined with AND",
+            ec2_query::filters(&[
+                ("tag-key", &["Name"]),
+                ("status", &[APPLICATION_STATUS_NOT_APPLICABLE]),
+            ]),
+            vec![checkout.clone(), catalogue.clone()],
+        ),
+    ];
+
+    for (case, params, expected) in cases {
+        let answer = described(&router, case, &params).await;
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(
+            answer.instance_ids(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.instance_ids()
+        );
+    }
+
+    // The instance carrying no tag at all is reported when nothing narrows the answer, so the
+    // rows above are about the tags rather than about which instances exist.
+    let answer = described(&router, "no filter at all", &[]).await;
+    assert!(
+        answer.instance_ids().contains(&untagged),
+        "case \"no filter at all\": expected the untagged instance to be reported, got {:?}",
+        answer.instance_ids()
+    );
 }

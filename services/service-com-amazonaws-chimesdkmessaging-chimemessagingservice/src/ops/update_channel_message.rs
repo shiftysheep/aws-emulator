@@ -234,8 +234,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
         // A redacted message has no content left to edit, and restoring content the
-        // redaction removed would undo it.
-        if message.redacted {
+        // redaction removed would undo it — the rule
+        // [`crate::state::ChannelMessageRecord::restores_redacted_payload`] states for every
+        // path that stores a message's payload. An edit always carries `Content`, so a
+        // redacted message is never editable.
+        if message.restores_redacted_payload(
+            Some(&input.content),
+            input.metadata.as_deref(),
+            None,
+        ) {
             return Err(UpdateChannelMessageErrorModeled::ConflictException(ConflictException {
                 code: Some("Conflict".to_string()),
                 message: Some(format!(

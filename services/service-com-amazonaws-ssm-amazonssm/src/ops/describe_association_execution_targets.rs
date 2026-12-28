@@ -183,6 +183,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = associations::association_page_size(input.max_results)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
+        // "A token to start the list" is one THIS operation handed out, and what it hands out is
+        // the id of the resource the next page starts at — a managed node id
+        // ([`crate::state::managed_node_id_is_well_formed`]). A value of any other shape was
+        // issued by nobody, so it is refused before anything is selected: a forged continuation
+        // is no page of this read whatever the read would have selected.
+        let requested_token = crate::state::non_empty(input.next_token.as_deref());
+        if requested_token.is_some_and(|token| {
+            !crate::state::managed_node_id_is_well_formed(token)
+        }) {
+            return Err(unissued_next_token());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // The managed-node registrations the clock already owed were due at the same instant
@@ -218,6 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the way every other selecting read of this service answers one that matches
         // nothing. So the execution is resolved to the run it names, or to no targets at all.
         let Some(execution) = association.execution(&input.execution_id) else {
+            // ... but a token sent WITH such a read still names no target of it, and a token
+            // this read cannot resume at was not issued for it.
+            if requested_token.is_some() {
+                return Err(unissued_next_token());
+            }
             return Ok(DescribeAssociationExecutionTargetsOutput {
                 association_execution_targets: Some(Vec::new()),
                 next_token: None,
@@ -246,20 +263,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The token this operation hands out is the id of the resource the next page starts
         // at, so a token naming no target of this execution was not one of ours.
-        let start = match crate::state::non_empty(input.next_token.as_deref()) {
+        let start = match requested_token {
             None => 0,
             Some(token) => admitted
                 .iter()
                 .position(|node| node.as_str() == token)
-                .ok_or_else(|| {
-                    DescribeAssociationExecutionTargetsError::from(
-                        DescribeAssociationExecutionTargetsErrorModeled::InvalidNextToken(
-                            InvalidNextToken {
-                                message: crate::state::UNISSUED_NEXT_TOKEN,
-                            },
-                        ),
-                    )
-                })?,
+                .ok_or_else(unissued_next_token)?,
         };
 
         let page: Vec<AssociationExecutionTarget> = admitted
@@ -290,3 +299,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 // size an association read serves, and the executions those records hold — what the nodes
 // one run reached report and the one reading of a targets filter.
 use crate::state::{association_executions, associations};
+
+/// How THIS read refuses a `NextToken` it did not issue: the modelled `InvalidNextToken`
+/// ("the specified token isn't valid"), carrying the sentence this service states an unissued
+/// token with. One function, so every refusal of a token on this path is worded alike.
+fn unissued_next_token() -> DescribeAssociationExecutionTargetsError {
+    DescribeAssociationExecutionTargetsErrorModeled::InvalidNextToken(InvalidNextToken {
+        message: crate::state::UNISSUED_NEXT_TOKEN,
+    })
+    .into()
+}

@@ -256,11 +256,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             }
             // The store was not mounted, so nothing can be said about the
             // workspace or the key presented; a server fault is the only honest
-            // answer.
-            None => workspace_api::Response {
-                status: 500,
-                body: br#"{"message":"the grafana workspace store is unavailable"}"#.to_vec(),
-            },
+            // answer, worded with the one statement of that cause.
+            None => workspace_api::json(
+                500,
+                crate::state::ServerFault::StoreUnavailable.message(),
+            ),
         };
         let mut rendered = aws_smithy_runtime_api::http::Response::new(
             aws_smithy_runtime_api::http::StatusCode::try_from(response.status).unwrap_or_else(

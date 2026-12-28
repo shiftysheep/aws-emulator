@@ -35,9 +35,16 @@
 //!    pipe's role withholds that pipe's deliveries and no other's. Its rows differ along
 //!    WHICH role the pipe runs as and whether that role is the pipe's alone or shared with
 //!    another pipe, because the identity is the ROLE's and not the pipe's.
+//! 5. A delivery into a CLOUDWATCH LOGS LOG GROUP is decided on the resource its own call
+//!    acts on, which is the log STREAM the events go into rather than the group the `Target`
+//!    names — and that stream is the delivery's own to open. The two tables at the end of
+//!    this file span it: which grant lets the delivery through, and what the group then holds
+//!    (the payload, the stream and the instant each event resolves to). They share one harness
+//!    with CloudWatch Logs mounted beside pipes, IAM and Amazon SQS
+//!    ([`emulator_with_a_log_group`]), because the second is what makes the first observable.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pipes_pipes::state::execution_role::SERVICE_PRINCIPAL;
@@ -46,8 +53,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_pipes_pipes::state::pipe_state::RUNNING;
 
 use crate::pipe_data_plane::{
-    collect_at_least, counted, given_queue, receive_now, send, sqs, wait_for_counted, LOOK_AGAIN,
-    QUIET,
+    collect_at_least, counted, given_queue, receive_now, rpc, send, sqs, wait_for_counted,
+    LOOK_AGAIN, QUIET,
 };
 use crate::pipe_lifecycle::{call, Reply, REGION};
 use crate::pipe_metrics::{emulator, given_role_stating, iam, xml_text};
@@ -1232,4 +1239,565 @@ async fn a_target_policy_denying_one_pipes_role_withholds_only_that_pipes_delive
         "case {case:?}: the record the denied pipe could not deliver stays on its source, \
          which holds {left}"
     );
+}
+
+/// Pipes, Amazon SQS, IAM and CloudWatch Logs on ONE engine: the harness the log-group table
+/// below needs, because the target those rows deliver to lives in CloudWatch Logs rather than
+/// in Amazon SQS. Request authentication is off, as in every other harness of this crate.
+fn emulator_with_a_log_group() -> MultiServiceRouter {
+    let engine: std::sync::Arc<engine::InMemoryEngine> =
+        std::sync::Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(service_com_amazonaws_pipes_pipes::EmulatedService::new(
+        std::sync::Arc::clone(&engine),
+    ));
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        std::sync::Arc::clone(&engine),
+    ));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
+    );
+    router
+}
+
+/// One CloudWatch Logs call, over the same awsJson path every other RPC of this crate's tests
+/// takes.
+async fn logs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+    rpc(router, "logs", "Logs_20140328", operation, body).await
+}
+
+/// A log group called `name` holding NO stream at all, answered with the ARN a pipe names it
+/// by — read off `DescribeLogGroups` the way a client that is about to point a service at a
+/// group reads it, with any trailing `:*` stripped.
+async fn given_log_group(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let (status, created) = logs(router, "CreateLogGroup", &json!({ "logGroupName": name })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateLogGroup answered {status} {created}"
+    );
+    let (status, described) = logs(
+        router,
+        "DescribeLogGroups",
+        &json!({ "logGroupNamePrefix": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeLogGroups answered {status} {described}"
+    );
+    let arn = described["logGroups"]
+        .as_array()
+        .and_then(|groups| groups.first())
+        .and_then(|group| group["arn"].as_str())
+        .unwrap_or_else(|| panic!("case {case:?}: no log group arn in {described}"))
+        .to_string();
+    arn.strip_suffix(":*").unwrap_or(&arn).to_string()
+}
+
+/// One log event a target stream holds: the instant it carries and its message.
+#[derive(Debug, Clone)]
+struct Written {
+    at: i64,
+    message: String,
+}
+
+/// The events the stream `stream` of `group` holds, oldest first, for a reader that does not
+/// know whether that stream is there at all: a stream nothing created holds nothing, which is
+/// exactly what a row whose delivery was withheld asks about.
+async fn events_in(router: &MultiServiceRouter, group: &str, stream: &str) -> Vec<Written> {
+    let (status, answered) = logs(
+        router,
+        "GetLogEvents",
+        &json!({
+            "logGroupName": group,
+            "logStreamName": stream,
+            "startFromHead": true,
+        }),
+    )
+    .await;
+    if status != 200 {
+        return Vec::new();
+    }
+    answered["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|event| Written {
+            at: event["timestamp"].as_i64().unwrap_or_default(),
+            message: event["message"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect()
+}
+
+/// The events the stream holds once there are at least `want` of them, or everything it holds
+/// when `budget` lapses — a LOOK AGAIN until the condition holds, never a fixed pause.
+async fn waited_for_events(
+    router: &MultiServiceRouter,
+    group: &str,
+    stream: &str,
+    want: usize,
+    budget: Duration,
+) -> Vec<Written> {
+    let deadline = Instant::now() + budget;
+    loop {
+        let held = events_in(router, group, stream).await;
+        if held.len() >= want || Instant::now() >= deadline {
+            return held;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// NOW in the units a log event is stamped in: milliseconds after the epoch, which is what
+/// `PipeTargetCloudWatchLogsParameters.Timestamp` names ("the number of milliseconds after Jan
+/// 1, 1970 00:00:00 UTC").
+fn epoch_millis() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("the clock is at or after the epoch")
+            .as_millis(),
+    )
+    .expect("the instant fits the units a log event is stamped in")
+}
+
+/// One row of the log-group table: what the role is granted the log actions on, what the pipe's
+/// `CloudWatchLogsParameters` name, and what the group then holds.
+struct LogGroupRow {
+    case: &'static str,
+    /// The resource element of the statement granting the log actions, where `{group}` stands
+    /// for the row's own log group and `{other}` for another group of the same account.
+    granted_on: &'static str,
+    /// `CloudWatchLogsParameters.LogStreamName`, or `None` for a pipe that names no stream.
+    log_stream_name: Option<&'static str>,
+    /// The stream the events must go into, or `None` for the one the PIPE's own name makes.
+    read: Option<&'static str>,
+    /// Whether the delivery happens at all.
+    delivered: bool,
+}
+
+/// RULE: a pipe's delivery into a CloudWatch Logs log group is authorized on the ARN of the log
+/// STREAM its events go into — `<the group's ARN>:log-stream:<stream>` — rather than on the
+/// group its `Target` names, and that stream is the delivery's own to open. So a role granted
+/// `logs:PutLogEvents` over the group's streams delivers however the grant spells them; one
+/// granted it on the group's ARN alone, which names no stream, delivers nothing and leaves the
+/// record on its source; and a pipe whose parameters name no stream delivers into a stream
+/// called after the pipe, which nothing but the delivery created.
+///
+/// The rows differ along what the rule generalises over: how the grant names the resource (the
+/// group with everything under it, the group's streams, one stream, the group alone, another
+/// group's streams) and whether the pipe names its stream at all. Every row's group is created
+/// with NO stream, so an event a row reads got into a stream the delivery itself opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_group_delivery_is_authorized_on_the_stream_it_opens_and_writes() {
+    let rows: [LogGroupRow; 5] = [
+        LogGroupRow {
+            case: "granted-everything-under-the-group",
+            granted_on: "{group}:*",
+            log_stream_name: Some("pipe-events"),
+            read: Some("pipe-events"),
+            delivered: true,
+        },
+        LogGroupRow {
+            case: "granted-the-groups-streams-with-no-stream-named",
+            granted_on: "{group}:log-stream:*",
+            log_stream_name: None,
+            read: None,
+            delivered: true,
+        },
+        LogGroupRow {
+            case: "granted-the-one-stream-it-writes",
+            granted_on: "{group}:log-stream:pipe-events",
+            log_stream_name: Some("pipe-events"),
+            read: Some("pipe-events"),
+            delivered: true,
+        },
+        LogGroupRow {
+            case: "granted-the-group-alone",
+            granted_on: "{group}",
+            log_stream_name: Some("pipe-events"),
+            read: Some("pipe-events"),
+            delivered: false,
+        },
+        LogGroupRow {
+            case: "granted-another-groups-streams",
+            granted_on: "{other}:log-stream:*",
+            log_stream_name: Some("pipe-events"),
+            read: Some("pipe-events"),
+            delivered: false,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let router = emulator_with_a_log_group();
+        let (source_url, source_arn) = given_queue(&router, &format!("{case}-src")).await;
+        let group = format!("/aws/vendedlogs/pipes/{case}");
+        let group_arn = given_log_group(&router, case, &group).await;
+        let other_arn = given_log_group(&router, case, &format!("{group}-elsewhere")).await;
+        let granted_on = row
+            .granted_on
+            .replace("{group}", &group_arn)
+            .replace("{other}", &other_arn);
+        let role = given_role(
+            &router,
+            case,
+            &format!("{case}-role"),
+            json!([
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "sqs:ReceiveMessage",
+                        "sqs:DeleteMessage",
+                        "sqs:GetQueueAttributes",
+                    ],
+                    "Resource": source_arn,
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                    "Resource": granted_on,
+                },
+            ]),
+        )
+        .await;
+
+        let mut target_parameters = json!({ "CloudWatchLogsParameters": {} });
+        if let Some(stream) = row.log_stream_name {
+            target_parameters["CloudWatchLogsParameters"]["LogStreamName"] = json!(stream);
+        }
+        let created = call(
+            &router,
+            "POST",
+            &format!("/v1/pipes/{case}"),
+            Some(json!({
+                "Source": source_arn,
+                "Target": group_arn,
+                "RoleArn": role,
+                "DesiredState": RUNNING,
+                "SourceParameters": { "SqsQueueParameters": { "BatchSize": 1 } },
+                "TargetParameters": target_parameters,
+            })),
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe answered {} {}",
+            created.status, created.body
+        );
+
+        // The stream the events go into: the one the pipe named, or the one the PIPE's own name
+        // makes for a pipe that named none.
+        let stream = row.read.unwrap_or(case);
+        let marker = format!("{case}-record");
+        send(&router, &source_url, std::slice::from_ref(&marker)).await;
+
+        if row.delivered {
+            let written = waited_for_events(&router, &group, stream, 1, BUDGET).await;
+            assert_eq!(
+                written.len(),
+                1,
+                "case {case:?}: expected the record as one log event of {stream:?}, got \
+                 {written:?}"
+            );
+            let envelope: Value =
+                serde_json::from_str(&written[0].message).unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?}: a log event's message is not JSON ({error}): {written:?}"
+                    )
+                });
+            assert_eq!(
+                envelope["body"].as_str(),
+                Some(marker.as_str()),
+                "case {case:?}: expected the record's own body in the log event, got {envelope}"
+            );
+            let left = wait_for_held(&router, &source_url, 0, BUDGET).await;
+            assert_eq!(
+                left, 0,
+                "case {case:?}: expected the delivered record to leave the source, it holds \
+                 {left}"
+            );
+        } else {
+            // Looked at again and again across a window spanning many of the data plane's own
+            // passes, so a delivery the pipe does make is seen whenever in it it is made.
+            let quiet_until = Instant::now() + QUIET + QUIET;
+            while Instant::now() < quiet_until {
+                let written = events_in(&router, &group, stream).await;
+                assert!(
+                    written.is_empty(),
+                    "case {case:?}: expected no log event in {stream:?} for a delivery the role \
+                     does not allow, got {written:?}"
+                );
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            // A call the role may not make does not happen, so what it would have moved is
+            // still the source's.
+            let left = wait_for_held(&router, &source_url, 1, BUDGET).await;
+            assert_eq!(
+                left, 1,
+                "case {case:?}: expected the undelivered record to stay on the source, it holds \
+                 {left}"
+            );
+        }
+    }
+}
+
+/// What the `message` of one delivered log event must be.
+enum LogMessage {
+    /// The source record envelope, asserted member by member.
+    Record,
+    /// The one member the target's `InputTemplate` rendered, as `(name, value)`.
+    Rendered(&'static str, &'static str),
+}
+
+/// One record a delivery row sends and the log event the stream must hold for it.
+struct Delivered {
+    /// The `MessageBody` the row sends to the source queue.
+    body: String,
+    /// A text that occurs in the payload the target receives for THIS record and in no other
+    /// of the row, which is what tells a row's deliveries apart.
+    marker: &'static str,
+    message: LogMessage,
+    /// The instant the event must carry, for a row whose `Timestamp` names one. `None` is an
+    /// event stamped as it was delivered, asserted to be at or after the send.
+    at: Option<i64>,
+}
+
+/// One row of the delivery table: the target parameters the pipe carries, the stream the events
+/// are read from, and the records it moves.
+struct DeliveryRow {
+    case: &'static str,
+    /// `TargetParameters` as the pipe carries them.
+    target_parameters: Value,
+    /// The stream the delivered events must be read from.
+    read: &'static str,
+    records: Vec<Delivered>,
+}
+
+/// RULE: a RUNNING pipe whose `Target` names a CloudWatch Logs log group PUTS each event its
+/// target stage was handed into that group as one log event whose `message` is the payload the
+/// stage was handed — the source record envelope, or what the target's `InputTemplate` rendered
+/// from it — in the log stream `CloudWatchLogsParameters.LogStreamName` names and at the instant
+/// that shape's `Timestamp` names, each used as configured or, where the value is a JSON path
+/// into the event, resolved against that very record; an event whose parameters name no instant
+/// is stamped as it is delivered. The source record then leaves the queue.
+///
+/// Nothing here puts anything into the group: the only data-plane call a row makes is the
+/// `SendMessage` that puts its records on the source queue, so every event read back off the
+/// stream got there because the pipe put it.
+///
+/// The rows differ along what the rule generalises over: whether the target renders an
+/// `InputTemplate` instead of handing the record on, whether the stream is named literally or by
+/// a path into the record, whether the instant is configured or left to the delivery, and how
+/// many records one row moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_log_group_target_writes_each_payload_in_the_stream_and_at_the_instant_it_resolves() {
+    // An instant inside CloudWatch Logs' own ingestion window, so the row about a configured
+    // `Timestamp` asserts the instant the event carries rather than an event the window dropped.
+    let occurred_at = epoch_millis() - 60_000;
+    let rows: Vec<DeliveryRow> = vec![
+        DeliveryRow {
+            case: "a-record-written-as-the-message",
+            target_parameters: json!({
+                "CloudWatchLogsParameters": { "LogStreamName": "pipe-events" },
+            }),
+            read: "pipe-events",
+            records: vec![
+                Delivered {
+                    body: json!({ "tenant": "tenant-amber" }).to_string(),
+                    marker: "tenant-amber",
+                    message: LogMessage::Record,
+                    at: None,
+                },
+                Delivered {
+                    body: json!({ "tenant": "tenant-birch" }).to_string(),
+                    marker: "tenant-birch",
+                    message: LogMessage::Record,
+                    at: None,
+                },
+            ],
+        },
+        DeliveryRow {
+            case: "a-payload-rendered-by-the-targets-input-template",
+            target_parameters: json!({
+                "InputTemplate": r#"{"tenant": "<$.body.tenant>"}"#,
+                "CloudWatchLogsParameters": { "LogStreamName": "pipe-events" },
+            }),
+            read: "pipe-events",
+            records: vec![Delivered {
+                body: json!({ "tenant": "tenant-cedar" }).to_string(),
+                marker: "tenant-cedar",
+                message: LogMessage::Rendered("tenant", "tenant-cedar"),
+                at: None,
+            }],
+        },
+        DeliveryRow {
+            case: "a-stream-named-by-each-record",
+            target_parameters: json!({
+                "CloudWatchLogsParameters": { "LogStreamName": "$.body.stream" },
+            }),
+            read: "tenant-dawn",
+            records: vec![Delivered {
+                body: json!({ "tenant": "tenant-dawn", "stream": "tenant-dawn" }).to_string(),
+                marker: "tenant-dawn",
+                message: LogMessage::Record,
+                at: None,
+            }],
+        },
+        DeliveryRow {
+            case: "an-instant-read-from-each-record",
+            target_parameters: json!({
+                "CloudWatchLogsParameters": {
+                    "LogStreamName": "pipe-events",
+                    "Timestamp": "$.body.at",
+                },
+            }),
+            read: "pipe-events",
+            records: vec![Delivered {
+                body: json!({ "tenant": "tenant-elm", "at": occurred_at }).to_string(),
+                marker: "tenant-elm",
+                message: LogMessage::Record,
+                at: Some(occurred_at),
+            }],
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let router = emulator_with_a_log_group();
+        let (source_url, source_arn) = given_queue(&router, &format!("{case}-src")).await;
+        let group = format!("/aws/vendedlogs/pipes/{case}");
+        let group_arn = given_log_group(&router, case, &group).await;
+        let role = given_role(
+            &router,
+            case,
+            &format!("{case}-role"),
+            json!([
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "sqs:ReceiveMessage",
+                        "sqs:DeleteMessage",
+                        "sqs:GetQueueAttributes",
+                    ],
+                    "Resource": source_arn,
+                },
+                {
+                    "Effect": "Allow",
+                    "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                    "Resource": format!("{group_arn}:log-stream:*"),
+                },
+            ]),
+        )
+        .await;
+        let created = call(
+            &router,
+            "POST",
+            &format!("/v1/pipes/{case}"),
+            Some(json!({
+                "Source": source_arn,
+                "Target": group_arn,
+                "RoleArn": role,
+                "DesiredState": RUNNING,
+                "SourceParameters": { "SqsQueueParameters": { "BatchSize": 10 } },
+                "TargetParameters": row.target_parameters.clone(),
+            })),
+            REGION,
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe answered {} {}",
+            created.status, created.body
+        );
+
+        // Read before the one data-plane call of the row: an event the pipe stamps itself
+        // carries the instant it was delivered, which is at or after this.
+        let sent_at = epoch_millis();
+        let bodies: Vec<String> = row.records.iter().map(|record| record.body.clone()).collect();
+        send(&router, &source_url, &bodies).await;
+
+        let written =
+            waited_for_events(&router, &group, row.read, row.records.len(), BUDGET).await;
+        assert_eq!(
+            written.len(),
+            row.records.len(),
+            "case {case:?}: expected one log event per record in {:?}, got {written:?}",
+            row.read
+        );
+
+        for record in &row.records {
+            let event = written
+                .iter()
+                .find(|event| event.message.contains(record.marker))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: no log event carrying {:?} reached the stream, got \
+                         {written:?}",
+                        record.marker
+                    )
+                });
+            match record.at {
+                Some(at) => assert_eq!(
+                    event.at, at,
+                    "case {case:?}: expected the configured instant {at}, got {event:?}"
+                ),
+                None => assert!(
+                    event.at >= sent_at,
+                    "case {case:?}: expected an event stamped at or after the send ({sent_at}), \
+                     got {event:?}"
+                ),
+            }
+            let payload: Value = serde_json::from_str(&event.message).unwrap_or_else(|error| {
+                panic!("case {case:?}: a log event's message is not JSON ({error}): {event:?}")
+            });
+            match record.message {
+                LogMessage::Rendered(member, value) => {
+                    assert_eq!(
+                        payload[member].as_str(),
+                        Some(value),
+                        "case {case:?}: expected the template's render as the log event's \
+                         message, got {payload}"
+                    );
+                    assert_eq!(
+                        payload.as_object().map(serde_json::Map::len),
+                        Some(1),
+                        "case {case:?}: expected only what the template rendered, got {payload}"
+                    );
+                }
+                LogMessage::Record => {
+                    assert_eq!(
+                        payload["body"].as_str(),
+                        Some(record.body.as_str()),
+                        "case {case:?}: expected the record's body as sent, got {payload}"
+                    );
+                    assert_eq!(
+                        payload["eventSource"].as_str(),
+                        Some("aws:sqs"),
+                        "case {case:?}: expected the envelope of an Amazon SQS record, got \
+                         {payload}"
+                    );
+                    assert_eq!(
+                        payload["eventSourceARN"].as_str(),
+                        Some(source_arn.as_str()),
+                        "case {case:?}: expected the source the record came off, got {payload}"
+                    );
+                }
+            }
+        }
+
+        let left = wait_for_held(&router, &source_url, 0, BUDGET).await;
+        assert_eq!(
+            left, 0,
+            "case {case:?}: expected every delivered record to leave the source, it holds {left}"
+        );
+    }
 }

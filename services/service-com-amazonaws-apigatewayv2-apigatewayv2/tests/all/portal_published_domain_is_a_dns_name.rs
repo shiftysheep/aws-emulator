@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The published default domain is a DNS NAME — and a name is an address only because something
-//! resolves it: this emulator records the name a portal publishes as an address it answers at,
-//! and withdraws that record when the portal is deleted.
+//! The published default domain is an address only because something answers at it: this
+//! emulator records the address a portal publishes as one it answers at, and withdraws that
+//! record when the portal is deleted.
 //!
 //! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
 //! `GetPortal` and an `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was
-//! asserted by shape, and whose actual value was the `host:port` of the socket the site is served
-//! on):
+//! asserted by shape, and a published portal whose announced address no client could reach):
 //!
-//! > A member that publishes a service-GENERATED DOMAIN NAME for a resource's own endpoint
-//! > carries a NAME — dot-separated labels, no port — and a name is only an address because
-//! > something resolves it, so the service that publishes one RECORDS it as an address this
+//! > A member that publishes a service-generated ENDPOINT for a resource carries an address this
+//! > emulator answers at, and an address is only reachable because something resolves and answers
+//! > at it, so the service that publishes one RECORDS it as an address this
 //! > emulator answers at (`service_common::published_data_planes`, where a resolver of this
 //! > emulator reads what an alias or a `CNAME` pointed at the value resolves to). The record's
 //! > life is the RESOURCE's: it is written when the resource is created and withdrawn when the
-//! > resource is deleted, so a name nothing of this account holds any more resolves to nothing
+//! > resource is deleted, so a value nothing of this account holds any more resolves to nothing
 //! > and the site it stood for is served no longer. Here the member is
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName`, "the portal default domain name.
 //! > This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`).
 //!
-//! What the sibling suites span: that every reader reports that one name, that it is a name and
-//! never an authority, and that this service answers a request stating it are
-//! `portal_domain_name_is_not_an_authority`'s; the site a consumer fetches there is
+//! What the sibling suites span: that every reader reports that one value, that it is the
+//! address this emulator serves the portal's site at, and that this service answers a request
+//! stating it are `portal_domain_name_is_the_served_address`'s; the site a consumer fetches
+//! there is
 //! `portal_default_domain_is_dialable`'s. Asserted HERE is only what those cannot see: the
-//! engine-wide record behind the name, and the DELETE that releases it.
+//! engine-wide record behind the published value, and the DELETE that releases it.
 //!
 //! The rows span what the rule generalises over: how many portals the account holds when one of
 //! them is deleted (two, three), which of them is deleted (the first created, the last), and the

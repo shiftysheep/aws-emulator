@@ -275,6 +275,11 @@ pub fn missing_item_key_message(attribute: &str) -> String {
 /// [`missing_item_key_message`] — the schema declares a key attribute the written item
 /// does not carry — so the attribute name is read off the table's key schema here too;
 /// only the sentence is the statement surface's.
+///
+/// A statement names a key attribute by its name AND the type the schema declares for it, so
+/// a tuple that spells that attribute in ANOTHER type gave no value for it either and earns
+/// this same sentence ([`KeySource::mistyped`]); the item API, whose member carries a typed
+/// value per attribute, states the two types instead.
 pub fn missing_statement_item_key_message(attribute: &str) -> String {
     format!("Key attribute should be present in the item: Key {attribute}")
 }
@@ -348,7 +353,8 @@ enum KeySource {
     Item,
     /// The item one PartiQL `INSERT` spells as a tuple, whose missing key attribute the
     /// statement surface words in its own sentence
-    /// ([`missing_statement_item_key_message`]).
+    /// ([`missing_statement_item_key_message`]) — a key attribute spelled in another TYPE
+    /// than the schema declares among them ([`KeySource::mistyped`]).
     StatementItem,
     BatchItem,
     TransactItem,
@@ -389,6 +395,31 @@ impl KeySource {
     /// TRANSACTIONAL write's element state the two types instead.
     fn hides_the_type_mismatch(self) -> bool {
         matches!(self, Self::BatchItem | Self::Key | Self::StartKey)
+    }
+
+    /// How this source words a key attribute whose value carries another TYPE than the
+    /// table's `AttributeDefinitions` declare for it, named by that attribute and by the two
+    /// types where the source states them.
+    ///
+    /// The three wordings, in one place so no walk over a key schema can state a mistyped
+    /// element two ways:
+    ///
+    /// * the members that name the key as a WHOLE state the one mismatch sentence
+    ///   ([`Self::hides_the_type_mismatch`]);
+    /// * a member carrying an ITEM states the attribute and the two types
+    ///   ([`key_type_mismatch`]);
+    /// * and the item one PartiQL `INSERT` spells states the key attribute as one the item
+    ///   gave NO value for ([`Self::absent`]): a statement names a key attribute by its name
+    ///   and the type the schema declares for it, so a value of another type is no value for
+    ///   that attribute at all rather than a value of the wrong type for it.
+    fn mistyped(self, attribute: &str, declared: &str, actual: &str) -> RequestError {
+        if self.hides_the_type_mismatch() {
+            return self.mismatch();
+        }
+        match self {
+            Self::StatementItem => self.absent(attribute),
+            _ => RequestError::Validation(key_type_mismatch(attribute, declared, actual)),
+        }
     }
 
     /// The one sentence a key that is not this table's primary key is refused
@@ -2331,11 +2362,12 @@ enum Shortfall {
 /// secondary index (GSI) in on-demand mode to exceed the per-table account-level service
 /// quotas for read/write throughput in the current Amazon Web Services Region"
 /// (`ThrottlingReason$reason`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteThrottle {
     /// The write capacity the TABLE is provisioned for was exhausted.
     TableProvisioned,
-    /// The write capacity ONE GLOBAL SECONDARY INDEX is provisioned for was exhausted.
+    /// The write capacity ONE GLOBAL SECONDARY INDEX is provisioned for was exhausted —
+    /// the index being the one it NAMES.
     ///
     /// The write counterpart of [`ReadThrottle::IndexProvisioned`], for the same documented
     /// reason: a global secondary index "has its own provisioned throughput settings for read
@@ -2343,7 +2375,13 @@ pub enum WriteThrottle {
     /// (`GlobalSecondaryIndex$ProvisionedThroughput`), so the entries a write projects into
     /// such an index are bounded by the index's own capacity and reported against the index
     /// dimension rather than the table's ([`INDEX_THROUGHPUT_EXCEEDED_MESSAGE`]).
-    IndexProvisioned,
+    ///
+    /// WHICH index that was travels with the refusal, because the reason entry beside the
+    /// sentence carries "the Amazon Resource Name (ARN) of the DynamoDB table or index that
+    /// experienced the throttling event" (`ThrottlingReason$resource`): one write fans out to
+    /// every index that covers it, each provisioned separately, so the one whose capacity
+    /// bound is the one the refusal has to name ([`write_throttled_resource`]).
+    IndexProvisioned(String),
     /// An ON-DEMAND table's own configured maximum was exceeded: the
     /// `OnDemandThroughput$MaxWriteRequestUnits` it carries.
     TableMaxOnDemand,
@@ -2360,10 +2398,10 @@ impl WriteThrottle {
     /// The `ThrottlingReason$reason`: "The throttling reason follows a specific format:
     /// `ResourceType+OperationType+LimitType`" with the resource `Table`, the operation
     /// `Write` and the limit type of the ceiling that bound (that member's doc).
-    pub fn reason(self) -> &'static str {
+    pub fn reason(&self) -> &'static str {
         match self {
             Self::TableProvisioned => "TableWriteProvisionedThroughputExceeded",
-            Self::IndexProvisioned => "IndexWriteProvisionedThroughputExceeded",
+            Self::IndexProvisioned(_) => "IndexWriteProvisionedThroughputExceeded",
             Self::TableMaxOnDemand => "TableWriteMaxOnDemandThroughputExceeded",
             Self::TableAccountQuota => "TableWriteAccountLimitExceeded",
             Self::KeyRange => "TableWriteKeyRangeThroughputExceeded",
@@ -2375,10 +2413,10 @@ impl WriteThrottle {
     /// nothing was provisioned away from — a single partition key value past the internal
     /// ceiling, or an on-demand table offered more than the maximum throughput in force
     /// for it ([`CURRENT_CAPACITY_EXCEEDED_MESSAGE`]).
-    pub fn message(self) -> &'static str {
+    pub fn message(&self) -> &'static str {
         match self {
             Self::TableProvisioned => THROUGHPUT_EXCEEDED_MESSAGE,
-            Self::IndexProvisioned => INDEX_THROUGHPUT_EXCEEDED_MESSAGE,
+            Self::IndexProvisioned(_) => INDEX_THROUGHPUT_EXCEEDED_MESSAGE,
             Self::TableMaxOnDemand | Self::TableAccountQuota | Self::KeyRange => {
                 CURRENT_CAPACITY_EXCEEDED_MESSAGE
             }
@@ -2390,9 +2428,9 @@ impl WriteThrottle {
     /// is held to, and for an on-demand table the code of the limit that bound — the
     /// account-level quota is a request limit (`RequestLimitExceeded`), a configured
     /// maximum is throttling (`ThrottlingError`).
-    pub fn code(self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
-            Self::TableProvisioned | Self::IndexProvisioned | Self::KeyRange => {
+            Self::TableProvisioned | Self::IndexProvisioned(_) | Self::KeyRange => {
                 "ProvisionedThroughputExceeded"
             }
             Self::TableMaxOnDemand => "ThrottlingError",
@@ -3842,11 +3880,15 @@ pub fn table_arn(region: &str, name: &str) -> String {
 /// or index that experienced the throttling event" (`ThrottlingReason$resource`) — which
 /// is how a caller tells a table that needs more capacity from a key design that needs
 /// fixing.
+///
+/// `resource` is that ARN, which the ceiling that bound decides
+/// ([`write_throttled_resource`]) exactly as it does for a refused read
+/// ([`read_throttled_resource`]).
 pub fn throughput_exceeded(
-    table_arn: &str,
-    throttle: WriteThrottle,
+    resource: &str,
+    throttle: &WriteThrottle,
 ) -> ProvisionedThroughputExceededException {
-    exceeded(table_arn, throttle.reason(), throttle.message())
+    exceeded(resource, throttle.reason(), throttle.message())
 }
 
 /// The modelled `ProvisionedThroughputExceededException` one refused READ earns, built
@@ -3856,6 +3898,24 @@ pub fn read_throughput_exceeded(
     throttle: ReadThrottle,
 ) -> ProvisionedThroughputExceededException {
     exceeded(table_arn, throttle.reason(), throttle.message())
+}
+
+/// The resource a refused WRITE names, by the rule [`read_throttled_resource`] states for a
+/// refused read: "the Amazon Resource Name (ARN) of the DynamoDB table or index that
+/// experienced the throttling event" (`ThrottlingReason$resource`).
+///
+/// A write fans out to the table's own partitions and to every global secondary index that
+/// covers it, and each of those indexes "has its own provisioned throughput settings for read
+/// and write activity that are separate from those of the table"
+/// (`GlobalSecondaryIndex$ProvisionedThroughput`) — so a write ONE index's own capacity turned
+/// down experienced that event on the index and names the index's ARN, while every ceiling of
+/// the table itself (the capacity it is provisioned for, the maximum in force for it
+/// on-demand, and the per-partition-key ceiling beneath them) names the table's.
+pub fn write_throttled_resource(region: &str, table: &str, throttle: &WriteThrottle) -> String {
+    match throttle {
+        WriteThrottle::IndexProvisioned(index) => index_arn(region, table, index),
+        _ => table_arn(region, table),
+    }
 }
 
 /// The resource a refused read NAMES: "the Amazon Resource Name (ARN) of the DynamoDB table
@@ -3879,7 +3939,7 @@ pub fn read_throttled_resource(
 /// The one `ProvisionedThroughputExceededException` builder both kinds of throttle are
 /// reported through, so a refused read and a refused write are worded alike.
 fn exceeded(
-    table_arn: &str,
+    resource: &str,
     reason: &str,
     message: &str,
 ) -> ProvisionedThroughputExceededException {
@@ -3887,7 +3947,7 @@ fn exceeded(
         message: Some(message.to_string()),
         throttling_reasons: Some(vec![ThrottlingReason {
             reason: Some(reason.to_string()),
-            resource: Some(table_arn.to_string()),
+            resource: Some(resource.to_string()),
         }]),
     }
 }
@@ -4407,6 +4467,12 @@ pub use numbers::*;
 /// Re-exported below, so every caller still names them `crate::state::…`.
 mod capacity_accounting;
 pub use capacity_accounting::*;
+
+/// What a SWEEP of a source costs: the partitions a reader that walks a whole table or
+/// index reads, and the read capacity each of them is charged at. Re-exported below, so
+/// every caller still names them `crate::state::…`.
+mod swept_capacity;
+pub use swept_capacity::*;
 
 /// The store's item-write sites — one write, one delete — and the store-wide figure this
 /// emulator's host-protection ceilings measure against. Inherent methods of the state, so

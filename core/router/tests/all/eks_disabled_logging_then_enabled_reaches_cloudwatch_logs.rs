@@ -13,10 +13,9 @@
 //! `Successful` — the service itself serves that group, found the way a client finds it,
 //! through `DescribeLogGroups` on that name as a prefix.
 //!
-//! What this suite adds to the ones beside it (`eks_control_plane_logs.rs`,
-//! `eks_logging_update_reaches_cloudwatch_logs.rs`, which mount EKS and CloudWatch Logs alone
-//! over fabricated subnet ids and with authentication off) are the three axes none of them
-//! can see:
+//! What this suite adds to the one beside it (`eks_control_plane_logs.rs`, which mounts EKS
+//! and CloudWatch Logs alone over fabricated subnet ids and with authentication off) are the
+//! three axes it cannot see:
 //!
 //! * **The contrast is walked on a cluster whose inputs all resolve**: a VPC and two subnets
 //!   EC2 holds, an IAM role whose trust policy admits the Amazon EKS service principal, and a

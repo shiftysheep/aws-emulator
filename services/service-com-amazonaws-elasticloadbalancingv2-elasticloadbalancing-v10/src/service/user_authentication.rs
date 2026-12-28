@@ -47,15 +47,16 @@
 //!   endpoint of the IdP. This must be a full URL, including the HTTPS protocol, the
 //!   domain, and the path";
 //! * `authenticate-cognito` names the user pool's domain, `UserPoolDomain`, "[t]he domain
-//!   prefix or fully-qualified domain name of the Amazon Cognito user pool" — and a prefix
-//!   resolves to Amazon Cognito's own regional name for it, "a prefix of `myprefix` in the
-//!   us-east-1 Region results in a domain of `myprefix.auth.us-east-1.amazoncognito.com`"
-//!   (`CreateUserPoolDomain$Domain`), in the Region the pool's own ARN names. That host is
-//!   the pool's own hosted authorization server, and for a pool of THIS emulator this
-//!   emulator is what answers there: a request whose `Host` carries that domain is served by
-//!   the pool's managed login and OAuth2 endpoints (the user pools crate resolves the pool
-//!   off the host the request addressed), so the client is told the address AWS tells it and
-//!   the sign-in it starts completes here.
+//!   prefix or fully-qualified domain name of the Amazon Cognito user pool" — and WHERE that
+//!   pool's hosted authorization server answers is read from the service that OWNS the pool:
+//!   for a pool THIS emulator holds, the address this emulator serves its managed login and
+//!   OAuth2 endpoints at (the user pools crate's `hosted_domain_authorization_server`), so the
+//!   client is told an address it can dial and the sign-in it starts completes here. For a
+//!   pool outside this emulator there is nothing here to serve and the action's own domain is
+//!   the address: a value carrying labels of its own as it stands, and a prefix under Amazon
+//!   Cognito's regional name for it, "a prefix of `myprefix` in the us-east-1 Region results
+//!   in a domain of `myprefix.auth.us-east-1.amazoncognito.com`"
+//!   (`CreateUserPoolDomain$Domain`), in the Region the pool's own ARN names.
 //!
 //! A `jwt-validation` action is not performed here: it carries no `OnUnauthenticatedRequest`
 //! at all, and judging the token a client presented means fetching its
@@ -266,7 +267,7 @@ fn provider<Eng: Send + Sync + 'static>(engine: &Eng, action: &Action) -> Option
         AUTHENTICATE_COGNITO_ACTION => {
             let config = action.authenticate_cognito_config.as_ref()?;
             Some(Provider {
-                authorization_endpoint: cognito_authorization_endpoint(config)?,
+                authorization_endpoint: cognito_authorization_endpoint(engine, config)?,
                 client_id: config.user_pool_client_id.clone(),
                 scope: stated(config.scope.as_deref()).unwrap_or(DEFAULT_SCOPE).to_string(),
                 session_cookie_name: stated(config.session_cookie_name.as_deref())
@@ -337,25 +338,40 @@ fn stated(held: Option<&str>) -> Option<&str> {
 
 /// The authorization endpoint of the user pool an `authenticate-cognito` action names.
 ///
-/// `UserPoolDomain` is "[t]he domain prefix or fully-qualified domain name of the Amazon
+/// For a pool THIS EMULATOR holds, it is the address this emulator SERVES that pool's hosted
+/// authorization server at, read from the service that owns the pool
+/// (`hosted_domain_authorization_server`): the client is REDIRECTED there, and it dials the
+/// address it is handed with the configuration it already has, so the authority has to be one
+/// this process answers on (see the module docs).
+///
+/// For a pool outside this emulator, the action's own `UserPoolDomain` is all there is to send
+/// a client to. It is "[t]he domain prefix or fully-qualified domain name of the Amazon
 /// Cognito user pool", so a value carrying labels of its own IS the name, and a single label
 /// is a PREFIX under Amazon Cognito's own regional name for a domain — "a prefix of
 /// `myprefix` in the us-east-1 Region results in a domain of
 /// `myprefix.auth.us-east-1.amazoncognito.com`" (`CreateUserPoolDomain$Domain`) — in the
-/// Region `UserPoolArn` names, which is the Region the pool itself lives in. That host is the
-/// pool's own hosted authorization server, which for a pool of this emulator this emulator
-/// answers for (see the module docs).
+/// Region `UserPoolArn` names, which is the Region the pool itself lives in.
 ///
 /// `None` where that resolves to no name a client could be sent to: a domain stating
 /// nothing, a prefix whose pool ARN names no Region, or a value carrying what would
 /// re-point or truncate the URL's authority rather than being a host in it.
-fn cognito_authorization_endpoint(config: &AuthenticateCognitoActionConfig) -> Option<String> {
+fn cognito_authorization_endpoint<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    config: &AuthenticateCognitoActionConfig,
+) -> Option<String> {
     let domain = stated(Some(&config.user_pool_domain))?;
+    if let Some(served) = served_authorization_server(engine, domain) {
+        return full_https_url(&format!("{served}{HOSTED_UI_AUTHORIZE_PATH}"));
+    }
     let host = if domain.contains('.') {
         domain.to_string()
     } else {
         let region = ::service_common::arn::region_of(&config.user_pool_arn, COGNITO_VENDOR)?;
-        format!("{domain}.auth.{region}.amazoncognito.com")
+        // Composed by the service that owns the name, so the host this action's domain yields
+        // is the one that service answers to under it.
+        ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::cognito_prefix_domain_name(
+            domain, region,
+        )
     };
     if host
         .contains(|character: char| !matches!(character, 'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '.'))
@@ -363,6 +379,22 @@ fn cognito_authorization_endpoint(config: &AuthenticateCognitoActionConfig) -> O
         return None;
     }
     Some(format!("https://{host}{HOSTED_UI_AUTHORIZE_PATH}"))
+}
+
+/// Where THIS emulator serves the hosted authorization server of the user pool the hosted-UI
+/// domain `domain` names, as the origin a client is redirected to — and `None` for a domain
+/// naming no pool of this emulator, or one this emulator serves at no endpoint of its own.
+///
+/// Read from the service that OWNS the pool, never composed here: that service decides where
+/// its pools' hosted pages answer, and a second composition of the address would send clients
+/// somewhere it does not serve.
+fn served_authorization_server<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    domain: &str,
+) -> Option<String> {
+    ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::hosted_domain_authorization_server(
+        engine, domain,
+    )
 }
 
 /// `endpoint` where it is what its own documentation requires — "a full URL, including the

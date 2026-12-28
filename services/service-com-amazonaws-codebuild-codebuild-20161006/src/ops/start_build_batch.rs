@@ -370,6 +370,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_input(message.to_string()));
         }
 
+        // Each build of this batch RESTORES and SAVES its cache at the location the batch runs
+        // with, so a cache override has to name the bucket a cache held in the account's
+        // object store is held in (`crate::state::cache_location_violation`, the rule
+        // `CreateProject` applies to the cache a project stores), before anything is minted.
+        if let Some(message) = input
+            .cache_override
+            .as_ref()
+            .and_then(crate::state::cache_location_violation)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // A build of this batch UPLOADS its output artifacts to the destination the batch
         // is started with, so an artifacts override has to describe one a build could
         // upload to: the same pair of rules `crate::ops::start_build` applies to its own

@@ -36,8 +36,8 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::job_runs::{already_past, emulator_with_engine, far_future};
-use crate::ml_task_runs::{set_due_instant, start_labeling_run};
+use crate::job_runs::{emulator_with_engine, far_future};
+use crate::ml_task_runs::{set_due_instant, start_labeling_run, walk_already_past};
 use crate::ml_transforms::given_transform;
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
@@ -200,7 +200,7 @@ async fn the_status_a_read_reports_is_the_one_the_clock_has_reached() {
     //  whether the run has finished by then)
     let rows: &[StatusRow<'_>] = &[
         ("the owed transition is still ahead", far_future, ML_TASK_RUN_STATUS_STARTING, false),
-        ("the owed transition is already due", already_past, ML_TASK_RUN_STATUS_TIMEOUT, true),
+        ("the owed transitions are already due", walk_already_past, ML_TASK_RUN_STATUS_TIMEOUT, true),
     ];
 
     for (case, due, expected_status, finished) in rows {

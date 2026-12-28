@@ -78,7 +78,7 @@ fn is_campaign_asset_id(id: &str) -> bool {
 }
 
 /// `BatchCreateCampaignAsset` for one campaign, with one entry per named blueprint.
-async fn batch_create(
+pub(crate) async fn batch_create(
     emulator: &Emulator,
     catalog: &str,
     identifier: &str,
@@ -123,7 +123,7 @@ async fn get_asset(
 }
 
 /// The asset a read reports, failing the case when the read is refused.
-async fn read_asset(
+pub(crate) async fn read_asset(
     emulator: &Emulator,
     case: &str,
     campaign_id: &str,

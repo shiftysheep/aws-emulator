@@ -377,6 +377,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::service::object_write::key_refusal(&input.key) {
             return Err(refusal.scaffolded());
         }
+        // And the VERSION this delete addresses, judged on its own bytes the same way and in
+        // the same place: a `versionId` that is not SHAPED like one S3 issues
+        // ([`crate::state::version_id_is_well_formed`]) names no version of anything, so it is
+        // a malformed ARGUMENT — `InvalidArgument` (400) naming the parameter and echoing the
+        // value — rather than an address that holds nothing. Judged BEFORE the address is
+        // resolved, which is where the conditional members below would otherwise report the
+        // version as absent: an argument the service cannot read is a fault of the REQUEST,
+        // and reporting it as a missing object tells a caller deleting "if present" that
+        // there was nothing to delete.
+        if let Some(version_id) = input.version_id.as_deref() {
+            if !crate::state::version_id_is_well_formed(version_id) {
+                return Err(crate::scaffolded::Scaffolded::invalid_version_id(version_id));
+            }
+        }
         // A table bucket's warehouse storage does not serve object REMOVALS: the files
         // standing under a table's warehouse location belong to the table, and the storage
         // refuses the action whoever asks — `AccessDenied` (403) with that code's own fixed
@@ -611,13 +625,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
         // this operation models no failure for an address that holds nothing (see the
         // `Some(false)` arm below).
         if let Some(version_id) = input.version_id.as_deref() {
-            // A `versionId` that is not SHAPED like one cannot name a version of anything,
-            // so it is a malformed ARGUMENT rather than an address holding nothing:
-            // `InvalidArgument` with HTTP 400, judged before the address is resolved, the
-            // way every other operation of this service judges the same parameter.
-            if !crate::state::version_id_is_well_formed(version_id) {
-                return Err(crate::scaffolded::Scaffolded::invalid_version_id(version_id));
-            }
+            // The version-id SHAPE was judged before anything was looked up (`handle` above),
+            // so a `versionId` that reaches here is one this service can read.
             // S3 OBJECT LOCK protects the VERSION this delete names, so the lock is read
             // off that version before anything is taken away: a legal hold on it, or a
             // retention period still running over it, refuses the permanent delete with 403

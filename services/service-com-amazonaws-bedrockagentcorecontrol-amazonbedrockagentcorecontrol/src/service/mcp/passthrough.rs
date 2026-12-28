@@ -42,6 +42,16 @@
 //! the path the caller addressed, so a transformed request that states another method does
 //! not change which request is forwarded.
 //!
+//! An output that states one is instead an INVALID interceptor response, and so is every
+//! other output this contract does not define — a body outside the encoding this flavour
+//! carries, a status that is no HTTP status, an output declaring another revision: the
+//! gateway cannot apply it, so it refuses the call, the target is never reached, and the
+//! refusal is the client error the gateway states such an output with
+//! ([`super::invalid_interceptor_response`]). An interceptor the gateway could not REACH, or
+//! whose function failed while running, is the other failure and keeps the server fault it
+//! already carried ([`super::interception_failed`]): one is the configured function answering
+//! something the contract has no reading of, the other this gateway unable to run it.
+//!
 //! `staticQueryParameters` are "static query parameters that the gateway always appends to
 //! the outbound URL when forwarding requests to the target", and
 //! `staticQueryParameterConflictResolution` "controls precedence when a client request
@@ -258,7 +268,7 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             Intercepted::Unchanged => {}
             Intercepted::TransformedRequest(transformed) => {
                 if let Err(detail) = intercepted.apply(transformed) {
-                    return super::interception_failed(&detail);
+                    return super::invalid_interceptor_response(&detail);
                 }
             }
             // The interceptor answered the call itself, which is how it denies one: the
@@ -276,6 +286,9 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
                 break;
             }
             Intercepted::Failed { detail } => return super::interception_failed(&detail),
+            Intercepted::InvalidOutput { detail } => {
+                return super::invalid_interceptor_response(&detail)
+            }
         }
     }
     // The answer the gateway has in hand: the one an interceptor stated in place of the call,
@@ -309,6 +322,9 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             Intercepted::Unchanged | Intercepted::TransformedRequest(_) => {}
             Intercepted::TransformedResponse(transformed) => buffered.apply(transformed),
             Intercepted::Failed { detail } => return super::interception_failed(&detail),
+            Intercepted::InvalidOutput { detail } => {
+                return super::invalid_interceptor_response(&detail)
+            }
         }
     }
     // The status, the media type and the body the endpoint answered are what the caller reads,
@@ -320,7 +336,7 @@ pub(super) async fn serve<Eng: Send + Sync + 'static>(
             content_type.as_deref().or(Some(JSON_CONTENT_TYPE)),
             body,
         ),
-        Err(detail) => super::interception_failed(&detail),
+        Err(detail) => super::invalid_interceptor_response(&detail),
     }
 }
 
@@ -359,7 +375,7 @@ async fn forwarded<Eng: Send + Sync + 'static>(
         }
     }
     let Ok(body) = interceptors::decoded_body(&intercepted.body) else {
-        return Err(Box::new(super::interception_failed(
+        return Err(Box::new(super::invalid_interceptor_response(
             "the interceptor's transformed request states a body this contract does not carry",
         )));
     };

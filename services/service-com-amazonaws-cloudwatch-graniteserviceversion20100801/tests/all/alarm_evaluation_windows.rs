@@ -8,12 +8,10 @@
 //! the window's time zone, and the instants its decision record names are those boundaries** —
 //! while an alarm that names a `SlidingWindow`, or no window at all, keeps the rolling range
 //! that advances each time it is evaluated, whose periods are counted back from the newest
-//! instant the series it grades has a value at. A period is graded once it can hold no further
-//! value the alarm has not read: on the ALIGNED grid that is once the calendar period has closed,
-//! since a period still being published into is one the window's own boundary is still ahead of,
-//! while a rolling range covers the period the clock is in for a series stored at a granularity
-//! at least that period's own width — such a series holds one value per granule however often its
-//! client publishes.
+//! instant the series it grades has a value at. Either grid grades a period once that period has
+//! CLOSED and never before: a period the clock is in is still being published into, so what the
+//! two differ in is only WHERE the boundary between two periods falls — which is why a rolling
+//! range reaches a closed minute that an aligned grid's open period still covers.
 //!
 //! "The evaluation window that an alarm uses to select the range of metric data that it
 //! evaluates each time it runs. This is a union type. Set exactly one of its members,
@@ -40,7 +38,9 @@
 //! an offset-prefixed identifier), whether that zone's offset shifts the boundaries off the ones
 //! UTC would put them at, and how many periods the alarm evaluates. The second test is the half
 //! of the rule the two windows SHARE, which only the clock can show: a datapoint published into
-//! the period the clock is IN decides neither alarm until that period has closed. The third is
+//! the period the clock is IN decides neither alarm until that period has closed — whatever
+//! granularity its series is stored at, since the period is still being published into. The third
+//! is
 //! the half that tells them apart: a rolling range's periods are counted back from the newest
 //! instant the series has a value at, so it grades a closed minute that lies inside the aligned
 //! period the clock is still in — which the aligned grid has not reached. The fourth is the zone
@@ -727,7 +727,7 @@ const OPEN_PERIOD_ROW: Row = Row {
 };
 
 #[tokio::test]
-async fn an_aligned_alarm_holds_its_state_until_the_period_the_clock_is_in_closes() {
+async fn neither_window_decides_until_the_period_the_clock_is_in_closes() {
     let router = build_router();
     let period = f64::from(MINUTE_PERIOD);
     let aligned = "aligned-open-period";
@@ -768,13 +768,10 @@ async fn an_aligned_alarm_holds_its_state_until_the_period_the_clock_is_in_close
     }
     wait_for_evaluation();
 
-    // The ALIGNED alarm has not decided: its periods are the calendar's and the one the datapoint
-    // was published into is still being published into, so no window of its grid grades it yet.
-    // Its SLIDING twin has: a regular-resolution series holds one value per minute however often
-    // its client publishes, so the minute the clock is in can hold no further value for a
-    // one-minute window to read, and a rolling range covers it at once. That is the half of the
-    // rule the two grids do NOT share, shown on one period, because at this width they put their
-    // boundaries at the same instants.
+    // NEITHER alarm has decided: the period the datapoint was published into is still being
+    // published into, so no window of either grid grades it yet — the half of the rule the two
+    // grids SHARE, shown on one period, because at this width they put their boundaries at the
+    // same instants.
     for (name, case, held) in [
         (
             aligned,
@@ -784,7 +781,7 @@ async fn an_aligned_alarm_holds_its_state_until_the_period_the_clock_is_in_close
         (
             twin,
             "the sliding twin, while the same period is open",
-            "ALARM",
+            "INSUFFICIENT_DATA",
         ),
     ] {
         let reported = described(&router, case, name).await;
@@ -803,23 +800,13 @@ async fn an_aligned_alarm_holds_its_state_until_the_period_the_clock_is_in_close
         );
     }
 
-    // Once that period has closed, the ALIGNED alarm is decided by the same datapoint, over the
-    // same period — looked for in a loop until it reports it, so what the case waits on is the
-    // verdict rather than a span of this host's clock — and each record names the boundary the
-    // period began at, not the instant the datapoint was published at. The sliding twin reached
-    // that verdict while the period was still open, so the only thing left to check of it is the
-    // period its record names.
-    for (name, case, after_the_close) in [
-        (
-            aligned,
-            "the aligned alarm, once its period has closed",
-            true,
-        ),
-        (
-            twin,
-            "the sliding twin, over the same period",
-            false,
-        ),
+    // Once that period has closed, BOTH alarms are decided by the same datapoint, over the same
+    // period — looked for in a loop until each reports it, so what the case waits on is the verdict
+    // rather than a span of this host's clock — and each record names the boundary the period began
+    // at, not the instant the datapoint was published at, and was queried only after the close.
+    for (name, case) in [
+        (aligned, "the aligned alarm, once its period has closed"),
+        (twin, "the sliding twin, once the same period has closed"),
     ] {
         let reported = awaited_alarm(&router, case, name).await;
         assert_eq!(
@@ -841,9 +828,6 @@ async fn an_aligned_alarm_holds_its_state_until_the_period_the_clock_is_in_close
             "case {case:?}: the record opens its span at the boundary the period began at \
              ({open_start}), got {start_date} in {record}"
         );
-        if !after_the_close {
-            continue;
-        }
         let query_date = instant_of(case, &record, "queryDate");
         assert!(
             query_date >= closes_at,

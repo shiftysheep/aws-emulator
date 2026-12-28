@@ -20,8 +20,9 @@
 //!
 //! A write may carry `Expected.N.Name` with either `Expected.N.Value` (the attribute must
 //! hold exactly that one value) or `Expected.N.Exists=false` (the attribute must not
-//! exist). Every condition is evaluated BEFORE anything is written, so a refused call
-//! leaves the item exactly as it was.
+//! exist). ONE condition is what a call carries — a call naming a second attribute to hold
+//! the write to is refused rather than evaluated — and the condition is evaluated BEFORE
+//! anything is written, so a refused call leaves the item exactly as it was.
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
@@ -66,7 +67,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
         let domain_name = required_domain_name(parameters)?;
         let item_name = required_item_name(parameters)?;
         let writes = submitted_writes(parameters)?;
-        let conditions = submitted_conditions(parameters)?;
+        let condition = submitted_condition(parameters)?;
         let store = self.store()?;
         let mut store = store.lock();
         // The domain is resolved, then the conditions are judged against what the item
@@ -76,7 +77,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
             .domain(domain_name)
             .ok_or_else(envelope::no_such_domain)?
             .attributes_of(item_name);
-        check_conditions(&conditions, held)?;
+        check_condition(condition.as_ref(), held)?;
         store
             .put_item_attributes(domain_name, item_name, &writes, now)
             .map_err(write_refusal)?;
@@ -144,14 +145,14 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
         let domain_name = required_domain_name(parameters)?;
         let item_name = required_item_name(parameters)?;
         let targets = submitted_targets(parameters)?;
-        let conditions = submitted_conditions(parameters)?;
+        let condition = submitted_condition(parameters)?;
         let store = self.store()?;
         let mut store = store.lock();
         let held = store
             .domain(domain_name)
             .ok_or_else(envelope::no_such_domain)?
             .attributes_of(item_name);
-        check_conditions(&conditions, held)?;
+        check_condition(condition.as_ref(), held)?;
         store
             .delete_item_attributes(domain_name, item_name, &targets, now)
             .map_err(write_refusal)?;
@@ -270,7 +271,16 @@ enum Condition {
     Absent { name: String },
 }
 
-/// The conditions a write submitted.
+/// The ONE condition a write submitted, or `None` for a write that submitted none.
+///
+/// A conditional write of this API is about ONE attribute: the API publishes
+/// `MultipleExpectedNames` for a call that names a second one, so a second condition is
+/// refused rather than evaluated beside the first. Every condition names its attribute
+/// ([`member`] on `Expected.N.Name` is required), so a second condition IS a second
+/// `Expected.N.Name`, and the group is read in index order, so the condition a call keeps
+/// is the lowest-numbered one it sent. Each group's name is read — bytes and all — before
+/// the call is refused for carrying a second condition, so a name this API does not admit
+/// is refused on the bound whichever position in the group carried it.
 ///
 /// The two forms are exclusive, which is what the API's own refusals say: a condition
 /// that both names a value and expects the attribute to be absent is
@@ -280,14 +290,16 @@ enum Condition {
 /// A condition names an attribute and, in one form, the value that attribute holds, so
 /// both are held to the bytes this API admits for an attribute name and an attribute
 /// value, exactly as the pairs the same call writes are.
-fn submitted_conditions(parameters: &QueryParameters) -> Result<Vec<Condition>, QueryApiError> {
-    let groups = parameters.indexed_members(EXPECTED_GROUP);
-    let mut conditions = Vec::with_capacity(groups.len());
-    for (index, group) in groups {
+fn submitted_condition(parameters: &QueryParameters) -> Result<Option<Condition>, QueryApiError> {
+    let mut submitted: Option<Condition> = None;
+    for (index, group) in parameters.indexed_members(EXPECTED_GROUP) {
         let name = member(&group, EXPECTED_GROUP, index, NAME_MEMBER)?;
+        if submitted.is_some() {
+            return Err(envelope::multiple_expected_names());
+        }
         let value = optional_member(&group, EXPECTED_GROUP, index, VALUE_MEMBER)?;
         let exists = group.get(EXISTS_MEMBER).copied();
-        conditions.push(match (value, exists) {
+        submitted = Some(match (value, exists) {
             (Some(_), Some(exists)) if !is_true(exists) => {
                 return Err(envelope::exists_and_expected_value())
             }
@@ -301,38 +313,38 @@ fn submitted_conditions(parameters: &QueryParameters) -> Result<Vec<Condition>, 
             },
         });
     }
-    Ok(conditions)
+    Ok(submitted)
 }
 
-/// Judge every condition against what the item holds, refusing the FIRST one that does
-/// not hold.
+/// Judge the condition a write carries against what the item holds, refusing the write
+/// when it does not hold. A write carrying no condition has nothing to judge.
 ///
 /// `held` is `None` for an item the domain does not hold, which holds no attribute at
 /// all: an `Absent` condition is satisfied by it and a `HoldsValue` condition is not.
-fn check_conditions(
-    conditions: &[Condition],
+fn check_condition(
+    condition: Option<&Condition>,
     held: Option<&ItemAttributes>,
 ) -> Result<(), QueryApiError> {
-    for condition in conditions {
-        match condition {
-            Condition::Absent { name } => {
-                if held.is_some_and(|attributes| attributes.contains_key(name.as_str())) {
-                    return Err(envelope::conditional_check_failed_exists(name));
-                }
+    match condition {
+        None => Ok(()),
+        Some(Condition::Absent { name }) => {
+            if held.is_some_and(|attributes| attributes.contains_key(name.as_str())) {
+                return Err(envelope::conditional_check_failed_exists(name));
             }
-            Condition::HoldsValue { name, value } => {
-                let values = held
-                    .and_then(|attributes| attributes.get(name.as_str()))
-                    .ok_or_else(|| envelope::attribute_does_not_exist(name))?;
-                let mut held_values = values.iter();
-                let (Some(only), None) = (held_values.next(), held_values.next()) else {
-                    return Err(envelope::multi_valued_attribute(name));
-                };
-                if only != value {
-                    return Err(envelope::conditional_check_failed_value(name, only, value));
-                }
+            Ok(())
+        }
+        Some(Condition::HoldsValue { name, value }) => {
+            let values = held
+                .and_then(|attributes| attributes.get(name.as_str()))
+                .ok_or_else(|| envelope::attribute_does_not_exist(name))?;
+            let mut held_values = values.iter();
+            let (Some(only), None) = (held_values.next(), held_values.next()) else {
+                return Err(envelope::multi_valued_attribute(name));
+            };
+            if only != value {
+                return Err(envelope::conditional_check_failed_value(name, only, value));
             }
+            Ok(())
         }
     }
-    Ok(())
 }

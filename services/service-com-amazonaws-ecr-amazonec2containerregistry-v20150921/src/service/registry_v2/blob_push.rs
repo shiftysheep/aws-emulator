@@ -30,9 +30,12 @@
 //! assembled and a claim that is not that digest stores nothing. A chunk that does not
 //! carry on from where the session stands would leave a gap in the blob, so it is refused
 //! as a range this upload cannot take rather than stitched into the wrong place, and the
-//! session is left exactly as the last accepted chunk left it. Each refusal is the registry
-//! API's own error document, with the code and status that API's error-code table states
-//! for the condition.
+//! session is left exactly as the last accepted chunk left it. ECR holds a chunked upload to
+//! a part-size floor of its own, absent from the distribution spec: every part but the LAST
+//! must carry at least 5 MiB (`crate::state::MIN_NON_FINAL_LAYER_PART_BYTES`), which is
+//! asked when the session is closed, since a part is only known to be non-final once another
+//! follows it. Each refusal is the registry API's own error document, with the code and
+//! status that API's error-code table states for the condition.
 
 use super::*;
 
@@ -131,13 +134,14 @@ pub(super) fn open_upload_session<Eng: Send + Sync + 'static>(
     // registry accepts, which is the part size it publishes for either plane
     // (`InitiateLayerUpload`'s `partSize`).
     set_header(&mut response, "range", acceptable_range());
-    // The smallest non-final chunk the session accepts is the part size this registry asks
-    // a client to send layer parts in, which is the one figure it publishes for either
-    // plane (`InitiateLayerUpload`'s `partSize`).
+    // The smallest non-final chunk the session accepts, which is the floor ECR holds every
+    // part but the last of a chunked upload to
+    // (`crate::state::MIN_NON_FINAL_LAYER_PART_BYTES`) — what a chunking client has to know
+    // to size the chunks it is about to send.
     set_header(
         &mut response,
         CHUNK_MIN_LENGTH_HEADER,
-        crate::state::REPORTED_LAYER_PART_SIZE.to_string(),
+        crate::state::MIN_NON_FINAL_LAYER_PART_BYTES.to_string(),
     );
     response
 }
@@ -236,6 +240,17 @@ pub(super) fn finish_upload<Eng: Send + Sync + 'static>(
         if let Err(rejection) = upload.receive_part(first, last, content) {
             return refused_chunk(rejection, first, last, first, content);
         }
+    }
+    // Only the LAST part of an upload may be short: a session whose earlier parts are
+    // smaller than the floor assembles no blob, so its bytes stay where they are and the
+    // digest it claimed addresses nothing in the repository
+    // (`crate::state::MIN_NON_FINAL_LAYER_PART_BYTES`).
+    if upload.has_undersized_non_final_part() {
+        return registry_error(
+            400,
+            "BLOB_UPLOAD_INVALID",
+            crate::state::LAYER_PART_TOO_SMALL_MESSAGE,
+        );
     }
     let assembled = ::std::mem::take(&mut upload.received_bytes);
     // A session that received nothing carries no blob to close: there is nothing for the

@@ -34,7 +34,7 @@
 
 use serde_json::{json, Value};
 
-use crate::configuration_set_event_destinations::{reported_destination, EventDestinations};
+use crate::configuration_set_event_destinations::{reported_destination, with_destination, EventDestinations};
 use crate::configuration_sets::{reported_delivery_options, Reply, Ses};
 
 /// Every value `TlsPolicy` declares, from the model's own enum
@@ -981,7 +981,7 @@ async fn the_event_types_of_a_destination_are_reported_in_the_order_ses_reports_
             .create_destination(
                 set,
                 &name,
-                json!({"Enabled": true, "MatchingEventTypes": case.sent}),
+                with_destination(json!({"Enabled": true, "MatchingEventTypes": case.sent})),
             )
             .await;
         assert_eq!(
@@ -1013,7 +1013,7 @@ async fn a_destination_a_set_does_not_hold_is_refused_naming_the_set() {
     create_set(&ses, set).await;
     let held = "held";
     assert_eq!(
-        ses.create_destination(set, held, json!({"MatchingEventTypes": ["SEND"]}))
+        ses.create_destination(set, held, with_destination(json!({"MatchingEventTypes": ["SEND"]})))
             .await
             .status,
         200,

@@ -45,6 +45,15 @@ const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
 /// The `IntentErrorCode` for an enabled type the service could not generate an intent for.
 const INTERNAL_SERVER_ERROR: &str = "INTERNAL_SERVER_ERROR";
 
+/// The sentence each of those codes is reported with, asserted here beside the code and over
+/// the whole set of codes in `tests/all/intent_error_wording.rs`.
+pub(crate) const NOT_ENABLED_SENTENCE: &str =
+    "This intent is not enabled for the domain. Enable the intent, and try again.";
+pub(crate) const INSUFFICIENT_DATA_SENTENCE: &str =
+    "There is not enough profile data to resolve this intent. Try again after more activity \
+     is recorded for the profile.";
+pub(crate) const NOT_GENERATED_SENTENCE: &str = "An internal service error occurred.";
+
 /// `BatchGetIntentForProfile` over the wire:
 /// `POST /domains/{DomainName}/intents/{IntentDomain}/batch-get-for-profile`.
 pub(crate) async fn batch_get(
@@ -68,7 +77,7 @@ pub(crate) async fn batch_get(
 
 /// The `Errors` of an answer, as (`IntentType`, `Code`, `Message`) triples in the order the
 /// response listed them.
-fn reported_errors(body: &Value) -> Vec<(String, String, String)> {
+pub(crate) fn reported_errors(body: &Value) -> Vec<(String, String, String)> {
     body.get("Errors")
         .and_then(Value::as_array)
         .into_iter()
@@ -268,7 +277,8 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
             Expected::Refused(
                 400,
                 "BadRequestException",
-                "The search key '_email' matches more than one profile.".to_string(),
+                "KeyName _email with the given KeyValues matches more than one profile."
+                    .to_string(),
             ),
         ),
         (
@@ -279,7 +289,10 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
             Expected::Refused(
                 400,
                 "BadRequestException",
-                format!("The search key '{SESSION_KEY}' matches more than one profile."),
+                format!(
+                    "KeyName {SESSION_KEY} with the given KeyValues matches more than one \
+                     profile."
+                ),
             ),
         ),
         (
@@ -290,7 +303,7 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
             Expected::Refused(
                 404,
                 "ResourceNotFoundException",
-                "No profile matches the search key '_email'.".to_string(),
+                "Profile nobody@example.com was not found.".to_string(),
             ),
         ),
         (
@@ -301,7 +314,7 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
             Expected::Refused(
                 404,
                 "ResourceNotFoundException",
-                "No profile matches the search key '_shopifyOrderId'.".to_string(),
+                "Profile 4242 was not found.".to_string(),
             ),
         ),
         (
@@ -312,7 +325,7 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
             Expected::Refused(
                 404,
                 "ResourceNotFoundException",
-                format!("No profile matches the search key '{SESSION_KEY}'."),
+                "Profile s-2, s-3 was not found.".to_string(),
             ),
         ),
         (
@@ -372,7 +385,9 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
         }
     }
 
-    // The searched VALUES are `@sensitive`, so no refusal discloses one.
+    // A key no profile matches is refused by the VALUE the caller searched for, which is
+    // what tells it which of the values it submitted resolved to nothing; the key NAME,
+    // identical for every value of one request, is not what that refusal names.
     let (_, body) = batch_get(
         &emulator,
         domain,
@@ -382,8 +397,9 @@ async fn the_search_key_must_match_exactly_one_profile_of_the_domain() {
     )
     .await;
     assert!(
-        !error_message(&body).contains("nobody@example.com"),
-        "expected the refusal to withhold the searched value, got {:?}",
+        error_message(&body).contains("nobody@example.com")
+            && !error_message(&body).contains("_email"),
+        "expected the refusal to name the searched value and not the key name, got {:?}",
         error_message(&body)
     );
 }
@@ -432,7 +448,7 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
             .map(|intent_type| (
                 (*intent_type).to_string(),
                 NOT_ENABLED.to_string(),
-                "The intent type isn't enabled in the intent definition.".to_string(),
+                NOT_ENABLED_SENTENCE.to_string(),
             ))
             .collect::<Vec<_>>(),
         "case \"no intent definition\": expected every requested type to be reported as not \
@@ -592,22 +608,22 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
             (
                 "LAST_SEARCH_INTENT".to_string(),
                 NOT_ENABLED.to_string(),
-                "The intent type isn't enabled in the intent definition.".to_string(),
+                NOT_ENABLED_SENTENCE.to_string(),
             ),
             (
                 "PRICE_SENSITIVITY".to_string(),
                 INTERNAL_SERVER_ERROR.to_string(),
-                "An internal service error occurred.".to_string(),
+                NOT_GENERATED_SENTENCE.to_string(),
             ),
             (
                 "UPGRADE_UPSELL_PROPENSITY".to_string(),
                 NOT_ENABLED.to_string(),
-                "The intent type isn't enabled in the intent definition.".to_string(),
+                NOT_ENABLED_SENTENCE.to_string(),
             ),
             (
                 "WEB_SESSION_SUMMARY".to_string(),
                 INTERNAL_SERVER_ERROR.to_string(),
-                "An internal service error occurred.".to_string(),
+                NOT_GENERATED_SENTENCE.to_string(),
             ),
         ],
         "case \"with web clickstream activity\": expected the enabled types to be classified \
@@ -637,7 +653,7 @@ async fn each_requested_intent_type_is_classified_against_the_definition_and_the
         vec![(
             "PRICE_SENSITIVITY".to_string(),
             INSUFFICIENT_DATA.to_string(),
-            "The profile doesn't have enough recent activity to generate this intent.".to_string(),
+            INSUFFICIENT_DATA_SENTENCE.to_string(),
         )],
         "case \"a profile fed nothing\": expected the activity sentence, got {:?}",
         reported_errors(&body)

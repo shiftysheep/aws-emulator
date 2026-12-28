@@ -230,7 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(GetAdminScopeOutput {
                 admin_scope: Some(crate::state::default_admin_scope()),
                 status: Some(
-                    crate::state::default_admin_organization_status(&admin.role_status).to_string(),
+                    crate::state::default_admin_organization_status(admin.role_status_at(now))
+                        .to_string(),
                 ),
             });
         }

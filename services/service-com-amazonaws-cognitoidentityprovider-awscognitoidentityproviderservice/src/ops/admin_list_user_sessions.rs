@@ -268,10 +268,11 @@ fn session_tracking_not_enabled() -> AdminListUserSessionsError {
 }
 
 /// This operation's `InvalidParameterException` for a `NextToken` that names no page of
-/// this listing ([`crate::state::PAGINATION_TOKEN_INVALID_MESSAGE`]).
+/// this listing, worded as the SESSION listings word that refusal
+/// ([`crate::state::PAGINATION_TOKEN_NOT_FROM_A_PRIOR_RESPONSE_MESSAGE`]).
 fn invalid_next_token() -> AdminListUserSessionsError {
     AdminListUserSessionsErrorModeled::InvalidParameterException(InvalidParameterException {
-        message: Some(crate::state::PAGINATION_TOKEN_INVALID_MESSAGE.to_string()),
+        message: Some(crate::state::PAGINATION_TOKEN_NOT_FROM_A_PRIOR_RESPONSE_MESSAGE.to_string()),
         // `reasonCode` is AWS's own classification of the bad parameter and this service's
         // model documents no value for it, so nothing is invented here.
         reason_code: None,

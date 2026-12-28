@@ -229,7 +229,7 @@ async fn the_rollout_lifecycle_answers_what_it_answered_before() {
     for (case, requested, sealed_with, reward_status) in [
         ("an absent Status", None, "ready", 200),
         ("Status ready", Some("ready"), "ready", 200),
-        ("Status failed", Some("failed"), "failed", 409),
+        ("Status failed", Some("failed"), "failed", 400),
     ] {
         let (engine, router) = mounted_service();
         let job_name = "doc-placement-run";
@@ -313,7 +313,7 @@ async fn the_rollout_lifecycle_answers_what_it_answered_before() {
             assert_eq!(
                 (rewarding.error_code().as_str(), rewarding.message()),
                 (
-                    "ConflictException",
+                    "ValidationException",
                     format!(
                         "Cannot transition trajectory {trajectory_id} to reward_received from \
                          current status: {sealed_with}"

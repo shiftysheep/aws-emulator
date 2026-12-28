@@ -230,7 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provider does not allow is rejected."
         if !provider.allows_grant(&input.grant_type) {
             return Err(validation_exception(
-                crate::state::grant_type_not_allowed_message(&input.grant_type),
+                crate::state::grant_type_not_allowed_message(
+                    &input.grant_type,
+                    &provider.allowed_grant_types,
+                ),
                 crate::state::GRANT_TYPE_NOT_ALLOWED,
             ));
         }

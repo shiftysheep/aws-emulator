@@ -309,11 +309,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // And so does the ALPN POLICY: a TLS listener names ONE policy out of the catalogue
         // the member publishes, so a list carrying more than one names no policy to negotiate
-        // under and a name outside that catalogue names no policy at all — neither is a
+        // under and a name outside that catalogue names no policy at all — and a policy on a
+        // listener that terminates NO TLS names a negotiation that never happens, since ALPN
+        // is negotiated inside the handshake such a listener does not perform. None is a
         // listener this service could answer a handshake for, so no listener is created for
-        // either ([`crate::state::alpn_policy_names`]). Read from the request alone, so it is
-        // judged before anything is looked up.
-        crate::state::check_alpn_policy(input.alpn_policy.as_deref().unwrap_or_default())
+        // any of them ([`crate::state::alpn_policy_names`]). Read from the request alone, so
+        // it is judged before anything is looked up.
+        let requested_alpn_policy = input.alpn_policy.as_deref().unwrap_or_default();
+        crate::state::check_alpn_policy(requested_alpn_policy).map_err(refuse_alpn_policy)?;
+        crate::state::check_alpn_policy_listener(input.protocol.as_deref(), requested_alpn_policy)
             .map_err(refuse_alpn_policy)?;
 
         // The certificate the request names is RESOLVED: a value that is no certificate
@@ -474,6 +478,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect(),
             list_certificate_arns: Vec::new(),
             default_rule_id: String::new(),
+            // The default rule this create mints with the listener is a rule resource of its
+            // own, tagged by `AddTags` and read by `DescribeTags`; nothing has tagged it yet
+            // ([`crate::state::ListenerRecord::default_rule_tags`]).
+            default_rule_tags: std::collections::HashMap::new(),
             rules: Vec::new(),
         };
         // A listener that terminates TLS negotiates every handshake under a security
@@ -771,11 +779,13 @@ fn check_default_certificate(
 
 /// The refusal an `AlpnPolicy` rule in `crate::state` answered, under the code Elastic Load
 /// Balancing answers that CLASS of rule with: a list naming more policies than one listener
-/// holds is this service's own `ValidationError`, while a name the service publishes no
-/// policy under is the modelled `ALPNPolicyNotFound`.
+/// holds, and a policy on a listener that negotiates none, are this service's own
+/// `ValidationError`, while a name the service publishes no policy under is the modelled
+/// `ALPNPolicyNotFound`.
 fn refuse_alpn_policy(refusal: crate::state::AlpnPolicyRefusal) -> CreateListenerError {
     match refusal {
-        crate::state::AlpnPolicyRefusal::TooMany(message) => {
+        crate::state::AlpnPolicyRefusal::TooMany(message)
+        | crate::state::AlpnPolicyRefusal::NotSecure(message) => {
             crate::scaffolded::Scaffolded::validation_error(message)
         }
         crate::state::AlpnPolicyRefusal::NotFound(message) => {

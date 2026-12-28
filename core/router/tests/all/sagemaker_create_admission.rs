@@ -545,7 +545,7 @@ fn a_model_package_is_registered_around_whatever_image_this_request_can_pull() {
                 "PutImage",
                 &json!({
                     "repositoryName": "inference",
-                    "imageManifest": "{\"schemaVersion\":2}",
+                    "imageManifest": "{\"schemaVersion\":2,\"layers\":[{\"size\":1}]}",
                     "imageTag": "1",
                 }),
             );

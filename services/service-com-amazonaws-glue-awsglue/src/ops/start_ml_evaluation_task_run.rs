@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is what this operation's own modelled `MLTransformNotReadyException` reports. The
         // reading lives in the store beside the labels it is about.
         if !crate::state::ml_transform_is_ready_to_evaluate(transform) {
-            return Err(not_ready(&input.transform_id));
+            return Err(not_ready());
         }
 
         // The id is minted only once the request is going to be served, so the refusals above
@@ -235,13 +235,15 @@ fn not_found(transform_id: &str) -> StartMLEvaluationTaskRunError {
 }
 
 /// This operation's modelled refusal of a transform no evaluation can be carried out over
-/// yet: "The machine learning transform is not ready to run."
-fn not_ready(transform_id: &str) -> StartMLEvaluationTaskRunError {
+/// yet: "The machine learning transform is not ready to run." — stated in the one sentence
+/// this service refuses a task over a transform whose state does not admit it with, which
+/// names the state such a call needs and nothing of the request.
+fn not_ready() -> StartMLEvaluationTaskRunError {
     StartMLEvaluationTaskRunErrorModeled::MLTransformNotReadyException(
         MLTransformNotReadyException {
-            message: Some(crate::state::messages::ml_transform_not_ready_to_evaluate(
-                transform_id,
-            )),
+            message: Some(
+                crate::state::messages::ML_TRANSFORM_NOT_IN_READY_STATE.to_string(),
+            ),
         },
     )
     .into()

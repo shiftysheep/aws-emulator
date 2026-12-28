@@ -99,9 +99,10 @@ fn seed_source_servers(mgn: &Mgn, count: usize) -> Vec<String> {
 /// one source action: the preconditions every start below needs. Answers the connector's
 /// ARN, the source action's ARN and the seeded server ARNs.
 ///
-/// `pub(crate)` so the suite about ARN-addressed refusals
-/// (`arn_addressed_refusals_name_the_resource_id.rs`) drives the same preconditions
-/// through this one seam rather than seeding its own.
+/// `pub(crate)` so the suites about ARN-addressed refusals
+/// (`arn_addressed_refusals_name_the_resource_id.rs`) and about what a REFUSED start leaves
+/// behind (`remote_source_action_surface_after_a_refused_start.rs`) drive the same
+/// preconditions through this one seam rather than seeding their own.
 pub(crate) async fn prepared(servers: usize) -> (Mgn, String, String, Vec<String>) {
     let mgn = Mgn::new();
     mgn.initialize().await;

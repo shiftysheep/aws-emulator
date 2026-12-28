@@ -105,18 +105,32 @@ fn denying_policy(denied: &str, actions: &[&str]) -> Value {
     })
 }
 
-/// A key policy that grants the account nothing at all: it carries a statement about
+/// A key policy that grants the account no USE of the key: it carries a statement about
 /// another principal only, so nothing in it allows the role and nothing denies it either.
+///
+/// The other principal is a role of ANOTHER account (KMS resolves the principals of this
+/// account's own IAM before it stores a document), and the account keeps its own
+/// `kms:PutKeyPolicy` — the permission replacing this very document needs — while holding no
+/// cryptographic action, which is what the rows are about.
 fn silent_policy() -> Value {
     json!({
         "Version": "2012-10-17",
-        "Statement": [{
-            "Sid": "OneOtherRoleOnly",
-            "Effect": "Allow",
-            "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:role/another-reader") },
-            "Action": "kms:*",
-            "Resource": "*",
-        }]
+        "Statement": [
+            {
+                "Sid": "OneOtherRoleOnly",
+                "Effect": "Allow",
+                "Principal": { "AWS": "arn:aws:iam::210987654321:role/another-reader" },
+                "Action": "kms:*",
+                "Resource": "*",
+            },
+            {
+                "Sid": "AccountAdministersTheKeyPolicy",
+                "Effect": "Allow",
+                "Principal": { "AWS": format!("arn:aws:iam::{ACCOUNT}:root") },
+                "Action": "kms:PutKeyPolicy",
+                "Resource": "*",
+            },
+        ]
     })
 }
 

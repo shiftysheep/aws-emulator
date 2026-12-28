@@ -279,9 +279,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             } else {
                 requested_blueprints
             };
-            let schemas = store
-                .job_blueprints(&items)
-                .map_err(StartDocumentInsightsErrorModeled::ResourceNotFoundException)?;
+            // The blueprints the job RUNS UNDER, each resolved to the schema it extracts
+            // with. A reference this account cannot use — an ARN that names no blueprint
+            // here, one deleted since, or a version its blueprint never had — is a blueprint
+            // this submit may not run under, and asking for work under a blueprint is asking
+            // to use one: it is refused as the authorization failure it is, in the one
+            // sentence that names neither the blueprint nor which of the two it was
+            // ([`intelligence::BLUEPRINT_NOT_USABLE_MESSAGE`]), so no submit tells a caller
+            // which blueprints exist. The reads that ADDRESS a blueprint answer the
+            // not-found refusal, which discloses nothing to a caller already holding the ARN.
+            let schemas = store.job_blueprints(&items).map_err(|_absent| {
+                StartDocumentInsightsErrorModeled::AccessDeniedException(
+                    intelligence::blueprint_not_usable(),
+                )
+            })?;
             insights::JobPlan {
                 extraction,
                 blueprints: schemas,

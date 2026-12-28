@@ -320,23 +320,67 @@ pub const DOCDB_PARAMETER_GROUP_FAMILIES: [&str; 4] =
 /// (`smithy_query(query="doc", shape="Parameter", member="Source")`), and the three sources it
 /// names are the caller ([`PARAMETER_SOURCE_USER`]), the engine's own build
 /// ([`PARAMETER_SOURCE_ENGINE_DEFAULT`]) and the managed service around that engine
-/// ([`PARAMETER_SOURCE_SYSTEM`]). EVERY parameter this catalog publishes bounds a facility the
-/// managed SERVICE runs around the document engine — the audit log, the change-stream log and
-/// how long it is kept, the profiler and the operations it records, the TLS termination of a
-/// connection, and the monitor that expires documents — rather than a setting the engine's own
-/// build settles, so the value published for each of them comes from the service and a report
-/// of one carries that source until a caller sets it.
+/// ([`PARAMETER_SOURCE_SYSTEM`]). Nearly every parameter this catalog publishes bounds a
+/// facility the managed SERVICE runs around the document engine — the audit log, the
+/// change-stream log and how long it is kept, the compression new collections are created
+/// with, the profiler and the operations it records, the TLS termination of a connection, and
+/// the monitor that expires documents — rather than a setting the engine's own build settles,
+/// so the value published for each of them comes from the service and a report of one carries
+/// that source until a caller sets it.
 ///
 /// Recorded behaviour: the cluster-level engine-default report of a `docdb` family carries
-/// `system` on every entry of this catalog, where the relational engines' cluster catalogs
-/// carry it on the entries bounding a service facility alone.
+/// `system` on the entries of this catalog that bound such a facility, where the relational
+/// engines' cluster catalogs carry it on the entries bounding a service facility alone. The
+/// entries this engine's own build settles are the exception this catalog names
+/// ([`DOCDB_ENGINE_SETTLED_PARAMETERS`]).
 pub const DOCDB_PUBLISHED_PARAMETER_SOURCE: &str = PARAMETER_SOURCE_SYSTEM;
 
-/// The cluster parameters the Amazon DocumentDB families publish.
+/// The document engine's cluster parameters whose reported value the ENGINE's own build
+/// settles rather than the managed service around it, and which a report therefore carries
+/// under [`PARAMETER_SOURCE_ENGINE_DEFAULT`] instead of [`DOCDB_PUBLISHED_PARAMETER_SOURCE`].
+///
+/// The recovery point objective of a global database is the one such entry this catalog
+/// publishes: it is the lag threshold the engine itself blocks a user commit at, a decision
+/// the server makes as it commits rather than a bound on a facility the managed service runs
+/// beside the engine, and the published record of it carries no value at all — the engine runs
+/// with no threshold until a caller sets one.
+///
+/// Recorded behaviour: the cluster-level engine-default report of a `docdb` family carries
+/// `engine-default` on this entry and `system` on every other.
+pub const DOCDB_ENGINE_SETTLED_PARAMETERS: [&str; 1] = [DOCDB_GLOBAL_DATABASE_RPO];
+
+/// The document engine's cluster parameter that bounds the recovery point objective of a
+/// GLOBAL database the clusters of this engine are members of; see
+/// [`DOCDB_ENGINE_SETTLED_PARAMETERS`].
+pub const DOCDB_GLOBAL_DATABASE_RPO: &str = "global_db_rpo";
+
+/// `Parameter$Source` — "the source of the parameter value" — a report of the document
+/// engine's cluster parameter `name` carries while no caller has set it.
+///
+/// It is a fact about the PARAMETER rather than about the call that reports it, so every view
+/// of the one front door this engine is served by answers it from here and the views cannot
+/// report one parameter under two sources: the managed service for an entry bounding a
+/// facility it runs around the engine ([`DOCDB_PUBLISHED_PARAMETER_SOURCE`]) and the engine's
+/// own build for an entry that build settles ([`DOCDB_ENGINE_SETTLED_PARAMETERS`]).
+#[must_use]
+pub fn docdb_published_parameter_source(name: &str) -> &'static str {
+    if DOCDB_ENGINE_SETTLED_PARAMETERS.contains(&name) {
+        return PARAMETER_SOURCE_ENGINE_DEFAULT;
+    }
+    DOCDB_PUBLISHED_PARAMETER_SOURCE
+}
+
+/// The cluster parameters the Amazon DocumentDB families publish, in `ParameterName` ORDER,
+/// which is the order every report over them publishes them in.
 ///
 /// Source: the Amazon DocumentDB Developer Guide's "Amazon DocumentDB cluster parameters"
 /// page, which lists each parameter with its allowed values, default, data type, apply type
-/// and the engine version it appeared in. `tls`'s allowed values are also in the model's own
+/// and the engine version it appeared in, together with the RECORDED cluster-level
+/// engine-default report of a `docdb` family, which is what the API itself publishes for them:
+/// the recorded report is what settles which entries the list carries at all — the entries the
+/// 8.0 line added (the collection compression a new collection is created with and the
+/// recovery point objective of a global database) are published because that report carries
+/// them, each with the columns it reports. `tls`'s allowed values are also in the model's own
 /// documentation — `smithy_query(query="doc", shape="Parameter", member="ParameterValue")`
 /// reads "Valid values are: enabled, disabled, fips-140-3, tls1.2+, tls1.3+".
 ///
@@ -383,6 +427,39 @@ pub const DOCDB_CLUSTER_PARAMETERS: &[ClusterParameterSpec] = &[
         minimum_engine_version: "4.0.0",
         description: "Duration of time in seconds that the change stream log is retained and \
                       can be consumed.",
+    },
+    ClusterParameterSpec {
+        // The compression the engine applies to the documents of a collection created without
+        // one, published with the two codecs it compresses with beside the word that turns
+        // compression off. It arrived with the 8.0 line, so the earlier families publish no
+        // such entry.
+        name: "default_collection_compression",
+        apply_type: APPLY_TYPE_DYNAMIC,
+        data_type: "string",
+        allowed_values: "disabled,lz4,zstd",
+        default_value: "zstd",
+        publishes_default: true,
+        is_modifiable: true,
+        minimum_engine_version: "8.0.0",
+        description: "Default document compression setting for new collections in cluster",
+    },
+    ClusterParameterSpec {
+        // The recovery point objective of a GLOBAL database, in seconds: the lag at which the
+        // engine stops accepting a user commit on the primary cluster. The engine runs with no
+        // threshold until a caller sets one, so the published record pins no value
+        // ([`ClusterParameterSpec::published_default`]).
+        name: DOCDB_GLOBAL_DATABASE_RPO,
+        apply_type: APPLY_TYPE_DYNAMIC,
+        data_type: "integer",
+        // Twenty seconds up, the published floor under which a threshold would block commits
+        // faster than the replication it measures can clear them.
+        allowed_values: "20-2147483647",
+        default_value: "",
+        publishes_default: false,
+        is_modifiable: true,
+        minimum_engine_version: "8.0.1",
+        description: "(s) Recovery point objective threshold, in seconds, that blocks user \
+                      commits when it is violated.",
     },
     ClusterParameterSpec {
         name: "profiler",
@@ -772,6 +849,59 @@ pub fn published_parameters(family: &str) -> Option<&'static [ClusterParameterSp
     DOCDB_PARAMETER_GROUP_FAMILIES
         .contains(&family.as_str())
         .then_some(DOCDB_CLUSTER_PARAMETERS)
+}
+
+/// The parameters the document engine's family `family` publishes: the entries of
+/// [`published_parameters`] that family's own RELEASE LINE carries, in the catalog's own
+/// `ParameterName` order.
+///
+/// One catalog serves every family of this engine, and a parameter exists in the engine from
+/// the release that introduced it — the fact each entry's `minimum_engine_version` states,
+/// "the earliest engine version to which the parameter can apply". So a family whose line
+/// predates that release carries no such parameter, and a report of it would publish a
+/// parameter a caller cannot set on a group of that family. The comparison is over the
+/// components the FAMILY's line carries, because a family names a release LINE rather than one
+/// release ([`minimum_engine_version_in_family`] reads the same two numbers the other way
+/// round): the `docdb8.0` family is every 8.0.x release, so an entry introduced at `8.0.1` is
+/// one of its parameters and none of an earlier line's.
+pub fn docdb_family_parameters(family: &str) -> Vec<&'static ClusterParameterSpec> {
+    let Some(published) = published_parameters(family) else {
+        return Vec::new();
+    };
+    let lowered = family.to_ascii_lowercase();
+    let Some(line) = lowered.strip_prefix(DOCDB_PARAMETER_GROUP_FAMILY_PREFIX) else {
+        return published.iter().collect();
+    };
+    published
+        .iter()
+        .filter(|spec| family_line_carries(line, spec.minimum_engine_version))
+        .collect()
+}
+
+/// Whether the release LINE `line` (`8.0`) carries a parameter the engine introduced at
+/// `introduced` (`8.0.1`): [`family_line_precedes_release`] the other way round. An entry that
+/// names no introducing release is carried, since nothing is withheld on a guess.
+fn family_line_carries(line: &str, introduced: &str) -> bool {
+    introduced.is_empty() || !family_line_precedes_release(line, introduced)
+}
+
+/// Whether the release LINE `line` names comes BEFORE the engine release `release`.
+///
+/// A family names a release LINE rather than one release (the `mysql8.0` family is every 8.0.x
+/// release, the `docdb8.0` family every 8.0.x one), so a release of the engine is compared
+/// against it on the components the LINE itself carries and no more: a parameter introduced at
+/// `8.0.2` is one the `8.0` line carries, and one introduced at `8.4` is not.
+///
+/// `pub` because every published column that names a RELEASE is read against a family the same
+/// way, in both views of the one front door these catalogs serve: an introduction, a removal,
+/// the line a published list starts at, and the release a parameter's published record moved
+/// at. The comparison therefore lives here once rather than once per view — the Amazon RDS
+/// view's own per-family resolutions read it through
+/// `crate::ops::describe_engine_default_parameters::family_line_precedes_release`.
+#[must_use]
+pub fn family_line_precedes_release(line: &str, release: &str) -> bool {
+    let narrowed: Vec<&str> = release.split('.').take(line.split('.').count()).collect();
+    engine_version_precedes(line, &narrowed.join("."))
 }
 
 /// The spec `family` publishes for the parameter named `name`, if any. Parameter names are

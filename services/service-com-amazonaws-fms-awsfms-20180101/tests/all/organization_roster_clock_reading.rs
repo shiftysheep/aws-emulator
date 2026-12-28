@@ -123,12 +123,20 @@ fn readings(
     let accounts = state::organization_accounts(store, BTreeSet::new(), now);
     let partition = state::emulator_partition();
     let types = [ITEM_TYPE.to_string()];
+    // No organization hierarchy is seeded in these stores, so the
+    // organizational-unit half of an administrative scope is read over a
+    // hierarchy that places no account anywhere: what these rows vary is the
+    // INSTANT the derivation is made at, not where the organisation holds an
+    // account.
+    let organizational_units = state::AccountOrganizationalUnits::default();
     RosterReadings {
         gate_admits: state::require_administrator_at::<()>(store, REGION, now).is_ok(),
         in_member_accounts: store.member_accounts(now).contains(account),
         in_organization_accounts: accounts.contains(account),
-        in_policy_scope: store.policy_scope_accounts(policy, now).contains(account),
-        policy_applies: store.policy_applies_to_account(policy, account, now),
+        in_policy_scope: store
+            .policy_scope_accounts(policy, &organizational_units, now)
+            .contains(account),
+        policy_applies: store.policy_applies_to_account(policy, account, &organizational_units, now),
         item_associable: state::resource_set_item_failure_reason(
             &item_of(account),
             REGION,

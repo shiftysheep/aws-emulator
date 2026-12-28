@@ -187,11 +187,6 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-bare",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
-                // Amazon ECR's own read of a rule answers the upstream source registry it
-                // caches from, which for a declaration naming none is the registry its URL
-                // names (`CreatePullThroughCacheRule$upstreamRegistryUrl` documents
-                // `public.ecr.aws` as Amazon ECR Public's).
-                "upstreamRegistry": UPSTREAM_REGISTRY,
             }),
         ),
         (
@@ -207,7 +202,6 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-full/images",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
-                "upstreamRegistry": UPSTREAM_REGISTRY,
                 "upstreamRepositoryPrefix": "docker",
                 "customRoleArn": FIRST_ROLE,
             }),
@@ -224,7 +218,6 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-yaml",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
-                "upstreamRegistry": UPSTREAM_REGISTRY,
                 "upstreamRepositoryPrefix": "library",
             }),
         ),
@@ -255,9 +248,10 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
         }
         // Nothing the declaration did not state is reported: a client reading member presence
         // as "the template set it" is never handed a value it never wrote. `upstreamRegistry`
-        // is not one of those members — Amazon ECR's own read of a rule answers the upstream
-        // source registry the rule caches from for every rule, so each row expects it above.
+        // is absent from every row, declared or not: Amazon ECR's own read of a rule carries
+        // the member for no rule, so a stack cannot report it either.
         for absent in [
+            "upstreamRegistry",
             "upstreamRepositoryPrefix",
             "customRoleArn",
             "credentialArn",

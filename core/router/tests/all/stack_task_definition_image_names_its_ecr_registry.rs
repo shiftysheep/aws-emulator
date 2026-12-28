@@ -546,7 +546,10 @@ async fn a_pull_at_the_described_images_registry_serves_the_repositorys_manifest
             "digest": config,
             "size": config_bytes.len(),
         },
-        "layers": [],
+        // An image has to have at least one layer (`PutImage`), and this one's is that same
+        // blob: a manifest naming one blob as its configuration and as its only layer is what
+        // the recorded probe images push.
+        "layers": [{"digest": config, "size": config_bytes.len()}],
     })
     .to_string();
     ecr(

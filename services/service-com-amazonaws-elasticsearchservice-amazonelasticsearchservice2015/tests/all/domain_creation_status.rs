@@ -10,7 +10,9 @@
 //! reported by the members computed from the provisioning clock instead —
 //! `Processing` is true and `DomainProcessingStatus` is `Creating` for as long as
 //! the span the create started is in flight, and a later configuration change
-//! re-opens `Processing` without ever reporting a creation again.
+//! re-opens `Processing` without ever reporting a creation again. A create
+//! naming a domain the Region already holds is answered from that same record,
+//! so it reports the creation too.
 //!
 //! Every read is also a pure read: what a caller observes is decided by the
 //! clock alone, so polling never moves it backwards.
@@ -272,6 +274,127 @@ async fn provisioning_finishes_by_the_clock_and_created_stands_throughout() {
             "case {label:?}: the batch describe reports the same record, got {}",
             batch.body
         );
+    }
+}
+
+/// RULE: `Created` reports the stored RECORD, so a create naming a domain the
+/// account already holds in this Region — the retry an SDK issues of its own
+/// accord after a timeout or a throttle — is answered from that record with
+/// `Created=true`, whatever the repeat carries and wherever the provisioning
+/// clock stands when it arrives.
+#[tokio::test]
+async fn a_repeated_create_reports_the_record_it_already_created() {
+    let name = "re-created-domain";
+    let first_request = json!({
+        "DomainName": name,
+        "ElasticsearchVersion": "7.10",
+        "ElasticsearchClusterConfig": {
+            "InstanceType": "m5.large.elasticsearch",
+            "InstanceCount": 2
+        }
+    });
+    // The repeats differ in what the second request carries — an SDK resends the
+    // first body, a hand-written repeat may carry fewer, more or different
+    // options — because none of that decides whether the record exists.
+    let repeats: Vec<(&str, Value)> = vec![
+        ("the same request resent", first_request.clone()),
+        ("only the required domain name", json!({ "DomainName": name })),
+        (
+            "a differently sized cluster",
+            json!({
+                "DomainName": name,
+                "ElasticsearchClusterConfig": {
+                    "InstanceType": "r5.large.elasticsearch",
+                    "InstanceCount": 4
+                }
+            }),
+        ),
+        (
+            "another engine release and options the first create omitted",
+            json!({
+                "DomainName": name,
+                "ElasticsearchVersion": "6.8",
+                "EBSOptions": {"EBSEnabled": true, "VolumeType": "gp2", "VolumeSize": 20},
+                "NodeToNodeEncryptionOptions": {"Enabled": true}
+            }),
+        ),
+    ];
+
+    // The second axis is where the provisioning clock stands when the repeat
+    // arrives: inside the span the first create started, and once it has fallen
+    // due.
+    for provisioned_first in [false, true] {
+        for (repeat, body) in &repeats {
+            let when = if provisioned_first {
+                "once the first create had been provisioned"
+            } else {
+                "while the first create was still provisioning"
+            };
+            let label = format!("{repeat}, {when}");
+            let case = label.as_str();
+
+            let router = router();
+            let created = create(&router, &first_request).await;
+            assert_eq!(
+                created.status, 200,
+                "case {case:?}: the first create must succeed, got {} {}",
+                created.status, created.body
+            );
+            let first_status = created.at(case, "/DomainStatus").clone();
+            assert_consistent(case, "the first create", &first_status);
+            if provisioned_first {
+                poll_until_provisioned(&router, case, name).await;
+            }
+
+            let again = create(&router, body).await;
+            assert_eq!(
+                again.status, 200,
+                "case {case:?}: a repeated create must answer from the stored record, got {} {}",
+                again.status, again.body
+            );
+            let status = again.at(case, "/DomainStatus").clone();
+            assert_eq!(
+                status["Created"],
+                json!(true),
+                "case {case:?}: the repeat reports the record already created, got {status}"
+            );
+            assert_eq!(
+                status["DomainId"], first_status["DomainId"],
+                "case {case:?}: the repeat answers from the SAME record, got {status}"
+            );
+            assert_consistent(case, "the repeated create", &status);
+            if provisioned_first {
+                // The repeat is not a second creation: it neither re-opens the
+                // creation nor re-starts the span that has already fallen due.
+                assert_eq!(
+                    status["DomainProcessingStatus"],
+                    json!("Active"),
+                    "case {case:?}: a repeat of a provisioned domain is not a creation, got \
+                     {status}"
+                );
+                assert_eq!(
+                    status["Processing"],
+                    json!(false),
+                    "case {case:?}: a repeat provisions nothing, got {status}"
+                );
+            }
+
+            // And the describe of the same domain agrees with what the repeat
+            // answered: one record, read by the clock.
+            let read = describe(&router, name).await;
+            assert_eq!(
+                read.at(case, "/DomainStatus/Created"),
+                &json!(true),
+                "case {case:?}: the describe after the repeat reports the same record, got {}",
+                read.body
+            );
+            assert_eq!(
+                read.at(case, "/DomainStatus/DomainId"),
+                &first_status["DomainId"],
+                "case {case:?}: the describe after the repeat reads the same record, got {}",
+                read.body
+            );
+        }
     }
 }
 

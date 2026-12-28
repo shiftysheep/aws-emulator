@@ -123,7 +123,16 @@ use super::provisioner::appstream_resources::{
     APPSTREAM_FLEET, APPSTREAM_IMAGE_BUILDER, APPSTREAM_STACK,
     APPSTREAM_STACK_FLEET_ASSOCIATION,
 };
+use super::provisioner::appstream_estate::{
+    APPSTREAM_APPLICATION, APPSTREAM_APPLICATION_ENTITLEMENT_ASSOCIATION, APPSTREAM_APP_BLOCK,
+    APPSTREAM_DIRECTORY_CONFIG, APPSTREAM_ENTITLEMENT, APPSTREAM_STACK_USER_ASSOCIATION,
+    APPSTREAM_USER,
+};
 use super::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION;
+use super::provisioner::redshift_cluster_snapshots::REDSHIFT_SNAPSHOT;
+use super::provisioner::redshift_scheduled_actions::REDSHIFT_SCHEDULED_ACTION;
+use super::provisioner::redshift_snapshot_schedules::REDSHIFT_SNAPSHOT_SCHEDULE;
+use super::provisioner::redshift_usage_limits::REDSHIFT_USAGE_LIMIT;
 use super::provisioner::redshift_snapshot_copy_grants::REDSHIFT_SNAPSHOT_COPY_GRANT;
 use super::provisioner::redshift_serverless::{
     REDSHIFT_SERVERLESS_NAMESPACE, REDSHIFT_SERVERLESS_SNAPSHOT, REDSHIFT_SERVERLESS_WORKGROUP,
@@ -439,17 +448,30 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     APPINTEGRATIONS_APPLICATION,      // CreateApplication
     APPINTEGRATIONS_DATA_INTEGRATION, // CreateDataIntegration
     APPINTEGRATIONS_EVENT_INTEGRATION, // CreateEventIntegration
-    // Amazon AppStream 2.0. The four types this emulator creates in that service itself
-    // (`super::provisioner::appstream_resources`): the streaming FLEET its `CreateFleet`
-    // makes, the STACK users connect through its `CreateStack` makes, the ASSOCIATION between
-    // the two its `AssociateFleet` records, and the IMAGE BUILDER its `CreateImageBuilder`
-    // launches. The namespace's other published types have no entry yet — a catalogued type
-    // with no provisioner deploys as declared-only, which would report a stack resource
-    // nothing created.
+    // Amazon AppStream 2.0. The eleven types this emulator creates in that service itself
+    // (`super::provisioner::appstream_resources` and
+    // `super::provisioner::appstream_estate`): the streaming FLEET its `CreateFleet` makes,
+    // the STACK users connect through its `CreateStack` makes, the ASSOCIATION between the
+    // two its `AssociateFleet` records, the IMAGE BUILDER its `CreateImageBuilder` launches,
+    // the APP BLOCK its `CreateAppBlock` stores a virtual hard disk as, the APPLICATION its
+    // `CreateApplication` makes, the DIRECTORY CONFIG its `CreateDirectoryConfig` records, the
+    // ENTITLEMENT its `CreateEntitlement` makes, the USER its `CreateUser` adds to the
+    // account's pool, the APPLICATION/ENTITLEMENT binding its
+    // `AssociateApplicationToEntitlement` records and the USER/STACK binding its
+    // `BatchAssociateUserStack` records. The namespace's other published types have no entry
+    // yet — a catalogued type with no provisioner deploys as declared-only, which would report
+    // a stack resource nothing created.
+    APPSTREAM_APPLICATION,
+    APPSTREAM_APPLICATION_ENTITLEMENT_ASSOCIATION,
+    APPSTREAM_APP_BLOCK,
+    APPSTREAM_DIRECTORY_CONFIG,
+    APPSTREAM_ENTITLEMENT,
     APPSTREAM_FLEET,
     APPSTREAM_IMAGE_BUILDER,
     APPSTREAM_STACK,
     APPSTREAM_STACK_FLEET_ASSOCIATION,
+    APPSTREAM_STACK_USER_ASSOCIATION,
+    APPSTREAM_USER,
     // AWS App Mesh
     "AWS::AppMesh::GatewayRoute",
     "AWS::AppMesh::Mesh",
@@ -1201,6 +1223,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // catalogued type with no provisioner deploys as declared-only, which would report a stack
     // resource nothing created.
     IOTSITEWISE_ASSET_MODEL,
+    // Amazon CloudWatch Internet Monitor. A monitor is the observation of an application's
+    // city-networks that service's own `CreateMonitor` makes, which `super::provisioner` creates
+    // there. The namespace publishes no other resource type.
+    crate::state::provisioner::internetmonitor_monitors::INTERNETMONITOR_MONITOR,
     // AWS Key Management Service
     "AWS::KMS::Alias",
     "AWS::KMS::Key",
@@ -1506,15 +1532,21 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // Recycle Bin. The retention rule is created in the owning service
     // (`super::provisioner`), through that service's own `CreateRule`.
     RBIN_RULE,
-    // Amazon Redshift. The snapshot copy grant and the event notification subscription are
-    // created in the owning service (`super::provisioner`), through that service's own
-    // `CreateSnapshotCopyGrant` and `CreateEventSubscription`.
+    // Amazon Redshift. The snapshot copy grant, the event notification subscription, the
+    // snapshot schedule, the usage limit, the scheduled action and the manual cluster snapshot
+    // are created in the owning service (`super::provisioner`), through that service's own
+    // `CreateSnapshotCopyGrant`, `CreateEventSubscription`, `CreateSnapshotSchedule`,
+    // `CreateUsageLimit`, `CreateScheduledAction` and `CreateClusterSnapshot`.
     "AWS::Redshift::Cluster",
     "AWS::Redshift::ClusterParameterGroup",
     "AWS::Redshift::ClusterSecurityGroup",
     "AWS::Redshift::ClusterSubnetGroup",
     REDSHIFT_EVENT_SUBSCRIPTION,
+    REDSHIFT_SCHEDULED_ACTION,
+    REDSHIFT_SNAPSHOT,
     REDSHIFT_SNAPSHOT_COPY_GRANT,
+    REDSHIFT_SNAPSHOT_SCHEDULE,
+    REDSHIFT_USAGE_LIMIT,
     // Amazon Redshift Serverless — a different service from Amazon Redshift above, reached by
     // the `redshift-serverless` signing name. All three types are created in the owning
     // service (`super::provisioner`), through that service's own `CreateNamespace`,
@@ -1568,11 +1600,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     ROUTE53RESOLVER_RULE,
     ROUTE53RESOLVER_RULE_ASSOCIATION,
     // Amazon S3
+    "AWS::S3::AccessGrant",
+    "AWS::S3::AccessGrantsInstance",
+    "AWS::S3::AccessGrantsLocation",
     "AWS::S3::AccessPoint",
     "AWS::S3::Bucket",
     "AWS::S3::BucketPolicy",
     "AWS::S3::MultiRegionAccessPoint",
+    "AWS::S3::MultiRegionAccessPointPolicy",
     "AWS::S3::StorageLens",
+    "AWS::S3::StorageLensGroup",
     // Amazon S3 Files, whose namespace segment is that model's own sdk identity
     // (`smithy_query(query="service_info",
     // model_path="services/service-com-amazonaws-s3files-s3files/smithy-model/\
@@ -1819,6 +1856,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_MEDICAL_VOCABULARY,
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY,
     crate::state::provisioner::transcribe_resources::TRANSCRIBE_VOCABULARY_FILTER,
+    // Amazon Translate. The parallel data resource and the custom terminology are each created
+    // in the owning service (`super::provisioner::translate_resources`), through that service's
+    // own `CreateParallelData` and `ImportTerminology`, and removed by its matching `Delete…`;
+    // both type names live beside those arms.
+    crate::state::provisioner::translate_resources::TRANSLATE_PARALLEL_DATA,
+    crate::state::provisioner::translate_resources::TRANSLATE_TERMINOLOGY,
     // AWS Transfer Family
     "AWS::Transfer::Agreement",
     "AWS::Transfer::Certificate",

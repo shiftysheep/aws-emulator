@@ -3,16 +3,16 @@
 //! WHAT a client inside a cache's VPC gets when it resolves the endpoint it was handed, and
 //! whether the ADDRESS that resolution answers serves the cache.
 //!
-//! RULE: an endpoint of a cache that AWS addresses PER NODE and that was placed in a VPC of the
-//! account — a replication group's members and its two role endpoints, a Memcached cluster's nodes
-//! and its `.cfg` configuration endpoint — is published as the DNS hostname that VPC's own resolver
-//! answers for it (`Endpoint$Address`, "the DNS hostname of the cache node"); that resolver answers
-//! a node's name with exactly ONE `A` record, the private address the node's own interface holds in
+//! RULE: an endpoint of a cache that AWS addresses PER NODE — a replication group's members and
+//! its two role endpoints, a Memcached cluster's nodes and its `.cfg` configuration endpoint — is
+//! published at an ADDRESS this emulator answers at (`Endpoint$Address`, "the DNS hostname of the
+//! cache node"), because a client dials exactly what it was handed. For a cache placed in a VPC of
+//! the account that VPC's own resolver answers a NAME for each of those endpoints beside it: a
+//! node's name answers exactly ONE `A` record, the private address the node's own interface holds in
 //! the subnet of the node's Availability Zone and distinct per node; and this emulator ACCEPTS the
-//! cache's connections at that address and port, so a client that resolves the published name and
+//! cache's connections at that address and port, so a client that resolves the name and
 //! dials the answer is served by that node's own engine. A cache in no VPC of the account is named
-//! by no resolver of this emulator, so it publishes an address of this emulator's own and that
-//! address is what answers.
+//! by no resolver of this emulator, and the address it publishes is all there is.
 //!
 //! The rows span what the rule generalises over: the kind of cache whose nodes carry per-node
 //! endpoints (a replication group of several members across two zones, a Memcached cluster of
@@ -316,7 +316,7 @@ fn answered(emulator: &Emulator, vpc_id: &str, name: &str) -> Option<InVpcNameAn
         .answer(vpc_id, name)
 }
 
-/// The ONE address the VPC `vpc_id` answers the published name `name` with.
+/// The ONE address the VPC `vpc_id` answers the in-VPC name `name` with.
 fn resolved_address(emulator: &Emulator, case: &str, vpc_id: &str, name: &str) -> Ipv4Addr {
     match answered(emulator, vpc_id, name) {
         Some(InVpcNameAnswer::Addresses(addresses)) if addresses.len() == 1 => addresses[0],
@@ -327,8 +327,74 @@ fn resolved_address(emulator: &Emulator, case: &str, vpc_id: &str, name: &str) -
     }
 }
 
+/// The NAME the DNS of the cache's VPC answers for `node`, composed through the service's own one
+/// reading of it: the name a client INSIDE that VPC resolves, which stands beside the ADDRESS the
+/// control plane publishes for the node.
+fn in_vpc_name_of(emulator: &Emulator, row: &Row, node: &Node) -> String {
+    emulator.with_state(|store| match row.group {
+        true => {
+            let group = store
+                .replication_groups
+                .get(row.id)
+                .unwrap_or_else(|| panic!("the group {} this suite created is stored", row.id));
+            state::vpc_cache_node_names::node_host(
+                group,
+                &node.cache_cluster_id,
+                &node.cache_node_id,
+            )
+        }
+        false => {
+            let cluster = store
+                .cache_clusters
+                .get(row.id)
+                .unwrap_or_else(|| panic!("the cluster {} this suite created is stored", row.id));
+            state::vpc_cache_node_names::cluster_node_host(cluster, &node.cache_node_id)
+        }
+    })
+}
+
+/// The names the DNS of the cache's VPC answers for the endpoints of the CACHE itself, as
+/// `(what, name)`: the two role names of a cluster mode disabled replication group, and the
+/// configuration name of a Memcached cluster.
+fn in_vpc_cache_endpoint_names(emulator: &Emulator, row: &Row) -> Vec<(String, String)> {
+    emulator.with_state(|store| match row.group {
+        true => {
+            let group = store
+                .replication_groups
+                .get(row.id)
+                .unwrap_or_else(|| panic!("the group {} this suite created is stored", row.id));
+            vec![
+                (
+                    "the writer endpoint".to_string(),
+                    state::vpc_cache_node_names::role_host(
+                        group,
+                        state::vpc_cache_node_names::WRITER_LABEL,
+                    ),
+                ),
+                (
+                    "the reader endpoint".to_string(),
+                    state::vpc_cache_node_names::role_host(
+                        group,
+                        state::vpc_cache_node_names::READER_LABEL,
+                    ),
+                ),
+            ]
+        }
+        false => {
+            let cluster = store
+                .cache_clusters
+                .get(row.id)
+                .unwrap_or_else(|| panic!("the cluster {} this suite created is stored", row.id));
+            vec![(
+                "the configuration endpoint".to_string(),
+                state::vpc_cache_node_names::configuration_host(cluster),
+            )]
+        }
+    })
+}
+
 #[tokio::test]
-async fn a_published_name_resolves_to_an_in_zone_address_that_serves_the_node() {
+async fn a_published_address_is_dialable_and_the_in_vpc_name_resolves_to_an_in_zone_address() {
     let emulator = Emulator::new();
     let (vpc, subnets) = placement(&emulator).await;
     let cidrs = subnet_cidrs(&emulator, &subnets).await;
@@ -361,16 +427,38 @@ async fn a_published_name_resolves_to_an_in_zone_address_that_serves_the_node() 
                 continue;
             }
 
-            // The published value is a NAME, and the VPC answers it with exactly one address:
-            // the one this node's own interface holds, inside the subnet of the node's zone.
-            assert!(
-                node.published.parse::<Ipv4Addr>().is_err(),
-                "case {:?}: {what} carries an endpoint of its own in the account's VPC, so it \
-                 publishes the DNS name that VPC resolves, got the address {:?}",
-                row.case,
-                node.published
-            );
-            let address = resolved_address(&emulator, row.case, &vpc, &node.published);
+            // What a client is handed for a node of a STANDALONE cluster placed in the VPC is the
+            // NAME that VPC answers for it — `Endpoint$Address` is "the DNS hostname of the cache
+            // node", and this emulator serves that name as an address the node's own plane answers
+            // at, so the value handed over is dialable as it stands (the suite that dials it,
+            // `published_cache_endpoints_are_served_pairs`, holds that half). A MEMBER of a
+            // replication group is published at an ADDRESS of this emulator's own, with the name
+            // its group's zone carries standing beside it. Either way that name resolves to exactly
+            // one address: the one this node's own interface holds, inside the subnet of its zone.
+            let name = in_vpc_name_of(&emulator, row, node);
+            match row.group {
+                false => assert_eq!(
+                    node.published, name,
+                    "case {:?}: {what} must publish the name its VPC resolves for it, got {:?}",
+                    row.case, node.published
+                ),
+                true => {
+                    let published: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
+                        panic!(
+                            "case {:?}: {what} publishes an address a client dials, got the name \
+                             {:?}",
+                            row.case, node.published
+                        )
+                    });
+                    assert!(
+                        published.is_loopback(),
+                        "case {:?}: {what} must publish an address of the interface this \
+                         emulator's listeners are bound on, got {published}",
+                        row.case
+                    );
+                }
+            }
+            let address = resolved_address(&emulator, row.case, &vpc, &name);
             let cidr = cidrs.get(&node.zone).copied().unwrap_or_else(|| {
                 panic!(
                     "case {:?}: the account must hold a subnet in {}, got {cidrs:?}",
@@ -379,10 +467,9 @@ async fn a_published_name_resolves_to_an_in_zone_address_that_serves_the_node() 
             });
             assert!(
                 inside(address, cidr),
-                "case {:?}: {} answers {address}, which is outside the CIDR {}/{} of the subnet \
-                 of {}",
+                "case {:?}: {name} answers {address}, which is outside the CIDR {}/{} of the \
+                 subnet of {}",
                 row.case,
-                node.published,
                 cidr.0,
                 cidr.1,
                 node.zone
@@ -469,30 +556,54 @@ async fn a_published_name_resolves_to_an_in_zone_address_that_serves_the_node() 
         }
 
         // The endpoints of the CACHE rather than of a node are published and resolved the same
-        // way: a group's two roles, and a Memcached cluster's configuration endpoint, each answer
-        // addresses of the cache's own nodes and of no others.
+        // way: a STANDALONE cluster's configuration endpoint carries the name its VPC resolves for
+        // it, a group's role endpoints are published at an address of this emulator's own, and the
+        // name the VPC answers for either — a group's two roles, a Memcached cluster's
+        // configuration endpoint — answers addresses of the cache's own nodes and of no others.
         let addresses: Vec<Ipv4Addr> = nodes
             .iter()
-            .map(|node| resolved_address(&emulator, row.case, &vpc, &node.published))
+            .map(|node| {
+                let name = in_vpc_name_of(&emulator, row, node);
+                resolved_address(&emulator, row.case, &vpc, &name)
+            })
             .collect();
+        let named = in_vpc_cache_endpoint_names(&emulator, row);
         for (what, published) in cache_endpoints(row, &described) {
+            if !row.group {
+                assert!(
+                    named.iter().any(|(_, name)| *name == published),
+                    "case {:?}: {what} must be published at the name its VPC resolves for it, got \
+                     {published:?} beside {named:?}",
+                    row.case
+                );
+                continue;
+            }
+            let parsed: Ipv4Addr = published.parse().unwrap_or_else(|_| {
+                panic!(
+                    "case {:?}: {what} must be published at an address a client dials, got the \
+                     name {published:?}",
+                    row.case
+                )
+            });
             assert!(
-                published.parse::<Ipv4Addr>().is_err(),
-                "case {:?}: {what} must be published as the name its VPC resolves, got the \
-                 address {published:?}",
+                parsed.is_loopback(),
+                "case {:?}: {what} must be published at an address of the interface this \
+                 emulator's listeners are bound on, got {published}",
                 row.case
             );
-            let answered = answered(&emulator, &vpc, &published);
+        }
+        for (what, name) in named {
+            let answered = answered(&emulator, &vpc, &name);
             let Some(InVpcNameAnswer::Addresses(answered)) = answered else {
                 panic!(
-                    "case {:?}: {what} ({published}) must answer the addresses of the cache's own \
+                    "case {:?}: {what} ({name}) must answer the addresses of the cache's own \
                      nodes, got {answered:?}",
                     row.case
                 )
             };
             assert!(
                 !answered.is_empty() && answered.iter().all(|answer| addresses.contains(answer)),
-                "case {:?}: {what} ({published}) answers {answered:?}, which is not among this \
+                "case {:?}: {what} ({name}) answers {answered:?}, which is not among this \
                  cache's own node addresses {addresses:?}",
                 row.case
             );

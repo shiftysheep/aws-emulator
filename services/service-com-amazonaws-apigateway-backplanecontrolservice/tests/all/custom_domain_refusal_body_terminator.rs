@@ -6,10 +6,8 @@
 //! THE RULE UNDER TEST, one level above any one record:
 //!
 //! > A refusal body the endpoint rendered ITSELF — the document a gateway RESPONSE TYPE's own
-//! > default template produces for the class, followed by the terminator that response type's
-//! > own default body carries (a single line feed for the class a request carrying no
-//! > placeable route earns, and nothing for the class a request reaching no api of the account
-//! > earns) — is sent as those bytes and no byte more, and the `Content-Length` the answer
+//! > default template produces for the class — is sent as those bytes and no byte more, for
+//! > every response type alike, and the `Content-Length` the answer
 //! > announces is their own length. WHICH HOST the
 //! > request arrived on is no part of it: a request to a custom domain name of the account is
 //! > answered the same bytes, the same status and the same exception class as the same
@@ -55,9 +53,8 @@ const BASE_PATH: &str = "shop";
 const UNCLAIMED_BASE_PATH: &str = "(none)";
 
 /// The status every refusal of this suite is answered under, and the bodies and exception
-/// classes the two classes carry — the `MISSING_AUTHENTICATION_TOKEN` default body, which AWS
-/// terminates with a single line feed past its document, and the `ACCESS_DENIED` one, which is
-/// its document alone.
+/// classes the two classes carry — the `MISSING_AUTHENTICATION_TOKEN` default body and the
+/// `ACCESS_DENIED` one, each its document alone.
 ///
 /// Recorded behaviour of the `execute-api` data plane, which no Smithy model describes: the
 /// model carries the gateway-response surface only (`smithy_query(query="shape",
@@ -65,10 +62,9 @@ const UNCLAIMED_BASE_PATH: &str = "(none)";
 /// and `ACCESS_DENIED` among its values, and `PutGatewayResponse$statusCode` is constrained
 /// `^[1-5]\d\d$`) and nothing of any body.
 const REFUSED_STATUS: u16 = 403;
-/// The default body of that response type as the endpoint SENDS it: its document and the
-/// single line feed that terminates this one type's own default body, on this host as on the
-/// api's own `execute-api` endpoint.
-const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// The default body of that response type as the endpoint SENDS it: its document alone, on
+/// this host as on the api's own `execute-api` endpoint.
+const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 const MISSING_TOKEN_CLASS: &str = "MissingAuthenticationTokenException";
 const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 const FORBIDDEN_CLASS: &str = "ForbiddenException";
@@ -145,7 +141,7 @@ const ROWS: &[Row] = &[
 ];
 
 /// RULE: every refusal a request on a custom domain name earns carries the rendered document
-/// and whatever terminates that response type's own default body and no byte more, under the
+/// and no byte more, under the
 /// length the answer announces and beside the
 /// exception class of its own gateway response — and those are the same bytes the api's own
 /// `execute-api` endpoint answers the same refusal with, while the method that IS served
@@ -221,7 +217,7 @@ async fn a_refusal_on_a_custom_domain_name_ends_at_its_document() {
 }
 
 /// Assert one refused answer read off the wire: its status, the exception class it names, the
-/// body byte for byte — the document with its own class's ending — and that the length the
+/// body byte for byte — the document its own class renders — and that the length the
 /// answer announces is that body's own, which a renderer appending a byte would overstate.
 fn assert_refused(case: &str, answer: &str, document: &str, class: &str) {
     let expected = document;

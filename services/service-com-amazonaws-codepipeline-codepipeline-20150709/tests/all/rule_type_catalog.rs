@@ -407,7 +407,10 @@ async fn a_filter_outside_the_modelled_bounds_is_refused() {
             (
                 400,
                 "ValidationException".to_string(),
-                format!("Region {filter} is not supported")
+                format!(
+                    "The region filter {filter} for the request is not a valid AWS \
+                     region. Check the configured Region and try again."
+                )
             ),
             "case {case:?}: unexpected ListRuleTypes refusal"
         );

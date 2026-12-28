@@ -169,12 +169,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let mut store = state.lock();
-        // The only write this reporting call makes: the `Stopping` -> `Stopped` move the
-        // clock already owed a job the caller asked to stop. It was due at the job's stored
-        // instant whether or not anybody described it, so a waiter terminates and no
-        // caller's read changes the outcome. Nothing else moves a job: its WORK is the
-        // rollouts the caller's own harness drives through the job runtime data plane, so
-        // nothing here can decide that the customization finished.
+        // The only writes this reporting call makes: the moves the clock already owed this
+        // job — the stages of the work its own run performed and the terminal status that
+        // follows them, or the `Stopping` -> `Stopped` move of a job the caller asked to
+        // stop. Each was due at the job's stored instant whether or not anybody described it,
+        // so a waiter terminates and no caller's read changes the outcome. A job whose work
+        // is driven elsewhere — the rollouts the caller's own harness performs through the
+        // job runtime data plane — is owed no move at all: nothing here can decide that such
+        // a customization finished.
         //
         // The pair the request names must BOTH match: `JobCategory` is part of a job's
         // identity (it is the segment its ARN carries before the name), so a name held
@@ -183,12 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some((job, settled)) = store.advance_job(&input.job_category, &input.job_name, now)
         else {
             return Err(DescribeJobErrorModeled::ResourceNotFound(ResourceNotFound {
-                // Worded by the crate's one helper, so every operation that fails to
-                // resolve a reference states the same fact the same way, quoting the
-                // identifier as the caller sent it.
-                message: Some(crate::state::could_not_find(
-                    crate::state::JOB_KIND_LABEL,
+                // Worded by the job slice's one helper, so every job operation that fails to
+                // resolve the (`JobCategory`, `JobName`) pair states the same fact the same
+                // way, quoting the name as the caller sent it.
+                message: Some(crate::state::job_not_found(
                     &input.job_name,
+                    &input.job_category,
                 )),
             })
             .into());
@@ -222,9 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     status_message: None,
                 })
                 .collect(),
-            // Nothing has FAILED: a job the caller stopped ended because it asked, which
-            // the terminal status itself states.
-            failure_reason: None,
+            // Why the job is in a terminal failure status, for a job whose own run could not
+            // do its work; a job that failed nothing carries none.
+            failure_reason: job.failure_reason.clone(),
             tags: Some(job.tags.clone()),
         };
         let arn = job.arn.clone();

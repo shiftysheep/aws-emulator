@@ -215,10 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         let mut store = state.lock();
 
         // A trail is deleted in its own Region: "DeleteTrail must be called from the
-        // Region in which the trail was created", so a trail the account homes in
-        // another Region — named by a bare name or pinned by an ARN from there — is
-        // refused with the Region to call again in rather than as a trail that does not
-        // exist (`crate::state::home_region_elsewhere`).
+        // Region in which the trail was created", so the shadow copy a multi-Region
+        // trail has here — named by a bare name or pinned by that trail's ARN — is
+        // refused with the Region to call again in, while a trail this Region does not
+        // hold at all is refused as a trail that does not exist
+        // (`crate::state::write_target`).
         let key = store
             .addressed_key(&input.name, &region)
             .map_err(|rejection| {
@@ -234,12 +235,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
                     })
                 }
             })?;
-        if let Some(home_region) = store.home_region_elsewhere(&key, &region) {
+        let target = store.write_target(&key, &region);
+        if let crate::state::TrailWriteTarget::HomedInAnotherRegion { home_region } = &target {
             return Err(DeleteTrailErrorModeled::InvalidHomeRegionException(
                 InvalidHomeRegionException {
                     message: Some(crate::state::invalid_home_region_message(
                         &region,
-                        &home_region,
+                        home_region,
                     )),
                 },
             )
@@ -247,7 +249,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteTrail<Eng> 
         }
 
         let (name, addressed) = key.clone();
-        if store.trails.remove(&key).is_some() {
+        if target == crate::state::TrailWriteTarget::Here && store.trails.remove(&key).is_some() {
             return Ok(DeleteTrailOutput {});
         }
         // The model says 404 for a not-found trail; CloudTrail answers 400. See

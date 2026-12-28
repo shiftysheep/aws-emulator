@@ -26,8 +26,9 @@
 //!
 //! Two sibling suites read the same rule over narrower estates, and what this one adds to each is
 //! the breadth above: `stack_role_with_published_managed_policies.rs` deploys ONE role carrying
-//! ONE grant, and `cloudformation_beanstalk_identity_estate.rs` spans the account root and
-//! `/service-role/` for the identities one Elastic Beanstalk environment runs on. Neither covers
+//! ONE grant, and `cloudformation_beanstalk_identity_estate.rs` — a husk now, for the link budget
+//! this target is held to — spanned the account root and `/service-role/` for the identities one
+//! Elastic Beanstalk environment runs on. Neither covers
 //! a deployment that installs SEVERAL roles each with a grant of its own — the shape a toolkit
 //! bootstrap has, where one unresolvable ARN stops the whole environment — nor a three-policy
 //! declaration, the `/job-function/` path, a permissions boundary beside the attachments, or the

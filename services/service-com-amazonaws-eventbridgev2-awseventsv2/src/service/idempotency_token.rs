@@ -5,9 +5,11 @@
 //!
 //! Every create of this service declares `ClientToken` (`@idempotencyToken`, `@length` 1..64,
 //! `@pattern ^[\u{0021}-\u{007E}]+$`), as does the rotation of a webhook credential. The model
-//! does not mark the member `@required`, so nothing refuses a request for its absence: a call
-//! stating no token is SERVED, and is simply idempotent on nothing, so a retry of it is a fresh
-//! call ([`super::stated_client_token`]). What a STATED value decides — replay — is
+//! marks the member `@required` on none of them, so what a request stating it not at all earns is
+//! recorded behaviour's to say rather than the model's: a create of a resource ON an event bus is
+//! refused for the member, a create of the bus itself is served without one and pays for the
+//! absence in replay alone ([`super::stated_client_token`]). Both readings are
+//! `crate::state::absent_idempotency_token_fault`, and what a STATED value decides — replay — is
 //! `crate::state::idempotency_token_of`, so no two handlers can disagree about either half.
 //!
 //! A value the member DOES state is held to the member's own constraints: one outside its

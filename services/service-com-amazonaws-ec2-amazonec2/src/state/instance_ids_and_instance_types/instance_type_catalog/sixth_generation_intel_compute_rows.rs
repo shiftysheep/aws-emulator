@@ -62,6 +62,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
     // "Instance volume limits" publishes for a bare metal instance, its local devices being the
     // host's own hardware rather than attachments.
     PublishedInstanceTypeFacts::of("c6i.large")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(650, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(0.781, SIXTH_GENERATION_INTEL_BURST_GBPS)
@@ -74,6 +76,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .ena_srd(false)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.562, SIXTH_GENERATION_INTEL_BURST_GBPS)
@@ -85,6 +89,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .ena_srd(false)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.2xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
@@ -98,6 +104,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .ena_srd(false)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.4xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
@@ -112,6 +120,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .ena_srd(false)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.8xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(10_000, 40_000, 10_000, 40_000)
         .network("12.5 Gigabit")
@@ -122,6 +132,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .efa(0)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.12xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(15_000, 60_000, 15_000, 60_000)
         .network("18.75 Gigabit")
@@ -132,6 +144,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .efa(0)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.16xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(20_000, 80_000, 20_000, 80_000)
         .network("25 Gigabit")
@@ -143,6 +157,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .efa(0)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.24xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .network("37.5 Gigabit")
@@ -153,6 +169,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .efa(0)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.32xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
         .cores_in_steps_of(2)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .network("50 Gigabit")
@@ -163,6 +181,8 @@ pub(super) static SIXTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publishe
         .efa(1)
         .processor("Intel", 3.5),
     PublishedInstanceTypeFacts::of("c6i.metal")
+        .previous_generation()
+        .dedicated_hosts(true)
         .ebs(40_000, 160_000, 40_000, 160_000)
         .ebs_attachments(31)
         .network("50 Gigabit")

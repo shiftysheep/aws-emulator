@@ -1374,9 +1374,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.engine_lifecycle_support = value;
         }
         // `DisableDomain` wins over `Domain`, as its name says: it leaves the domain.
+        //
+        // `Domain` itself MOVES the instance: a value naming a directory records the join of
+        // the directory this call resolved, and the value that names none — "Specify `none` to
+        // remove the instance from its current domain" — records no membership at all, so the
+        // instance reads back unjoined rather than reporting that string as a domain it joined
+        // ([`crate::state::DomainJoin::requested`]).
         if let Some(value) = input.domain {
             changed = true;
-            record.domain = Some(value);
+            record.domain = crate::state::DomainJoin::requested(Some(&value));
         }
         if input.disable_domain == Some(true) {
             changed = true;

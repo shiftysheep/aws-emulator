@@ -373,6 +373,16 @@ async fn create_distribution(
         .map(|method| format!("<Method>{method}</Method>"))
         .collect::<Vec<_>>()
         .join("");
+    // "A `DefaultCacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`": a
+    // behaviour on the DEPRECATED cache key states the `MinTTL` that group travels with, and a
+    // behaviour that attaches a cache policy may state no member of that group beside it ("the
+    // parameter MinTTL cannot be used when a cache policy is associated to the cache behavior"),
+    // because the policy is where its cache key is described.
+    let min_ttl = if forwarded.contains("<ForwardedValues>") {
+        "<MinTTL>0</MinTTL>"
+    } else {
+        ""
+    };
     let created = cloudfront(
         router,
         "POST",
@@ -388,7 +398,7 @@ async fn create_distribution(
              <DefaultCacheBehavior><TargetOriginId>origin</TargetOriginId>\
              <ViewerProtocolPolicy>allow-all</ViewerProtocolPolicy>\
              <AllowedMethods><Quantity>{}</Quantity><Items>{items}</Items></AllowedMethods>\
-             {forwarded}<MinTTL>0</MinTTL></DefaultCacheBehavior>\
+             {forwarded}{min_ttl}</DefaultCacheBehavior>\
              <Comment>forwarded viewer headers</Comment><Enabled>true</Enabled>\
              </DistributionConfig>",
             methods.len()

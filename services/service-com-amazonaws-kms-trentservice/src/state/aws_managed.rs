@@ -37,6 +37,134 @@ fn default_key_description(resources: &str) -> String {
     format!("Default key that protects my {resources} when no other key is defined")
 }
 
+/// The service-name segments of the predefined Amazon Web Services aliases EVERY account
+/// and Region holds, whatever anyone created: "the `ListAliases` response can include …
+/// aliases that Amazon Web Services created and associated with Amazon Web Services managed
+/// keys in your account. You can recognize Amazon Web Services aliases because their names
+/// have the format `aws/<service-name>`, such as `aws/dynamodb`. The response might also
+/// include aliases that have no `TargetKeyId` field. These are predefined aliases that
+/// Amazon Web Services has created but has not yet associated with a KMS key"
+/// (`smithy_query(query="doc",shape="ListAliases")`).
+///
+/// The catalogue is reference data rather than anything a request makes, so it is listed
+/// here: these are the services whose Amazon Web Services managed key the Key Management
+/// Service Developer Guide documents a default key and a default key policy for — the same
+/// services [`RESOURCES_BY_SERVICE`] records the wording of — and the segments are written
+/// in the order that page lists them. A name in the reserved namespace OUTSIDE this
+/// catalogue is still a predefined alias ([`super::is_predefined_aws_alias`]) and is still
+/// associated on the first call that names it; what the catalogue adds is that these
+/// aliases are REPORTED before any call has named them.
+pub const PREDEFINED_AWS_ALIAS_SERVICES: [&str; 9] = [
+    "dynamodb",
+    "ebs",
+    "elasticfilesystem",
+    "lambda",
+    "rds",
+    "redshift",
+    "s3",
+    "secretsmanager",
+    "sqs",
+];
+
+/// The predefined alias `alias/aws/<service_name>`.
+fn predefined_alias_name(service_name: &str) -> String {
+    format!("{}{service_name}", super::ALIAS_PREFIX_AWS_MANAGED)
+}
+
+/// Whether `alias_name` is one of the catalogue's own names
+/// ([`PREDEFINED_AWS_ALIAS_SERVICES`]).
+fn is_catalogued_alias(alias_name: &str) -> bool {
+    aws_managed_service_name(alias_name)
+        .is_some_and(|service_name| PREDEFINED_AWS_ALIAS_SERVICES.contains(&service_name))
+}
+
+/// Every alias `ListAliases` reports at `region`'s endpoint, narrowed to the aliases of the
+/// key `key_id` names where the request named one.
+///
+/// Two sets, and the catalogue comes first: the predefined Amazon Web Services aliases every
+/// account holds ([`PREDEFINED_AWS_ALIAS_SERVICES`]), each with the Amazon Web Services
+/// managed key it names, and then the aliases the store holds, in creation order. Reporting
+/// a catalogue name from its own place either way is what keeps the ORDER of the listing —
+/// and so every page boundary of it — unchanged by the call that associates one.
+///
+/// A listing narrowed to one key reports only aliases of that key, so an alias carrying no
+/// target key at all is not among them.
+pub fn listed_aliases(
+    state: &super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key_id: Option<&str>,
+) -> Vec<super::AliasListEntry> {
+    let catalogue = PREDEFINED_AWS_ALIAS_SERVICES.iter().map(|service_name| {
+        let alias_name = predefined_alias_name(service_name);
+        state.alias(region, &alias_name).map_or_else(
+            || unassociated_alias_entry(region, &alias_name),
+            super::Alias::list_entry,
+        )
+    });
+    let created = state
+        .aliases_in(region)
+        .into_iter()
+        .filter(|alias| !is_catalogued_alias(&alias.alias_name))
+        .map(super::Alias::list_entry);
+    catalogue
+        .chain(created)
+        .filter(|entry| {
+            key_id.is_none_or(|key_id| entry.target_key_id.as_deref() == Some(key_id))
+        })
+        .collect()
+}
+
+/// Materialise the Amazon Web Services managed key behind every predefined alias of the
+/// catalogue at `region`, for the records this endpoint does not hold yet.
+///
+/// The keys AWS manages are REFERENCE DATA: "aliases that Amazon Web Services created and
+/// associated with Amazon Web Services managed keys in your account"
+/// (`smithy_query(query="doc",shape="ListAliases")`) are in an account because AWS put them
+/// there, so these records are OWED at every instant whether or not anybody calls — the one
+/// thing a call supplies is the Region whose endpoint they belong to, which this emulator
+/// cannot know before a request names it. Each name is associated exactly as a call naming
+/// it associates one
+/// ([`super::ComAmazonawsKmsTrentserviceState::associate_predefined_aws_alias`]), so the
+/// alias, the key and its policy are the same records either way.
+///
+/// It settles nothing a caller's request is about: a name already associated keeps the key
+/// it has, no key state, quota or counter of the account's own resources moves, and every
+/// later caller reads what the first one did. The work it can do is bounded by the catalogue
+/// above and by the store's own bounds ([`super::MAX_KEYS`], [`super::MAX_ALIASES`]), which
+/// the association respects.
+pub fn materialise_aws_managed_catalogue(
+    state: &mut super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+) {
+    for service_name in PREDEFINED_AWS_ALIAS_SERVICES {
+        state.associate_predefined_aws_alias(region, &predefined_alias_name(service_name));
+    }
+}
+
+/// A predefined alias with no key behind it, as `ListAliases` reports it: the name and its
+/// ARN, and no target key.
+///
+/// The one case that reaches this is a store already at its bound
+/// ([`super::MAX_KEYS`], [`super::MAX_ALIASES`]), where no record can be made — and the
+/// alias is still a name the account holds, reported as what it is: "aliases that have no
+/// `TargetKeyId` field … predefined aliases that Amazon Web Services has created but has not
+/// yet associated with a KMS key" (`smithy_query(query="doc",shape="ListAliases")`).
+///
+/// It carries no dates either. The two an alias entry can carry report when the alias was
+/// created and when it was last associated with a key
+/// (`smithy_query(query="doc",shape="AliasListEntry",member="LastUpdatedDate")`), and
+/// neither has happened: no key is behind it, so there is no instant to report — and an
+/// instant made up at read time would differ between two reads of one unchanged alias.
+fn unassociated_alias_entry(region: &str, alias_name: &str) -> super::AliasListEntry {
+    super::AliasListEntry {
+        alias_name: Some(alias_name.to_string()),
+        alias_arn: Some(super::alias_arn(region, alias_name)),
+        target_key_id: None,
+        creation_date: None,
+        last_updated_date: None,
+    }
+}
+
 /// The `Description` of the Amazon Web Services managed key behind the predefined
 /// alias `alias_name` (`alias/aws/<service-name>`).
 ///

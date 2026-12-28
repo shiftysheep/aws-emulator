@@ -19,7 +19,9 @@
 //! An event carrying no `Timestamp` is stamped with the instant it is DELIVERED, which is
 //! what every other log event this emulator delivers on an account's behalf carries
 //! (`service_common::cloudwatch_logs`) and what keeps it inside CloudWatch Logs' own
-//! ingestion window.
+//! ingestion window. A pipe whose parameters carry no `LogStreamName` at all — neither member
+//! is `@required` — still delivers: its events go into a stream of the PIPE's own name
+//! ([`resolve`]).
 //!
 //! How many CALLS a batch comes to is this target's own, as it is for every other kind
 //! ([`super::deliver_batch`]): `PutLogEvents` bounds one request by the events it carries, by
@@ -29,11 +31,15 @@
 //! of any size — and a batch whose events resolve to several streams is put stream by stream,
 //! because one call names one stream.
 //!
-//! The GROUP and the STREAM are the ACCOUNT's, named by a pipe that was pointed at them, so
-//! this stage creates neither: a destination nothing created takes no event, which is what
-//! makes a misconfigured target observable. An event the group did not take is the target
-//! stage FAILING, exactly as a refused `SendMessage` is — the records stay on their source
-//! and the pipe hands them over again.
+//! The GROUP is the ACCOUNT's, named by a pipe that was pointed at it, so this stage creates
+//! none: a group nothing created takes no event, which is what makes a misconfigured target
+//! observable. The STREAM inside it is the delivery's own to open ([`opened_stream`]), because
+//! a log event goes into a stream that exists and the pipe names that stream itself. An event
+//! the group did not take is the target stage FAILING, exactly as a refused `SendMessage` is —
+//! the records stay on their source and the pipe hands them over again.
+//!
+//! The put is AUTHORIZED on the log STREAM it writes into ([`stream_resource`]) and not on the
+//! group the pipe configured, because that is the resource the call it makes names.
 //!
 //! The put is made over the in-process callback into THIS emulator ([`super::Clients`]), so
 //! the only group a pipe can reach is one this emulator itself holds: no socket is opened
@@ -47,6 +53,18 @@ use crate::ops::types::PipeTargetCloudWatchLogsParameters;
 /// The IAM action the delivery into a log group is authorized under: the API call that PUTS
 /// the events into it, in CloudWatch Logs' own namespace.
 pub(super) const PUT_LOG_EVENTS_ACTION: &str = "logs:PutLogEvents";
+
+/// The IAM action the stream the events go into is OPENED under: the API call that CREATES
+/// it, in that same namespace. See [`opened_stream`].
+const CREATE_LOG_STREAM_ACTION: &str = "logs:CreateLogStream";
+
+/// The error code `CreateLogStream` answers for a stream the group already holds, which is the
+/// ordinary answer for the second and every later delivery into one stream.
+const STREAM_ALREADY_OPEN_CODE: &str = "ResourceAlreadyExistsException";
+
+/// What follows a GROUP's ARN in the ARN of ONE STREAM of that group
+/// (`…:log-group:<name>:log-stream:<stream>`). See [`stream_resource`].
+const STREAM_RESOURCE_QUALIFIER: &str = "log-stream:";
 
 /// The resource type a log group's ARN names:
 /// `arn:…:logs:…:log-group:<name>`.
@@ -66,7 +84,9 @@ const TIMESTAMP: &str = "Timestamp";
 /// the event and is then resolved for every delivery rather than once for the pipe.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct LogGroup {
-    /// The group's ARN as the pipe configured it: the resource the delivery is authorized on.
+    /// The group's ARN as the pipe configured it: what a refused delivery is attributed to,
+    /// and what the ARN of the STREAM a put is authorized on is built from
+    /// ([`stream_resource`]).
     arn: String,
     /// The group's NAME, which is what the puts address — read off the ARN, both published
     /// forms of which name the one group
@@ -82,10 +102,61 @@ pub(super) struct LogGroup {
 }
 
 impl LogGroup {
-    /// The ARN the pipe named this group by: the resource the delivery is authorized on.
+    /// The ARN the pipe named this group by: what a refused delivery is attributed to.
     pub(super) fn arn(&self) -> &str {
         &self.arn
     }
+}
+
+/// The resource a call that writes into the stream `stream` of the group `group_arn` is
+/// authorized on: `<the group's ARN>:log-stream:<stream>`.
+///
+/// A `PutLogEvents` NAMES the one stream it writes into
+/// (`PutLogEventsRequest$logStreamName`, `@required`), and a call that names a stream is
+/// authorized against that stream's own ARN rather than against the group's — which is what
+/// makes a grant written over a group's streams the grant that lets a pipe write into it. The
+/// group's ARN is read through the one reading of its two published forms in this tree
+/// ([`::service_common::cloudwatch_logs::log_group_arn_of`]), so a pipe pointed at the group
+/// with everything under it is authorized on the same stream as one pointed at the group
+/// itself.
+///
+/// This is the ONE building of that resource for this service: a pipe's own execution log
+/// writes into a stream of a configured group too, and is authorized through here
+/// ([`super::execution_log`]).
+pub(super) fn stream_resource(group_arn: &str, stream: &str) -> String {
+    format!(
+        "{}:{STREAM_RESOURCE_QUALIFIER}{stream}",
+        ::service_common::cloudwatch_logs::log_group_arn_of(group_arn)
+    )
+}
+
+/// Every resource the delivery of `events` into `group` is authorized on: the ARN of each log
+/// STREAM those events resolve to, each named once however many events go into it.
+///
+/// One `PutLogEvents` names one stream, so a batch whose `LogStreamName` is a path into the
+/// event comes to one authorized resource per stream the batch names — and a batch that names
+/// one stream is one resource, whatever it carries.
+///
+/// An event whose stream cannot be resolved at all contributes no resource: what a path that
+/// names no value of the event costs is the DELIVERY of that event ([`delivered_event`]), not
+/// a decision about a resource no call will address.
+pub(super) fn stream_resources(group: &LogGroup, events: &[::serde_json::Value]) -> Vec<String> {
+    let mut resources: Vec<String> = Vec::new();
+    for event in events {
+        let read = super::path_view(event);
+        let Ok(Some(stream)) = resolved_parameter(
+            LOG_STREAM_NAME,
+            Some(group.log_stream_name.as_str()),
+            &read,
+        ) else {
+            continue;
+        };
+        let resource = stream_resource(&group.arn, &stream);
+        if !resources.contains(&resource) {
+            resources.push(resource);
+        }
+    }
+    resources
 }
 
 /// Every member of `parameters` this stage RESOLVES per event, by the name the model gives
@@ -110,25 +181,27 @@ pub(super) fn resolved_parameters(
 /// configure, or why this data plane does not deliver to it.
 ///
 /// A `logs` ARN naming anything else of that service's — a log anomaly detector, a delivery
-/// destination — names no group for events to go into. A configuration carrying no
-/// `LogStreamName` names no stream either, and `PutLogEvents` writes into one stream
-/// (`PutLogEventsRequest$logStreamName`, `@required`), so such a pipe polls nothing rather
-/// than putting its events into a stream the pipe never named.
+/// destination — names no group for events to go into.
+///
+/// `LogStreamName` is OPTIONAL while `PutLogEvents` writes into one stream
+/// (`PutLogEventsRequest$logStreamName`, `@required`), so a configuration that names none
+/// leaves the delivery to name it: the events go into a stream called after the PIPE. No
+/// recorded answer states the name AWS gives such a stream, and naming it after the pipe keeps
+/// every delivery of one pipe in one stream, in the order they were made, where a reader of
+/// the group finds them — which is how the same question is answered for a rule's deliveries
+/// into a log group elsewhere in this emulator.
 pub(super) fn resolve(
     arn: &str,
     region: &str,
     parameters: Option<&PipeTargetCloudWatchLogsParameters>,
+    pipe_name: &str,
 ) -> Result<LogGroup, String> {
     let group = ::service_common::cloudwatch_logs::log_group_of_arn(arn)
         .ok_or_else(|| format!("its Target {arn} names no log group"))?;
     let log_stream_name = parameters
         .and_then(|parameters| parameters.log_stream_name.clone())
         .filter(|stream| !stream.is_empty())
-        .ok_or_else(|| {
-            "it carries no CloudWatchLogsParameters.LogStreamName, so there is no log stream \
-             for its events to go into"
-                .to_string()
-        })?;
+        .unwrap_or_else(|| pipe_name.to_string());
     Ok(LogGroup {
         arn: arn.to_string(),
         group: group.to_string(),
@@ -148,6 +221,7 @@ pub(super) fn resolve(
 pub(super) async fn put(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    record: &super::LiveRecord<'_>,
     group: &LogGroup,
     payloads: &[Delivery<'_>],
 ) -> Result<(), CallFailure> {
@@ -171,6 +245,9 @@ pub(super) async fn put(
     // call are held while the request that carries them is built.
     let client = clients.logs(callback, &group.region).clone();
     for (stream, mut events) in streams {
+        // A log event goes into a stream that EXISTS, so each delivery opens the stream it
+        // writes into before it puts anything there.
+        opened_stream(&client, record, group, &stream).await;
         // "The log events in the batch must be in chronological order by their timestamp"
         // (`PutLogEvents`), so the events are put oldest first — a pipe whose `Timestamp`
         // reads each record's own instant can be handed records in any other order. The sort
@@ -206,6 +283,59 @@ pub(super) async fn put(
         }
     }
     Ok(())
+}
+
+/// Open the log stream `stream` of `group` for this delivery's events, where the pipe's
+/// execution role may open one.
+///
+/// The write a log group target makes is TWO calls, and each is granted on its own: a log
+/// event goes into a stream that EXISTS, so the stream is opened first — `CreateLogStream`
+/// ("creates a log stream for the specified log group") on that stream's own ARN
+/// ([`stream_resource`]) — and the events are then put into it, which is why AWS's own
+/// permissions for this kind of target name both calls.
+///
+/// The two are decided separately because they fail differently, and nothing here fails the
+/// delivery: a pipe whose role may not open a stream opens none and is left to the put, which
+/// succeeds into a stream the group already holds and fails for one it does not; a stream
+/// already open is the ordinary answer for the second and every later delivery into it; and a
+/// group the account does not hold takes no stream and no event either way. What the
+/// destination did or did not take is the PUT's own answer ([`put`]), the one place this stage
+/// reports a delivery the group would not take.
+async fn opened_stream(
+    client: &::aws_sdk_cloudwatchlogs::Client,
+    record: &super::LiveRecord<'_>,
+    group: &LogGroup,
+    stream: &str,
+) {
+    if let Some(detail) =
+        record.refusal(CREATE_LOG_STREAM_ACTION, &stream_resource(&group.arn, stream))
+    {
+        ::tracing::debug!(
+            log_group = %group.arn,
+            detail = %detail,
+            "a pipe's execution role may not open the log stream its events go into, so this \
+             delivery opens none"
+        );
+        return;
+    }
+    let opened = client
+        .create_log_stream()
+        .log_group_name(&group.group)
+        .log_stream_name(stream)
+        .send()
+        .await;
+    if let Err(error) = &opened {
+        if ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(error)
+            != Some(STREAM_ALREADY_OPEN_CODE)
+        {
+            ::tracing::debug!(
+                log_group = %group.arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
+                "the log stream a pipe's events go into could not be opened, so this delivery \
+                 is left to the stream the group already holds"
+            );
+        }
+    }
 }
 
 /// ONE event as the stream it goes into and what the log event putting it carries: the
@@ -278,6 +408,10 @@ mod tests {
     /// See [`GROUP`].
     const REGION: &str = "us-east-1";
 
+    /// The pipe whose target the rows below resolve: the name a configuration that names no
+    /// log stream leaves the delivery to write into.
+    const PIPE: &str = "orders-to-logs";
+
     /// The instant a delivery that resolves none of its own is stamped with, for the rows
     /// below: a fixed value, so a row asserts the stamp the rule gives rather than the clock.
     const DELIVERED_AT: i64 = 1_700_000_000_000;
@@ -304,54 +438,82 @@ mod tests {
         })
     }
 
+    /// One row of the table below: how the pipe configures each member of
+    /// `PipeTargetCloudWatchLogsParameters`, and what the delivery then resolves to.
+    struct Resolved {
+        case: &'static str,
+        /// `LogStreamName` as the pipe configures it, or `None` for one that names no stream.
+        log_stream_name: Option<&'static str>,
+        /// `Timestamp` as the pipe configures it.
+        timestamp: Option<&'static str>,
+        /// The stream the event goes into.
+        stream: &'static str,
+        /// The instant the log event is stamped with.
+        at: i64,
+    }
+
     /// RULE: a log group target puts each event the stage was handed as one log event whose
     /// `message` is that payload, into the stream `LogStreamName` configures and at the
     /// instant `Timestamp` configures — each used as configured unless it is a JSON path into
     /// the event, which is resolved against the event being put — and an event that configures
-    /// no instant is stamped with the instant it is delivered.
+    /// no instant is stamped with the instant it is delivered, while a configuration naming no
+    /// stream puts into one called after the pipe.
     ///
     /// The rows differ along whether each member is a literal value, a path or absent, and
     /// along which member of the record a path names, which is what the rule generalises over.
     #[test]
     fn a_log_event_carries_the_payload_in_the_resolved_stream_at_the_resolved_instant() {
-        // (case, the configured LogStreamName, the configured Timestamp, the stream the event
-        // goes into, the instant it is stamped with)
-        let rows: [(&str, &str, Option<&str>, &str, i64); 5] = [
-            ("a literal stream and no timestamp", "orders", None, "orders", DELIVERED_AT),
-            (
-                "the instant the record carries",
-                "orders",
-                Some("$.body.at"),
-                "orders",
-                1_600_000_000_000,
-            ),
-            (
-                "the stream the record names",
-                "$.body.tenant",
-                None,
-                "tenant-amber",
-                DELIVERED_AT,
-            ),
-            (
-                "a stream named by the envelope",
-                "$.messageId",
-                None,
-                "a2f1c0e4-0000-4000-8000-000000000000",
-                DELIVERED_AT,
-            ),
-            (
-                "a literal count of milliseconds",
-                "orders",
-                Some("1234567890123"),
-                "orders",
-                1_234_567_890_123,
-            ),
+        let rows: [Resolved; 6] = [
+            Resolved {
+                case: "a literal stream and no timestamp",
+                log_stream_name: Some("orders"),
+                timestamp: None,
+                stream: "orders",
+                at: DELIVERED_AT,
+            },
+            Resolved {
+                case: "the instant the record carries",
+                log_stream_name: Some("orders"),
+                timestamp: Some("$.body.at"),
+                stream: "orders",
+                at: 1_600_000_000_000,
+            },
+            Resolved {
+                case: "the stream the record names",
+                log_stream_name: Some("$.body.tenant"),
+                timestamp: None,
+                stream: "tenant-amber",
+                at: DELIVERED_AT,
+            },
+            Resolved {
+                case: "a stream named by the envelope",
+                log_stream_name: Some("$.messageId"),
+                timestamp: None,
+                stream: "a2f1c0e4-0000-4000-8000-000000000000",
+                at: DELIVERED_AT,
+            },
+            Resolved {
+                case: "a literal count of milliseconds",
+                log_stream_name: Some("orders"),
+                timestamp: Some("1234567890123"),
+                stream: "orders",
+                at: 1_234_567_890_123,
+            },
+            Resolved {
+                case: "no stream configured at all",
+                log_stream_name: None,
+                timestamp: None,
+                stream: PIPE,
+                at: DELIVERED_AT,
+            },
         ];
-        for (case, stream_name, timestamp, expected_stream, expected_at) in rows {
+        for row in rows {
+            let case = row.case;
             let group = resolve(
                 GROUP,
                 REGION,
-                Some(&parameters(Some(stream_name), timestamp)),
+                Some(&parameters(row.log_stream_name, row.timestamp)),
+                PIPE,
             )
             .unwrap_or_else(|reason| panic!("case {case:?}: no log group was resolved ({reason})"));
             let event = event();
@@ -364,12 +526,14 @@ mod tests {
             let (stream, (at, message)) = delivered_event(&group, &delivery, DELIVERED_AT)
                 .unwrap_or_else(|reason| panic!("case {case:?}: no log event was built ({reason})"));
             assert_eq!(
-                stream, expected_stream,
-                "case {case:?}: expected the stream {expected_stream:?}, got {stream:?}"
+                stream, row.stream,
+                "case {case:?}: expected the stream {:?}, got {stream:?}",
+                row.stream
             );
             assert_eq!(
-                at, expected_at,
-                "case {case:?}: expected the instant {expected_at}, got {at}"
+                at, row.at,
+                "case {case:?}: expected the instant {}, got {at}",
+                row.at
             );
             assert_eq!(
                 message,
@@ -396,6 +560,7 @@ mod tests {
                 GROUP,
                 REGION,
                 Some(&parameters(Some(stream_name), timestamp)),
+                PIPE,
             )
             .unwrap_or_else(|reason| panic!("case {case:?}: no log group was resolved ({reason})"));
             let event = event();
@@ -411,63 +576,177 @@ mod tests {
         }
     }
 
+    /// One row of the destination table: the `Target` the pipe configures, the stream its
+    /// parameters name, and the stream the events go into for a target this stage puts into.
+    struct Destination {
+        case: &'static str,
+        /// `Target` as the pipe configures it.
+        target: &'static str,
+        /// `LogStreamName` as the pipe configures it.
+        log_stream_name: Option<&'static str>,
+        /// The stream the events go into, or `None` for a target this stage puts into at all.
+        stream: Option<&'static str>,
+    }
+
     /// RULE: a log group target is the group an ARN of the CloudWatch Logs namespace NAMES —
-    /// in either published form of that ARN — carrying the stream its parameters configure;
-    /// an ARN naming anything else of that service's, and a configuration naming no stream,
-    /// are no destination this stage puts into.
+    /// in either published form of that ARN — carrying the stream its parameters configure, or
+    /// one called after the pipe where they configure none; an ARN naming anything else of
+    /// that service's is no destination this stage puts into.
     ///
-    /// The rows differ along the form of the ARN and along what its resource field names,
-    /// which is what the rule generalises over.
+    /// The rows differ along the form of the ARN, along what its resource field names and
+    /// along whether the configuration names a stream, which is what the rule generalises
+    /// over.
     #[test]
-    fn only_a_log_group_with_a_configured_stream_is_put_into() {
-        // (case, the configured Target, whether a stream is configured, whether this stage
-        // puts into it)
-        let rows: [(&str, &str, bool, bool); 6] = [
-            ("the group on its own", GROUP, true, true),
-            (
-                "the group with everything under it",
-                "arn:aws:logs:us-east-1:000000000000:log-group:/aws/vendedlogs/orders:*",
-                true,
-                true,
-            ),
-            (
-                "a group in another partition and account",
-                "arn:aws-us-gov:logs:us-gov-west-1:111111111111:log-group:orders",
-                true,
-                true,
-            ),
-            ("the group with no stream configured", GROUP, false, false),
-            (
-                "an anomaly detector rather than a group",
-                "arn:aws:logs:us-east-1:000000000000:anomaly-detector:orders",
-                true,
-                false,
-            ),
-            (
-                "a delivery destination rather than a group",
-                "arn:aws:logs:us-east-1:000000000000:delivery-destination:orders",
-                true,
-                false,
-            ),
+    fn only_a_log_group_is_put_into_and_the_pipe_names_the_stream_a_configuration_does_not() {
+        let rows: [Destination; 6] = [
+            Destination {
+                case: "the group on its own",
+                target: GROUP,
+                log_stream_name: Some("orders"),
+                stream: Some("orders"),
+            },
+            Destination {
+                case: "the group with everything under it",
+                target: "arn:aws:logs:us-east-1:000000000000:log-group:/aws/vendedlogs/orders:*",
+                log_stream_name: Some("orders"),
+                stream: Some("orders"),
+            },
+            Destination {
+                case: "a group in another partition and account",
+                target: "arn:aws-us-gov:logs:us-gov-west-1:111111111111:log-group:orders",
+                log_stream_name: Some("orders"),
+                stream: Some("orders"),
+            },
+            Destination {
+                case: "the group with no stream configured",
+                target: GROUP,
+                log_stream_name: None,
+                stream: Some(PIPE),
+            },
+            Destination {
+                case: "an anomaly detector rather than a group",
+                target: "arn:aws:logs:us-east-1:000000000000:anomaly-detector:orders",
+                log_stream_name: Some("orders"),
+                stream: None,
+            },
+            Destination {
+                case: "a delivery destination rather than a group",
+                target: "arn:aws:logs:us-east-1:000000000000:delivery-destination:orders",
+                log_stream_name: Some("orders"),
+                stream: None,
+            },
         ];
-        for (case, arn, stream_configured, served) in rows {
-            let parsed = ::service_common::arn::parse(arn)
+        for row in rows {
+            let case = row.case;
+            let parsed = ::service_common::arn::parse(row.target)
                 .unwrap_or_else(|| panic!("case {case:?}: the row's Target is an ARN"));
-            let configured = parameters(stream_configured.then_some("orders"), None);
-            let resolved = resolve(arn, parsed.region, Some(&configured));
+            let configured = parameters(row.log_stream_name, None);
+            let resolved = resolve(row.target, parsed.region, Some(&configured), PIPE);
             assert_eq!(
                 resolved.is_ok(),
-                served,
-                "case {case:?}: expected served={served}, got {resolved:?}"
+                row.stream.is_some(),
+                "case {case:?}: expected served={}, got {resolved:?}",
+                row.stream.is_some()
             );
-            if let Ok(group) = resolved {
+            if let (Ok(group), Some(expected_stream)) = (&resolved, row.stream) {
                 assert_eq!(
                     group.arn(),
-                    arn,
+                    row.target,
                     "case {case:?}: a group is named by the ARN the pipe configured"
+                );
+                assert_eq!(
+                    group.log_stream_name, expected_stream,
+                    "case {case:?}: expected the events to go into {expected_stream:?}, got {:?}",
+                    group.log_stream_name
                 );
             }
         }
+    }
+
+    /// One row of the authorization table: the `Target` and the stream the pipe configures, and
+    /// the streams the batch's two events then go into.
+    struct Authorized {
+        case: &'static str,
+        /// `Target` as the pipe configures it.
+        target: &'static str,
+        /// `LogStreamName` as the pipe configures it.
+        log_stream_name: Option<&'static str>,
+        /// The streams the batch's events go into, in the order the batch names them.
+        streams: &'static [&'static str],
+    }
+
+    /// RULE: the resource a delivery into a log group is authorized on is the ARN of the log
+    /// STREAM its events go into — `<the group's ARN>:log-stream:<stream>`, whichever published
+    /// form of the group's ARN the pipe configured — and a batch whose stream is a path into
+    /// the event is authorized on one such resource per stream its events name.
+    ///
+    /// The rows differ along the form of the configured ARN and along how the stream is named
+    /// (literally, by a path, or not at all), which is what the rule generalises over.
+    #[test]
+    fn a_delivery_is_authorized_on_the_arn_of_each_stream_its_events_go_into() {
+        let rows: [Authorized; 4] = [
+            Authorized {
+                case: "one literal stream for the batch",
+                target: GROUP,
+                log_stream_name: Some("orders"),
+                streams: &["orders"],
+            },
+            Authorized {
+                case: "the group with everything under it",
+                target: "arn:aws:logs:us-east-1:000000000000:log-group:/aws/vendedlogs/orders:*",
+                log_stream_name: Some("orders"),
+                streams: &["orders"],
+            },
+            Authorized {
+                case: "no stream configured at all",
+                target: GROUP,
+                log_stream_name: None,
+                streams: &[PIPE],
+            },
+            Authorized {
+                case: "a stream named by each record",
+                target: GROUP,
+                log_stream_name: Some("$.body.tenant"),
+                streams: &["tenant-amber", "tenant-birch"],
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let group = resolve(
+                row.target,
+                REGION,
+                Some(&parameters(row.log_stream_name, None)),
+                PIPE,
+            )
+            .unwrap_or_else(|reason| panic!("case {case:?}: no log group was resolved ({reason})"));
+            // Two events, each naming its own tenant: a batch whose configured stream is a
+            // path names two streams, and one whose stream is fixed names one.
+            let events = vec![event(), tenant_event("tenant-birch")];
+            let resources = super::stream_resources(&group, &events);
+            // Every expected resource is built on the ARN of the group ITSELF, which is the
+            // configured ARN with nothing of what is under it.
+            let expected: Vec<String> = row
+                .streams
+                .iter()
+                .map(|stream| format!("{GROUP}:log-stream:{stream}"))
+                .collect();
+            assert_eq!(
+                resources, expected,
+                "case {case:?}: expected the delivery authorized on {expected:?}, got \
+                 {resources:?}"
+            );
+        }
+    }
+
+    /// The event of a record whose body names `tenant`, for the rows that need a second record
+    /// naming another one.
+    fn tenant_event(tenant: &str) -> ::serde_json::Value {
+        json!({
+            "messageId": "b3e2d1f5-0000-4000-8000-000000000000",
+            "body": { "tenant": tenant, "at": 1_600_000_000_001_i64 },
+            "eventSource": "aws:sqs",
+            "eventSourceARN": "arn:aws:sqs:us-east-1:000000000000:orders",
+        })
     }
 
     /// RULE: the call a pipe's role is asked about for a delivery is the one the TARGET's own
@@ -478,7 +757,7 @@ mod tests {
     /// ([`super::super::Target::delivery_action`]).
     #[test]
     fn a_log_group_target_delivery_is_authorized_under_put_log_events() {
-        let group = resolve(GROUP, REGION, Some(&parameters(Some("orders"), None)))
+        let group = resolve(GROUP, REGION, Some(&parameters(Some("orders"), None)), PIPE)
             .unwrap_or_else(|reason| panic!("no log group was resolved ({reason})"));
         let action = Target::LogGroup(group).delivery_action();
         assert_eq!(

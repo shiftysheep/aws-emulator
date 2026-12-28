@@ -173,6 +173,14 @@ pub const NAME_MEMBER: &str = "Name";
 /// application.
 pub const NAMESPACE_MEMBER: &str = "Namespace";
 
+/// The `DataIntegrationIdentifier` member a create of a data integration association
+/// identifies the integration its association belongs to by, named as the model spells
+/// it (`smithy_query(query="operation",
+/// operation="CreateDataIntegrationAssociation")`: the request carries
+/// `DataIntegrationIdentifier` on its URI label) — the member a refusal about the
+/// REQUEST points at, see [`client_token_minted_other_resource`].
+pub const DATA_INTEGRATION_IDENTIFIER_MEMBER: &str = "DataIntegrationIdentifier";
+
 /// What the PARENT identifier of a data integration association is called in the
 /// two-part not-found message of that association (see
 /// [`data_integration_association_not_found`]).
@@ -1932,26 +1940,27 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     //! The bound a wire test cannot see: an idempotency index never grows past its
-    //! ceiling, however many distinct `ClientToken`s a caller cycles through.
+    //! ceiling, however many distinct `ClientToken`s a caller cycles through — for every
+    //! index whose key a caller supplies, which [`caller_keyed_indexes`] is the census
+    //! of.
 
     use super::*;
 
-    /// RULE: EVERY `ClientToken` index of this service is written through the one bound
-    /// [`remember_minted_resource`] holds — at the ceiling the entries whose minted
-    /// resource is no longer stored are dropped, and the token is then remembered in the
-    /// room that freed. The rows are the four indexes, each with its own ceiling and its
-    /// own store: the eviction branch of the shared body, which a wire test cannot reach
-    /// because filling an index to its ceiling takes as many creates as the store itself
-    /// holds.
-    #[test]
-    fn every_index_evicts_the_entries_whose_resource_is_gone_at_its_ceiling() {
-        type State = ComAmazonawsAppintegrationsAmazonappintegrationserviceState;
-        /// One index's write, as the create that owns it calls it.
-        type Remember = fn(&mut State, String, String);
-        /// The same index, read back.
-        type Index = fn(&State) -> &BTreeMap<String, String>;
+    type State = ComAmazonawsAppintegrationsAmazonappintegrationserviceState;
+    /// One index's write, as the create that owns it calls it.
+    type Remember = fn(&mut State, String, String);
+    /// The same index, read back.
+    type Index = fn(&State) -> &BTreeMap<String, String>;
 
-        let rows: [(&str, usize, Remember, Index); 4] = [
+    /// Every index of this service whose key is the caller's `ClientToken`, each with
+    /// the create's writer, its own ceiling and its own store — one row per
+    /// `MAX_REMEMBERED_*` constant.
+    ///
+    /// The ONE census the tests of the bound are driven by, so no test can state the
+    /// rule for a narrower set of indexes than the crate holds: a further caller-keyed
+    /// index is added here once and every test below then covers it.
+    fn caller_keyed_indexes() -> [(&'static str, usize, Remember, Index); 4] {
+        [
             (
                 "the application index",
                 MAX_REMEMBERED_APPLICATION_CLIENT_TOKENS,
@@ -1976,9 +1985,19 @@ mod tests {
                 State::remember_association_client_token,
                 |state| &state.data_integration_association_idempotency,
             ),
-        ];
+        ]
+    }
 
-        for (case, ceiling, remember, index) in rows {
+    /// RULE: EVERY `ClientToken` index of this service is written through the one bound
+    /// [`remember_minted_resource`] holds — at the ceiling the entries whose minted
+    /// resource is no longer stored are dropped, and the token is then remembered in the
+    /// room that freed. The rows are [`caller_keyed_indexes`], each with its own ceiling
+    /// and its own store: the eviction branch of the shared body, which a wire test
+    /// cannot reach because filling an index to its ceiling takes as many creates as the
+    /// store itself holds.
+    #[test]
+    fn every_index_evicts_the_entries_whose_resource_is_gone_at_its_ceiling() {
+        for (case, ceiling, remember, index) in caller_keyed_indexes() {
             let mut state = State::default();
             // A create/delete loop: nothing the tokens minted is in the store by the
             // time the next token arrives, which is the shape that would grow an
@@ -2012,63 +2031,98 @@ mod tests {
         }
     }
 
+    /// RULE: each create's `ClientToken` is remembered in the index of the resource IT
+    /// mints and in no other, so the rows of [`caller_keyed_indexes`] are four distinct
+    /// indexes rather than fewer counted twice — which is what makes a census of them a
+    /// statement about the whole set. Rows are every pair of indexes.
+    #[test]
+    fn each_create_writes_its_own_index_and_no_other() {
+        let census = caller_keyed_indexes();
+        for (case, _, remember, _) in census {
+            let mut state = State::default();
+            remember(&mut state, "a-token".to_string(), "minted".to_string());
+            for (other_case, _, _, other_index) in census {
+                let expected = usize::from(other_case == case);
+                assert_eq!(
+                    other_index(&state).len(),
+                    expected,
+                    "case {case} written, {other_case} read: expected {expected} \
+                     remembered token(s) there, got {}",
+                    other_index(&state).len()
+                );
+            }
+        }
+    }
+
     /// RULE: remembering a token is bounded. Every entry a caller can add is for a
     /// resource it created; once the index is full of entries whose resource is gone,
     /// those are dropped, and a token is never remembered past the ceiling — so a
     /// create/delete loop carrying a fresh token each time cannot grow the index
-    /// without end. Both indexes, because both keys are caller-supplied.
+    /// without end. Every index of [`caller_keyed_indexes`], because every one of those
+    /// keys is caller-supplied.
+    ///
+    /// Where the test above checks the single eviction AT the ceiling, this one carries
+    /// fresh tokens for twice as many cycles as the index holds, so the index is filled
+    /// to its ceiling, emptied by the eviction and filled again: the bound is asserted
+    /// across MORE THAN ONE eviction rather than over the first one.
     #[test]
     fn an_idempotency_index_never_grows_past_its_ceiling() {
-        let cycles = MAX_REMEMBERED_CLIENT_TOKENS + 25;
-        let mut state = ComAmazonawsAppintegrationsAmazonappintegrationserviceState::default();
-        for cycle in 0..cycles {
-            // A create/delete loop: the record is never there by the time the next
-            // token arrives, which is the shape that would grow an unbounded index.
-            state.remember_client_token(format!("data-token-{cycle}"), format!("id-{cycle}"));
-            state.remember_event_client_token(
-                format!("event-token-{cycle}"),
-                format!("name-{cycle}"),
-            );
+        for (case, ceiling, remember, index) in caller_keyed_indexes() {
+            let mut state = State::default();
+            // How often the index stood exactly AT its ceiling, which is the cycle the
+            // next write evicts on: it says the loop really filled the index and really
+            // crossed that branch, rather than a writer that stores nothing satisfying
+            // the bound below.
+            let mut at_the_ceiling = 0_usize;
+            for cycle in 0..2 * ceiling + 25 {
+                // A create/delete loop: the record is never there by the time the next
+                // token arrives, which is the shape that would grow an unbounded index.
+                remember(&mut state, format!("token-{cycle}"), format!("minted-{cycle}"));
+                let held = index(&state).len();
+                assert!(
+                    held <= ceiling,
+                    "case {case} at cycle {cycle}: expected at most {ceiling} remembered \
+                     tokens, got {held}"
+                );
+                if held == ceiling {
+                    at_the_ceiling += 1;
+                }
+            }
             assert!(
-                state.data_integration_idempotency.len() <= MAX_REMEMBERED_CLIENT_TOKENS,
-                "case data cycle {cycle}: expected at most {MAX_REMEMBERED_CLIENT_TOKENS} \
-                 remembered tokens, got {}",
-                state.data_integration_idempotency.len()
-            );
-            assert!(
-                state.idempotency.len() <= MAX_REMEMBERED_EVENT_CLIENT_TOKENS,
-                "case event cycle {cycle}: expected at most \
-                 {MAX_REMEMBERED_EVENT_CLIENT_TOKENS} remembered tokens, got {}",
-                state.idempotency.len()
+                at_the_ceiling >= 2,
+                "case {case}: the loop must fill the index to {ceiling}, have the eviction \
+                 empty it and fill it again, so the bound is asserted across more than one \
+                 eviction, got {at_the_ceiling} cycle(s) at the ceiling"
             );
         }
     }
 
     /// RULE: a token the index has room for is remembered, so bounding it does not stop
-    /// idempotency working. Rows differ in the token's length, including the modelled
-    /// maximum (`ClientToken`, `len 1..2048`).
+    /// idempotency working — in every index of [`caller_keyed_indexes`]. Rows differ in
+    /// the index written and in the token's length, including the modelled maximum
+    /// (`ClientToken`, `len 1..2048`).
     #[test]
     fn a_token_the_index_has_room_for_is_remembered() {
-        let mut state = ComAmazonawsAppintegrationsAmazonappintegrationserviceState::default();
-        for (case, token, id) in [
-            ("a short token", "t1".to_string(), "id-1"),
-            ("a longer token", "retry-token-0001".to_string(), "id-2"),
-            (
-                "a token at the modelled maximum length",
-                "t".repeat(2048),
-                "id-3",
-            ),
-        ] {
-            state.remember_client_token(token.clone(), id.to_string());
-            assert_eq!(
-                state
-                    .data_integration_idempotency
-                    .get(&token)
-                    .map(String::as_str),
-                Some(id),
-                "case {case:?}: expected the token to resolve to {id}, got {:?}",
-                state.data_integration_idempotency.get(&token)
-            );
+        for (index_case, _, remember, index) in caller_keyed_indexes() {
+            let mut state = State::default();
+            for (case, token, minted) in [
+                ("a short token", "t1".to_string(), "minted-1"),
+                ("a longer token", "retry-token-0001".to_string(), "minted-2"),
+                (
+                    "a token at the modelled maximum length",
+                    "t".repeat(2048),
+                    "minted-3",
+                ),
+            ] {
+                remember(&mut state, token.clone(), minted.to_string());
+                assert_eq!(
+                    index(&state).get(&token).map(String::as_str),
+                    Some(minted),
+                    "case {index_case} / {case:?}: expected the token to resolve to \
+                     {minted}, got {:?}",
+                    index(&state).get(&token)
+                );
+            }
         }
     }
 

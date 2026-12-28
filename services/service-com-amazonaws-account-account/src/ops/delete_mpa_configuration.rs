@@ -202,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::DELETE_MPA_CONFIGURATION_OPERATION,
                 token,
                 None,
+                input.requester_comment.as_deref(),
             ) {
                 return Ok(DeleteMpaConfigurationOutput {
                     mpa_session_arn: request.current_team_session_arn.clone(),
@@ -246,6 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let request = crate::state::MpaConfigurationRequest::delete(
             &current_team,
             input.client_token.clone(),
+            input.requester_comment.clone(),
             now,
         );
         let answer = DeleteMpaConfigurationOutput {

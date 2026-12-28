@@ -340,14 +340,44 @@ fn watches_instance_metric_only(input: &PutMetricAlarmInput) -> bool {
 const EC2_ACTION_REFUSAL: &str = "Invalid use of EC2 action. An EC2 action can only be used \
                                   if the alarm is monitoring an EC2 instance.";
 
-/// Whether this request asks for an EC2 instance action its metric cannot carry out.
+/// CloudWatch's refusal for an EC2 instance action on an alarm whose series is computed by
+/// METRIC MATH.
 ///
-/// All three action lists count: each one's documentation lists the same EC2 action values,
-/// so an EC2 action anywhere among them needs the same per-instance metric.
-fn carries_unsatisfiable_ec2_action(input: &PutMetricAlarmInput) -> bool {
-    if watches_instance_metric_only(input) {
-        return false;
-    }
+/// A fixed sentence too, and a DIFFERENT one: such an alarm watches the value an expression
+/// computes over several queries rather than one metric, so there is no metric whose dimensions
+/// could ever name the instance — the refusal is about the KIND of monitor rather than about
+/// what this one's metric happens to watch, so it names neither the action nor the query array.
+const METRIC_MATH_EC2_REFUSAL: &str = "EC2 actions are not available for Metric Math monitors.";
+
+/// Whether the series this alarm watches is computed by METRIC MATH: whether its `Metrics` array
+/// computes an expression ACROSS other queries of the same array.
+///
+/// "Use the `Metrics` parameter to create an alarm based on a metric math expression" and "A
+/// math expression can use the `Id` of the other metrics or queries to refer to those metrics"
+/// (`PutMetricAlarmInput$Metrics`, `MetricDataQuery$Expression`) — so a math monitor takes BOTH
+/// an expression of that language and another query for it to be computed over. An array of a
+/// single query states one series however it states it (one retrieval, one constant, or one
+/// query of another language — a Metrics Insights query refers to metrics by name rather than to
+/// the array's own queries, so it computes nothing across them), exactly as the single-metric
+/// form does.
+fn is_metric_math_monitor(input: &PutMetricAlarmInput) -> bool {
+    let queries = input.metrics.as_deref().unwrap_or_default();
+    queries.len() > 1
+        && queries.iter().any(|query| {
+            query
+                .expression
+                .as_deref()
+                .is_some_and(|expression| {
+                    !crate::state::metric_math::is_metrics_insights_query(expression)
+                })
+        })
+}
+
+/// Whether this request carries an EC2 instance action in any of its three action lists.
+///
+/// All three count: each one's documentation lists the same EC2 action values, so an EC2 action
+/// anywhere among them is subject to the same preconditions.
+fn carries_ec2_action(input: &PutMetricAlarmInput) -> bool {
     input
         .action_lists()
         .into_iter()
@@ -355,6 +385,55 @@ fn carries_unsatisfiable_ec2_action(input: &PutMetricAlarmInput) -> bool {
         .flatten()
         .any(|arn| is_ec2_instance_action(arn))
 }
+
+/// Why this request asks for an EC2 instance action the alarm it configures could never carry
+/// out, or `None` when that alarm could.
+///
+/// An EC2 instance action is performed on the instance the alarm's metric names, so two kinds of
+/// alarm can never carry one and CloudWatch tells them apart:
+///
+/// * an alarm whose watched value is computed by metric math has no metric of its own at all
+///   ([`is_metric_math_monitor`]), so the refusal is about the kind of monitor;
+/// * any other alarm whose metric is not dimensioned by `InstanceId`
+///   ([`watches_instance_metric_only`]) names no instance for the action to act on.
+fn unsatisfiable_ec2_action_refusal(input: &PutMetricAlarmInput) -> Option<&'static str> {
+    if !carries_ec2_action(input) {
+        return None;
+    }
+    if is_metric_math_monitor(input) {
+        return Some(METRIC_MATH_EC2_REFUSAL);
+    }
+    (!watches_instance_metric_only(input)).then_some(EC2_ACTION_REFUSAL)
+}
+
+/// Why this request asks for a SCALING POLICY action on an alarm compared against an anomaly
+/// detection band, or `None` when it does not.
+///
+/// "Alarms based on anomaly detection models cannot have Auto Scaling actions."
+/// (`smithy_query(query="operation",operation="PutMetricAlarm")`) — a scaling policy selects its
+/// adjustment from how far the graded value sits past the alarm's THRESHOLD, and an alarm whose
+/// threshold is the pair of bounds a band computes has no such number, so the pair is refused
+/// before the write. Read through the same reading the EXECUTION of such an action does
+/// ([`crate::state::alarm_actions::scaling_policy_actions::of_action_arn`]), so an action
+/// refused here is exactly one this service would otherwise have had to hand over, and asked of
+/// all three action lists.
+fn autoscaling_with_band_refusal(input: &PutMetricAlarmInput) -> Option<&'static str> {
+    input.threshold_metric_id.as_ref()?;
+    input
+        .action_lists()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|arn| {
+            crate::state::alarm_actions::scaling_policy_actions::of_action_arn(arn).is_some()
+        })
+        .then_some(AUTOSCALING_WITH_BAND_REFUSAL)
+}
+
+/// How CloudWatch states that pair: fixed text naming the action kind and the member that states
+/// the band, with nothing of the request in it.
+const AUTOSCALING_WITH_BAND_REFUSAL: &str =
+    "autoscaling actions not supported when ThresholdMetricId is set";
 
 /// The sub-minute `Period` values an ALARM is evaluated on: "Valid values are 10, 20, 30, and
 /// any multiple of 60." (`PutMetricAlarmInput$Period`).
@@ -403,6 +482,12 @@ const METRIC_NAME: &str = "MetricName";
 
 /// The request member naming that metric's namespace.
 const NAMESPACE: &str = "Namespace";
+
+/// How CloudWatch refuses a namespace carrying characters outside the set a namespace may hold.
+///
+/// A fixed sentence, naming the member and the rule: the characters that broke it are the
+/// caller's own and quoting them back would state the value rather than what is wrong with it.
+const NON_ASCII_NAMESPACE_REFUSAL: &str = "Namespace must not contain Non-ASCII characters.";
 
 /// How CloudWatch refuses a member that has to name something and names nothing.
 ///
@@ -571,6 +656,20 @@ fn configuration_refusal(input: &PutMetricAlarmInput) -> Option<String> {
     // [`duplicate_dimension_refusal`].
     if let Some(message) = duplicate_dimension_refusal(input) {
         return Some(message);
+    }
+    // "You can use ASCII characters for the namespace, except for control characters which are
+    // not supported." (`PutMetricDataInput$Namespace`, the same namespace a metric is published
+    // into and an alarm watches) — a namespace outside that character set names no space any
+    // series could be published into, so no alarm over it could ever grade anything. The modelled
+    // constraints bound the member's LENGTH and its first character only
+    // (`PutMetricAlarmInput$Namespace`, `@length 1..255`, `@pattern ^[^:]`), so the character set
+    // is the service's own rule, and the refusal states it rather than echoing the namespace.
+    if input
+        .namespace
+        .as_deref()
+        .is_some_and(|namespace| !namespace.is_ascii())
+    {
+        return Some(NON_ASCII_NAMESPACE_REFUSAL.to_string());
     }
     // "For an alarm based on a metric, you must specify either Statistic or ExtendedStatistic
     // but not both." (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Statistic")`)
@@ -785,7 +884,13 @@ fn threshold_form_refusal(input: &PutMetricAlarmInput) -> Option<String> {
             .as_deref()
             .unwrap_or_default()
             .iter()
-            .filter(|query| query.id == designated)
+            // The designated query is what COMPUTES the bounds, so it has to be a query whose
+            // result the request asks for: "specify true for the one expression result to use as
+            // the alarm. For all other metrics and expressions in the same PutMetricAlarm
+            // operation, specify ReturnData as False." (`MetricDataQuery$ReturnData`) — a query
+            // the request switched off returns no result, so a band designated on one is a
+            // threshold nothing computes, exactly as a band no query of the array holds is.
+            .filter(|query| query.id == designated && query.return_data != Some(false))
             .count();
         if designating != 1 {
             return Some(UNDESIGNATED_BAND_REFUSAL.to_string());
@@ -796,9 +901,27 @@ fn threshold_form_refusal(input: &PutMetricAlarmInput) -> Option<String> {
         .is_some_and(crate::state::alarm_evaluation::compares_against_a_band)
     {
         return Some(RANGE_WITHOUT_BAND_REFUSAL.to_string());
+    } else if input.threshold.is_none() && input.evaluation_criteria.is_none() {
+        // "Threshold […] is required for alarms based on static thresholds, but should not be
+        // used for alarms based on anomaly detection models."
+        // (`smithy_query(query="doc",shape="PutMetricAlarmInput",member="Threshold")`) — a
+        // comparison that reads a NUMBER has nothing to read when the request states none, so the
+        // alarm such a write would configure could never reach a verdict. The member is optional
+        // in the model, so the requirement is the service's; an alarm whose criteria are a query
+        // of another language states its own comparison inside that query, so the member is not
+        // required of it.
+        return Some(THRESHOLD_REQUIRED_REFUSAL.to_string());
     }
     None
 }
+
+/// How CloudWatch refuses an alarm that compares its series against a NUMBER while the request
+/// states none.
+///
+/// A fixed sentence, naming the operation and the member it was looked for on: a request that
+/// states no threshold carries no value to quote back.
+const THRESHOLD_REQUIRED_REFUSAL: &str =
+    "PutMetricAlarm request should have valid Threshold parameter";
 
 /// The operation a refusal of this alarm write names, as the model declares it.
 const ALARM_WRITE: &str = "PutMetricAlarm";
@@ -825,7 +948,9 @@ fn metrics_exclusive_refusal(member: &str) -> String {
 /// alarm to a metric identity the caller never named.
 ///
 /// It is a relation BETWEEN the entries of a collection, which the modelled constraints cannot
-/// express (`Dimensions` declares only its length), so it is checked here — for every dimension
+/// express (`Dimensions` declares only its length), so it is read through the one reading of
+/// that relation this crate has ([`crate::state::repeated_dimension_name`], which a publish into
+/// the series is judged by too) — for every dimension
 /// set the request CONFIGURES, whichever form states the series the alarm watches: the
 /// request's own `Dimensions` with the single-metric form, and each metric a `Metrics` query
 /// array retrieves. The name reported is the first one the set repeats, in request order, which
@@ -840,18 +965,8 @@ fn duplicate_dimension_refusal(input: &PutMetricAlarmInput) -> Option<String> {
         .filter_map(|stat| stat.metric.dimensions.as_deref());
     std::iter::once(input.dimensions.as_deref().unwrap_or_default())
         .chain(retrieved)
-        .find_map(repeated_dimension_name)
+        .find_map(crate::state::repeated_dimension_name)
         .map(duplicate_dimension_message)
-}
-
-/// The first dimension name `dimensions` carries twice, in the order the request stated them,
-/// or `None` when each name appears once.
-fn repeated_dimension_name(dimensions: &[Dimension]) -> Option<&str> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    dimensions
-        .iter()
-        .find(|dimension| !seen.insert(dimension.name.as_str()))
-        .map(|dimension| dimension.name.as_str())
 }
 
 /// How CloudWatch states a dimension set that repeats a name: the requirement, and the name
@@ -885,6 +1000,104 @@ fn watches_a_metrics_insights_query(input: &PutMetricAlarmInput) -> bool {
 /// entries names it (`PutMetricAlarmInput$Metrics`).
 const METRICS: &str = "Metrics";
 
+/// How CloudWatch refuses a `Metrics` array that carries no query at all.
+///
+/// Fixed text: the array is empty, so there is nothing of it to name — and the sentence states
+/// what such an array has to carry, which is either kind of query the member takes ("you must
+/// specify either MetricName, a Metrics array, or an EvaluationCriteria",
+/// `PutMetricAlarmInput$Metrics`).
+const EMPTY_METRICS_REFUSAL: &str = "Metrics list must contain at least one metric or expression";
+
+/// How CloudWatch refuses a `Metrics` array whose entries are not entries one may carry: a
+/// statistic no window can be folded by, or ids that do not identify the array's queries.
+///
+/// Fixed text, naming neither the entry nor the value: what has to change is the LIST.
+const INVALID_METRICS_LIST_REFUSAL: &str = "Invalid metrics list";
+/// How CloudWatch refuses the expression an alarm WATCHES when it returns more than one series.
+///
+/// A fixed sentence, naming neither the query nor the expression: an alarm grades one value, so
+/// a multi-series result is admitted only where the language itself orders and cuts the series
+/// down to one, which is the Metrics Insights form the sentence names ("Any expression used in a
+/// `PutMetricAlarm` operation must return a single time series.", `MetricDataQuery`).
+const MULTI_SERIES_REFUSAL: &str = "Metrics expression that return multi time series are only \
+                                    allowed for MetricsInsights expression with an ORDER BY \
+                                    clause";
+
+/// The most RETRIEVING queries one alarm's `Metrics` array may carry: "You can use as many as 10
+/// metrics in one alarm" — the metrics a metric-math alarm retrieves, counted apart from the
+/// expressions computed over them.
+const MAX_ALARM_METRICS: usize = 10;
+
+/// The most EXPRESSIONS one alarm's `Metrics` array may carry, counted apart from the metrics
+/// they are computed over.
+const MAX_ALARM_EXPRESSIONS: usize = 10;
+
+/// Why the `Metrics` array carries more queries of one kind than an alarm may hold, or `None`
+/// when it holds no more of either.
+///
+/// The two kinds are counted SEPARATELY, because each has its own ceiling: a query retrieving a
+/// metric ([`MAX_ALARM_METRICS`]) and a query computing an expression
+/// ([`MAX_ALARM_EXPRESSIONS`]). Each refusal names the kind that is over its ceiling and the
+/// ceiling itself — both constants of the rule — and nothing of the request, so a caller reading
+/// the message is told which half of its array to shorten.
+fn metrics_capacity_refusal(queries: &[MetricDataQuery]) -> Option<String> {
+    let metrics = queries
+        .iter()
+        .filter(|query| query.metric_stat.is_some())
+        .count();
+    if metrics > MAX_ALARM_METRICS {
+        return Some(format!(
+            "Too many metrics in alarm, maximum is {MAX_ALARM_METRICS}"
+        ));
+    }
+    let expressions = queries
+        .iter()
+        .filter(|query| query.expression.is_some())
+        .count();
+    (expressions > MAX_ALARM_EXPRESSIONS).then(|| {
+        format!("Too many expressions in alarm, maximum is {MAX_ALARM_EXPRESSIONS}")
+    })
+}
+
+/// Why the query of a `Metrics` array is not a query an alarm may carry, or `None` when it is.
+///
+/// Three rules about the ONE query, each from the member's own documentation:
+///
+/// * "Within one MetricDataQuery object, you must specify either Expression or MetricStat but not
+///   both." (`MetricDataQuery$MetricStat`) — the two members state the series the query answers
+///   two different ways, so a query carrying both states no one series; stated in the sentence
+///   this service states a pair of members that exclude each other in
+///   ([`crate::state::mutually_exclusive_message`]), naming the SHAPE the two members are of,
+///   since the rule is about that object rather than about its position in the array.
+/// * "The statistic to return. It can include any CloudWatch statistic or extended statistic."
+///   (`MetricStat$Stat`) — the member is an unconstrained string, so the statistic grammar this
+///   crate holds ([`crate::state::is_cloudwatch_statistic`], the same parse every read of a
+///   statistic name is judged by) is what tells a statistic from a typo: a retrieval naming one
+///   no window can be folded by is an entry no alarm could be evaluated from.
+/// * "Valid values are 10, 20, 30, and any multiple of 60." (`PutMetricAlarmInput$Period`) — an
+///   alarm is SCHEDULED at the cadence its retrievals are read at, so each retrieval of the array
+///   is read at a cadence alarms are scheduled on ([`is_alarm_period`]), exactly as the
+///   single-metric form's own `Period` is.
+fn query_shape_refusal(query: &MetricDataQuery) -> Option<String> {
+    if query.expression.is_some() && query.metric_stat.is_some() {
+        return Some(crate::state::mutually_exclusive_message(
+            METRIC_DATA_QUERY_EXPRESSION,
+            METRIC_STAT,
+        ));
+    }
+    let stat = query.metric_stat.as_ref()?;
+    if !crate::state::is_cloudwatch_statistic(&stat.stat) {
+        return Some(INVALID_METRICS_LIST_REFUSAL.to_string());
+    }
+    (!is_alarm_period(stat.period)).then(period_grammar_refusal)
+}
+
+/// The two members of one `MetricDataQuery` that state the series it answers, as a refusal
+/// naming the pair spells them: the shape and the member for the expression, and the member for
+/// the retrieval.
+const METRIC_DATA_QUERY_EXPRESSION: &str = "MetricDataQuery Expression";
+const METRIC_STAT: &str = "MetricStat";
+
 /// Why the request's `Metrics` array does not define the one time series an alarm watches, or
 /// `None` when it does.
 ///
@@ -916,11 +1129,43 @@ const METRICS: &str = "Metrics";
 /// multi-series expression by definition and the single-series rule does not speak about it.
 fn unresolvable_metrics(input: &PutMetricAlarmInput) -> Option<String> {
     let queries = input.metrics.as_deref()?;
-    // The SHAPE of the array first: the ids it carries have to be ids one array may carry at
-    // all — the grammar `MetricDataQuery$Id` documents, and unique within the call — before
-    // anything about the series they name is resolved. The same rule the read of such an array
-    // is judged by ([`crate::state::metric_query::query_id_refusal`]), naming THIS operation's
-    // member for the array.
+    // An alarm grades the value ONE query of the array computes, so an array carrying no query
+    // states no series at all: there is nothing for the alarm to watch and nothing to create.
+    // The member admits the empty list on the wire (`Metrics` carries no modelled length), so
+    // this is the service's own rule and it is stated first, before anything about the entries
+    // of an array that has none.
+    if queries.is_empty() {
+        return Some(EMPTY_METRICS_REFUSAL.to_string());
+    }
+    // How MANY queries of each kind the array carries, next: the caps are about the array as a
+    // whole, so an array over one of them is refused for its size whatever its entries say.
+    if let Some(message) = metrics_capacity_refusal(queries) {
+        return Some(message);
+    }
+    // Then each ENTRY's own shape: what it states the series it answers with, the statistic a
+    // retrieval folds its window by, and the cadence that retrieval is read at. All three are
+    // read off the one query, so none of them waits on what the rest of the array says.
+    for query in queries {
+        if let Some(message) = query_shape_refusal(query) {
+            return Some(message);
+        }
+    }
+    // And the ids, which have to identify the queries of the array: "This name must be unique
+    // within a single call" (`MetricDataQuery$Id`) — an array using one id twice states two
+    // queries under one name, so neither the expression referring to that name nor the alarm's
+    // own designation resolves to one query. It is the LIST that is wrong rather than either
+    // query, which is what the alarm write answers such an array with
+    // ([`INVALID_METRICS_LIST_REFUSAL`]); the relation itself is read through the one reading of
+    // it this crate has ([`crate::state::metric_query::repeated_query_id`]).
+    if crate::state::metric_query::repeated_query_id(queries).is_some() {
+        return Some(INVALID_METRICS_LIST_REFUSAL.to_string());
+    }
+    // The grammar of those ids then: an id outside it is no id one array may carry at all — "The
+    // valid characters are letters, numbers, and underscore. The first character must be a
+    // lowercase letter." (`MetricDataQuery$Id`) — and is stated as the pattern a client can
+    // re-validate against, the same rule the read of such an array is judged by
+    // ([`crate::state::metric_query::query_id_refusal`]), naming THIS operation's member for the
+    // array.
     if let Some(message) = crate::state::metric_query::query_id_refusal(queries, METRICS) {
         return Some(message);
     }
@@ -964,11 +1209,7 @@ fn unresolvable_metrics(input: &PutMetricAlarmInput) -> Option<String> {
         // so a query feeding that result — and the pair of bounds a band the threshold comes
         // from is — may be a multi-series expression.
         if is_watched(input, query) && crate::state::metric_math::returns_many_series(&parsed) {
-            return Some(format!(
-                "the Expression of query {} returns more than one time series, and the \
-                 expression an alarm watches must return a single time series",
-                query.id
-            ));
+            return Some(MULTI_SERIES_REFUSAL.to_string());
         }
     }
     // The DESIGNATION last, over the whole array: an alarm grades one result, so an array that
@@ -1147,6 +1388,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 
+        // An action is carried out by the service that owns the resource it names, so the VENDOR
+        // field of that ARN has to be one an alarm action belongs to
+        // ([`crate::state::unsupported_action_vendor_error`]): an ARN of any other vendor names a
+        // resource there is no alarm action to perform on, whatever the alarm watches.
+        if let Some(message) = crate::state::unsupported_action_vendor_error(input.action_lists()) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
         if let Some(message) =
             crate::state::foreign_action_region_error(input.action_lists(), &region)
         {
@@ -1169,14 +1418,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // An EC2 instance action executes against the instance the alarm's metric names, so
-        // an alarm whose metric is not dimensioned by `InstanceId` could never carry one
+        // an alarm whose metric is not dimensioned by `InstanceId` — and an alarm whose value
+        // is computed by metric math, which has no metric of its own — could never carry one
         // out. CloudWatch refuses such a request outright rather than storing an alarm with
         // an action that can never run — checked before anything is written, so a refused
         // request leaves the store exactly as it was.
-        if carries_unsatisfiable_ec2_action(&input) {
-            return Err(crate::scaffolded::Scaffolded::validation_error(
-                EC2_ACTION_REFUSAL,
-            ));
+        if let Some(message) = unsatisfiable_ec2_action_refusal(&input) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
+        }
+
+        // An alarm compared against an anomaly detection band states no threshold VALUE, which a
+        // scaling policy's adjustment is selected by, so the two cannot be configured together.
+        if let Some(message) = autoscaling_with_band_refusal(&input) {
+            return Err(crate::scaffolded::Scaffolded::validation_error(message));
         }
 
         // The rest of what CloudWatch checks across this request's members before it will

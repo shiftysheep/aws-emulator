@@ -356,12 +356,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The database's own ENGINE ENDPOINT, opened with no store guard held:
         // binding is asynchronous and the core owns the socket, the bind
-        // interface and the port. What it reports back is the address and port
-        // this database publishes as its `masterEndpoint` — an address inside
-        // this emulator, where the blueprint's engine is served. The database
-        // still reports `creating` until the clock makes `available` due, and a
-        // session opened before then is refused by the engine exactly as it is
-        // against a database that is still coming up.
+        // interface and the port. The listener is handed this database's NAME
+        // rather than any value of this request, and every session opened on it
+        // is admitted against the database AS IT THEN STANDS: the plane resolves
+        // the stored record by that name at login time
+        // (`crate::state::open_relational_database_plane`, whose `ServedDatabase`
+        // reads `master_username` and the CURRENT `master_user_password` out of
+        // the store) and the shared wire refuses a login whose user or password
+        // is not that master credential's — so the socket admits no session
+        // before this handler has stored one, and a password a later
+        // `UpdateRelationalDatabase` rotates is the one the next login is
+        // verified against. The readiness refusal is the second gate, not the
+        // only one: the database still reports `creating` until the clock makes
+        // `available` due, and a session opened before then is refused by the
+        // engine exactly as it is against a database that is still coming up.
         let plane = crate::state::open_relational_database_plane(
             &*self.engine,
             &name,
@@ -369,7 +377,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         .map_err(data_plane_unavailable)?;
-        let endpoint = plane.endpoint().clone();
+        // WHAT the database publishes as its `masterEndpoint`: the port the
+        // blueprint's engine listens on and the name this emulator announces
+        // the database's own DB instance at, in the zone it may announce a name
+        // of its own in. The socket the core bound above answers at that pair
+        // too — the plane recorded it when it was opened — so a client that
+        // dials what it was published reaches this database's wire.
+        let endpoint_port = crate::state::relational_database_engine_port(blueprint.engine);
+        let zone = crate::state::announced_database_zone(ctx);
 
         crate::state::with_state(&*self.engine, |store| {
             // Another request may have created this name while this one was
@@ -388,6 +403,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let id = store.mint_uuid();
+            // The DB INSTANCE this database runs as, as the database service
+            // that runs it addresses it: the identifier its support code names
+            // and the first label of the endpoint host announced for it.
+            let backing = crate::state::backing_database_id(&id);
             // The master user password this database is reached with, which
             // `GetRelationalDatabaseMasterUserPassword` is what answers with.
             // A managed database always HAS one — it is the credential its
@@ -414,7 +433,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StoredRelationalDatabase {
                     name: name.clone(),
                     arn: crate::state::relational_database_arn(&region, &id),
-                    support_code: crate::state::support_code(&name),
+                    support_code: crate::state::support_code(&backing),
                     created_at_ms: now,
                     location: location.clone(),
                     tags,
@@ -439,8 +458,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     secondary_availability_zone,
                     // The endpoint the database's own engine is served at,
                     // reported from the state it announces `available`.
-                    endpoint_address: endpoint.address.clone(),
-                    endpoint_port: endpoint.port,
+                    endpoint_address: crate::state::relational_database_endpoint_address(
+                        &backing, &region, &zone,
+                    ),
+                    endpoint_port,
                     // The certificate authority a new database's server
                     // certificate is issued under, until an
                     // `UpdateRelationalDatabase` call associates another one

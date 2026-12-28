@@ -308,11 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(sort_by) => sort_by,
             Err(fault) => return Err(ListEntitiesErrorModeled::ValidationException(fault).into()),
         };
-        // `Sort$SortOrder` is a modelled enum, already refused at the boundary
-        // if it carried anything else; its documented default is DESCENDING.
-        let sort_order = sort
-            .sort_order
-            .unwrap_or_else(|| crate::state::DEFAULT_SORT_ORDER.to_string());
+        // The direction is the one `Sort$SortOrder` decision
+        // `crate::state::sorts_descending` makes for every list of this service,
+        // from the member as the request carried it: an absent member reads the
+        // documented default, and the member is a modelled enum the boundary
+        // already refused anything else for.
+        let descending = crate::state::sorts_descending(sort.sort_order.as_deref());
 
         // `EntityTypeSort` orders on one entity type's own fields, the same way
         // `EntityTypeFilters` selects on them, so the member named must again be
@@ -355,13 +356,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             orders.push(PageOrder {
                 by: type_sort_by,
-                descending: crate::state::sorts_descending(
-                    type_sort_order.unwrap_or(crate::state::DEFAULT_SORT_ORDER),
-                ),
+                // The same one `Sort$SortOrder` decision the generic member
+                // above made, over this member as the request carried it.
+                descending: crate::state::sorts_descending(type_sort_order),
             });
         }
         orders.push(PageOrder {
-            descending: crate::state::sorts_descending(&sort_order),
+            descending,
             by: sort_by,
         });
 

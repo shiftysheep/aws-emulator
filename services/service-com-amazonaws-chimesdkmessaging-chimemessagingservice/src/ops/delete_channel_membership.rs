@@ -231,7 +231,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // moderate the channel — which a caller the channel bans does not — or administer the
         // channel's app instance
         // ([`crate::state::ChannelRecord::moderation_refusal`]).
-        if input.member_arn != input.chime_bearer {
+        if input.member_arn == input.chime_bearer {
+            // Leaving is a write of the caller's OWN membership, so it is refused for the two
+            // reasons this crate states once for every such write — the caller is BANNED, so
+            // the channel put it out altogether and left it no membership of its own, or it
+            // holds no membership of this channel at all — each worded the one way this
+            // service words it
+            // ([`crate::state::ChannelRecord::own_membership_refusal`]).
+            if let Some(refusal) = channel.own_membership_refusal(&input.chime_bearer) {
+                return Err(forbidden(refusal));
+            }
+        } else {
             let administers = admin_directory
                 .lock()
                 .administers(&channel.app_instance_arn, &input.chime_bearer);
@@ -241,7 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if !channel.remove_membership(&input.member_arn) {
             // Nor is a membership this channel does not hold a resource this operation can
-            // report absent: it models no `NotFoundException` either.
+            // report absent: it models no `NotFoundException` either. The gate above has
+            // already decided the caller's OWN membership, so this answers for the membership
+            // of ANOTHER identity the channel does not hold.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
 

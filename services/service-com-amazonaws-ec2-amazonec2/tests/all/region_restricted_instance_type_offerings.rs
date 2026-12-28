@@ -64,11 +64,17 @@ async fn a_region_offers_only_the_instance_types_it_is_published_with() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // (the type, whether any location of a Region offers it)
-    let rows: [(&str, bool); 7] = [
+    //
+    // The whole-host sizes of the newest network optimized Graviton family ARE named by the
+    // Region's published offering set, while its bandwidth optimized sibling's are not, and the
+    // NARROW size of the newest machine learning training family is named by none — the published
+    // set naming that family's whole-host size alone.
+    let rows: [(&str, bool); 8] = [
         ("c8gb.metal-24xl", false),
         ("c8gb.metal-48xl", false),
-        ("c8gn.metal-24xl", false),
-        ("c8gn.metal-48xl", false),
+        ("c8gn.metal-24xl", true),
+        ("c8gn.metal-48xl", true),
+        ("trn2.3xlarge", false),
         ("c8gb.24xlarge", true),
         ("c8gn.16xlarge", true),
         ("c3.large", true),

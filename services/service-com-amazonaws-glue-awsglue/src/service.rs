@@ -134,10 +134,10 @@ pub mod served_request_id;
 pub mod quoted_values;
 
 /// The DETAIL MEMBER the front end serving this service's business-metadata surface
-/// carries beside the body it answered with: a refusal of a business glossary, a glossary
-/// term, a metadata form type or an attachment states its sentence in the modelled `Message`
-/// and under the lowercase `message` that front end adds — the member an SDK reads an error's
-/// text out of first, so it holds the sentence itself and nothing wrapping it.
+/// carries beside the body it answered with: a refusal of an asset, an asset type, a business
+/// glossary, a glossary term, a metadata form type or an attachment states its sentence in the
+/// modelled `Message` and under the lowercase `message` that front end adds — the member an SDK
+/// reads an error's text out of first, so it holds the sentence itself and nothing wrapping it.
 ///
 /// It sits in front of the operations that surface serves
 /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
@@ -1816,7 +1816,7 @@ const INVALID_INPUT_EXCEPTION_STATUS: u16 = 400;
 
 /// The status the constraint validator's refusal carries, which this file renders itself
 /// for a wrapped operation — the same 400 the framework's own boundary answers with
-/// (`crate::scaffolded::Scaffolded::ValidationException`).
+/// (`crate::scaffolded::SyntheticFault::ValidationException`).
 const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 
 /// The operations whose own input validation Glue words itself, each wrapped so a member
@@ -2538,6 +2538,11 @@ const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
 /// glossaries and their terms — whose whole input validation that surface answers in the
 /// operation's own modelled `InvalidInputException` (HTTP 400, the clause in the `Message`
 /// member the model declares), with the clause quoting NO VALUE at all.
+///
+/// The ONE list of that surface's operations: it is also what the front end serving the
+/// catalog answers for ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]), so the dialect a
+/// refusal of the catalog is worded in and the front end it is carried out through cannot
+/// disagree about which operations the catalog serves.
 ///
 /// RECORDED, per surface, for the reason [`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`] is: which
 /// of the two layers in front of this service answers a constraint violation, and how much of

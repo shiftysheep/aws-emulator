@@ -47,7 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The awsQuery percent-encoder and the XML readers every awsQuery suite in this crate
 // shares, written once in `all/query_wire.rs` so no suite re-derives the encoding or the
 // reading its assertions depend on.
-use crate::query_wire::{form_encode, opt_element, outputs_of};
+use crate::query_wire::{opt_element, outputs_of};
 
 /// The region every request here is signed for, and so the region the stack and its
 /// AgentCore resources belong to.
@@ -111,31 +111,7 @@ fn authorization(service: &str) -> String {
     )
 }
 
-/// Call one CloudFormation action over its awsQuery wire.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    action: &str,
-    members: &[(&str, &str)],
-) -> (u16, String) {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (key, value) in members {
-        body.push('&');
-        body.push_str(&form_encode(key));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("cloudformation.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    (status, String::from_utf8_lossy(response.body()).to_string())
-}
+use crate::cloudformation_query_wire::cloudformation;
 
 /// Call one AgentCore control-plane operation over its own restJson1 wire, on the method and
 /// URI its `@http` binding names, under the signing name both AgentCore planes share.

@@ -567,6 +567,24 @@ pub struct AdvancedPromptOptimizationJobRecord {
     pub last_modified_at: SystemTime,
 }
 
+/// What `StopAdvancedPromptOptimizationJob` answers as its `ValidationException` message for
+/// a stop of a job that is not in progress: the status transition the stop failed, naming the
+/// job and the status the store holds it in.
+///
+/// `Job ` and ` cannot be stopped because it is in ` and ` status` are the fixed text; `arn`
+/// is the job's own `AdvancedPromptOptimizationJobArn`
+/// ([`AdvancedPromptOptimizationJobRecord::arn`]) — the spelling a caller that addressed the
+/// job by its bare id never submitted — and `status` is the
+/// `AdvancedPromptOptimizationJobStatus` read off the stored job
+/// ([`AdvancedPromptOptimizationJobRecord::status`]), so the sentence reports the state the
+/// refusal was decided on rather than any one run's. Worded about the TRANSITION, like the
+/// batch inference job's own ([`model_invocation_job_not_stoppable`]), so a client matching
+/// the refusal reads which state refused it.
+#[must_use]
+pub fn advanced_prompt_optimization_job_not_stoppable(arn: &str, status: &str) -> String {
+    format!("Job {arn} cannot be stopped because it is in {status} status")
+}
+
 impl AdvancedPromptOptimizationJobRecord {
     /// Whether this job is one a stop may be asked for: it is still in progress.
     ///
@@ -1094,6 +1112,11 @@ pub const MODEL_INVOCATION_JOB_STATUS_EXPIRED: &str = "Expired";
 /// that is still on its way somewhere — the four a stop winds down
 /// ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]) and
 /// [`MODEL_INVOCATION_JOB_STATUS_STOPPING`], which is a stop already in flight.
+///
+/// Being finished is not by itself what a stop is refused on: a job a stop of its own carried
+/// here is where a further stop asks for it to be
+/// ([`MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]), so the refusal is decided on the rest
+/// ([`ModelInvocationJobRecord::refuses_a_stop`]).
 pub const MODEL_INVOCATION_JOB_TERMINAL_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_COMPLETED,
     MODEL_INVOCATION_JOB_STATUS_PARTIALLY_COMPLETED,
@@ -1102,8 +1125,9 @@ pub const MODEL_INVOCATION_JOB_TERMINAL_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_EXPIRED,
 ];
 
-/// What `StopModelInvocationJob` answers as its `ValidationException` message for a stop of
-/// a batch inference job that has already finished: the precondition the stop failed, naming
+/// What `StopModelInvocationJob` answers as its `ValidationException` message for a stop of a
+/// batch inference job that finished WITHOUT a stop of its own
+/// ([`ModelInvocationJobRecord::refuses_a_stop`]): the precondition the stop failed, naming
 /// the job the request addressed and the status the store holds it in.
 ///
 /// `Job with ARN ` and ` is not in a stoppable state. State was: ` are the fixed text; `arn`
@@ -1117,12 +1141,28 @@ pub fn model_invocation_job_not_stoppable(arn: &str, status: &str) -> String {
     format!("Job with ARN {arn} is not in a stoppable state. State was: {status}")
 }
 
+/// The `ModelInvocationJobStatus` values a job whose stop has ALREADY been accepted carries:
+/// the stop is still being carried out ("Stopping – This job is being stopped by a user") or
+/// has run its course ("Stopped – This job was stopped by a user")
+/// (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
+///
+/// A stop of a job in one of them asks for the state the job is already in or on its way to,
+/// so it is answered as the first stop was rather than refused — the operation carries no
+/// output members, so one stop and three are indistinguishable on the wire, and the job is
+/// left exactly where the accepted stop put it. Only a job that finished ANOTHER way has no
+/// stop to be the repetition of ([`ModelInvocationJobRecord::refuses_a_stop`]).
+pub const MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES: &[&str] = &[
+    MODEL_INVOCATION_JOB_STATUS_STOPPING,
+    MODEL_INVOCATION_JOB_STATUS_STOPPED,
+];
+
 /// The `ModelInvocationJobStatus` values a batch inference job can still be stopped from:
 /// a job that has been submitted, is being validated, is queued or is running has work a
 /// stop winds down (`smithy_query(query="doc",shape="ModelInvocationJobSummary",member="status")`).
-/// Every other value of the enum is either terminal
-/// ([`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], which a stop is REFUSED on) or a stop
-/// already in flight, which is why a stop of one of those changes nothing.
+/// Every other value of the enum is either a terminal status a stop is refused on
+/// ([`ModelInvocationJobRecord::refuses_a_stop`]) or one a stop of its own already put
+/// the job in ([`MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]), which is why a stop of one
+/// of those changes nothing.
 pub const MODEL_INVOCATION_JOB_STOPPABLE_STATUSES: &[&str] = &[
     MODEL_INVOCATION_JOB_STATUS_SUBMITTED,
     MODEL_INVOCATION_JOB_STATUS_VALIDATING,
@@ -1374,19 +1414,32 @@ pub struct ModelInvocationJobRecord {
 }
 
 impl ModelInvocationJobRecord {
-    /// Whether this job has FINISHED: its status is one of the terminal
-    /// [`MODEL_INVOCATION_JOB_TERMINAL_STATUSES`], so no inference of it is queued or
-    /// running and nothing moves it any further.
-    #[must_use]
-    pub fn is_terminal(&self) -> bool {
-        MODEL_INVOCATION_JOB_TERMINAL_STATUSES.contains(&self.status)
-    }
-
     /// Whether a stop has work to wind down on this job: its status is one a job that has
     /// not finished carries ([`MODEL_INVOCATION_JOB_STOPPABLE_STATUSES`]).
     #[must_use]
     pub fn is_stoppable(&self) -> bool {
         MODEL_INVOCATION_JOB_STOPPABLE_STATUSES.contains(&self.status)
+    }
+
+    /// Whether a stop of this job has already been ACCEPTED: its status is one a stop of its
+    /// own put it in ([`MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES`]), so a further stop
+    /// asks for the state the job is in or on its way to.
+    #[must_use]
+    pub fn stop_already_accepted(&self) -> bool {
+        MODEL_INVOCATION_JOB_STOP_ACCEPTED_STATUSES.contains(&self.status)
+    }
+
+    /// Whether a stop of this job is REFUSED: it is neither a job a stop winds down
+    /// ([`Self::is_stoppable`]) nor one a stop of its own has already been accepted for
+    /// ([`Self::stop_already_accepted`]) — a job that finished another way, which is the
+    /// precondition failure [`model_invocation_job_not_stoppable`] words.
+    ///
+    /// DERIVED from those two rather than listed as a set of its own, so no third list of
+    /// statuses can drift from them: every status outside both of them is refused, which
+    /// also makes the three answers a stop gives TOTAL over the enum.
+    #[must_use]
+    pub fn refuses_a_stop(&self) -> bool {
+        !self.is_stoppable() && !self.stop_already_accepted()
     }
 
     /// Move this job to [`MODEL_INVOCATION_JOB_STATUS_STOPPING`] and record when the stop

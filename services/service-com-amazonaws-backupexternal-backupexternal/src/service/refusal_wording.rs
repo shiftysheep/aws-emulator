@@ -68,6 +68,89 @@ mod tests {
         );
     }
 
+    /// An enumerated type's admissible values are listed in the order this service states
+    /// them, whichever order they reached the clause in — the listing belongs to the TYPE,
+    /// not to the order a model revision or the generated schema happens to carry.
+    #[test]
+    fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
+        // Each row is one enumerated type, the order its values reached the clause in, and
+        // the listing this service states them with. The rows differ along how many values
+        // the type declares (two and five), whether two of them share a bucket of the table
+        // the front door holds the set in (`AgentPlatform`'s `LINUX_DEB` and `LINUX_SCRIPT`
+        // do, and the shared bucket is read from the value pushed onto it last, so
+        // `LINUX_SCRIPT` is stated first), and whether the values arrive in the order the
+        // model declares them or in the ascending order the generated schema carries.
+        // SOURCE for the declared values:
+        // `smithy_query(query="shape",shape="AgentPlatform,DiskType,ResourceTargetType")`.
+        let rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
+            (
+                "AgentPlatform in the order the model declares it",
+                vec![
+                    "WINDOWS",
+                    "LINUX_RPM",
+                    "LINUX_SUSE_RPM",
+                    "LINUX_DEB",
+                    "LINUX_SCRIPT",
+                ],
+                vec![
+                    "WINDOWS",
+                    "LINUX_RPM",
+                    "LINUX_SUSE_RPM",
+                    "LINUX_SCRIPT",
+                    "LINUX_DEB",
+                ],
+            ),
+            (
+                "AgentPlatform ascending, as the generated schema carries it",
+                crate::ops::types::AGENT_PLATFORM_VALUES.to_vec(),
+                vec![
+                    "WINDOWS",
+                    "LINUX_RPM",
+                    "LINUX_SUSE_RPM",
+                    "LINUX_SCRIPT",
+                    "LINUX_DEB",
+                ],
+            ),
+            (
+                "DiskType, a two-value type",
+                crate::ops::types::DISK_TYPE_VALUES.to_vec(),
+                vec!["DATA", "METADATA"],
+            ),
+            (
+                "ResourceTargetType, a five-value type with no shared bucket",
+                crate::ops::types::RESOURCE_TARGET_TYPE_VALUES.to_vec(),
+                vec![
+                    "VMWARE_VM",
+                    "SERVER_FILESYSTEM",
+                    "NAS_FILESYSTEM",
+                    "MSSQL_DATABASE",
+                    "ORACLEDB_DATABASE",
+                ],
+            ),
+        ];
+
+        for (case, declared, published) in rows {
+            let refusal = Refusal::Invalid(vec![violation(
+                "platform",
+                ViolationKind::EnumValue(declared.iter().map(|value| (*value).to_string()).collect()),
+            )]);
+            let Refusal::Invalid(stated) = as_this_service_states(&refusal) else {
+                panic!("case {case:?}: a constraint refusal stays a constraint refusal");
+            };
+            let [only] = stated.as_slice() else {
+                panic!("case {case:?}: one violation in, one violation out, got {stated:?}");
+            };
+            let ViolationKind::EnumValue(listed) = &only.kind else {
+                panic!("case {case:?}: a value-set violation stays one, got {only:?}");
+            };
+            let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+            assert_eq!(
+                listed, published,
+                "case {case:?}: expected {published:?}, got {listed:?}"
+            );
+        }
+    }
+
     /// The expression a value had to match is stated before any bound on that value, and the
     /// members stay in the order the walk reached them.
     #[test]

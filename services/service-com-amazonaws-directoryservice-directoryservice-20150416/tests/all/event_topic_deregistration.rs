@@ -76,11 +76,21 @@ async fn deregister(router: &MultiServiceRouter, directory_id: &str, topic_name:
         case,
     )
     .await;
-    // The operation models no output members, so the answer carries none.
+    // The operation models no output member, and the one member Directory Service answers
+    // it with is the id of the call itself: the body states that and nothing else.
+    let members: Vec<&String> = answer
+        .as_object()
+        .map(|document| document.keys().collect())
+        .unwrap_or_default();
     assert_eq!(
-        answer,
-        json!({}),
-        "case {case:?}: expected an empty DeregisterEventTopicResult, got {answer}"
+        members,
+        vec!["RequestId"],
+        "case {case:?}: expected a DeregisterEventTopicResult stating only the call's request \
+         id, got {answer}"
+    );
+    assert!(
+        answer["RequestId"].as_str().is_some_and(|id| !id.is_empty()),
+        "case {case:?}: expected the body to state the call's request id, got {answer}"
     );
 }
 

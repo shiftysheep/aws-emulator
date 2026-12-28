@@ -46,12 +46,9 @@
 //! reason `boot_serve.rs` does.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use aws_credential_types::Credentials;
 use aws_emulator_router::{build_router, InMemoryEngine};
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -405,48 +402,14 @@ pub(crate) fn signed_request(
         .header("host", host)
         .body(Vec::new())
         .expect("the test request is well formed");
-    let identity = Credentials::new(
+    let mut request = crate::sigv4_request_signing::signed_session_request(
+        built,
+        INVOKE_SIGNING_NAME,
+        REGION,
         &session.key_id,
         &session.secret,
         Some(session.token.clone()),
-        None,
-        "test",
-    )
-    .into();
-    let params = SigningParams::builder()
-        .identity(&identity)
-        .region(REGION)
-        .name(INVOKE_SIGNING_NAME)
-        .time(SystemTime::now())
-        .settings(SigningSettings::default())
-        .build()
-        .expect("the signing parameters are complete")
-        .into();
-    let (method, uri) = (built.method().to_string(), built.uri().to_string());
-    let headers: Vec<(String, String)> = built
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_string(),
-                value.to_str().expect("a text header").to_string(),
-            )
-        })
-        .collect();
-    let signable = SignableRequest::new(
-        &method,
-        &uri,
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        SignableBody::Bytes(built.body()),
-    )
-    .expect("the request is signable");
-    let (instructions, _) = sign(signable, &params)
-        .expect("the request signs")
-        .into_parts();
-    let mut request = built;
-    instructions.apply_to_request_http1x(&mut request);
+    );
     // The TARGET the client wrote, which the signature above covers only once normalised.
     *request.uri_mut() = format!("https://{host}{target}")
         .parse()

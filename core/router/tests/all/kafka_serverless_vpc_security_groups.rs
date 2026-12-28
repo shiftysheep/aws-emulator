@@ -33,47 +33,17 @@
 //! configurations of one create differ in naming groups, and — for the provisioned suite —
 //! which create surface the body goes over.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, form_encode};
-
-/// The region every request below is signed for.
-const REGION: &str = "us-west-2";
-
-/// The EC2 API version a client sends in an ec2Query body.
-const EC2_API_VERSION: &str = "2016-11-15";
+// The wire calls every Amazon MSK placement suite of this directory shares, in one copy;
+// this suite states its ec2Query fields as owned text, so it takes that form of the call.
+use crate::kafka_ec2_placement_calls::{ec2_fields as ec2, emulator, kafka};
+use crate::query_wire::element;
 
 /// The name of the group every VPC comes with, which `DescribeSecurityGroups` selects on
 /// through its `group-name` filter.
 const DEFAULT_GROUP_NAME: &str = "default";
-
-/// One emulator carrying Amazon EC2 and Amazon MSK over ONE shared engine, as the
-/// production router mounts them.
-fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(service_com_amazonaws_kafka_kafka::EmulatedService::new(
-        engine,
-    ));
-    router
-}
-
-/// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is
-/// what routes the request here; the signature is never checked.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}\
-         /aws4_request, SignedHeaders=host, Signature=0000"
-    )
-}
 
 /// One form field of an ec2Query body.
 fn field(name: &str, value: &str) -> (String, String) {
@@ -88,58 +58,6 @@ fn filter(index: usize, name: &str, values: &[&str]) -> Vec<(String, String)> {
         fields.push(field(&format!("Filter.{index}.Value.{}", position + 1), value));
     }
     fields
-}
-
-/// One ec2Query action that must succeed, answered with its XML body.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(String, String)]) -> String {
-    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(&form_encode(name));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("ec2.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("ec2"))
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "setup: EC2 {action} must succeed, got {status} with {text}"
-    );
-    text
-}
-
-/// One answer from Amazon MSK: its HTTP status and its body as JSON.
-struct Reply {
-    status: u16,
-    body: Value,
-}
-
-/// Call one Amazon MSK operation over its restJson1 wire.
-async fn kafka(router: &MultiServiceRouter, method: &str, uri: &str, body: Option<Value>) -> Reply {
-    let payload = body
-        .map(|value| serde_json::to_vec(&value).expect("serialize the request body"))
-        .unwrap_or_default();
-    let request = http::Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", format!("kafka.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("kafka"))
-        .body(Bytes::from(payload))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let body = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    Reply { status, body }
 }
 
 /// Percent-encode a URI component. An MSK ARN is an `@httpLabel`, so its `:` and `/` must

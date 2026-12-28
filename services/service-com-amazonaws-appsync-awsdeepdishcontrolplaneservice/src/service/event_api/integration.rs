@@ -270,6 +270,7 @@ async fn ran(
         Mapped::Ended(returned) => return read(returned),
         Mapped::NotDeclared => return HandlerRun::NotDeclared,
         Mapped::Refused => return HandlerRun::Refused,
+        Mapped::Vetoed(sentence) => return HandlerRun::Vetoed(sentence),
         Mapped::Failed(reason) => return HandlerRun::Failed(reason),
     };
     let answered = match called(context, configured, source, &requested).await {
@@ -297,6 +298,7 @@ async fn ran(
             Answered::Refused(refused) => HandlerRun::Failed(refused.message),
         },
         Mapped::Refused => HandlerRun::Refused,
+        Mapped::Vetoed(sentence) => HandlerRun::Vetoed(sentence),
         Mapped::Failed(reason) => HandlerRun::Failed(reason),
     }
 }
@@ -444,6 +446,9 @@ enum Mapped {
     NotDeclared,
     /// It reached `util.unauthorized`, which REFUSES the call.
     Refused,
+    /// It REPORTED an error of its own through `util.error`, which vetoes the whole call: the
+    /// text is the sentence the handler stated.
+    Vetoed(String),
     /// It did not return. The text is what the run came to.
     Failed(String),
 }
@@ -483,10 +488,15 @@ async fn evaluated(code: &str, handler: &str, half: &str, context: &Json) -> Map
         Outcome::Raised {
             message,
             refused_the_field,
+            reported_by_the_code,
             ..
-        } => match refused_the_field {
-            true => Mapped::Refused,
-            false => Mapped::Failed(message),
+        } => match (refused_the_field, reported_by_the_code) {
+            (true, _) => Mapped::Refused,
+            // An error the half REPORTED through the runtime's own `util.error` is the
+            // application's own refusal of the call it was serving, stated as the handler
+            // worded it; every other raise is a run that produced no answer at all.
+            (false, true) => Mapped::Vetoed(message),
+            (false, false) => Mapped::Failed(message),
         },
         Outcome::Stopped(reason) => Mapped::Failed(reason),
         // The module the engine was given does not compile or exports no half to run, which
@@ -1070,6 +1080,7 @@ mod tests {
                 Mapped::Ended(_) => "ended",
                 Mapped::NotDeclared => "not declared",
                 Mapped::Refused => "refused",
+                Mapped::Vetoed(_) => "vetoed",
                 Mapped::Failed(_) => "failed",
             };
             assert_eq!(

@@ -202,9 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The search key must match exactly one profile. If no profile matches the search
         // key, the operation returns a ResourceNotFoundException. If more than one profile
-        // matches the search key, the operation returns a BadRequestException." Both
-        // refusals name the `KeyName` and withhold the searched values, which the model
-        // marks `@sensitive`.
+        // matches the search key, the operation returns a BadRequestException." The
+        // not-found refusal names the profile the caller searched FOR (the `KeyValues` it
+        // carried), and the ambiguous one the `KeyName` whose values were ambiguous.
         let mut matched = domain
             .profiles_matching_search_key(&input.key_name, &input.key_values)
             .into_iter();
@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(profile_id), None) => profile_id,
             (None, _) => {
                 return Err(not_found(crate::state::intent_search_key_matched_nothing(
-                    &input.key_name,
+                    &input.key_values,
                 )))
             }
             (Some(_), Some(_)) => {
@@ -235,8 +235,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let recent_activity = domain.has_recent_web_analytics_activity(&profile_id, now);
 
         // One entry per DISTINCT requested type, in the order the request named them, so a
-        // caller can line the answers up with its input and a type named twice is answered
-        // once.
+        // caller can line the answers up positionally with its own `Intents` list and a type
+        // named twice is answered once. The entry's sentence is the one the
+        // `IntentErrorCode` it was classified into is always reported with
+        // ([`crate::state::intent_error_message`]), so no part of it is derived from the
+        // request.
         //
         // The WORK one request costs is bounded by the model and by the state it reads: the
         // search key probes the index once per value (`KeyValues`, at most ten), the
@@ -250,12 +253,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !seen.insert(intent_type.as_str()) {
                 continue;
             }
-            let (code, message) =
+            let code =
                 crate::state::ungenerated_intent(enabled.contains(intent_type), recent_activity);
             errors.push(IntentError {
                 intent_type: intent_type.clone(),
                 code: code.to_string(),
-                message: Some(message.to_string()),
+                message: Some(crate::state::intent_error_message(code).to_string()),
             });
         }
 

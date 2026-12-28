@@ -443,9 +443,8 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[],
             payload: "",
             status: 403,
-            // The one default body the endpoint TERMINATES: its document and a single line
-            // feed, where every other row's body ends at its document.
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            // This default body ends at its document, as every other row's body does.
+            body: "{\"message\":\"Missing Authentication Token\"}",
         },
         Case {
             name: "a stage the api does not hold",

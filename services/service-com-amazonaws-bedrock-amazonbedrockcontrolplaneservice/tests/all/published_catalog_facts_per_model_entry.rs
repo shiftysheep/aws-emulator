@@ -80,6 +80,14 @@ const CLAUDE_LINE_FIELDS: &str = concat!(
     r#""budgetTokens":{"type":"integer","default":2048,"minimum":1024,"maximum":63999}}}"#
 );
 
+/// The field set the Claude generation published with an EFFORT control states for itself,
+/// instead of its line's: the effort an answer is produced under, beside the line's sampling
+/// parameter marked as one a client is not to present.
+const CLAUDE_EFFORT_FIELDS: &str = concat!(
+    r#"{"output_config":{"effort":{"type":"enum","default":"medium","#,
+    r#""enum":["low","medium","high","xhigh","max"]}},"hideSamplingParameter":true}"#
+);
+
 /// `InferenceType` as the catalogue publishes it for a model offered on demand.
 const ON_DEMAND: &[&str] = &["ON_DEMAND"];
 /// What the catalogue publishes for the qualified id AWS sells reserved capacity over.
@@ -120,8 +128,9 @@ struct Case {
 const CASES: &[Case] = &[
     Case {
         model_id: "anthropic.claude-opus-4-6-v1",
-        note: "a token count is answered for it, prompt caching is published for it, and only \
-               the CROSS-REGION batch list carries it",
+        note: "a token count is answered for it, prompt caching is published for it, only the \
+               CROSS-REGION batch list carries it, and its entry states the effort control \
+               while still publishing the BRANDED family",
         model_family: "Claude Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
@@ -129,18 +138,34 @@ const CASES: &[Case] = &[
         count_tokens: true,
         prompt_caching: true,
         reasoning_embedded: Some(false),
-        request_fields_schema: Some(CLAUDE_LINE_FIELDS),
+        request_fields_schema: Some(CLAUDE_EFFORT_FIELDS),
         takes_an_image: true,
     },
     Case {
         model_id: "anthropic.claude-opus-4-7",
-        note: "a model of the SAME provider and line no token count is answered for, which \
-               no batch list carries, and which reads the same field set off its line",
-        model_family: "Claude Opus",
+        note: "the NEXT entry of that same line, which states the same effort control and no \
+               token count, which no batch list carries, and whose own row publishes the line \
+               name without the brand — so the family is the entry's own published fact and \
+               not a consequence of the effort control the row beside it also states",
+        model_family: "Opus",
         inference_types: INFERENCE_PROFILE,
         feature_in_region: false,
         feature_cross_region: false,
         count_tokens: false,
+        prompt_caching: true,
+        reasoning_embedded: Some(false),
+        request_fields_schema: Some(CLAUDE_EFFORT_FIELDS),
+        takes_an_image: true,
+    },
+    Case {
+        model_id: "anthropic.claude-haiku-4-5-20251001-v1:0",
+        note: "a model of the same provider whose entry states no effort control, so it reads \
+               the field set its LINE publishes",
+        model_family: "Claude Haiku",
+        inference_types: INFERENCE_PROFILE,
+        feature_in_region: false,
+        feature_cross_region: true,
+        count_tokens: true,
         prompt_caching: true,
         reasoning_embedded: Some(false),
         request_fields_schema: Some(CLAUDE_LINE_FIELDS),

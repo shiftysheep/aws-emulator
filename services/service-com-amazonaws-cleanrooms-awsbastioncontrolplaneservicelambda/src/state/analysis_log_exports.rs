@@ -240,13 +240,19 @@ pub fn analysis_log_export_destination_busy_message(analysis_id: &str, export_id
 /// The message every operation that addresses a stored analysis log export reports when the
 /// identifier names none under the membership in the path.
 ///
-/// An export is a sub-resource of ONE membership
+/// The service words this refusal as the export class, the identifier that resolved to
+/// nothing, the membership the lookup was scoped to — both quoted and in that order — and the
+/// remediation clause that tells the caller which of the two to check. An export is a
+/// sub-resource of ONE membership
 /// (`/memberships/{membershipIdentifier}/analysislogexports/{analysisLogExportIdentifier}`),
-/// so the membership is what says the lookup failed in that membership's namespace rather
-/// than that the id exists nowhere — the frame
-/// [`protected_query_not_found_message`] states the same thing in.
-pub fn analysis_log_export_not_found_message(membership_id: &str, export_id: &str) -> String {
-    format!("membership {membership_id} holds no analysis log export {export_id}")
+/// so naming the membership is what says the lookup failed in that membership's namespace
+/// rather than that the id exists nowhere; both variable parts are the request's own path
+/// labels.
+pub fn analysis_log_export_not_found_message(export_id: &str, membership_id: &str) -> String {
+    format!(
+        "Query analysis log export '{export_id}' not found for membership '{membership_id}'. \
+         Verify that the export ID is correct and try again."
+    )
 }
 
 /// The modelled `AnalysisLogExportSummary` projection of a stored export — the same record,

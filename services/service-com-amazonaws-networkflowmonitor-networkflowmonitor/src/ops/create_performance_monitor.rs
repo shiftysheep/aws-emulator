@@ -285,16 +285,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let monitor = crate::state::PerformanceMonitor {
             monitor_name: monitor_name.clone(),
             monitor_arn: monitor_arn.clone(),
-            // "PENDING: The performance monitor is in the process of being created"
-            // — the monitor reports it until the clock owes it ACTIVE.
-            monitor_status: crate::state::MonitorStatus::Pending,
+            // A performance monitor is SERVED in its terminal status: the create answers
+            // `ACTIVE`, so nothing is owed to the clock afterwards and a client that waits
+            // for `ACTIVE` before it queries the monitor is already there
+            // ([`crate::state::PerformanceMonitor::active_at`]).
+            monitor_status: crate::state::MonitorStatus::Active,
             monitor_type: monitor_type.to_string(),
             scope_arn: input.scope_arn,
             targets,
             tags: crate::state::tags_of(input.tags.as_ref()),
             created_at: now,
             modified_at: now,
-            active_at: now + crate::state::PROVISIONING_DELAY,
+            active_at: now,
             // No update has been applied to a monitor this call is minting.
             update_tokens: ::std::collections::VecDeque::new(),
         };
@@ -339,8 +341,8 @@ fn output(monitor: &crate::state::PerformanceMonitor) -> CreatePerformanceMonito
         monitor_status: monitor.monitor_status.as_wire().to_string(),
         monitor_type: monitor.monitor_type.clone(),
         targets: monitor.targets.clone(),
-        created_at: ::aws_smithy_types::DateTime::from(monitor.created_at),
-        modified_at: ::aws_smithy_types::DateTime::from(monitor.modified_at),
+        created_at: crate::state::reported_instant(monitor.created_at),
+        modified_at: crate::state::reported_instant(monitor.modified_at),
         tags: crate::state::tags_for_output(&monitor.tags),
     }
 }

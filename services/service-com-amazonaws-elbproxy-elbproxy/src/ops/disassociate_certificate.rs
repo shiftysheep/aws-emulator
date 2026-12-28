@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateCertificate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateCertificate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateCertificate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! The MUTATION that undoes [`crate::ops::associate_certificate`]: the proxy
+//! `proxyIdentifier` names is resolved in
+//! [`crate::state::ComAmazonawsElbproxyElbproxyState`], and the association it is asked to
+//! give up is resolved on that proxy's own record — the certificate itself is Certificate
+//! Manager's resource and is not asked after here, because what is being removed is this
+//! service's own record of the pair. A proxy the account does not hold, and a certificate
+//! the proxy does not present, are both a `ResourceNotFoundException`. The removal that IS
+//! accepted is written onto the stored record, struck from the shared directory the service
+//! that holds the certificate reads ([`crate::state::record_certificate_consumers`]), and
+//! reported back from that stored record, with its status derived against the clock: the
+//! call hands back the association being taken away and the clock owes it `disassociated`
+//! one span later, after which the proxy presents the certificate no more.
 //!
 //! ## Shape of an operation
 //!
@@ -92,11 +96,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-elbproxy-elbproxy.json"
 // here — hence the `DisassociateCertificateError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.elbproxy#DisassociateCertificate")]
+// `InternalServerException` is widened in through `extra_errors`: this SERVICE models it as
+// one of its service-wide errors and this operation's own error list does not name it, so
+// the one failure that is not about the request — a store that is not mounted — is answered
+// as the modelled server fault rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.elbproxy#DisassociateCertificate",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DisassociateCertificateErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
@@ -151,20 +163,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateCertificate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateCertificateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateCertificate"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DisassociateCertificateErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the ELB Proxy emulator state store is unavailable".to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let Some(proxy) = store.proxy_mut(&input.proxy_identifier) else {
+            return Err(
+                DisassociateCertificateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::proxy_not_found_message(&input.proxy_identifier),
+                    },
+                )
+                .into(),
+            );
+        };
+        // Every removal the clock has already made due is materialised first, so what this
+        // call resolves against is the set of certificates the proxy presents NOW.
+        proxy.prune_disassociated(now);
+        // The association is this service's own record of the pair, so it is resolved here
+        // and nowhere else: a certificate the proxy does not present has no association to
+        // take away, whatever Certificate Manager holds under the ARN.
+        let Some(association) = proxy.disassociate_certificate(&input.certificate_identifier, now)
+        else {
+            return Err(
+                DisassociateCertificateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::certificate_not_found_message(
+                            &input.certificate_identifier,
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // Written first and reported from the stored record, so this call can never report
+        // a removal a later read would not.
+        let certificate_association = association.to_wire(now);
+        // The proxy no longer PRESENTS this certificate, which is a fact the service that
+        // HOLDS it has to know: it protects and reports a certificate while something is
+        // using it and cannot see this store. The reference stays accounted for while the
+        // work taking it away runs, which the shared directory settles itself.
+        crate::state::record_certificate_consumers(
+            &*self.engine,
+            &store,
+            &input.proxy_identifier,
+            now,
+        );
+        Ok(DisassociateCertificateOutput {
+            certificate_association,
+        })
     }
 }

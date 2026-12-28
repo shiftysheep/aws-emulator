@@ -19,8 +19,9 @@
 //!    three rules, the `POLICY_DEFINITION` asset mirrors the definition that build was started
 //!    with rather than whatever the draft holds now, and a build that ran on no definition
 //!    publishes none.
-//! 3. **One scenario set, two reads**: the `POLICY_SCENARIOS` asset lists exactly the scenarios
-//!    `GetAutomatedReasoningPolicyNextScenario` walks one at a time.
+//! 3. **One scenario set, two reads**: the `POLICY_SCENARIOS` asset lists exactly the worlds the
+//!    policy's rules admit, each as the scenario `GetAutomatedReasoningPolicyNextScenario` walks
+//!    one at a time.
 //! 4. **Only a COMPLETED build has published anything**: over every status a stored build
 //!    workflow can be read in, a build the clock has not yet carried through its progression and
 //!    one that wound down without completing refuse every asset type as the status violation they
@@ -757,13 +758,19 @@ async fn the_published_definition_is_the_one_the_build_ran_on() {
 #[tokio::test]
 async fn the_scenario_asset_is_the_set_the_next_scenario_read_walks() {
     let emu = emulator();
-    let (policy_arn, id) = built(
-        &emu,
-        "scenario asset policy",
-        SCENARIO_WORKFLOW_TYPE,
-        four_rules(),
-    )
-    .await;
+    // Rules written as the formal logic a scenario is enumerated out of: an implication over a
+    // truth value and a value of the custom type admits three worlds (every assignment but the
+    // one where its premise holds and its consequent does not), and the equality over that type
+    // admits the one world that fixes it to the other value — four scenarios in all.
+    let rules = json!([
+        rule(
+            "R00000000001",
+            "(=> refund_allowed (= purchase_channel web))",
+            Some("a refund is only allowed on an online order"),
+        ),
+        rule("R00000000002", "(= purchase_channel store)", None),
+    ]);
+    let (policy_arn, id) = built(&emu, "scenario asset policy", SCENARIO_WORKFLOW_TYPE, rules).await;
 
     let read = result_assets(&emu, &policy_arn, &id, "POLICY_SCENARIOS", None).await;
     let asset = asset_of("scenarios", &read, &policy_arn, &id, "policyScenarios");
@@ -775,12 +782,28 @@ async fn the_scenario_asset_is_the_set_the_next_scenario_read_walks() {
     assert_eq!(
         scenarios.len(),
         4,
-        "case \"scenarios\": the asset must state one scenario per rule condition, got {asset:?}"
+        "case \"scenarios\": the asset must state one scenario per world the rules admit, got \
+         {asset:?}"
     );
     assert_eq!(
         scenarios.first().and_then(|scenario| scenario.get("expression")),
-        Some(&json!("days_since_receipt <= 30")),
-        "case \"scenarios\": the first scenario must state the first rule's condition, got \
+        Some(&json!("(and (= refund_allowed false) (= purchase_channel web))")),
+        "case \"scenarios\": the first scenario must state the first world the first rule \
+         admits, got {asset:?}"
+    );
+    assert_eq!(
+        scenarios
+            .first()
+            .and_then(|scenario| scenario.get("alternateExpression")),
+        Some(&json!("refund_allowed is false and purchase_channel is web")),
+        "case \"scenarios\": the scenario must render that same world in words, got {asset:?}"
+    );
+    assert_eq!(
+        scenarios
+            .first()
+            .and_then(|scenario| scenario.get("expectedResult")),
+        Some(&json!("SATISFIABLE")),
+        "case \"scenarios\": a world the policy admits is possible rather than entailed, got \
          {asset:?}"
     );
 

@@ -241,6 +241,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a request that may not change one of the sides it names changes neither, so a refusal
         // never leaves half of it applied.
         let caller_account_id = ::engine::emulator_account_id();
+        // Whether the connection is one multipath resilience can be allowed on at all, read off
+        // the Regions it records for its two sides through the one reading of that question
+        // ([`crate::state::vpc_peering_connection_supports_multipath_resilience`]) — the same one
+        // `crate::ops::create_vpc_peering_connection` holds the requester's choice to, so a
+        // connection the create would not have allowed it on is not one a modify can.
+        let recorded_side_region = |side| {
+            store
+                .vpc_peering_connection_vpc_info(&input.vpc_peering_connection_id, side)
+                .and_then(|info| info.region)
+                .unwrap_or_default()
+        };
+        let supports_multipath_resilience =
+            state::vpc_peering_connection_supports_multipath_resilience(
+                &recorded_side_region(VpcPeeringConnectionSide::Requester),
+                &recorded_side_region(VpcPeeringConnectionSide::Accepter),
+            );
         for (side, options) in asked {
             let Some(asked_options) = options else {
                 continue;
@@ -289,6 +305,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     side,
                     &side_region,
                 ));
+            }
+            // "Multipath resilience is supported only for inter-Region VPC peering connections
+            // between supported Regions"
+            // (`CreatePeeringConnectionOptionsRequest$AllowMultipathResilience`): a connection
+            // whose two VPCs sit in one Region has no second Region's paths to replicate traffic
+            // across, so neither of its sides can be asked to allow multipath resilience,
+            // however the connection came to be. Asked AFTER the two checks above, which are
+            // about whether this caller may change this side at all: a request from the wrong
+            // account or the wrong Region is told that first, whatever it asks for.
+            if asked_options.allow_multipath_resilience == Some(true)
+                && !supports_multipath_resilience
+            {
+                return Err(state::multipath_resilience_options_not_supported());
             }
             // "If true, the public DNS hostnames of instances in the specified VPC resolve to
             // private IP addresses when queried from instances in the peer VPC"

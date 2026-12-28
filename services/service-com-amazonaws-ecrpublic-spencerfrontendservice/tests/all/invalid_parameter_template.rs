@@ -48,17 +48,30 @@
 //! The `@pattern` half of that template carries a rule of its own, pinned over every
 //! pattern-constrained value class this model declares
 //! ([`the_expression_a_pattern_clause_states_is_the_model_s_without_its_anchors_or_a_slash_escape`]):
-//! the expression a clause quotes is the member's modelled expression as the SERVICE writes
+//! the expression a clause states is the member's modelled expression as the SERVICE writes
 //! it — without the `^` / `$` the model anchors with, and with a `/` written bare, since a
 //! slash is not a regular-expression metacharacter and `\/` matches the same character —
 //! while every other escape stays, because dropping one would change what the expression
-//! matches. Which values are ADMITTED is untouched by how the expression is stated, which
-//! the last test here drives from both sides.
+//! matches. WHICH validation refuses the value decides how that expression is delimited: the
+//! name validation quotes it, the registry-addressing validation states it bare, and a class
+//! neither of them reads keeps the framework's own clause for a modelled constraint
+//! ([`the_registry_parameters_expression_is_stated_bare_wherever_it_is_carried`] drives the
+//! registry's voice over the operations that take that member). Which values are ADMITTED is
+//! untouched by how the expression is stated, which the last test here drives from both sides.
 
 use serde_json::{json, Value};
 
 use crate::harness::{given_manifest_blobs, image_manifest};
 use crate::repository_image_lifecycle::{call, ok, service};
+
+/// WHICH parameter a refusal of the tag an identifier LIST entry carried names, and when
+/// that refusal is decided: the same template read over the one carrier whose attribution a
+/// walk's own path would spell with a position and a `member` step. A child module of this
+/// suite because it states that template's member half over that carrier and reuses the
+/// clause builders below; the `#[path]` names its file because this suite's own module path
+/// is set by one (see `tests/all.rs`).
+#[path = "invalid_parameter_template/identifier_list_tag_refusal.rs"]
+mod identifier_list_tag_refusal;
 
 /// The clause ECR Public states for one refused member.
 fn clause(path: &str, requirement: &str) -> String {
@@ -662,8 +675,9 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
     // modelled constraint: the repository NAME (its length floor and the naming grammar), the
     // registry id-or-alias (its length floor) and the image TAG (the character set it is
     // composed of, which the tag test below drives on its own). Each states the PARAMETER it
-    // validates — the singular name, even for an entry of a name list — and its own sentence,
-    // in which `must …` carries no leading `Member`.
+    // validates — the singular name of the VALUE it reads, whether the request carried that
+    // value as a parameter of its own, as an entry of a list, or at the far end of an
+    // association — and its own sentence, in which `must …` carries no leading `Member`.
     //
     // (case, operation, request, the parameter named, the requirement stated)
     let repository_pattern =
@@ -714,6 +728,9 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
             name_grammar.clone(),
         ),
         (
+            // The other end of an association carries a repository NAME, so the validation
+            // that reads it is the name validation and the parameter it states is that
+            // value's own — not the wire member the name arrived on.
             "the other end of an association",
             "AssociateRepositories",
             json!({
@@ -722,7 +739,7 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
                 "associatedRepositoryName": "Bad!Name",
                 "associatedRepositoryType": "PREMIUM",
             }),
-            "associatedRepositoryName",
+            "repositoryName",
             name_grammar.clone(),
         ),
         (
@@ -749,6 +766,30 @@ async fn a_parameter_the_service_validates_itself_is_stated_in_that_validation_s
             }),
             "registryId",
             "must have a length greater than or equal to 2".to_string(),
+        ),
+        (
+            // The same parameter on a delete batch, and its other bound: one past the
+            // ceiling `RegistryIdOrAlias` declares.
+            "a registry id or alias under the floor on a delete batch",
+            "BatchDeleteImage",
+            json!({
+                "registryId": "x",
+                "repositoryName": "team/app",
+                "imageIds": [{"imageTag": "live"}],
+            }),
+            "registryId",
+            "must have a length greater than or equal to 2".to_string(),
+        ),
+        (
+            "a registry id or alias past the ceiling on a delete batch",
+            "BatchDeleteImage",
+            json!({
+                "registryId": "r".repeat(51),
+                "repositoryName": "team/app",
+                "imageIds": [{"imageTag": "live"}],
+            }),
+            "registryId",
+            "must have a length less than or equal to 50".to_string(),
         ),
     ];
 
@@ -1113,17 +1154,34 @@ fn stated_expression(modelled: &str) -> &'static str {
         .unwrap_or_else(|| panic!("{modelled:?} is one of the classes the model constrains"))
 }
 
-/// The requirement a clause states for each class, in the voice that refuses it: the quoted
-/// form for the parameters this service checks itself — the names a caller chooses and the
-/// registry it addresses — and the framework's
-/// `Member must satisfy regular expression pattern: …` for an expression that is a modelled
-/// constraint alone: the registry ALIAS, and the opaque identifiers this service MINTS (an
-/// upload session, a publisher report), which the recordings of this surface state that way.
-fn pattern_requirement(modelled: &str) -> String {
-    format!(
-        "must satisfy regular expression '{}'",
-        stated_expression(modelled)
-    )
+/// Which validator refuses a value of a pattern-constrained class, and so whose VOICE the
+/// clause is in.
+#[derive(Clone, Copy)]
+enum PatternVoice {
+    /// The repository-NAME validation this service runs itself: it quotes the expression it
+    /// states.
+    Name,
+    /// The validation of the registry a request addresses, which this service runs itself
+    /// too: it states the expression bare, as it states that parameter's length bounds with
+    /// the article of its own.
+    Registry,
+    /// No validation of this service's own: the modelled `@pattern` alone, stated the way the
+    /// framework states a declared constraint.
+    Modelled,
+}
+
+/// The requirement a clause states for one class, in the voice of the validation that refuses
+/// it: the names a caller chooses are read by this service's own name validation, the registry
+/// it addresses by this service's own registry validation, and the opaque identifiers this
+/// service MINTS (an upload session, a publisher report) and the registry ALIAS by the modelled
+/// constraint alone — which the recordings of this surface state that way.
+fn pattern_requirement(modelled: &str, voice: PatternVoice) -> String {
+    let stated = stated_expression(modelled);
+    match voice {
+        PatternVoice::Name => format!("must satisfy regular expression '{stated}'"),
+        PatternVoice::Registry => format!("must satisfy regular expression {stated}"),
+        PatternVoice::Modelled => modelled_pattern_requirement(modelled),
+    }
 }
 
 /// The framework's own requirement for a modelled `@pattern`: the expression without the
@@ -1140,8 +1198,8 @@ fn modelled_pattern_requirement(modelled: &str) -> String {
 #[tokio::test]
 async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_anchors_or_a_slash_escape(
 ) {
-    // (case, operation, request, the member the clause names, the class it fails, whether
-    // this service checks that expression ITSELF — which decides the voice the clause is in)
+    // (case, operation, request, the member the clause names, the class it fails, the voice
+    // the clause is in — which is the validation that refuses that class)
     // One row per pattern-constrained class, and for the one class several members target,
     // one row per KIND of member carrying it: a writer's and a reader's. Every other member
     // of each request is well formed, so each message is the one clause. An ENTRY of a list
@@ -1149,14 +1207,14 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
     // shape's whole set, which
     // [`a_refused_list_element_is_stated_at_the_list_member_over_the_element_s_whole_set`]
     // drives over every constrained list of this model, the expression included.
-    let rows: Vec<(&str, &str, Value, &str, &str, bool)> = vec![
+    let rows: Vec<(&str, &str, Value, &str, &str, PatternVoice)> = vec![
         (
             "a repository name on a writer",
             "CreateRepository",
             json!({"repositoryName": "Invalid_Name!!probe"}),
             "repositoryName",
             REPOSITORY_NAME_PATTERN,
-            true,
+            PatternVoice::Name,
         ),
         (
             "a repository name on a reader",
@@ -1164,7 +1222,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"repositoryName": "UPPER/name"}),
             "repositoryName",
             REPOSITORY_NAME_PATTERN,
-            true,
+            PatternVoice::Name,
         ),
         (
             // An upload id is MINTED by this service and constrained by the model alone, so
@@ -1179,7 +1237,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             }),
             "uploadId",
             UPLOAD_ID_PATTERN,
-            false,
+            PatternVoice::Modelled,
         ),
         (
             // The same id on the part upload: which clause a refusal states is a property of
@@ -1196,7 +1254,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             }),
             "uploadId",
             UPLOAD_ID_PATTERN,
-            false,
+            PatternVoice::Modelled,
         ),
         (
             // The registry ALIAS is model-constrained and nothing else, so its expression is
@@ -1206,7 +1264,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"registryAlias": "Bad_Alias", "repositoryName": "team/app"}),
             "registryAlias",
             REGISTRY_ALIAS_PATTERN,
-            false,
+            PatternVoice::Modelled,
         ),
         (
             // A publisher report id is minted the same way, and stated the same way.
@@ -1215,7 +1273,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"reportId": "NOT-A-REPORT"}),
             "reportId",
             PUBLISHER_REPORT_ID_PATTERN,
-            false,
+            PatternVoice::Modelled,
         ),
         (
             "a registry id",
@@ -1223,11 +1281,11 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             json!({"registryId": "not-an-account"}),
             "registryId",
             REGISTRY_ID_PATTERN,
-            true,
+            PatternVoice::Registry,
         ),
     ];
 
-    for (case, operation, body, member, modelled, checked_by_the_service) in rows {
+    for (case, operation, body, member, modelled, voice) in rows {
         let router = service();
         // A layer-upload request addresses an upload INSIDE the repository it names, and
         // that repository is resolved before the upload id's own form is stated
@@ -1243,11 +1301,7 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
             .await;
         }
         let actual = refusal_message_on(&router, operation, body, case).await;
-        let requirement = if checked_by_the_service {
-            pattern_requirement(modelled)
-        } else {
-            modelled_pattern_requirement(modelled)
-        };
+        let requirement = pattern_requirement(modelled, voice);
         let expected = clause(member, &requirement);
         assert_eq!(
             actual, expected,
@@ -1263,6 +1317,205 @@ async fn the_expression_a_pattern_clause_states_is_the_model_s_without_its_ancho
         assert!(
             !actual.contains(r"\/"),
             "case {case:?}: a slash in the stated expression carries no backslash, got \
+             {actual:?}"
+        );
+    }
+}
+
+/// The values the account-id shape of `registryId` refuses, each a different way of not being
+/// twelve digits (`smithy_query(query="shape", shape="RegistryId")` — `@pattern
+/// "^[0-9]{12}$"`, no `@length`): one digit short, one digit long, a digit replaced by a
+/// letter, no digit at all, the digits broken up by separators, and nothing at all.
+const MALFORMED_ACCOUNT_IDS: [(&str, &str); 6] = [
+    ("one digit short", "12345678901"),
+    ("one digit long", "1234567890123"),
+    ("a letter among the digits", "00000000000a"),
+    ("no digit at all", "abcdefghijkl"),
+    ("the digits broken up", "1234-5678-9012"),
+    ("nothing at all", ""),
+];
+
+/// RULE: the registry a request addresses is read by validation of this service's own, which
+/// states the expression that parameter has to satisfy BARE — the clause ends in the
+/// expression itself, with nothing delimiting it — wherever the member is carried and whatever
+/// way the value fails it.
+///
+/// The rows differ along what the rule generalises over: how the value misses the expression
+/// (its length either way, its character set, its punctuation, an empty value) and which
+/// operation carried the member — readers, writers and deletes alike, including an operation
+/// whose handler is still scaffolded, since validation answers ahead of every handler. Every
+/// other member of each request is well formed, so each message is the one clause.
+#[tokio::test]
+async fn the_registry_parameters_expression_is_stated_bare_wherever_it_is_carried() {
+    // The expression the clause states: the modelled one without the anchors that make its
+    // match total.
+    let expected = clause(
+        "registryId",
+        &format!(
+            "must satisfy regular expression {}",
+            stated_expression(REGISTRY_ID_PATTERN)
+        ),
+    );
+
+    // (operation, the members it needs beside `registryId`)
+    let carriers: Vec<(&str, Value)> = vec![
+        ("DescribeRepositories", json!({})),
+        ("DescribePremiumRepositories", json!({})),
+        ("DescribeImages", json!({"repositoryName": "team/app"})),
+        ("GetRepositoryPolicy", json!({"repositoryName": "team/app"})),
+        ("DeleteRepositoryPolicy", json!({"repositoryName": "team/app"})),
+        ("DeletePremiumRepository", json!({"repositoryName": "team/app"})),
+        ("DeleteRepository", json!({"repositoryName": "team/app"})),
+        (
+            "SetRepositoryPolicy",
+            json!({"repositoryName": "team/app", "policyText": "{}"}),
+        ),
+        (
+            "AssociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": "team/premium",
+                "associatedRepositoryType": "PREMIUM",
+            }),
+        ),
+    ];
+
+    let router = service();
+    for (operation, members) in &carriers {
+        for (form, registry) in MALFORMED_ACCOUNT_IDS {
+            let case = format!("{operation} addressed by a registry id that is {form}");
+            let mut request = json!({"registryId": registry});
+            for (member, value) in members.as_object().expect("the row's members are an object") {
+                request[member] = value.clone();
+            }
+            let actual = refusal_message_on(&router, operation, request, &case).await;
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // The delimiters the OTHER voices write around an expression are what this one
+            // writes none of.
+            assert!(
+                !actual.contains("expression '"),
+                "case {case:?}: this validation states the expression bare, got {actual:?}"
+            );
+            assert!(
+                !actual.contains("pattern:"),
+                "case {case:?}: this validation states no modelled-constraint clause, got \
+                 {actual:?}"
+            );
+        }
+    }
+}
+
+/// The repository-naming rules this service reads a name against itself, as the clause states
+/// them: the modelled `@length` floor, and the naming grammar without the anchors that make
+/// its match total (`smithy_query(query="shape", shape="RepositoryName")` — `@length(2..205)`
+/// and the grammar below).
+const REPOSITORY_NAME_FLOOR_RULE: &str = "must have length greater than or equal to 2";
+
+/// RULE: a repository NAME is validated as a repository name whatever member of whatever
+/// operation carried it, so the clause names the one parameter that validation reads — the
+/// singular `repositoryName` — and never the wire member the value arrived on.
+///
+/// The rows differ along what the rule generalises over: which member carried the name (a
+/// parameter of the request's own, the far end of an association, an entry of a name list),
+/// which operation took it, and which of the two rules that validation reads a name against
+/// the value broke (the length floor, the naming grammar).
+#[tokio::test]
+async fn a_repository_name_is_stated_at_the_name_parameter_whatever_member_carried_it() {
+    let grammar_rule = format!(
+        "must satisfy regular expression '{}'",
+        stated_expression(REPOSITORY_NAME_PATTERN)
+    );
+    // A name under the floor, and a name whose runs are separated by a pair of periods the
+    // grammar does not admit.
+    let under_the_floor = "a";
+    let doubled_period = "team..app";
+
+    // (case, operation, request, the rule the clause states)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "the far end of an association under the floor",
+            "AssociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": under_the_floor,
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            REPOSITORY_NAME_FLOOR_RULE.to_string(),
+        ),
+        (
+            "the far end of an association outside the grammar",
+            "AssociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": doubled_period,
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            grammar_rule.clone(),
+        ),
+        (
+            "the far end of a disassociation under the floor",
+            "DisassociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": under_the_floor,
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            REPOSITORY_NAME_FLOOR_RULE.to_string(),
+        ),
+        (
+            "the far end of a disassociation outside the grammar",
+            "DisassociateRepositories",
+            json!({
+                "repositoryName": "team/app",
+                "repositoryType": "FREE",
+                "associatedRepositoryName": doubled_period,
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            grammar_rule.clone(),
+        ),
+        (
+            "the near end of an association under the floor",
+            "AssociateRepositories",
+            json!({
+                "repositoryName": under_the_floor,
+                "repositoryType": "FREE",
+                "associatedRepositoryName": "team/premium",
+                "associatedRepositoryType": "PREMIUM",
+            }),
+            REPOSITORY_NAME_FLOOR_RULE.to_string(),
+        ),
+        (
+            "a parameter of a writer's own under the floor",
+            "CreateRepository",
+            json!({"repositoryName": under_the_floor}),
+            REPOSITORY_NAME_FLOOR_RULE.to_string(),
+        ),
+        (
+            "an entry of a reader's name list outside the grammar",
+            "DescribeRepositories",
+            json!({"repositoryNames": [doubled_period]}),
+            grammar_rule.clone(),
+        ),
+    ];
+
+    for (case, operation, request, rule) in rows {
+        let actual = refusal_message(operation, request, case).await;
+        let expected = clause("repositoryName", &rule);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        // The wire member a name arrived on is no parameter of this validation's.
+        assert!(
+            !actual.contains("associatedRepositoryName"),
+            "case {case:?}: the clause names the parameter the name is validated as, got \
              {actual:?}"
         );
     }
@@ -1335,7 +1588,7 @@ async fn how_the_expression_is_stated_does_not_change_which_names_are_admitted()
         let actual = refusal_message("CreateRepository", json!({"repositoryName": name}), case).await;
         let expected = clause(
             "repositoryName",
-            &pattern_requirement(REPOSITORY_NAME_PATTERN),
+            &pattern_requirement(REPOSITORY_NAME_PATTERN, PatternVoice::Name),
         );
         assert_eq!(
             actual, expected,
@@ -1364,10 +1617,11 @@ fn entry_count_rule(bound: &str, limit: usize) -> String {
 /// RULE: the bound on how many entries a collection may carry is a requirement of the MEMBER
 /// the request carried the collection at, so the clause names that member by the WIRE name the
 /// request used and states the requirement as a member rule — except for the collections whose
-/// entry-count CEILING this service polices in its own code, which it publishes under the name
-/// of the list they carry and states as a bare `Must have length …` sentence (`src/service.rs`,
-/// `CEILINGS_PUBLISHED_AS`; [`the_repository_name_lists_ceiling_is_stated_at_the_published_list_name`]
-/// drives that one over its own class).
+/// entry COUNT this service polices in its own code, which it publishes under the name of the
+/// list they carry and states in sentences of its own (`src/service.rs`,
+/// `ENTRY_COUNTS_PUBLISHED_AS`;
+/// [`the_repository_name_lists_entry_count_is_stated_at_the_published_list_name`] drives that
+/// one over both of its bounds).
 ///
 /// The rows span what the rule generalises over: which member carried the list, which of the
 /// two bounds the request broke, which operation took it, and whether the member is a list of
@@ -1432,15 +1686,6 @@ async fn a_collections_entry_count_is_stated_at_the_member_that_carried_it() {
             "marketplaceProducts",
             entry_count_rule("greater", MARKETPLACE_PRODUCTS_MIN),
         ),
-        (
-            // Its FLOOR is no such ceiling — a list that names nothing asks for nothing — so
-            // the empty list keeps this member's own clause.
-            "a list of names under its floor",
-            "DescribeRepositories",
-            json!({"repositoryNames": []}),
-            "repositoryNames",
-            entry_count_rule("greater", REPOSITORY_NAMES_MIN),
-        ),
     ];
 
     for (case, operation, request, member, requirement) in cases {
@@ -1464,15 +1709,18 @@ fn repository_names(count: usize) -> Vec<Value> {
     (0..count).map(|at| json!(format!("probe-{at}"))).collect()
 }
 
-/// RULE: the entry-count CEILING of the repository-name list is stated at the name the
-/// service publishes that list under, as a sentence of its own — `Must have length less than
-/// or equal to <max>`, with no leading `Member`, neither the names nor their count echoed
-/// back — wherever the member is carried; a list AT the ceiling is inside it and is read.
+/// RULE: how many entries the repository-name list carries is policed by this service's own
+/// code, which states both of that member's bounds at the name the service publishes the list
+/// under, in sentences of its own with no leading `Member` and with neither the names nor their
+/// count echoed back: a list past the ceiling fails `Must have length less than or equal to
+/// <max>`, and a list carrying nothing at all fails `Must not be empty`, which is what a floor
+/// of one entry requires. Wherever the member is carried; a list AT the ceiling is inside it
+/// and is read.
 ///
-/// The rows differ along what the rule generalises over: by how much the list passes the
-/// ceiling, which operation carried it, and the boundary itself.
+/// The rows differ along what the rule generalises over: which bound the list broke, by how
+/// much it passes the ceiling, which operation carried it, and the boundary itself.
 #[tokio::test]
-async fn the_repository_name_lists_ceiling_is_stated_at_the_published_list_name() {
+async fn the_repository_name_lists_entry_count_is_stated_at_the_published_list_name() {
     let ceiling = clause(
         PUBLISHED_NAME_LIST,
         &format!("Must have length less than or equal to {REPOSITORY_NAMES_MAX}"),
@@ -1501,6 +1749,40 @@ async fn the_repository_name_lists_ceiling_is_stated_at_the_published_list_name(
         assert_eq!(
             actual, ceiling,
             "case {case:?}: expected {ceiling:?}, got {actual:?}"
+        );
+    }
+
+    // The other bound of the same member: a list that carries nothing is under a floor of one
+    // entry, and the same code states that as the emptiness it is — at the same published
+    // name, and with the modelled floor nowhere in the sentence.
+    let empty = clause(PUBLISHED_NAME_LIST, "Must not be empty");
+    let carrying_nothing: Vec<(&str, &str, Value)> = vec![
+        (
+            "an empty name list on the free reader",
+            "DescribeRepositories",
+            json!({"repositoryNames": []}),
+        ),
+        (
+            "an empty name list on the premium reader",
+            "DescribePremiumRepositories",
+            json!({"repositoryNames": []}),
+        ),
+        (
+            "an empty name list beside a registry the request named",
+            "DescribeRepositories",
+            json!({"registryId": "123456789012", "repositoryNames": []}),
+        ),
+    ];
+    for (case, operation, request) in carrying_nothing {
+        let actual = refusal_message(operation, request, case).await;
+        assert_eq!(
+            actual, empty,
+            "case {case:?}: expected {empty:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(&REPOSITORY_NAMES_MIN.to_string()),
+            "case {case:?}: the emptiness is stated as itself, not as the modelled floor, \
+             got {actual:?}"
         );
     }
 

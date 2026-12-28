@@ -9,11 +9,10 @@
 //! which `GetObjectOutput$Metadata` and `HeadObjectOutput$Metadata` report back under the same
 //! prefix.
 //!
-//! RULE: whichever write stored the pairs and whichever RFC 2047 spelling the client chose for a
-//! value whose text is outside US-ASCII, a read reports that text in ONE canonical word — the `B`
-//! word over its UTF-8 bytes — so the `B` and the `Q` spellings of one text read back as one
-//! value that decodes to the text the client meant, while a value that is no such word comes back
-//! exactly as it was sent.
+//! RULE: whichever write stored the pairs, a read reports the value that write stored byte for
+//! byte — an RFC 2047 encoded word included, since `x-amz-meta-*` is an OPAQUE byte channel and
+//! nothing here reads the word. So the `B` and the `Q` spellings of one text stay two values, and
+//! each comes back exactly as the form submitted it.
 //!
 //! What this suite adds to the ones beside it is the WRITE: the same rule through the `PUT`, the
 //! copy and the multipart completion is pinned by [`super::object_user_metadata_encoded_words`],
@@ -27,7 +26,7 @@
 use base64::Engine;
 
 use super::object_event_notifications::{Answer, Emulator};
-use super::object_user_metadata_opaque_values::{b_word, canonical_word, q_word, TEXT};
+use super::object_user_metadata_opaque_values::{b_word, q_word, TEXT};
 use super::post_object_form_upload::{
     authentication_fields, form_document, form_media_type, permissive_policy_over,
 };
@@ -49,7 +48,7 @@ const DEFAULT_UPLOAD_STATUS: u16 = 204;
 const OTHER_TEXT: &str = "naïve";
 
 /// One row: the case, the value the form's `x-amz-meta-label` field carries, the value every
-/// read must report for it, and the text that value states when it is an encoded word at all.
+/// read must report for it, and the text that value states when it is a `B` word at all.
 struct Row {
     case: &'static str,
     sent: String,
@@ -58,14 +57,13 @@ struct Row {
 }
 
 /// RULE: a form upload's `x-amz-meta-*` fields are the object's user metadata, and a read reports
-/// an encoded word of one text as the one canonical word of that text, whichever spelling the
-/// form chose — every other value byte for byte as it was sent.
+/// each value byte for byte as the form submitted it — an encoded word among them.
 ///
 /// The rows differ along what the rule generalises over: the ENCODING (`B` and `Q` words of one
 /// text), the case of the CHARSET label, the TEXT itself, ordinary US-ASCII text, and a base64
 /// blob that is no word at all.
 #[tokio::test]
-async fn a_form_upload_stores_metadata_a_read_reports_in_one_canonical_word() {
+async fn a_form_upload_stores_metadata_a_read_reports_as_submitted() {
     let emulator = Emulator::new();
     let bucket = "form-upload-metadata-words";
     emulator.create_bucket(bucket).await;
@@ -74,25 +72,25 @@ async fn a_form_upload_stores_metadata_a_read_reports_in_one_canonical_word() {
         Row {
             case: "the B word of text outside US-ASCII",
             sent: b_word(TEXT),
-            expected: canonical_word(TEXT),
+            expected: b_word(TEXT),
             text: Some(TEXT),
         },
         Row {
             case: "the Q word of that same text",
             sent: q_word("UTF-8", TEXT),
-            expected: canonical_word(TEXT),
-            text: Some(TEXT),
+            expected: q_word("UTF-8", TEXT),
+            text: None,
         },
         Row {
             case: "a lower-cased charset label, whose word states the same text",
             sent: b_word(TEXT).replace("UTF-8", "utf-8"),
-            expected: canonical_word(TEXT),
-            text: Some(TEXT),
+            expected: b_word(TEXT).replace("UTF-8", "utf-8"),
+            text: None,
         },
         Row {
-            case: "the Q word of another text",
-            sent: q_word("UTF-8", OTHER_TEXT),
-            expected: canonical_word(OTHER_TEXT),
+            case: "the B word of another text",
+            sent: b_word(OTHER_TEXT),
+            expected: b_word(OTHER_TEXT),
             text: Some(OTHER_TEXT),
         },
         Row {
@@ -165,13 +163,14 @@ async fn a_form_upload_stores_metadata_a_read_reports_in_one_canonical_word() {
         reported.extend(carried);
     }
 
-    // The invariant the rule exists for: the two spellings of ONE text are one value, and the
-    // spelling of a DIFFERENT text is not.
+    // The invariant the rule exists for: each spelling is its own value, so a client that
+    // compares what it reads with what it wrote finds its own bytes — and two texts do not
+    // collapse onto one value either.
     let (b_spelling, q_spelling, other) = (&reported[0], &reported[1], &reported[3]);
-    assert_eq!(
+    assert_ne!(
         q_spelling, b_spelling,
-        "case \"one text in two spellings\": the Q and the B spellings of one text must compare \
-         equal, got {q_spelling:?} against {b_spelling:?}"
+        "case \"one text in two spellings\": each spelling must come back as itself, got \
+         {q_spelling:?} against {b_spelling:?}"
     );
     assert_ne!(
         other, b_spelling,

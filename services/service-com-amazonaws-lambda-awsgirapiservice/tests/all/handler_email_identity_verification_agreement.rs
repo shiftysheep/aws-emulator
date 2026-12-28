@@ -236,11 +236,20 @@ async fn client_read(router: &MultiServiceRouter, what: &str, identity: &str) ->
 /// none of — the recipient of the message following its link, the Easy DKIM records appearing
 /// in the domain's own DNS: held out, the identity is still waiting for its move; moved into
 /// the past, the move the clock owes is due and the next read materialises it.
+///
+/// The SEARCH the service makes on its own schedule is brought forward with it, so the first
+/// read of either caller materialises it: what that search answered is part of the record both
+/// callers read, and two readings taken either side of the instant it first falls due would
+/// otherwise differ over it by the clock alone.
 fn verification_due_at(engine: &engine::InMemoryEngine, due_at: SystemTime) {
     let state = engine
         .state::<service_com_amazonaws_sesv2_simpleemailservice_v2::state::ComAmazonawsSesv2SimpleemailserviceV2State>();
+    let searched_at = SystemTime::now()
+        .checked_sub(Duration::from_secs(1))
+        .expect("an instant before now");
     for record in state.lock().identities.values_mut() {
         record.verification_due_at = due_at;
+        record.next_check_due_at = searched_at;
     }
 }
 

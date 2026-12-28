@@ -562,13 +562,13 @@ async fn a_configuration_larger_than_the_modelled_bound_stays_valid_json() {
     let router = build_router();
 
     // Rows differ in how far the configuration exceeds what one document may carry: a few
-    // short queries fit, 20 queries of nearly the maximum expression length are far beyond
-    // the modelled 4095. A document is JSON, so it is never truncated: it drops fidelity and
-    // stays parseable.
+    // short queries fit, ten queries of nearly the maximum expression length are far beyond
+    // the modelled 4095 (ten is also the most expressions one alarm may carry). A document is
+    // JSON, so it is never truncated: it drops fidelity and stays parseable.
     for (case, count, width) in [
         ("three short queries", 3, 8),
         ("ten medium queries", 10, 400),
-        ("twenty queries of nearly the maximum width", 20, 2_040),
+        ("ten queries of nearly the maximum width", 10, 2_040),
     ] {
         let name = format!("bulky-{count}-{width}");
         let request = json!({

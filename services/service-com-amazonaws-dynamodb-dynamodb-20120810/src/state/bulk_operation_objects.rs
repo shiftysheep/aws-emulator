@@ -27,7 +27,9 @@
 //! WHERE THEY GO: `<S3KeyPrefix>/AWSDynamoDB/BulkOperation/<account>:<operationId>/`
 //! ([`bulk_operation_output_prefix`]) — the folder DynamoDB writes its bulk-operation output
 //! under, with the operation's own id below it, which is what keeps two operations reporting
-//! into one bucket apart.
+//! into one bucket apart. Each KIND of output lies under a segment of its own below that
+//! folder ([`output_folder`]), because the two kinds report two distinct classes of outcome:
+//! the records the service could not process, and the writes a condition turned down.
 
 use super::*;
 
@@ -63,6 +65,21 @@ pub const OUTPUT_TYPE_ERROR: &str = "ERROR";
 /// Recorded behavior: the one object a run with rejected records leaves beside its manifest
 /// lies under this path of the operation's own folder.
 pub const BULK_OPERATION_ERROR_OUTPUT_FOLDER: &str = "output/errors/";
+
+/// The folder the records of the `CONDITION_CHECK_FAILURE` output are reported in, beside
+/// the one the `ERROR` records lie under.
+///
+/// The two output types are DISTINCT classes of outcome — "input records or input objects
+/// that DynamoDB couldn't process" against "the attempted item and, when present, the
+/// existing item for a write whose condition expression evaluates to false"
+/// (`OutputS3Configuration$OutputType`) — so each is reported under a segment of its own, and
+/// a run whose only refusals were unmet conditions leaves NOTHING under the error segment. A
+/// consumer that reads the error segment to decide whether a load needs repair therefore
+/// reads only records the service could not process.
+///
+/// Recorded behavior: the condition-check rows of a run lie under this path of the
+/// operation's own folder.
+pub const BULK_OPERATION_CONDITION_CHECK_OUTPUT_FOLDER: &str = "output/condition-check-failures/";
 
 /// The `OutputType` under which it reports "the attempted item and, when present, the
 /// existing item for a write whose condition expression evaluates to false" (the same
@@ -140,7 +157,8 @@ pub fn bulk_operation_output_objects(
             .collect();
         objects.push(ExportedObject {
             key: format!(
-                "{prefix}{BULK_OPERATION_ERROR_OUTPUT_FOLDER}{operation_id}-{}.json.gz",
+                "{prefix}{}{operation_id}-{}.json.gz",
+                output_folder(output_type),
                 output_type.to_ascii_lowercase()
             ),
             body: gzipped(lines.as_bytes()),
@@ -156,6 +174,21 @@ pub fn bulk_operation_output_objects(
         body: manifest.into_bytes(),
     });
     objects
+}
+
+/// The SEGMENT one kind of output is reported under, below the operation's own folder: each
+/// of the two kinds the model declares has a segment of its own
+/// ([`BULK_OPERATION_ERROR_OUTPUT_FOLDER`],
+/// [`BULK_OPERATION_CONDITION_CHECK_OUTPUT_FOLDER`]), so what a consumer reads from a segment
+/// is one class of outcome rather than two collapsed together. A kind the model does not
+/// declare reaches no object at all ([`reported_records`] has no record of it), so the error
+/// segment is the unreachable fallback rather than a third rule.
+fn output_folder(output_type: &str) -> &'static str {
+    if output_type == OUTPUT_TYPE_CONDITION_CHECK_FAILURE {
+        BULK_OPERATION_CONDITION_CHECK_OUTPUT_FOLDER
+    } else {
+        BULK_OPERATION_ERROR_OUTPUT_FOLDER
+    }
 }
 
 /// The output records of ONE kind, each rendered as the data file carries it.
@@ -215,10 +248,16 @@ fn reported_records(
 /// evaluates to false" (`OutputS3Configuration$OutputType`), beside where the record was read
 /// from — the same location every per-record output of a bulk operation names itself by.
 ///
-/// The two items are rendered as DynamoDB JSON, the form the source carried the attempted one
-/// in and the form every object this service writes an item into Amazon S3 as carries it
-/// ([`item_json`]), so a consumer reads one record's items with the reader it reads the input
-/// with.
+/// The two items are the row's IMAGES: the attempted item as `newImage` and the item the key
+/// holds as `oldImage`, each carrying its item under the `Item` member a staged record and a
+/// table export carry one under, so a consumer reads one row's images with the reader it
+/// reads the input with. Each is rendered as DynamoDB JSON, the form every object this
+/// service writes an item into Amazon S3 as carries it ([`item_json`]).
+///
+/// Beside them the row states WHY the write was not made, in the sentence this service states
+/// for a condition that evaluated false whichever surface the write came in on
+/// ([`CONDITION_FAILED_MESSAGE`]) — one fixed sentence for that class, so a consumer keying
+/// rows by their message reads the same text for every skipped record.
 fn skipped_records(bucket: &str, skipped: &[ConditionCheckFailure]) -> Vec<String> {
     skipped
         .iter()
@@ -228,13 +267,24 @@ fn skipped_records(bucket: &str, skipped: &[ConditionCheckFailure]) -> Vec<Strin
                 "itemLocation".to_string(),
                 ::serde_json::Value::Object(record_location(bucket, &failure.location)),
             );
-            record.insert("item".to_string(), item_json(&failure.attempted));
+            record.insert(
+                "errorMessages".to_string(),
+                ::serde_json::Value::Array(vec![CONDITION_FAILED_MESSAGE.into()]),
+            );
+            record.insert("newImage".to_string(), image_json(&failure.attempted));
             if let Some(existing) = failure.existing.as_ref() {
-                record.insert("existingItem".to_string(), item_json(existing));
+                record.insert("oldImage".to_string(), image_json(existing));
             }
             ::serde_json::Value::Object(record).to_string()
         })
         .collect()
+}
+
+/// ONE image of a condition-check row: the item under the `Item` member, which is how a
+/// staged input record carries an item and how a table export's objects carry one — so the
+/// images a run REPORTS read back with the reader that reads its input.
+fn image_json(item: &Item) -> ::serde_json::Value {
+    ::serde_json::json!({ "Item": item_json(item) })
 }
 
 /// One output record as the data file carries it: the JSON object on a single line, which is

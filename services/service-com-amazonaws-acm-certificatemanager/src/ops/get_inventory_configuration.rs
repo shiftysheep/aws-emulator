@@ -188,7 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the organization has a configuration: the two mean different things, and a
         // caller that may not read the organization's inventory is told that rather than
         // told to go and configure one.
-        if let Some(refused) = scope.refusal(store.inventory_configuration.is_some()) {
+        if let Some(refused) = scope.refusal(
+            crate::service::inventory_scope::InventorySurface::Configuration,
+            store.inventory_configuration.is_some(),
+        ) {
             return Err(crate::service::inventory_scope::Refusable::OutsideTheScope(
                 refused,
             ));

@@ -26,11 +26,12 @@ use serde_json::{json, Value};
 
 use super::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 
-/// The generation the recorded endpoint onboards a NEWLY CREATED domain through — its
-/// current provisioning generation (`crate::state::OnboardingGeneration::ONBOARDED`).
-/// Nothing in a create selects one, so every domain this service mints reports this one,
-/// whatever the create asked for, and every later read of that domain reports it too.
-const ONBOARDING_GENERATION: &str = "A2A_STREAMING";
+/// The generation the recorded endpoint onboards a NEWLY CREATED domain through
+/// (`crate::state::OnboardingGeneration::ONBOARDED`, whose wire value the recorded
+/// `CreateDomain` 201 and `GetDomain` 200 both carry). Nothing in a create selects one, so
+/// every domain this service mints reports this one, whatever the create asked for and in
+/// whichever Region it was signed, and every later read of that domain reports it too.
+const ONBOARDING_GENERATION: &str = "LEGACY";
 
 /// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
 /// with at most millisecond precision, so a reported instant is the clock's own truncated to
@@ -123,6 +124,16 @@ fn account_projection_cases() -> Vec<(&'static str, &'static str, Value)> {
     let kms_key = "arn:aws:kms:us-west-2:000000000000:key/abcdef01-2345-6789-abcd-ef0123456789";
     vec![
         ("minimal", "us-east-1", json!({ "name": "clinic-a" })),
+        (
+            "name at the modelled minimum (1)",
+            "us-east-1",
+            json!({ "name": "c" }),
+        ),
+        (
+            "fifty tags (the per-resource maximum)",
+            "eu-west-2",
+            json!({ "name": "clinic-tags", "tags": tags(50) }),
+        ),
         (
             "name at the modelled maximum (64)",
             "eu-west-2",

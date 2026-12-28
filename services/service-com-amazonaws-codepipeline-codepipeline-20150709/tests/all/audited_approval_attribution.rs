@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 
 use crate::audited_approval_decisions::{
     assert_codepipeline_record, assert_reviewer_attribution, at, declaration, reviewer_trust,
-    settle, Audited, ACTION, PIPELINE_TRUST_POLICY, SETUP_KEY_ID, SOURCE_OBJECT_KEY, STAGE,
+    settle, Audited, ACTION, PIPELINE_TRUST_POLICY, REGION, SETUP_KEY_ID, SOURCE_OBJECT_KEY, STAGE,
 };
 
 /// The operation every record this suite asserts on reports.
@@ -264,7 +264,7 @@ fn each_approval_decision_is_audited_as_the_session_that_made_it() {
             );
         }
 
-        assert_codepipeline_record(case, &record, OPERATION, false);
+        assert_codepipeline_record(case, &record, OPERATION, false, REGION);
         assert_eq!(
             at(&record, "/errorCode"),
             None,

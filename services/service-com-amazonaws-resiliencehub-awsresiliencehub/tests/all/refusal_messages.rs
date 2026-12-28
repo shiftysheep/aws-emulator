@@ -1015,4 +1015,84 @@ async fn a_404_document_names_the_error_shape_by_its_bare_name_in_both_places() 
     }
 }
 
+/// The SAME rule over the error classes a 404 is not: the WHOLE body of a 409 and of a 400 this
+/// service answers is the discriminator naming the error shape by the one token the
+/// `x-amzn-errortype` header carries, that shape's own modelled members — the 409 attributes a
+/// resource, the 400 does not — and nothing else.
+///
+/// It is the companion of the 404 suite above: together they pin the document of every error
+/// class this service answers, which is what a client that resolves the class from the body
+/// rather than from the header reads. The sentences are written out here rather than read from
+/// `crate::state`, so a change of wording in the service cannot make this suite agree with it.
+///
+/// The rows span what the rule generalises over: the status the refusal is rendered under, the
+/// error class, whether that shape attributes a resource, which operation answered, and which
+/// application the conflict names.
+#[tokio::test]
+async fn a_409_and_a_400_document_carry_that_token_and_only_their_modelled_members() {
+    let router = emulator();
+    let taken = "document-rule-app";
+    let app_arn = create_an_app(&router, taken).await;
+    let also_taken = "document-rule-app-2";
+    let second_arn = create_an_app(&router, also_taken).await;
+
+    // (case, target, the request, the status, the class, the document that class carries)
+    let rows: [(&str, &str, Value, u16, &str, Value); 3] = [
+        (
+            "CreateApp whose name another application already answers to",
+            "/create-app",
+            json!({ "name": taken }),
+            409,
+            "ConflictException",
+            json!({
+                SHAPE_DISCRIMINATOR: "ConflictException",
+                "message": format!("App with name {taken} already exists."),
+                "resourceId": app_arn,
+                "resourceType": "App",
+            }),
+        ),
+        (
+            "StartAppAssessment of the draft, which this operation does not assess",
+            "/start-app-assessment",
+            json!({
+                "appArn": app_arn,
+                "appVersion": "draft",
+                "assessmentName": "document-rule-assessment",
+            }),
+            400,
+            "ValidationException",
+            json!({
+                SHAPE_DISCRIMINATOR: "ValidationException",
+                "message": "AppAssessment version draft is invalid, must be release",
+            }),
+        ),
+        (
+            "CreateApp whose name a SECOND application already answers to",
+            "/create-app",
+            json!({ "name": also_taken }),
+            409,
+            "ConflictException",
+            json!({
+                SHAPE_DISCRIMINATOR: "ConflictException",
+                "message": format!("App with name {also_taken} already exists."),
+                "resourceId": second_arn,
+                "resourceType": "App",
+            }),
+        ),
+    ];
+
+    for (case, target, request, status, class, document) in rows {
+        let refused = post(&router, target, &request).await;
+        // The class travels in `x-amzn-errortype`, which is what `refused` reads: the same
+        // token the body's discriminator carries.
+        refused.refused(case, status, class);
+        assert_eq!(
+            refused.body, document,
+            "case {case:?}: expected the refusal document AWS serializes for this class, \
+             got {:?}",
+            refused.body
+        );
+    }
+}
+
 

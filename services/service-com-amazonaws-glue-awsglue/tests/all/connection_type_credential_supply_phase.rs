@@ -440,8 +440,9 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
             );
         }
 
-        // The code the caller carries back is a value the caller supplies; the scopes asked
-        // for are the service's own.
+        // The code the caller carries back is a value the caller supplies; the scopes the token
+        // is asked for are a value the caller may state for itself, taking the access the
+        // connector asks for when it states none.
         assert_eq!(
             string_list(&oauth2["AuthorizationCode"], "PropertyTypes"),
             vec!["USER_INPUT".to_string()],
@@ -449,8 +450,8 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
         );
         assert_eq!(
             string_list(&oauth2["Scope"], "PropertyTypes"),
-            vec![READ_ONLY.to_string()],
-            "case {case:?}: the scopes asked for are supplied by the service, got {oauth2}"
+            vec!["USER_INPUT".to_string()],
+            "case {case:?}: the scopes asked for are stated by the caller, got {oauth2}"
         );
         assert_eq!(
             oauth2["AuthorizationCode"]
@@ -476,8 +477,8 @@ struct Expected {
 /// The whole OAuth2 descriptor set of a shipped OAuth2 connector, written out per key so a
 /// descriptor typed the wrong way is caught here and not only inferred from the answer's own
 /// `PropertyTypes`: the grant, the authorization-code leg's code, the redirect it comes back
-/// to and the client application the caller manages are the caller's; the provider's
-/// endpoints, the scopes asked for, the prompt the user is shown and the client application
+/// to, the scopes the token is asked for and the client application the caller manages are the
+/// caller's; the provider's endpoints, the prompt the user is shown and the client application
 /// this service registered are the service's own. The PHASE is the one the catalog records
 /// per member: every value the authorization exchange itself consumes — the provider's
 /// endpoints, the scopes, the prompt and the choice of client application — is due in that
@@ -510,7 +511,7 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     },
     Expected {
         key: "Scope",
-        property_type: READ_ONLY,
+        property_type: "USER_INPUT",
         phase: AUTHENTICATION,
     },
     Expected {

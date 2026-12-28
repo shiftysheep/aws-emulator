@@ -293,6 +293,65 @@ fn bound_input(
     Ok(())
 }
 
+/// The members of the source API a `cloneFrom` create STARTS FROM — the API's own
+/// configuration, as the source holds it.
+///
+/// `cloneFrom` is "the ID of the RestApi that you want to clone from"
+/// (`CreateRestApiRequest$cloneFrom`), so the API the call creates begins as that API: every
+/// member of its configuration the REQUEST does not state is the source's. What is minted or
+/// assigned per record (the id, the creation date, the root resource id, the API's status) is
+/// not configuration and is the new API's own, and neither are the records created against the
+/// source (its deployments, stages, authorizers and documentation) — which is why a clone
+/// copies the resource tree and nothing hanging off a deployment.
+///
+/// The `tags` are left out: a tag is held per resource, against the ARN this create mints, so
+/// the new API carries the request's own `tags` member and nothing else. So is
+/// `disableExecuteApiEndpoint`, which is modelled as a plain boolean rather than a nullable
+/// one: every request states a value for it, so there is no unset member of it to fill. And so
+/// is the `policy`, whose statements name the API they apply to by its own ARN — a copy of the
+/// source's document would grant on the SOURCE's methods, so a clone carries the document the
+/// request states for it.
+fn cloned_configuration(source: &RestApiEntry) -> CreateRestApiInput {
+    CreateRestApiInput {
+        name: source.name.clone(),
+        description: source.description.clone(),
+        version: source.version.clone(),
+        binary_media_types: (!source.binary_media_types.is_empty())
+            .then(|| source.binary_media_types.clone()),
+        minimum_compression_size: source.minimum_compression_size,
+        api_key_source: source.api_key_source.clone(),
+        endpoint_configuration: source.endpoint_configuration.clone(),
+        policy: None,
+        security_policy: source.security_policy.clone(),
+        endpoint_access_mode: source.endpoint_access_mode.clone(),
+        disable_execute_api_endpoint: source.disable_execute_api_endpoint,
+        clone_from: None,
+        tags: None,
+    }
+}
+
+/// Fill every member of `input` the request left unset from `source`, leaving the ones it
+/// stated as the caller wrote them; see [`cloned_configuration`]. `name` is `@required`, so a
+/// clone always carries its OWN name.
+fn inherit_from_clone_source(input: &mut CreateRestApiInput, source: CreateRestApiInput) {
+    input.description = input.description.take().or(source.description);
+    input.version = input.version.take().or(source.version);
+    input.binary_media_types = input.binary_media_types.take().or(source.binary_media_types);
+    input.minimum_compression_size = input
+        .minimum_compression_size
+        .or(source.minimum_compression_size);
+    input.api_key_source = input.api_key_source.take().or(source.api_key_source);
+    input.endpoint_configuration = input
+        .endpoint_configuration
+        .take()
+        .or(source.endpoint_configuration);
+    input.security_policy = input.security_policy.take().or(source.security_policy);
+    input.endpoint_access_mode = input
+        .endpoint_access_mode
+        .take()
+        .or(source.endpoint_access_mode);
+}
+
 impl From<&RestApiEntry> for CreateRestApiOutput {
     /// The `RestApi` body for a stored API — the one place this crate renders that
     /// shape, so `CreateRestApi` and `GetRestApis` cannot report a record differently.
@@ -450,6 +509,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `cloneFrom` names the API the new one STARTS FROM, so every member of the
+        // configuration the request left unset is read off that API BEFORE any of them is
+        // weighed — the clone is then held to exactly the rules a create stating those values
+        // itself is held to (see [`cloned_configuration`]). An id naming no API of the account
+        // is refused by the resolution in the critical section below, the same lookup that
+        // reads the tree a clone copies.
+        let cloned = input.clone_from.as_deref().and_then(|clone_from| {
+            let store = state.lock();
+            store.rest_apis.get(clone_from).map(cloned_configuration)
+        });
+        let mut input = input;
+        if let Some(source) = cloned {
+            inherit_from_clone_source(&mut input, source);
+        }
+
         // The model declares no range on `minimumCompressionSize`, so the boundary
         // validator passes any integer; the member's documented bounds are enforced
         // here, with the fixed sentence the service answers an out-of-range size with:
@@ -523,7 +597,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The lock is then RELEASED, so the copy below — the only part whose cost grows
         // with a caller-chosen API rather than with the request — does not run with the
         // store held against every other caller.
-        let (resource_ids, id, root_resource_id, sequence, snapshot, source_root) = {
+        let (id, root_resource_id, sequence, snapshot, source_root) = {
             let mut store = state.lock();
 
             if store.rest_apis.len() >= crate::state::MAX_REST_APIS {
@@ -570,26 +644,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-            // The API's own id and the id of the ROOT RESOURCE it is created with are
-            // minted at the width a record of the account carries, as a created API
-            // reports them; the resources COPIED from the source are records held inside
-            // the API, so their ids carry the narrower width.
-            let resource_ids = store.reserve_sub_resource_ids(snapshot.len());
+            // The API's own id is minted at the width a record of the account carries, as a
+            // created API reports it. The ROOT RESOURCE is minted at that width too for an API
+            // created from nothing — and for a CLONE it is the source's own root, because a
+            // clone copies the source's resource tree AS IT STANDS, the identifiers of its
+            // resources included: a cloned resource is the source's resource at its own path,
+            // under its own id, inside the new API.
             let api_id = store.mint_id();
-            let root_resource_id = store.mint_id();
+            let root_resource_id = source_root
+                .clone()
+                .unwrap_or_else(|| store.mint_id());
             let sequence = store.next_sequence();
-            (
-                resource_ids,
-                api_id,
-                root_resource_id,
-                sequence,
-                snapshot,
-                source_root,
-            )
+            (api_id, root_resource_id, sequence, snapshot, source_root)
         };
-
-        // Built with the store lock RELEASED.
-        let mut minted = resource_ids.into_iter();
 
         let mut resources = BTreeMap::new();
         resources.insert(
@@ -685,32 +752,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sequence,
         };
 
-        if let Some(source_root) = source_root {
-            // A clone copies the source's resource tree under FRESH ids: the paths and
-            // methods carry over, the identifiers do not. Walking the snapshot in
-            // creation order means a resource's parent is always remapped before the
-            // resource itself. The API's other sub-resources (models, authorizers,
-            // deployments, stages) are not part of the resource tree, so there is
-            // nothing else to copy.
-            let mut remapped: BTreeMap<String, String> = BTreeMap::new();
-            remapped.insert(source_root.clone(), root_resource_id.clone());
+        if source_root.is_some() {
+            // A clone copies the source's resource tree AS IT STANDS: the paths, the methods
+            // and the identifiers carry over, so a resource of the clone is reached at the id
+            // the source's resource is reached at — inside the new API, which is the record
+            // every one of those ids is addressed under. The API's other sub-resources
+            // (models, authorizers, deployments, stages) are not part of the resource tree, so
+            // there is nothing else to copy. The tree's own root replaces the one above, which
+            // carries the same id.
             for source_resource in &snapshot {
-                let resource_id = if source_resource.id == source_root {
-                    root_resource_id.clone()
-                } else {
-                    let fresh = minted.next().ok_or_else(crate::state::state_unavailable)?;
-                    remapped.insert(source_resource.id.clone(), fresh.clone());
-                    fresh
-                };
-                let parent_id = source_resource
-                    .parent_id
-                    .as_ref()
-                    .and_then(|parent| remapped.get(parent).cloned());
                 entry.resources.insert(
-                    resource_id.clone(),
+                    source_resource.id.clone(),
                     ResourceEntry {
-                        id: resource_id,
-                        parent_id,
+                        id: source_resource.id.clone(),
+                        parent_id: source_resource.parent_id.clone(),
                         path_part: source_resource.path_part.clone(),
                         path: source_resource.path.clone(),
                         methods: source_resource.methods.clone(),

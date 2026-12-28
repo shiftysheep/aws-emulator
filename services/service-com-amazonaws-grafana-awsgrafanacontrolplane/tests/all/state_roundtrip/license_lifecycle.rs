@@ -387,12 +387,12 @@ async fn license_call(emulator: &Emulator, id: &str, call: LicenseCall) -> Answe
     }
 }
 
-/// Every licence call the rule covers: an association of each `LicenseType` the model
-/// admits, and a removal.
+/// Every licence call the rule covers: an association of each `LicenseType` the service
+/// SUPPORTS — the free trial is refused rather than associated, so an association of it
+/// starts no lifecycle — and a removal of each value the model admits.
 fn license_calls() -> Vec<LicenseCall> {
     vec![
         LicenseCall::Associate(ENTERPRISE),
-        LicenseCall::Associate(ENTERPRISE_FREE_TRIAL),
         LicenseCall::Disassociate(ENTERPRISE_FREE_TRIAL),
         LicenseCall::Disassociate(ENTERPRISE),
     ]
@@ -432,6 +432,7 @@ async fn in_flight_workspace(
             "PUT",
             format!("/workspaces/{id}"),
             Some(json!({ "workspaceDescription": "started-by-the-case" })),
+            Vec::new(),
         )),
         StartedBy::ConfigurationVersionUpdate => Some((
             "PUT",
@@ -440,16 +441,20 @@ async fn in_flight_workspace(
                 "configuration": "{\"started\":\"by-the-case\"}",
                 "grafanaVersion": NEWER_GRAFANA_VERSION,
             })),
+            Vec::new(),
         )),
+        // The licence the service supports, carrying the Grafana Labs token its
+        // association requires.
         StartedBy::LicenseAssociation => Some((
             "POST",
-            format!("/workspaces/{id}/licenses/{ENTERPRISE_FREE_TRIAL}"),
+            format!("/workspaces/{id}/licenses/{ENTERPRISE}"),
             None,
+            vec![("grafana-token", GRAFANA_TOKEN)],
         )),
-        StartedBy::Delete => Some(("DELETE", format!("/workspaces/{id}"), None)),
+        StartedBy::Delete => Some(("DELETE", format!("/workspaces/{id}"), None, Vec::new())),
     };
-    if let Some((method, uri, body)) = started {
-        let accepted = control(emulator, method, &uri, body).await;
+    if let Some((method, uri, body, headers)) = started {
+        let accepted = control_with_headers(emulator, method, &uri, body, &headers).await;
         assert_eq!(
             accepted.status, 202,
             "case {case:?}: the lifecycle this row starts must be accepted, got {} with {:?}",
@@ -578,12 +583,8 @@ async fn a_license_call_does_not_displace_a_lifecycle_already_in_flight() {
 #[tokio::test]
 async fn a_license_call_on_a_settled_workspace_starts_its_own_lifecycle() {
     // (the licence call, the status the work it starts is named by)
-    let rows: [(LicenseCall, &str); 4] = [
+    let rows: [(LicenseCall, &str); 3] = [
         (LicenseCall::Associate(ENTERPRISE), WORKSPACE_UPGRADING),
-        (
-            LicenseCall::Associate(ENTERPRISE_FREE_TRIAL),
-            WORKSPACE_UPGRADING,
-        ),
         (
             LicenseCall::Disassociate(ENTERPRISE_FREE_TRIAL),
             WORKSPACE_UPDATING,

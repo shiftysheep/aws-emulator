@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProfileEntry
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProfileEntry`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProfileEntry::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes a stored profile entry's configuration IN PLACE: "Only provided fields are
+//! changed; omitted fields remain unchanged", so a member the request leaves out is left
+//! exactly as the entry held it and `GetProfileEntry` reads the same record back.
+//!
+//! What a provided member does to the entry:
+//!
+//! * `name` renames it, under the same uniqueness rule a create is held to — a name
+//!   another entry of the profile holds is the modelled `ConflictException` naming that
+//!   entry, and nothing is changed;
+//! * `description` and `executionRole` are CLEARABLE: the empty string removes the stored
+//!   value, which for the role means the profile's default applies again;
+//! * `versionPolicy` replaces the stored policy whole, and the release the entry runs is
+//!   re-selected from it, so an entry that adopts no new release is pinned to the release
+//!   in force at this update;
+//! * `settings` is "applied as a JSON merge patch (RFC 7396)" to the settings the entry
+//!   stored, so a null removes a setting and it takes its declared default again;
+//! * `interfaces` replaces the stored per-interface options, and `approve` replaces the
+//!   entry's approvals ("A capability left out of the list is no longer approved").
+//!
+//! Everything the result is judged against is the release the entry runs AFTER this update:
+//! a setting the release does not declare, a capability path it does not declare, a
+//! mandatory capability the request leaves unapproved and an interface it does not serve
+//! are each the modelled `ValidationException`, stated by the same rules a create is held
+//! to (`crate::state::entry_rules`). A `profileIdentifier` naming no profile of the
+//! request's region, or an `identifier` naming no entry of that profile, is the modelled
+//! `ResourceNotFoundException` and changes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -154,12 +172,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudextensions-control
 // here — hence the `UpdateProfileEntryError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cloudextensions#UpdateProfileEntry")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.cloudextensions#UpdateProfileEntry",
+    // `InternalServerException` is widened in through `extra_errors`: this SERVICE models
+    // it on its own shape rather than on each operation, and it is the one failure this
+    // handler can meet that is not about the request (see `handle`).
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateProfileEntryErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -213,18 +238,262 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProfileEntry` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProfileEntryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProfileEntry"))
+        // Every scalar member this request names is this service's own to judge: see
+        // `GetProfile` for why the refusal is the modelled `ValidationException` and not the
+        // centralized walk's. The `description` and the `executionRole` are the clearable
+        // ones, which admit the empty string that removes a stored value; the bound each
+        // refusal states is the VALUE's own. The bounds on `interfaces` and `approve` — their
+        // own and their element shapes' — stay with that walk.
+        if let Some(refusal) = crate::state::field_refusal(vec![
+            crate::state::PROFILE_IDENTIFIER.violation(&input.profile_identifier),
+            crate::state::IDENTIFIER.violation(&input.identifier),
+            crate::state::NAME.violation_in(input.name.as_deref()),
+            crate::state::CLEARABLE_DESCRIPTION.violation_in(input.description.as_deref()),
+            crate::state::CLEARABLE_EXECUTION_ROLE.violation_in(input.execution_role.as_deref()),
+            crate::state::VERSION_SELECTOR.violation_in(
+                input
+                    .version_policy
+                    .as_ref()
+                    .and_then(|policy| policy.version_selector.as_deref()),
+            ),
+        ]) {
+            return Err(UpdateProfileEntryErrorModeled::ValidationException(refusal).into());
+        }
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // Both labels are `Identifier`s, whose pattern is the union of the id and the name
+        // patterns, so either spelling addresses the profile and the entry this update
+        // changes. The profile first: an identifier naming no profile of this region holds
+        // no entries to change.
+        let (profile_id, entry_id) = {
+            let Some(profile) = store.profile(&region, &input.profile_identifier) else {
+                return Err(UpdateProfileEntryErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(
+                        crate::state::PROFILE_RESOURCE_TYPE,
+                        &input.profile_identifier,
+                    ),
+                )
+                .into());
+            };
+            let Some(entry) = profile.entry(&input.identifier) else {
+                return Err(UpdateProfileEntryErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::ENTRY_RESOURCE_TYPE, &input.identifier),
+                )
+                .into());
+            };
+            (profile.id.clone(), entry.id.clone())
+        };
+
+        // Everything the request asks, judged against the release the entry will run — and
+        // against the profile it belongs to — before anything is written: a refused update
+        // leaves the entry exactly as it was.
+        let update = changes(&store, &region, &profile_id, &entry_id, input)?;
+
+        let Some(profile) = store.profile_mut(&region, &profile_id) else {
+            return Err(UpdateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+        if profile.update_entry(&entry_id, update, now).is_none() {
+            return Err(UpdateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        }
+
+        // Answered from the record the write left, so this response and every later
+        // `GetProfileEntry` of the entry report the same configuration.
+        answer(&store, &region, &profile_id, &entry_id)
     }
+}
+
+/// The request member carrying the entry's new name, as a refusal names it.
+const NAME_FIELD: &str = "name";
+
+/// The changes `input` asks of the entry `entry_id` of the profile `profile_id`, or the
+/// modelled refusal the request earns.
+///
+/// Both identifiers are already RESOLVED by the caller, so the lookups here cannot fail for
+/// a request's own reason. Nothing is written: this decides what a write would be, which is
+/// what keeps a refused update from leaving half of itself behind.
+// The error channel is this operation's own, the same one `handle` returns, so the size
+// clippy measures is the modelled error enum's and not something this function chose.
+#[allow(clippy::result_large_err)]
+fn changes(
+    store: &crate::state::ComAmazonawsCloudextensionsControlplaneState,
+    region: &str,
+    profile_id: &str,
+    entry_id: &str,
+    input: UpdateProfileEntryInput,
+) -> Result<crate::state::ProfileEntryUpdate, UpdateProfileEntryError> {
+    let unavailable = || {
+        UpdateProfileEntryError::from(UpdateProfileEntryErrorModeled::InternalServerException(
+            crate::state::store_unavailable(),
+        ))
+    };
+    let profile = store.profile(region, profile_id).ok_or_else(unavailable)?;
+    let entry = profile.entry(entry_id).ok_or_else(unavailable)?;
+
+    // The entry references a published extension, and every rule below is stated against
+    // the RELEASE it runs — which this update may itself re-select.
+    let Some(extension) = store.extension(&entry.extension_id) else {
+        return Err(UpdateProfileEntryErrorModeled::ResourceNotFoundException(
+            crate::state::not_found(crate::state::EXTENSION_RESOURCE_TYPE, &entry.extension_id),
+        )
+        .into());
+    };
+    let no_release = || {
+        UpdateProfileEntryError::from(UpdateProfileEntryErrorModeled::ResourceNotFoundException(
+            crate::state::not_found(crate::state::EXTENSION_RESOURCE_TYPE, &entry.extension_id),
+        ))
+    };
+    let (resolved_version, pinned_version) = match input.version_policy.as_ref() {
+        // A policy the request carries selects the release the entry runs from now on, by
+        // the same selection a create makes.
+        Some(policy) => match crate::state::selected_release(extension, Some(policy)) {
+            Ok(selection) => selection,
+            Err(crate::state::PolicyRefusal::Field(refusal)) => {
+                return Err(UpdateProfileEntryErrorModeled::ValidationException(refusal).into())
+            }
+            Err(crate::state::PolicyRefusal::NoRelease) => return Err(no_release()),
+        },
+        // A request that carries no policy is judged against the release the entry's
+        // STORED policy selects, which is the one it will go on running.
+        None => match crate::state::resolved_version(extension, entry) {
+            Some(release) => (release.version.clone(), entry.pinned_version.clone()),
+            None => return Err(no_release()),
+        },
+    };
+    let release = extension
+        .version(&resolved_version)
+        .ok_or_else(unavailable)?;
+
+    // The settings the entry holds AFTER the patch, judged as a whole against the release:
+    // what a reader validates is the stored document, not the patch that produced it.
+    let settings = match input.settings.as_ref() {
+        Some(patch) => {
+            if let Some(rejection) = crate::state::settings_nested_too_deeply(Some(patch)) {
+                return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+            }
+            if let Some(rejection) = crate::state::settings_null_inside_array(Some(patch)) {
+                return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+            }
+            let merged = crate::state::merge_patched_settings(entry.settings.as_ref(), patch);
+            if let Some(rejection) = crate::state::unknown_setting(release, merged.as_ref()) {
+                return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+            }
+            if let Some(rejection) = crate::state::setting_value_refusal(release, merged.as_ref()) {
+                return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+            }
+            Some(merged)
+        }
+        None => None,
+    };
+
+    // The approvals in force after this update — the complete list the request gives, or
+    // the ones the entry holds where it gives none — judged against the release, so an
+    // entry can never be left running a release whose mandatory capabilities it does not
+    // approve.
+    let approved: Vec<String> = match input.approve.as_ref() {
+        Some(approve) => approve.clone(),
+        None => entry.approved.iter().cloned().collect(),
+    };
+    if let Some(rejection) = crate::state::capability_approval_refusal(release, &approved) {
+        return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+    }
+
+    if let Some(rejection) =
+        crate::state::interface_options_refusal(release, input.interfaces.as_ref())
+    {
+        return Err(UpdateProfileEntryErrorModeled::ValidationException(rejection).into());
+    }
+
+    // "A new name for the entry, unique within the profile": a name another entry of this
+    // profile holds conflicts with THAT entry, so this request is refused and the addressed
+    // entry keeps everything it had — including the members this request would otherwise
+    // have changed.
+    if let Some(name) = input.name.as_deref() {
+        if let Some(held) = profile.entry_by_name(name) {
+            if held.id != entry.id {
+                return Err(UpdateProfileEntryErrorModeled::ConflictException(
+                    crate::state::duplicate_value(NAME_FIELD, name, &held.id),
+                )
+                .into());
+            }
+        }
+    }
+
+    Ok(crate::state::ProfileEntryUpdate {
+        name: input.name,
+        description: input.description,
+        execution_role: input.execution_role,
+        version_policy: input.version_policy,
+        pinned_version,
+        settings,
+        interfaces: input
+            .interfaces
+            .map(|interfaces| interfaces.into_iter().collect()),
+        approved: input
+            .approve
+            .map(|approve| approve.into_iter().collect()),
+    })
+}
+
+/// The stored entry `entry_id` of the profile `profile_id`, as this operation's output:
+/// read off the one view every entry-shaped answer of this service is built from, so an
+/// update and a later read cannot report an entry differently.
+// The error channel is this operation's own, the same one `handle` returns, so the size
+// clippy measures is the modelled error enum's and not something this function chose.
+#[allow(clippy::result_large_err)]
+fn answer(
+    store: &crate::state::ComAmazonawsCloudextensionsControlplaneState,
+    region: &str,
+    profile_id: &str,
+    entry_id: &str,
+) -> Result<UpdateProfileEntryOutput, UpdateProfileEntryError> {
+    let view = store
+        .profile(region, profile_id)
+        .and_then(|profile| {
+            let entry = profile.entry(entry_id)?;
+            Some(crate::state::entry_view(
+                profile,
+                entry,
+                store.extension(&entry.extension_id),
+            ))
+        })
+        .ok_or_else(|| {
+            UpdateProfileEntryError::from(UpdateProfileEntryErrorModeled::InternalServerException(
+                crate::state::store_unavailable(),
+            ))
+        })?;
+    Ok(UpdateProfileEntryOutput {
+        id: view.id,
+        name: view.name,
+        arn: view.arn,
+        profile_id: view.profile_id,
+        profile_name: view.profile_name,
+        extension_id: view.extension_id,
+        extension_display_name: view.extension_display_name,
+        version_policy: view.version_policy,
+        resolved_version: view.resolved_version,
+        latest_version: view.latest_version,
+        created_at: view.created_at,
+        updated_at: view.updated_at,
+        execution_role: view.execution_role,
+        description: view.description,
+        effective_settings: view.effective_settings,
+        approved_capabilities: view.approved_capabilities,
+        inherited: view.inherited,
+        interfaces: view.interfaces,
+    })
 }

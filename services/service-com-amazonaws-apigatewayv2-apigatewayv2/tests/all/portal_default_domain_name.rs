@@ -9,14 +9,14 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the ONE
-//! > domain a consumer of the portal is handed: the consumer resolves it, builds
+//! > domain a consumer of the portal is handed: the consumer builds
 //! > `https://{value}/` from
-//! > it and fetches the site there — so this emulator publishes the NAME it generated for that
-//! > portal, in a zone that resolves to the interface this process is reached on, and never the
-//! > `<address>:<port>` of the listener it opened for the portal, which is no domain name at
+//! > it and fetches the site there — so this emulator publishes the ADDRESS it serves that
+//! > portal's site at, the `host:port` of the listener it opened for the portal, and never a
+//! > name no resolver on this machine answers for, which reaches nothing at
 //! > all. It is settled once, by the create, so
 //! > every operation that reports the portal
-//! > reports that one value; and this emulator ANSWERS for it, so a request addressed there is
+//! > reports that one value; and this emulator ANSWERS there, so a request addressed to it is
 //! > refused while the portal has nothing live and is answered the portal's page once a
 //! > publish has settled.
 //!
@@ -24,7 +24,7 @@
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and
 //! without a port, a loopback name with a port) and the Region the calls are signed for,
 //! including the emulator's own default — so no row can pass on a hardcoded Region. The
-//! URL-typed members that send a client to the site carry the ADDRESS that name is served at,
+//! URL-typed members that send a client to the site are built over that same ADDRESS,
 //! with the scheme and path a URL needs, and are `portal_published_address`'s subject.
 
 use serde_json::{json, Value};
@@ -85,7 +85,7 @@ fn published_name(case: &str, body: &Value) -> String {
     name
 }
 
-/// RULE: the member is the NAME this emulator answers THIS portal's site for, every
+/// RULE: the member is the ADDRESS this emulator answers THIS portal's site at, every
 /// operation that reports the portal reports that one value, and no two portals share it.
 #[tokio::test]
 async fn every_portal_reports_the_one_domain_announced_for_it() {

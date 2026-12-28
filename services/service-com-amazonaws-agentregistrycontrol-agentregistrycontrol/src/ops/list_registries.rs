@@ -186,32 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is opaque on the wire; it carries the collection it was issued for and
         // the last registry id the previous page returned, so this page resumes at the next
         // one. A token this service did not issue for this collection is refused rather than
-        // silently treated as a first page.
-        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
-            None => None,
-            Some(token) => {
-                let Some(cursor) =
-                    crate::state::decode_page_token(crate::state::REGISTRIES_PAGE_SCOPE, token)
-                else {
-                    return Err(ListRegistriesErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "nextToken is not a pagination token this service issued \
-                                      for this collection"
-                                .to_string(),
-                            reason: "CannotParse".to_string(),
-                            field_list: Some(vec![ValidationExceptionField {
-                                name: "nextToken".to_string(),
-                                message: "not a pagination token this service issued for this \
-                                          collection"
-                                    .to_string(),
-                            }]),
-                        },
-                    )
-                    .into());
-                };
-                Some(cursor)
-            }
-        };
+        // silently treated as a first page — by the one paging rule every list of this
+        // service shares.
+        let resume_after = crate::state::resume_after(
+            crate::state::REGISTRIES_PAGE_SCOPE,
+            crate::state::COLLECTION_SCOPE_NOUN,
+            input.next_token.as_deref(),
+        )
+        .map_err(ListRegistriesErrorModeled::ValidationException)?;
 
         // A filter selects the registries whose attribute equals ANY of that filter's
         // `values` — `RegistryFilter.values` is `@length(min: 1, max: 1)`, so the model lets
@@ -237,13 +219,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
 
-        // Absent `maxResults` pages at the model's own maximum rather than serialising every
-        // registry of the account into one response.
-        let page_size = input
-            .max_results
-            .map_or(crate::state::DEFAULT_PAGE_SIZE, |requested| {
-                requested.max(1) as usize
-            });
         // `registries` is keyed by registry id but held in a hash map, so the page is taken
         // in id order explicitly: that makes "after the last id of the previous page" a
         // well-defined resume point, and no two pages of one listing report the same registry
@@ -259,20 +234,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|registry| matches_filters(registry))
             .collect();
         ordered.sort_by(|left, right| left.registry_id.cmp(&right.registry_id));
-        ordered.truncate(page_size.saturating_add(1));
-        let next_token = if ordered.len() > page_size {
-            ordered.pop();
-            ordered.last().map(|registry| {
-                crate::state::encode_page_token(
-                    crate::state::REGISTRIES_PAGE_SCOPE,
-                    &registry.registry_id,
-                )
-            })
-        } else {
-            None
-        };
+        // The page itself, cut to the `maxResults` the request asked for (the model's own
+        // maximum when it named none) with the token the entries left over owe.
+        let (page, next_token) = crate::state::take_page(
+            crate::state::REGISTRIES_PAGE_SCOPE,
+            crate::state::page_size(input.max_results),
+            ordered.into_iter(),
+            |registry| registry.registry_id.as_str(),
+        );
 
-        let registries = ordered
+        let registries = page
             .into_iter()
             .map(|registry| RegistrySummary {
                 name: registry.name.clone(),

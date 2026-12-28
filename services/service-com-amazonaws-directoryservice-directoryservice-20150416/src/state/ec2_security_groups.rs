@@ -233,14 +233,16 @@ pub fn controllers_group_description(directory_id: &str) -> String {
 /// the directory the group was for is gone by now, so there is no record left to name it and
 /// nothing for a caller to reconcile against.
 ///
-/// Called with this service's store RELEASED, so no guard is held across the hop. ONE call,
-/// with no caller-sized value in it.
+/// Called with this service's store RELEASED, so no guard is held across the hop, and off the
+/// call that ordered the teardown ([`super::directory_network_provisioning`]), so `callback` is
+/// the emulator this service runs within rather than a request's context. ONE call, with no
+/// caller-sized value in it.
 pub async fn release_controllers_group(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     group_id: &str,
 ) {
-    let Some(client) = ec2(ctx, region) else {
+    let Some(client) = ec2(callback, region) else {
         ::tracing::warn!(
             "the request names no Region label, so the security group of the directory's \
              servers cannot be released"
@@ -284,23 +286,25 @@ pub fn placement_vpc_id(subnet_networks: &BTreeMap<String, SubnetNetwork>) -> Op
 /// `vpc_id` is the network the group goes in — [`placement_vpc_id`] of the subnets the create
 /// resolved — so a create that could not resolve its placement asks for nothing at all.
 ///
-/// Called by a create BEFORE it takes, or AFTER it has released, this service's store, so no
-/// guard is held across the hops. THREE calls, with no caller-sized value in any of them: the
-/// group's name and description are built from the directory's own identifier, and the rules
-/// authored on it are a fixed set ([`CONTROLLER_INGRESS_RULES`]) scoped to the block the owner
-/// of VPCs reports.
+/// Called off the create that ordered it, once that call has been answered
+/// ([`super::directory_network_provisioning`]): the group a directory's servers sit behind is
+/// part of the BUILD those servers come up in, so `callback` is the emulator this service runs
+/// within rather than a request's context, and no store guard is held across the hops. THREE
+/// calls, with no caller-sized value in any of them: the group's name and description are built
+/// from the directory's own identifier, and the rules authored on it are a fixed set
+/// ([`CONTROLLER_INGRESS_RULES`]) scoped to the block the owner of VPCs reports.
 ///
 /// A hop that could not be made is evidence of nothing and gates no create: the directory
 /// keeps the placement the request named and simply reports no security group, rather than an
 /// id that names no group anywhere.
 pub async fn provision_controllers_group(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     directory_id: &str,
     vpc_id: Option<&str>,
 ) -> Option<String> {
     let vpc_id = vpc_id?;
-    let client = ec2(ctx, region).or_else(|| {
+    let client = ec2(callback, region).or_else(|| {
         ::tracing::warn!(
             "the request names no Region label, so no security group can be created for the \
              directory's servers"

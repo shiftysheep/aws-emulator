@@ -22,7 +22,10 @@
 //! row repointed at it and its columns and location following the committed document
 //! ([`Self::commit_open_table_format`]). A table that is no open-table-format table has no
 //! Iceberg metadata to evolve, so such an update is refused with `InvalidInputException` and
-//! writes no metadata at all.
+//! writes no metadata at all; and a commit whose new metadata file the object store does not
+//! PERMIT the caller to write is refused with `AccessDeniedException` and the fixed sentence for
+//! a metadata file access was denied it, leaving the table standing in the file it was read from
+//! ([`crate::state::iceberg_metadata_write_authorization`]).
 //!
 //! A write that supplies no name at all — a `DatabaseName` or a `TableInput$Name` absent or
 //! empty — is refused with this operation's own `InvalidInputException` and the catalog's
@@ -486,10 +489,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateTable<Eng> 
         .await
         {
             // The commit's file was not written, so the table is left standing in the one it was
-            // read from: the refusal is the sentence this service states for a metadata file it
-            // could not write, quoting what the object store answered — and a write NOTHING
-            // answered is still a file this commit would repoint the row at, so it refuses the
-            // commit too rather than recording a row pointing at an object no write produced.
+            // read from. A write the object store did not PERMIT is an authorization decision, so
+            // the commit is refused as one, with the service's fixed sentence for a metadata file
+            // access was denied it; any other answer — a write NOTHING answered included, because
+            // that is still a file this commit would repoint the row at — is refused with the
+            // sentence this service states for a metadata file it could not write, quoting what
+            // the store said.
+            if let crate::state::MetadataWriteRefusal::Denied(denied) = &answered {
+                ::tracing::warn!(
+                    operation = "UpdateTable",
+                    table = %folded_table,
+                    %denied,
+                    "the object store did not permit this caller the write of the Iceberg \
+                     metadata object"
+                );
+                return Err(UpdateTableErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(
+                            crate::state::messages::ICEBERG_METADATA_ACCESS_DENIED.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
             return Err(UpdateTableErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(crate::state::messages::iceberg_metadata_not_written(

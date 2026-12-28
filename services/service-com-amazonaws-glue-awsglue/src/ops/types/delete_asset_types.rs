@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DeleteAssetRequest")]
+// `skip_validation = ["Identifier"]`: an `AssetId` is RESOLVED by this surface and not
+// constraint-checked on the wire, for the reason given on `GetAssetInput` — it drops only this
+// member's constraint traits and leaves its `@required` trait where it is.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DeleteAssetRequest",
+    skip_validation = ["Identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteAssetInput {
     pub identifier: String,

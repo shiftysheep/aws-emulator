@@ -191,9 +191,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .collect(),
             ),
             metadata_catalog_config: flow.metadata_catalog_config.clone(),
-            // The catalog details of the last run: no run registers a catalog table,
-            // because no run transfers data.
-            last_run_metadata_catalog_details: None,
+            // What the flow's LAST run registered in the metadata catalog it names, read off
+            // that run so the two readings of one registration cannot disagree.
+            last_run_metadata_catalog_details: flow.last_run_metadata_catalog_details(),
             schema_version: Some(flow.schema_version),
         };
         // This service's own guard is released before the source is read, so the read of

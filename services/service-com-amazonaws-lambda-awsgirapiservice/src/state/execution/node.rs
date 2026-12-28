@@ -124,6 +124,9 @@ mod cipher;
 /// `Intl` and the local time zone a run reads its clock in.
 mod intl;
 
+/// What a managed runtime reports about the components its own Node build is made of.
+mod release_components;
+
 /// The runtime source a handler runs under.
 mod runtime;
 
@@ -1209,6 +1212,23 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the memory reading could not be installed: {error}"))?;
+    // How much PROCESSOR time this run's own code has taken, in microseconds: the reading the
+    // run's own thread publishes ([`Bounds::processor`]), which is what a program reads as the
+    // CPU time its own process has spent (`process.cpuUsage`, `process.resourceUsage`). Like
+    // the memory reading above it is a MEASUREMENT taken outside the guest, which is why the
+    // host answers it rather than the runtime computing one.
+    let working = Arc::clone(session);
+    globals
+        .set(
+            "__hostProcessorMicros",
+            Func::from(move || {
+                working.bounds().map_or(0.0, |bounds| {
+                    bounds.sample_processor();
+                    bounds.processor_micros() as f64
+                })
+            }),
+        )
+        .map_err(|error| format!("the processor reading could not be installed: {error}"))?;
     // How a module of the package is COMPILED: as a compilation unit named by the module's
     // own path, so a stack frame of it names the file the caller wrote rather than the
     // engine's anonymous input. The source is the runtime's own wrapper around the module's
@@ -2120,6 +2140,9 @@ fn runtime_input(request: &Run<'_>) -> Result<String, String> {
         ),
         "nodeMajor": node_major(request.runtime),
         "nodeVersion": node_version(request.runtime),
+        // The components the Node build of that release line is made of, which is what
+        // `process.versions` carries beside the release itself ([`release_components`]).
+        "components": release_components::components_document(&node_major(request.runtime)),
         // How much memory the ENGINE of this run may allocate ([`engine_heap_bytes`]), which is
         // the figure a program reads as the limit on its own heap and the figure an allocation
         // it cannot make was refused against.
@@ -2128,6 +2151,10 @@ fn runtime_input(request: &Run<'_>) -> Result<String, String> {
         // configured for — which is the architecture its execution environment has.
         "platform": platform(),
         "arch": node_architecture(request.architecture),
+        // And the name a KERNEL gives that same instruction set, which is what `os.machine()`
+        // reports — the one reading this emulator already derives for every program of the
+        // execution environment that answers `uname -m`.
+        "machine": super::host_posix::machine_of(request.architecture),
     });
     ::serde_json::to_string(&document).map_err(|error| error.to_string())
 }
@@ -2669,6 +2696,19 @@ impl Bounds {
         self.deadline().saturating_duration_since(self.clock.now())
     }
 
+    /// Take a reading of the PROCESSOR time this run's own thread has been given, so the next
+    /// question about it is answered from a current one.
+    fn sample_processor(&self) {
+        self.processor.sample();
+    }
+
+    /// How much processor time this run's own code has taken, in MICROSECONDS, as of the last
+    /// reading ([`Self::sample_processor`]) — the figure a program reads as the CPU time its own
+    /// process has spent.
+    fn processor_micros(&self) -> u128 {
+        self.processor.spent().as_micros()
+    }
+
     /// How much of the span its `Timeout` allows the handler this run has spent: the waits its
     /// own timers asked for ([`Self::waited`]), the span the invocations it waited for took
     /// ([`Self::closing_a_nested_invocation`]) — which a caller spends of its own span on AWS
@@ -2683,8 +2723,7 @@ impl Bounds {
     /// DRIVEN against a clock of the host's own is charged the span that clock passed instead
     /// ([`Clock::charges_processor_time`]), because such readings are the run's own doings
     /// already.
-    fn spent_against_the_timeout(&self) -> Duration {
-        let waited = Duration::from_nanos(self.waiting.load(Ordering::Relaxed));
+    fn spent_against_the_timeout(&self) -> Duration {        let waited = Duration::from_nanos(self.waiting.load(Ordering::Relaxed));
         let worked = if self.clock.charges_processor_time() {
             self.processor.spent()
         } else {

@@ -439,9 +439,10 @@ async fn drain(router: &MultiServiceRouter, case: &str, bucket: &str) -> BTreeSe
 /// answer every key that was removed.
 ///
 /// `pub(crate)` because the teardown of a metric-stream estate is one piece of work, whichever
-/// suite drives it: `crate::cloudformation_metric_stream_estate_lifecycle` empties the same kind
-/// of destination before destroying the stack that declared it, and one definition of the
-/// emptying is what keeps the two from drifting apart.
+/// suite drives it: the sibling that drove the same estate's plain-`CreateStack` lifecycle
+/// (`crate::cloudformation_metric_stream_estate_lifecycle`, now an empty husk for the link
+/// budget) emptied the same kind of destination before destroying the stack that declared it,
+/// and one definition of the emptying is what kept the two from drifting apart.
 ///
 /// What a teardown depends on is that the delivery into the destination is FINITE once every
 /// stream feeding it is stopped: the records those streams had already handed to the delivery

@@ -1085,7 +1085,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(value) = input.monitoring_interval {
             changed = true;
-            record.monitoring_interval = value;
+            record.monitoring_interval = Some(value);
         }
         if let Some(value) = input.monitoring_role_arn {
             changed = true;
@@ -1115,10 +1115,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed = true;
             record.engine_lifecycle_support = value;
         }
-        // "Specify none to remove the cluster from its current domain."
+        // "Specify none to remove the cluster from its current domain" — the one reading of
+        // what a `Domain` records ([`crate::state::DomainJoin::requested`]): a value naming a
+        // directory records the join of the directory this call resolved, and one that names
+        // none records no membership at all.
         if let Some(value) = input.domain {
             changed = true;
-            record.domain = (value != crate::state::DOMAIN_REMOVAL_VALUE).then_some(value);
+            record.domain = crate::state::DomainJoin::requested(Some(&value));
         }
         if let Some(value) = input.domain_iam_role_name {
             changed = true;

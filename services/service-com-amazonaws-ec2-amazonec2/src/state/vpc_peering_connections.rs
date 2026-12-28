@@ -28,9 +28,9 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{
-    ComAmazonawsEc2Amazonec2State, MULTIPATH_RESILIENCE_MODE_ALWAYS_ON, PendingStateMove,
-    cidr_association_holds_its_block, ipv4_cidr_blocks_overlap, multipath_resilience_status,
-    system_time_to_date_time, tag_list_bytes,
+    ComAmazonawsEc2Amazonec2State, INVALID_PARAMETER, MULTIPATH_RESILIENCE_MODE_ALWAYS_ON,
+    PendingStateMove, cidr_association_holds_its_block, ipv4_cidr_blocks_overlap,
+    multipath_resilience_status, system_time_to_date_time, tag_list_bytes,
 };
 use crate::ops::types::{
     CidrBlock, Ipv6CidrBlock, PeeringConnectionOptions, PeeringConnectionOptionsRequest, Tag, Vpc,
@@ -595,6 +595,64 @@ pub fn vpc_peering_connection_dns_hostnames_disabled<E>(vpc_id: &str) -> Scaffol
         format!("Public Hostnames are disabled for: {vpc_id}"),
     )
 }
+
+/// Whether a VPC peering connection between a requester VPC in `region` and an accepter VPC in
+/// `peer_region` is one multipath resilience can be allowed on.
+///
+/// "Multipath resilience is supported only for INTER-REGION VPC peering connections between
+/// supported Regions" (`CreatePeeringConnectionOptionsRequest$AllowMultipathResilience`): the
+/// two sides of a connection whose VPCs sit in one Region reach each other over one Region's
+/// paths, so there is nothing to replicate traffic across and the option is not an option of
+/// that connection at all. The Regions are the ones the connection itself records for its two
+/// sides (`VpcPeeringConnectionVpcInfo$Region`), which the create takes from the request's own
+/// Region and its `PeerRegion`.
+///
+/// The ONE definition of that question, so the create of a connection and a later change to one
+/// side's options cannot admit multipath resilience on different connections.
+#[must_use]
+pub fn vpc_peering_connection_supports_multipath_resilience(
+    region: &str,
+    peer_region: &str,
+) -> bool {
+    region != peer_region
+}
+
+/// Refuse a request that asks a VPC peering connection which does not support multipath
+/// resilience to allow it: HTTP 400 [`INVALID_PARAMETER`] — the code EC2 answers a parameter the
+/// named resource cannot take, as opposed to a value that is wrong in itself.
+///
+/// The sentence is entirely fixed: it names the member that was asked for and the connection it
+/// cannot be asked of, and carries no id or Region, because what is wrong is the connection's
+/// own geometry rather than any value the request chose
+/// ([`vpc_peering_connection_supports_multipath_resilience`]). It is the sentence the create and
+/// the modify both refuse that request in — only the code differs, because each of those
+/// operations words its refusals under its own class
+/// ([`multipath_resilience_options_not_supported`]).
+pub fn multipath_resilience_not_supported<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        MULTIPATH_RESILIENCE_NOT_SUPPORTED_MESSAGE,
+    )
+}
+
+/// The same refusal as [`multipath_resilience_not_supported`], in the class
+/// `ModifyVpcPeeringConnectionOptions` refuses a change the connection does not admit in: HTTP
+/// 400 `OperationNotPermitted`.
+///
+/// That operation words every refusal about the STANDING of the change rather than about a value
+/// under this code — the Region its side's options may be changed from
+/// ([`vpc_peering_connection_options_wrong_region`]) and the account they belong to
+/// ([`vpc_peering_connection_options_wrong_account`]) — and a connection that supports no
+/// multipath resilience is the same kind of answer: the change is not one this connection admits.
+/// Both live beside each other so the one sentence is not written twice.
+pub fn multipath_resilience_options_not_supported<E>() -> Scaffolded<E> {
+    Scaffolded::operation_not_permitted(MULTIPATH_RESILIENCE_NOT_SUPPORTED_MESSAGE)
+}
+
+/// The sentence both of those refusals carry, which is fixed text.
+const MULTIPATH_RESILIENCE_NOT_SUPPORTED_MESSAGE: &str =
+    "AllowMultipathResilience is not supported for this VPC peering connection";
 
 /// The peering options a side of a freshly created connection has: every one of them OFF.
 ///

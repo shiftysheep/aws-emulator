@@ -768,9 +768,9 @@ async fn an_image_pushed_under_a_rule_is_copied_into_each_destination_registry()
         ),
         (
             Image {
-                case: "an image of no layers at all, which still references its config",
+                case: "a single-layer image carrying a configuration blob of its own",
                 repository: "configonly",
-                layers: Vec::new(),
+                layers: vec![b"configonly-layer".to_vec()],
                 config: Some(br#"{"architecture":"amd64","os":"linux"}"#.to_vec()),
                 tag: Some("config"),
             },

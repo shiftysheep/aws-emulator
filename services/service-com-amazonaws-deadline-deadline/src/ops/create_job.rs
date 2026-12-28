@@ -295,25 +295,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one. What this token
-        // identifies is that job, so every later call under it is answered with the job
-        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
-        let token = input.client_token.as_deref().map(|token| {
-            crate::state::idempotency_key(
-                Self::NAME,
-                &format!("{}/{}", input.farm_id, input.queue_id),
-                token,
+        // `clientToken` is `@idempotencyToken`: "the unique token which the server uses to
+        // recognize retries of the same request", so it identifies ONE request. A call
+        // presenting it with exactly these parameters is that retry and is answered with the
+        // job the first call made; the same token carrying any other parameter is a retry of
+        // nothing and is refused (`crate::state::CreateToken`).
+        let token = crate::state::CreateToken::read(
+            &store,
+            Self::NAME,
+            &format!("{}/{}", input.farm_id, input.queue_id),
+            input.client_token.as_deref(),
+            &(
+                CreateJobInput {
+                    client_token: None,
+                    parameters: None,
+                    tags: None,
+                    ..input.clone()
+                },
+                crate::state::ordered_entries(input.parameters.as_ref()),
+                crate::state::ordered_entries(input.tags.as_ref()),
+            ),
+        );
+        if token.spent_on_another_request() {
+            return Err(CreateJobErrorModeled::ValidationException(
+                crate::state::client_token_reused(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ),
             )
-        });
-        if let Some(key) = token.as_deref() {
-            if let Some(job_id) = store.remembered_resource(key).map(str::to_string) {
-                if store
-                    .queue(&input.farm_id, &input.queue_id)
-                    .is_some_and(|queue| queue.jobs.contains_key(&job_id))
-                {
-                    return Ok(created(&input.farm_id, &input.queue_id, job_id, &region));
-                }
+            .into());
+        }
+        if let Some(job_id) = token.retried_resource().map(str::to_string) {
+            if store
+                .queue(&input.farm_id, &input.queue_id)
+                .is_some_and(|queue| queue.jobs.contains_key(&job_id))
+            {
+                return Ok(created(&input.farm_id, &input.queue_id, job_id, &region));
             }
         }
 
@@ -532,9 +549,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         queue.jobs.insert(job_id.clone(), job);
         store.charge_template_bytes(template_bytes);
         store.charge_task_bytes(task_bytes);
-        if let Some(key) = token {
-            store.remember_resource(key, &job_id);
-        }
+        token.remember(&mut store, &job_id);
 
         // The work this job queues is a pull on every fleet its queue schedules onto, so the
         // fleets whose owners scale on this service's recommendations are told the size that

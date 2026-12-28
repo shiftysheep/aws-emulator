@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            administration_project, caller_principal_arn, caller_user_id, now_ms,
+            acting_identity_of, administration_project, caller_principal_arn, now_ms,
             ownership_transfer_supported_for_type, record_transfer, requester, started_transfer,
             transfer_in_progress_message, transfer_not_to_administration_project_message,
             transfer_revision, ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_ASSET_REVISIONS,
@@ -206,6 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before this service's store is locked: the lookup takes the locks of the stores
         // that own the answer (the token service's sessions and the account's IAM records).
         let principal_arn = caller_principal_arn(&*self.engine, ctx);
+        // The DataZone user that principal ACTS AS, which is the user of the role behind an
+        // assumed-role session; resolved before the store is locked for the same reason.
+        let acting_identity = acting_identity_of(&*self.engine, principal_arn.clone());
         let mut store = state.lock();
         let now = now_ms();
         store.settle_clock(now);
@@ -385,17 +388,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let revision = transfer_revision(asset, caller_user_id(), now).ok_or_else(|| {
+        // The asset and the project the transfer hands it to, taken out of the store before
+        // the attribution below takes it mutably.
+        let transferred = asset.clone();
+        let target_id = target.id.clone();
+        // The DataZone user this transfer is attributed to: the profile the domain holds for
+        // the principal making it, materialised now when it holds none for it yet.
+        let created_by = store.acting_user_id(&input.domain_identifier, &acting_identity, now);
+        let revision = transfer_revision(&transferred, created_by.clone(), now).ok_or_else(|| {
             UpdateAssetOwnerErrorModeled::InternalServerException(InternalServerException {
                 message: "the stored asset has no revision".to_string(),
             })
         })?;
         let number = revision.revision;
         let transfer = started_transfer(
-            asset,
-            target.id.clone(),
+            &transferred,
+            target_id,
             number,
-            caller_user_id(),
+            created_by,
             input.client_token.clone(),
             now,
             now + OWNERSHIP_TRANSFER_SETTLE_MS,

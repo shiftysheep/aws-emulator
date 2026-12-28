@@ -194,71 +194,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             actions_performed: 0,
         };
 
+        // Everything the stored records decide about this create, settled under ONE guard
+        // that is released again at the end of this block — the object read below awaits, and
+        // no store guard may be held across an await.
+        let object_location = {
+            let store = state.lock();
+            // A project acts upon the dataset it names and develops the recipe it names, so
+            // both have to already exist (model: "The name of an existing dataset to
+            // associate this project with" / "The name of an existing recipe to associate
+            // with the project"). `ResourceNotFoundException` is not an error this
+            // operation models (model: `ConflictException`, `ServiceQuotaExceededException`,
+            // `ValidationException`), so a name that resolves to nothing is a bad input.
+            if !store.datasets.contains_key(&record.dataset_name) {
+                return Err(CreateProjectErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "DatasetName names a dataset that does not exist: {}",
+                            record.dataset_name
+                        )),
+                    },
+                )
+                .into());
+            }
+            if !store.recipes.contains_key(&record.recipe_name) {
+                return Err(CreateProjectErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "RecipeName names a recipe that does not exist: {}",
+                            record.recipe_name
+                        )),
+                    },
+                )
+                .into());
+            }
+            if store.projects.contains_key(&input.name) {
+                return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::already_exists_message("Project", &input.name)),
+                })
+                .into());
+            }
+            // A recipe is developed in ONE project (model: `Recipe$ProjectName` is a single
+            // name, "The name of the project that the recipe is associated with"), so a
+            // recipe another project already develops cannot be taken over by this one:
+            // re-pointing it would leave the first project naming a recipe that reports
+            // somebody else. That is the inconsistent state `ConflictException` is the
+            // modelled answer for, and DataBrew words this refusal with its own sentence
+            // naming the single project that holds the recipe.
+            if let Some(owner) = store
+                .recipes
+                .get(&record.recipe_name)
+                .and_then(|recipe| recipe.project_name.clone())
+            {
+                return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
+                    message: Some(crate::state::recipe_already_in_project_message(
+                        &record.recipe_name,
+                        &owner,
+                    )),
+                })
+                .into());
+            }
+            // A create is a growth site a caller drives, so the store has a ceiling and
+            // the create past it is refused rather than inserted.
+            if store.projects.len() >= crate::state::MAX_PROJECTS {
+                return Err(CreateProjectErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "A service quota is exceeded: this account already holds the \
+                             maximum of {} projects.",
+                            crate::state::MAX_PROJECTS
+                        )),
+                    },
+                )
+                .into());
+            }
+            // Creating the project OPENS an interactive session over the dataset's rows, so
+            // the object that dataset is defined over has to be fetchable — as the project's
+            // own role — before the project can exist. The address is read off the stored
+            // dataset here and the fetch is awaited below with NO store guard held
+            // (`crate::state::project_dataset_object`), exactly as the role's trust policy is
+            // read above.
+            store
+                .datasets
+                .get(&record.dataset_name)
+                .and_then(|dataset| {
+                    crate::state::project_dataset_object::object_location(&dataset.input).cloned()
+                })
+        };
+        if let Some(location) = object_location {
+            if let Some(message) = crate::state::project_dataset_object::object_read_refusal(
+                ctx,
+                &input.role_arn,
+                &location,
+            )
+            .await
+            {
+                return Err(CreateProjectErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into());
+            }
+        }
+
         let mut store = state.lock();
-        // A project acts upon the dataset it names and develops the recipe it names, so
-        // both have to already exist (model: "The name of an existing dataset to
-        // associate this project with" / "The name of an existing recipe to associate
-        // with the project"). `ResourceNotFoundException` is not an error this
-        // operation models (model: `ConflictException`, `ServiceQuotaExceededException`,
-        // `ValidationException`), so a name that resolves to nothing is a bad input.
-        if !store.datasets.contains_key(&record.dataset_name) {
-            return Err(CreateProjectErrorModeled::ValidationException(ValidationException {
-                message: Some(format!(
-                    "DatasetName names a dataset that does not exist: {}",
-                    record.dataset_name
-                )),
-            })
-            .into());
-        }
-        if !store.recipes.contains_key(&record.recipe_name) {
-            return Err(CreateProjectErrorModeled::ValidationException(ValidationException {
-                message: Some(format!(
-                    "RecipeName names a recipe that does not exist: {}",
-                    record.recipe_name
-                )),
-            })
-            .into());
-        }
+        // The guard was released for that fetch, so the uniqueness of the name is settled
+        // again before the record is inserted: another create of the same name may have
+        // landed while this one was reading the object.
         if store.projects.contains_key(&input.name) {
             return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
                 message: Some(crate::state::already_exists_message("Project", &input.name)),
             })
             .into());
         }
-        // A recipe is developed in ONE project (model: `Recipe$ProjectName` is a single
-        // name, "The name of the project that the recipe is associated with"), so a
-        // recipe another project already develops cannot be taken over by this one:
-        // re-pointing it would leave the first project naming a recipe that reports
-        // somebody else. That is the inconsistent state `ConflictException` is the
-        // modelled answer for, and DataBrew words this refusal with its own sentence
-        // naming the single project that holds the recipe.
-        if let Some(owner) = store
-            .recipes
-            .get(&record.recipe_name)
-            .and_then(|recipe| recipe.project_name.clone())
-        {
-            return Err(CreateProjectErrorModeled::ConflictException(ConflictException {
-                message: Some(crate::state::recipe_already_in_project_message(
-                    &record.recipe_name,
-                    &owner,
-                )),
-            })
-            .into());
-        }
-        // A create is a growth site a caller drives, so the store has a ceiling and
-        // the create past it is refused rather than inserted.
-        if store.projects.len() >= crate::state::MAX_PROJECTS {
-            return Err(CreateProjectErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "A service quota is exceeded: this account already holds the maximum of {} projects.",
-                        crate::state::MAX_PROJECTS
-                    )),
-                },
-            )
-            .into());
-        }
-
         // The recipe this project develops is attached to it, which is what makes a
         // recipe report the project it belongs to (model: `Recipe$ProjectName` — "The
         // name of the project that the recipe is associated with").

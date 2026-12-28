@@ -166,7 +166,10 @@ async fn create_with_tags(
 
 /// `request` with the `Authorization` header an SDK client's signer writes, derived under
 /// `key` for CloudFront in [`SIGNING_REGION`].
-fn signed_request(
+///
+/// `pub(crate)` so every suite that sends a call to a VERIFYING emulator signs it the one way
+/// ([`crate::edge_standard_logging_wherever_the_log_bucket_lives`] drives the same emulator).
+pub(crate) fn signed_request(
     mut request: ::http::Request<Vec<u8>>,
     key: &(String, String),
 ) -> ::http::Request<Vec<u8>> {

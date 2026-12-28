@@ -76,7 +76,9 @@ pub fn published_endpoint_addresses(
     // opened the listener, and a value nothing published is a name this reading knows nothing
     // about rather than an address it may answer.
     let answering = published?.answering_service(authority)?;
-    if let Some(private) = private_endpoint_addresses(resources, vpc_id, region, &answering) {
+    if let Some(private) =
+        private_endpoint_addresses(resources, vpc_id, region, &answering, authority)
+    {
         return Some(private);
     }
     Some(vec![served_address(authority)?])
@@ -85,10 +87,12 @@ pub fn published_endpoint_addresses(
 /// The addresses the INTERFACE VPC ENDPOINT that privatises `service` in `vpc_id` answers on, and
 /// `None` where that VPC holds no such endpoint in service.
 ///
-/// Asked by the service's own default public DNS name in the Region
-/// ([`crate::data_plane_addressing::partition_service_endpoint_host`]), because that is the name a
-/// private hosted zone of such an endpoint holds a record set for
-/// (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — so the answer comes from the service that owns
+/// Asked by the name the record POINTS AT, then by the service's own default public DNS name in
+/// the Region ([`crate::data_plane_addressing::partition_service_endpoint_host`]) and then by that
+/// name's WILDCARD form, because those are the names a private hosted zone of such an endpoint
+/// holds a record set for (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — a service that answers
+/// each of its resources at a host of its own publishes the wildcard those hosts fall under, and
+/// the published endpoint is one of them. So the answer comes from the service that owns
 /// the endpoint and its interfaces rather than from a reading of the endpoints held here. An
 /// endpoint whose interfaces hold no address of the family that register carries answers no
 /// address, which is not a privatised endpoint for the client asking.
@@ -97,10 +101,24 @@ fn private_endpoint_addresses(
     vpc_id: &str,
     region: &str,
     service: &str,
+    authority: &str,
 ) -> Option<Vec<IpAddr>> {
+    let resources = resources?;
     let intercepted =
         crate::data_plane_addressing::partition_service_endpoint_host(service, region);
-    let InVpcNameAnswer::Addresses(addresses) = resources?.answer(vpc_id, &intercepted)? else {
+    // The ASKED name first: a service that answers every resource of it at a host of its own
+    // publishes the WILDCARD those hosts fall under, so the name a record points at is itself a
+    // name such an endpoint's private hosted zone holds. Then the service's own default public
+    // DNS name, the one a service publishing a single name is intercepted on — and then that
+    // name's WILDCARD form, which is the name a service of the first kind publishes and the
+    // endpoint intercepts, a wildcard standing for the names BELOW a domain rather than for the
+    // domain itself.
+    let host = crate::data_plane_addressing::host_only(authority);
+    let answered = resources
+        .answer(vpc_id, host)
+        .or_else(|| resources.answer(vpc_id, &intercepted))
+        .or_else(|| resources.answer(vpc_id, &format!("*.{intercepted}")))?;
+    let InVpcNameAnswer::Addresses(addresses) = answered else {
         return None;
     };
     let addresses: Vec<IpAddr> = addresses.into_iter().map(IpAddr::V4).collect();

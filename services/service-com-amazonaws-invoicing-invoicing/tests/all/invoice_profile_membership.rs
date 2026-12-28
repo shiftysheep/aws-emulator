@@ -10,18 +10,18 @@
 //! read, and every other account id refuses the request WHOLE with the modelled
 //! 403 `AccessDeniedException` naming that account.
 //!
-//! The ids the requester may read are the account the request is authenticated for — which is
-//! inside its own organization whatever this service holds, no operation of this model linking
-//! it there — plus the
-//! accounts a stored configuration LINKS into that organization. An
+//! The ids the requester may read are the accounts a stored configuration LINKS into its
+//! organization, and those alone. The account the request is authenticated for is that
+//! organization's MANAGEMENT account, which is no LINKED account of it, so the identity grants
+//! nothing: that id waits for a configuration exactly like any other. An
 //! id outside that set is refused.
 //!
 //! The table below spans every arrangement this service's state can take around one
 //! account id — named nowhere, named as an invoice unit's `InvoiceReceiver`, as an entry
 //! of a rule's `LinkedAccounts` (sole or one of several, current or superseded), named
 //! only by a unit that was deleted again, and named only as a `BillSourceAccounts` entry
-//! — applied BOTH to the requester's own account, which the arrangement cannot take away, and
-//! to an ordinary account id, whose membership the arrangement alone decides, and each
+//! — applied BOTH to the requester's own account and
+//! to an ordinary account id, the arrangement alone deciding either one's membership, and each
 //! arrangement is probed with every account the case knows about plus the batch shapes a
 //! request takes.
 
@@ -166,9 +166,8 @@ async fn create_unit(
 
 /// Every way this service's state can name an account id, as the rows of the table
 /// below. The arrangement is applied to ONE `subject` account, so each row is driven
-/// twice: once with the requester's own account as the subject, which stays readable whatever
-/// the arrangement does, and once with an ordinary account id, whose membership the
-/// arrangement alone decides.
+/// twice: once with the requester's own account as the subject and once with an ordinary
+/// account id, the arrangement alone deciding either one's membership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arrangement {
     /// No invoice units at all — the organization as a fresh emulator holds it, which
@@ -358,8 +357,9 @@ async fn assert_refused(
 }
 
 /// A profile is reported for exactly the accounts the requester may be answered for: the
-/// account it authenticates as, plus the accounts this service's state links into
-/// its organization. Every other account id is refused with the modelled 403 naming it.
+/// accounts this service's state links into its organization, and those alone. Every other
+/// account id — the one the request is authenticated for included, until a configuration links
+/// it — is refused with the modelled 403 naming it.
 #[tokio::test]
 async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read() {
     let arrangements = [
@@ -373,8 +373,8 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
         Arrangement::AsBillSourceAccountOnly,
     ];
     // The SAME arrangement applied to the requester's own account and to an ordinary
-    // account id: the ordinary one is readable only where the arrangement links it, while the
-    // identity admits its own account of its own accord.
+    // account id: each is readable only where the arrangement links it, the identity admitting
+    // no account of its own.
     let subjects = [
         ("the requester's own account", management_account().to_string()),
         ("an ordinary account id", account(11)),
@@ -385,10 +385,9 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
             let label = format!("{arrangement:?} for {subject_label}");
             let router = emulator();
             let membership = arrange(&router, arrangement, subject).await;
-            // What the requester may READ: the account it authenticates as, plus the accounts
-            // the arrangement linked into the organization.
-            let subject_is_readable =
-                membership.subject_is_linked || subject == management_account();
+            // What the requester may READ: the accounts the arrangement linked into the
+            // organization, and nothing else.
+            let subject_is_readable = membership.subject_is_linked;
             let bystander_is_readable = membership.bystander_is_linked;
 
             if subject_is_readable {
@@ -454,21 +453,22 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
 
 /// The refusal is a READ that changes nothing: an account refused once is refused
 /// identically afterwards, and a later create that names it makes it readable — so
-/// membership tracks state for every account id but the one the request is signed for, which
-/// is readable throughout.
+/// membership tracks state for every account id, the one the request is signed for
+/// included.
 #[tokio::test]
 async fn membership_follows_state_and_a_refusal_changes_nothing() {
     let router = emulator();
     let own = management_account().to_string();
     let outsider = account(7);
 
-    // Nothing in state at all: the requester's own account is answered before any
-    // configuration names it, and an id of another organization is refused twice over
-    // identically.
-    assert_reported(
+    // Nothing in state at all: the organization links no account, so the requester's own
+    // account is refused before a configuration names it, and an id of another organization
+    // is refused twice over identically.
+    assert_refused(
         &router,
         "bare organization, the requester's own account",
         std::slice::from_ref(&own),
+        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&outsider)).await;
@@ -499,8 +499,8 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
     )
     .await;
 
-    // The requester's OWN account is answered after a create names it as well: a configuration
-    // adds nothing to what the identity already admits.
+    // The requester's OWN account is answered once a create names it as a linked account, and
+    // not before: the configuration is the whole of what admits it.
     create_unit(
         &router,
         "names-own-account",
@@ -527,22 +527,21 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
     );
 }
 
-/// The self-read a client performs before any configuration exists, and the refusal of an
-/// account outside the organization beside it.
+/// The FIRST call a client performs against a BARE service, and what a first configuration
+/// changes about it.
 ///
-/// Driven over a BARE service — no invoice unit, no rule, nothing that could name an
-/// account — because that is where the rule bites: the account the request is
-/// authenticated for is inside the organization the read is scoped to whatever this service
-/// holds, so a client's first call is answered, while a call about any other
-/// well-formed account id of that same bare service is refused by name, whatever position the
-/// id takes
-/// in the request and however many ids travel beside it.
+/// Driven over a service holding no invoice unit, no rule, nothing that could name an
+/// account — because that is where the rule bites: an organization that links no account owes
+/// a profile for none, the account the request is authenticated for included, so a client's
+/// first call is refused by name whatever position that id takes in the request and however
+/// many ids travel beside it — and a configuration linking it is what turns that very same
+/// call into an answer.
 #[tokio::test]
-async fn the_signed_for_account_is_answered_before_any_configuration_exists() {
+async fn a_bare_service_links_no_account_and_answers_for_none() {
     // Account ids of the modelled `AccountIdString` form (`@pattern ^\d{12}$`), none of
-    // them the requester's own: each must be refused by a bare service. The forms span
-    // the shape's range — all nines, a leading zero, and ids differing from the
-    // requester's own in one digit at either end.
+    // them the requester's own: each must be refused by a bare service, as must the
+    // requester's own id beside them. The forms span the shape's range — all nines, a
+    // leading zero, and ids differing from the requester's own in one digit at either end.
     let outsiders = [
         "999999999999",
         "012345678901",
@@ -553,47 +552,58 @@ async fn the_signed_for_account_is_answered_before_any_configuration_exists() {
 
     {
         let router = emulator();
-        assert_reported(&router, "bare service, own account only", std::slice::from_ref(&own))
-            .await;
-        // A repeat of the same id is admitted (`AccountIdList` is not `@uniqueItems`) and is
-        // answered with one profile for that account.
-        let (status, body) = batch_get(&router, &[own.clone(), own.clone()]).await;
-        assert_eq!(
-            status, 200,
-            "case bare service, own account repeated: expected HTTP 200, got {status} {body}"
-        );
-        assert_eq!(
-            reported_accounts(&body),
-            vec![own.clone()],
-            "case bare service, own account repeated: expected one profile, got {body}"
-        );
+        // The requester's own id alone, and repeated — which `AccountIdList` admits (not
+        // `@uniqueItems`) — is refused by a bare service: nothing links it.
+        for batch in [vec![own.clone()], vec![own.clone(), own.clone()]] {
+            assert_refused(&router, "bare service, own account only", &batch, &own).await;
+        }
     }
 
     for outsider in outsiders {
         let router = emulator();
         // Alone, first, last, and surrounded by the requester's own id: the batch is
         // refused whole and names the FIRST id in request order the requester may not
-        // read — the outside id in every shape, a bare service linking none of them while the
-        // requester's own id needs no link.
-        for batch in [
-            vec![outsider.to_string()],
-            vec![outsider.to_string(), own.clone()],
-            vec![own.clone(), outsider.to_string()],
-            vec![own.clone(), outsider.to_string(), own.clone()],
+        // read — a bare service linking none of them, the requester's own id no more than
+        // the outside one.
+        for (batch, refused) in [
+            (vec![outsider.to_string()], outsider.to_string()),
+            (vec![outsider.to_string(), own.clone()], outsider.to_string()),
+            (vec![own.clone(), outsider.to_string()], own.clone()),
+            (
+                vec![own.clone(), outsider.to_string(), own.clone()],
+                own.clone(),
+            ),
         ] {
             assert_refused(
                 &router,
                 &format!("bare service, outsider {outsider}"),
                 &batch,
-                outsider,
+                &refused,
             )
             .await;
         }
-        // And the self-read answers after those refusals exactly as before them.
+
+        // A configuration that links the requester's own id is what admits it; the outside id
+        // of this row is refused still, and refuses the batch it travels in.
+        create_unit(
+            &router,
+            "links-the-own-account",
+            &account(5),
+            std::slice::from_ref(&own),
+            &[],
+        )
+        .await;
         assert_reported(
             &router,
-            &format!("bare service after refusing {outsider}"),
+            &format!("after a create links the own account, beside {outsider}"),
             std::slice::from_ref(&own),
+        )
+        .await;
+        assert_refused(
+            &router,
+            &format!("after a create links the own account, outsider {outsider}"),
+            &[own.clone(), outsider.to_string()],
+            outsider,
         )
         .await;
     }

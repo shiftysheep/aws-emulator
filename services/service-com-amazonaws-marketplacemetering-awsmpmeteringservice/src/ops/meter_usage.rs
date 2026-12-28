@@ -465,13 +465,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //   of its own, however much the hour it reports already holds.
         //
         // What is written is stored at the instant it reports under either regime, and this
-        // lookup searches the hour that instant falls in: the index answers a LATER call
-        // that carries no token, and such a call may report an hour only where nothing has
-        // metered it yet. A second write into an hour the index already holds — which only
-        // the token regime can make — leaves the entry for its own instant naming the record
-        // that instant was first metered with ("You can't modify values after they're
-        // recorded"), so a token the ledger has forgotten re-reports its usage without
-        // repointing what the once-per-hour rule answers.
+        // lookup rounds that instant down to the hour it falls in: the index answers a LATER
+        // call that carries no token, and such a call may report an hour only where nothing
+        // has metered it yet. A second write into an hour the index already holds — which
+        // only the token regime can make — leaves the hour's entry naming the record that
+        // hour was FIRST metered with ("You can't modify values after they're recorded"),
+        // wherever in the hour that second record's instant falls, so a token the ledger has
+        // forgotten re-reports its usage without repointing what the once-per-hour rule
+        // answers.
         let already_metered = if input.client_token.is_some() {
             None
         } else {

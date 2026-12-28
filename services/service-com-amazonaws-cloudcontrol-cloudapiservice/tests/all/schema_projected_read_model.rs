@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use super::emulator::{code, message, Emulator};
 
 /// The type whose resources live in the CloudWatch Logs service's own store, and whose reader
-/// answers a field this type's schema declares no property for.
+/// answers fields this type's schema declares no property for.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The type whose resources live in the Systems Manager service's own store.
@@ -46,7 +46,7 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 ///
 /// Catalog source: the `properties` object of that type's resource provider schema, as
 /// CloudFormation publishes it (`DescribeType`) — its identity, the class every group carries,
-/// its one read-only ARN, and the four properties the type's read handler reports whether or
+/// its two read-only ARNs, and the four properties the type's read handler reports whether or
 /// not anything set them. The rest of that object — `KmsKeyId`, `Tags` and `RetentionInDays`
 /// ([`LOG_GROUP_PROPERTIES`]) — a group under none of them does not carry, so they are absent
 /// from a plain group's model rather than from the schema.
@@ -56,14 +56,18 @@ const PLAIN_GROUP_PROPERTIES: &[&str] = &[
     "DataProtectionPolicy",
     "DeletionProtectionEnabled",
     "FieldIndexPolicies",
+    "LogGroupArn",
     "LogGroupClass",
     "LogGroupName",
 ];
 
-/// The member `logs:DescribeLogGroups` answers beside a group's `arn`: the same ARN without
-/// the trailing `:*` that reader scopes a group's events with. The type's schema declares no
-/// property of this name, so no resource model may carry it.
-const UNDECLARED_PROPERTY: &str = "LogGroupArn";
+/// A member `logs:DescribeLogGroups` answers for a group that this type's schema declares no
+/// property of: how much the group holds, which that reader measures and no resource model of
+/// the type carries.
+const UNDECLARED_PROPERTY: &str = "StoredBytes";
+
+/// That member, as the owning service's own reader spells it.
+const UNDECLARED_READER_MEMBER: &str = "storedBytes";
 
 /// The keys `model` carries, sorted, so a case can name them in its own assertion.
 fn keys(model: &Value) -> Vec<String> {
@@ -96,7 +100,7 @@ struct Projected {
     declared: &'static [&'static str],
 }
 
-/// `AWS::Logs::LogGroup`'s schema properties: the seven a plain group reports
+/// `AWS::Logs::LogGroup`'s schema properties: the eight a plain group reports
 /// ([`PLAIN_GROUP_PROPERTIES`]) and the three a group carries only where something set them.
 const LOG_GROUP_PROPERTIES: &[&str] = &[
     "Arn",
@@ -105,6 +109,7 @@ const LOG_GROUP_PROPERTIES: &[&str] = &[
     "DeletionProtectionEnabled",
     "FieldIndexPolicies",
     "KmsKeyId",
+    "LogGroupArn",
     "LogGroupClass",
     "LogGroupName",
     "RetentionInDays",
@@ -229,7 +234,7 @@ async fn a_read_back_model_carries_only_properties_the_types_schema_declares() {
 #[tokio::test]
 async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type() {
     let emulator = Emulator::with_cloudwatch_logs();
-    let name = "projected-arn-spellings";
+    let name = "projected-reader-fields";
     let identifier = emulator
         .provision(LOG_GROUP, &json!({ "LogGroupName": name }))
         .await;
@@ -241,13 +246,13 @@ async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type()
         .await;
     let entry = described["logGroups"][0].clone();
     assert!(
-        entry["logGroupArn"].as_str().is_some_and(|arn| arn.starts_with("arn:")),
+        entry[UNDECLARED_READER_MEMBER].as_i64().is_some(),
         "the owning service's reader must answer the field this type declares no property \
          for, got {described:?}"
     );
 
-    // The resource model carries the one ARN the schema declares and not that second
-    // spelling, and nothing else beyond the schema's properties.
+    // The resource model carries exactly the schema's properties and nothing beyond them —
+    // which includes BOTH ARN spellings that reader answers, each the property of that name.
     let model = emulator.properties(LOG_GROUP, &identifier).await;
     let reported = keys(&model);
     let expected: Vec<String> = PLAIN_GROUP_PROPERTIES
@@ -258,22 +263,25 @@ async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type()
         reported, expected,
         "expected exactly the schema's properties {expected:?}, got {reported:?}"
     );
-    assert!(
-        model["Arn"].as_str().is_some_and(|arn| arn.ends_with(":*")),
-        "the read-only ARN the schema declares must be the one the owning service scopes a \
-         group's events with, got {model:?}"
+    assert_eq!(
+        model["Arn"].as_str(),
+        entry["arn"].as_str(),
+        "the read-only ARN the schema declares must be the one the owning service's reader \
+         answers, got {model:?} against {entry:?}"
+    );
+    assert_eq!(
+        model["LogGroupArn"].as_str(),
+        entry["logGroupArn"].as_str(),
+        "the second read-only ARN the schema declares must be the one the owning service's \
+         reader answers, got {model:?} against {entry:?}"
     );
 
-    // And a request that NAMES it is refused as a key the type does not permit, on both planes
-    // that submit a resource model: the desired state of a create and the model a patch leaves
-    // behind.
+    // And a request that NAMES the undeclared field is refused as a key the type does not
+    // permit, on both planes that submit a resource model: the desired state of a create and
+    // the model a patch leaves behind.
     let extraneous =
         format!("Model validation failed (#: extraneous key [{UNDECLARED_PROPERTY}] is not permitted)");
-    let group_arn = model["Arn"]
-        .as_str()
-        .unwrap_or_default()
-        .trim_end_matches(":*")
-        .to_string();
+    let measured = entry[UNDECLARED_READER_MEMBER].clone();
     let answers = [
         (
             "a desired state naming it",
@@ -281,8 +289,8 @@ async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type()
                 .create(
                     LOG_GROUP,
                     &json!({
-                        "LogGroupName": "projected-arn-refused",
-                        UNDECLARED_PROPERTY: group_arn.clone(),
+                        "LogGroupName": "projected-field-refused",
+                        UNDECLARED_PROPERTY: measured.clone(),
                     }),
                     None,
                 )
@@ -297,7 +305,7 @@ async fn a_field_the_owning_services_reader_answers_is_no_property_of_the_type()
                     &json!([{
                         "op": "add",
                         "path": format!("/{UNDECLARED_PROPERTY}"),
-                        "value": group_arn.clone(),
+                        "value": measured.clone(),
                     }]),
                     None,
                 )

@@ -25,7 +25,7 @@
 //! * an `Action` it names is no action the policy language can read, or is performed on no
 //!   resource TYPE any resource that statement names is of
 //!   ([`crate::state::policy_action_fault`]) — the `<Detail>` of that refusal names the
-//!   action and the statement;
+//!   offending action, and for the applicability clause the statement it was named in;
 //! * a `Resource` it names is no resource of this service
 //!   ([`crate::state::policy_resource_fault`]), or is a general purpose bucket or object
 //!   resource of a bucket OTHER than the one the document is being attached to
@@ -365,9 +365,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // objects — grants nothing, and neither does an action spelled in a way the service
         // publishes no action under. S3 refuses such a document rather than storing a grant
         // that cannot work ([`crate::state::policy_action_fault`] is the one reading of both,
-        // over every statement of the document), and the `<Detail>` of the refusal names the
-        // action and the statement the caller has to change. Judged before the store is read,
-        // so the policy the bucket already carries is left exactly as it was.
+        // over every statement of the document), and where that class of refusal carries a
+        // `<Detail>` it names the action and the statement the caller has to change
+        // ([`crate::state::PolicyActionFault::detail`] carries which does). Judged before the
+        // store is read, so the policy the bucket already carries is left exactly as it was.
         if let Some(fault) = crate::state::policy_action_fault(&input.policy) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
@@ -380,13 +381,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A statement's `Resource` names the resources its grant covers, and a resource is
         // named by its ARN ([`crate::state::policy_resource_fault`] adds this service's half
         // of that reading to the shared one). A value that is no resource of this service
-        // names nothing a bucket policy could grant on, so the document is refused.
-        if crate::state::policy_resource_fault(&input.policy).is_some() {
+        // names nothing a bucket policy could grant on, so the document is refused — with the
+        // offending value in the `<Detail>` of the same document, because the sentence states
+        // the condition alone and the value is the whole of what says which resource the caller
+        // has to change (the member such a refusal carries the offending token in, exactly as
+        // the invalid-action refusal above carries the action).
+        if let Some(resource) = crate::state::policy_resource_fault(&input.policy) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 crate::state::INVALID_RESOURCE_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::Detail(resource)));
         }
 
         // And a bucket policy governs the BUCKET it is attached to, so those resources are
@@ -394,14 +400,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN grants nothing on the bucket being configured, which is the same condition and
         // the same sentence as above ([`crate::state::policy_resource_outside_bucket`] carries
         // which values are judged — the forms that address a bucket through an access point or
-        // an Outposts bucket are not among them). Judged before the store is read, so the
-        // policy the bucket already carries is left exactly as it was.
-        if crate::state::policy_resource_outside_bucket(&input.policy, &input.bucket).is_some() {
+        // an Outposts bucket are not among them), naming the offending value the same way.
+        // Judged before the store is read, so the policy the bucket already carries is left
+        // exactly as it was.
+        if let Some(resource) =
+            crate::state::policy_resource_outside_bucket(&input.policy, &input.bucket)
+        {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 crate::state::INVALID_RESOURCE_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::Detail(resource)));
         }
 
         // A statement holds its grant under CONDITION KEYS, and a key of this service's own
@@ -409,14 +419,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::policy_condition_key_fault`] is that reading, over every statement
         // of the document): a clause written over a key S3 has none of is a clause no request
         // can ever satisfy, so the statement grants — or refuses — nothing, and S3 refuses the
-        // document rather than storing a condition that cannot work. A key of another
-        // namespace is not this reading's question.
-        if crate::state::policy_condition_key_fault(&input.policy).is_some() {
+        // document rather than storing a condition that cannot work, with the offending key in
+        // the `<Detail>` beside the sentence — which states the condition alone — the way the
+        // invalid action and the invalid resource above are named. A key of another namespace is
+        // not this reading's question.
+        if let Some(key) = crate::state::policy_condition_key_fault(&input.policy) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_POLICY_CODE,
                 400,
                 crate::state::INVALID_CONDITION_KEY_MESSAGE,
-            ));
+            )
+            .naming(crate::scaffolded::ErrorDetail::Detail(key)));
         }
 
         // A resource-based policy states WHO it grants to: every value is written in a form

@@ -190,6 +190,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let key = crate::state::entity_key(&input.auto_ml_job_name);
+
+        // ONE reading of the clock for this whole read: the publication the stage of the work
+        // that writes the job's output owes and the move out of `InProgress` the clock owes
+        // fall due at the same instant, so deciding them against two readings would let a read
+        // that straddles that instant report a finished job whose artifacts are not in Amazon
+        // S3 yet.
+        let now = ::std::time::SystemTime::now();
+
+        // Before the job is read: the appearance of the output its run produced, when the
+        // stage of the work that writes it is already due. The objects were owed at this
+        // instant whether or not anybody described the job, so writing them changes nothing a
+        // caller could not have observed by waiting — and it is what makes them present for
+        // the read that reports them. A job with nothing held, one whose stage is not due yet,
+        // and one whose run a stop abandoned are each left exactly as they were found.
+        crate::state::publish_due_auto_ml_output(
+            &*self.engine,
+            ctx.callback(),
+            &crate::state::request_region(ctx),
+            now,
+            &key,
+        )
+        .await;
+
         let mut store = state.lock();
         let Some(job) = store.auto_ml_jobs_v2.get_mut(&key) else {
             return Err(DescribeAutoMLJobV2ErrorModeled::ResourceNotFound(ResourceNotFound {
@@ -202,8 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The only write a reporting call makes: the transition the clock already owed.
         // It was due at the stored instant whether or not anybody described the job, so
-        // a poller terminates and no caller's read changes the outcome.
-        let settled = job.settle_status(::std::time::SystemTime::now());
+        // a poller terminates and no caller's read changes the outcome. Settled at the same
+        // instant the publication above was decided against, so the job's artifacts and the
+        // objects they name are reported together.
+        let settled = job.settle_status(now);
         let job_arn = job.arn.clone();
         // What the job's own RUN produced, once the clock has materialised its terminal
         // status: the candidate the objective metric picked, the notebooks the run wrote and

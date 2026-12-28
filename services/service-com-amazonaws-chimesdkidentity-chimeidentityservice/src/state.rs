@@ -95,9 +95,8 @@ pub use page_token::{
 };
 
 pub use unresolved_arn::{
-    unresolved_arn_decision, unresolved_arn_refusal, unresolved_bot_decision, unresolved_refusal,
-    AddressedResource, UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE,
-    NOT_FOUND_CODE,
+    unresolved_arn_refusal, unresolved_bot_decision, unresolved_refusal, AddressedResource,
+    UnresolvedClass, UnresolvedDecision, UnresolvedRefusal, FORBIDDEN_CODE, NOT_FOUND_CODE,
 };
 
 pub use user_expiration::{

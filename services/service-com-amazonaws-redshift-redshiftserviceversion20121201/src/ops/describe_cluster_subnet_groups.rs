@@ -207,12 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // Refuse before doing any work: a name that names no group is answered
-        // without walking the store. The stored name is the folded form, so the
-        // caller's spelling is folded once here and reused by the filter below.
-        let wanted = input
-            .cluster_subnet_group_name
-            .as_deref()
-            .map(st::normalized_subnet_group_name);
+        // without walking the store. A group's name is resolved without regard to
+        // case, so the caller's spelling selects the group it names whatever case
+        // it carries.
+        let wanted = input.cluster_subnet_group_name.as_deref();
         if let Some(requested) = input.cluster_subnet_group_name.as_deref() {
             if store.subnet_group(requested).is_none() {
                 return Err(
@@ -235,8 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .subnet_groups
             .iter()
             .filter(|group| {
-                wanted.as_deref().is_none_or(|folded| {
-                    group.cluster_subnet_group_name.as_deref() == Some(folded)
+                wanted.is_none_or(|requested| {
+                    group
+                        .cluster_subnet_group_name
+                        .as_deref()
+                        .is_some_and(|stored| stored.eq_ignore_ascii_case(requested))
                 }) && st::tags_match(
                     group.tags.as_deref().unwrap_or_default(),
                     input.tag_keys.as_deref(),

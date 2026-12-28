@@ -296,17 +296,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             == crate::state::PresentedCertificate::Unpresentable)
             .then_some(crate::state::UNUSABLE_VIEWER_CERTIFICATE_MESSAGE);
 
-        // As on the create: a call that asks CloudFront to OBTAIN a certificate is judged on the
-        // certificate it NAMED first, before anything is read of the domains.
-        if input.managed_certificate_request.is_some() {
-            if let Some(message) = unusable_certificate {
-                return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(
-                    InvalidArgument {
-                        message: Some(message.to_string()),
-                    },
-                )
-                .into());
-            }
+        // As on the create: a certificate CloudFront cannot present is refused on its own
+        // account, before anything is read of the domains, whatever else the call asks for.
+        if let Some(message) = unusable_certificate {
+            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(
+                InvalidArgument {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
         }
 
         // WHICH web ACL a customization names is RESOLVED against WAF before this service's
@@ -340,6 +338,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let current_etag = tenant.etag.clone();
         let held_domains = tenant.domain_names();
+        // Whether the tenant ALREADY holds a certificate of its own — one its customizations
+        // name, or the CloudFront managed one an earlier request minted for it — which an
+        // update that states no customizations leaves exactly where it stands
+        // ([`crate::state::unproven_domain_refusal`]).
+        let held_certificate = tenant.customization_certificate_arn().is_some()
+            || tenant.managed_certificate.is_some();
         let current_connection_group_id = tenant.connection_group_id.clone();
         let current_distribution_id = tenant.distribution_id.clone();
         let current_parameters = tenant.parameters.clone();
@@ -386,8 +390,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // marked as required in the multi-tenant distribution" is checked against the
         // definitions that distribution really carries, so the rule follows the stored
         // record rather than the request.
-        // The parameter refusal, read while the distribution record is in hand.
-        let parameters_refusal = {
+        // The parameter refusal, read while the distribution record is in hand, beside the one
+        // other fact of that record the rules below read.
+        let (parameters_refusal, distribution_names_certificate) = {
             let Some(distribution) = store.distribution(&effective_distribution_id) else {
                 return Err(UpdateDistributionTenantErrorModeled::EntityNotFound(
                     crate::state::distribution_not_found(),
@@ -418,13 +423,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // Whether the distribution the tenant ends up under carries a custom certificate
+            // of its own: a tenant that names none of its own serves its viewers under the
+            // distribution's ([`crate::state::unproven_domain_refusal`]).
+            let names_certificate = crate::state::names_custom_certificate(
+                distribution.config.viewer_certificate.as_ref(),
+            );
             let definitions = distribution
                 .config
                 .tenant_config
                 .as_ref()
                 .and_then(|config| config.parameter_definitions.as_deref())
                 .unwrap_or_default();
-            crate::state::parameter_refusal(definitions, &effective_parameters)
+            (
+                crate::state::parameter_refusal(definitions, &effective_parameters),
+                names_certificate,
+            )
         };
         if let Some(refusal) = parameters_refusal {
             return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(refusal).into());
@@ -502,23 +516,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unproven_domain(newly_bound.iter().copied())
                 .is_some()
         {
-            let refusal = if presented_certificate.is_presentable() {
-                crate::state::unvalidated_domain()
-            } else {
-                crate::state::invalid_domain_name()
-            };
-            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(refusal).into());
-        }
-
-        // The certificate the call NAMED, judged on its own where the call asked CloudFront to
-        // obtain none (the other path judged it before the store was locked), exactly as the
-        // create judges it: a tenant cannot be left naming a certificate its viewers could never
-        // be served under. An update stating no customizations of its own names none and leaves
-        // the tenant's certificate as it stands.
-        if let Some(message) = unusable_certificate {
-            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(InvalidArgument {
-                message: Some(message.to_string()),
-            })
+            // What this tenant brings for the names it claims: the certificate this update
+            // names, the one the tenant already holds where it names none, or the one its
+            // distribution carries.
+            let brings_a_certificate = distribution_names_certificate
+                || crate::state::customizations_name_a_certificate(input.customizations.as_ref())
+                || (input.customizations.is_none() && held_certificate);
+            return Err(UpdateDistributionTenantErrorModeled::InvalidArgument(
+                crate::state::unproven_domain_refusal(presented_certificate, brings_a_certificate),
+            )
             .into());
         }
 

@@ -187,13 +187,14 @@ fn error_message(answer: &Answer) -> Option<String> {
 }
 
 /// A manifest a push can store with no layer upload behind it: a schema-2 image manifest
-/// that declares no filesystem layer and no configuration blob, so the repository is
-/// missing none of the blobs it references.
+/// that declares no filesystem layer blob and no configuration blob, so the repository is
+/// missing none of the blobs it references. An image has to have at least one layer
+/// (`PutImage`), and this descriptor declares one while naming no blob.
 fn manifest(marker: &str) -> String {
     json!({
         "schemaVersion": 2,
         "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
-        "layers": [],
+        "layers": [{"size": 1}],
         "annotations": { "org.opencontainers.image.title": marker },
     })
     .to_string()

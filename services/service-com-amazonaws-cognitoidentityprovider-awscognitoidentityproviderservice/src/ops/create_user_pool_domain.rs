@@ -307,15 +307,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // writes to is borrowed mutably, and ahead of the pool's own
         // one-domain-per-kind rule below: a request repeating a name that
         // already exists is answered that the NAME is taken whatever else the
-        // pool it names holds. The sentence is the one fixed sentence of the
-        // already-taken-name class ([`crate::state::DOMAIN_ALREADY_EXISTS_MESSAGE`]),
-        // whichever pool holds the name — the pool this request names or another
-        // one — so it reports that the name is taken and discloses nothing about
-        // whose configuration holds it.
-        if guard.domain(&input.domain).is_some() {
-            return Err(invalid_parameter(
-                crate::state::DOMAIN_ALREADY_EXISTS_MESSAGE.to_string(),
-            ));
+        // pool it names holds. WHICH configuration holds the name is what the
+        // caller can act on, so it is what the sentence reports: the pool the
+        // request itself names already has that domain
+        // ([`crate::state::DOMAIN_ALREADY_EXISTS_MESSAGE`]), or the name is one
+        // another pool of this account is associated with
+        // ([`crate::state::DOMAIN_OF_ANOTHER_POOL_MESSAGE`], which discloses
+        // nothing about WHICH pool that is). Both are fixed text in full.
+        if let Some(stored) = guard.domain(&input.domain) {
+            let message = if stored.user_pool_id == input.user_pool_id {
+                crate::state::DOMAIN_ALREADY_EXISTS_MESSAGE
+            } else {
+                crate::state::DOMAIN_OF_ANOTHER_POOL_MESSAGE
+            };
+            return Err(invalid_parameter(message.to_string()));
         }
 
         // The record to store, built from the POOL it attaches to — its Region

@@ -248,6 +248,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdatePaymentManagerErrorModeled::ValidationException(refusal).into());
         }
 
+        // A change that names a customer managed key is conditioned on the same facts the
+        // create is: what KMS says that key is, and whether the authorities in force on it
+        // reach it for this caller and for the execution role the manager runs as — the
+        // role the request names, or the one the manager already runs as where it names
+        // none. Asked with no store of this service held, and before anything is written, so
+        // a refused change leaves the manager as it was
+        // (`crate::state::customer_managed_key`).
+        if let Some(kms_key_arn) = input.kms_key_arn.as_deref() {
+            let fenced = {
+                let store = state.lock();
+                store
+                    .payment_managers
+                    .get(&input.payment_manager_id)
+                    .map(|record| {
+                        (
+                            record.payment_manager_arn.clone(),
+                            input
+                                .role_arn
+                                .clone()
+                                .unwrap_or_else(|| record.role_arn.clone()),
+                        )
+                    })
+            };
+            if let Some((payment_manager_arn, role_arn)) = fenced {
+                let region = crate::state::request_region(ctx.parts());
+                if let Some(refusal) = crate::state::key_refusal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &crate::state::KeyRequest::new(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        kms_key_arn,
+                        &payment_manager_arn,
+                    )
+                    .with_context(crate::state::PAYMENTS_MANAGER_ARN_CONTEXT_KEY),
+                )
+                .await
+                {
+                    // WHICH class the payments plane answers a key it cannot use in is its
+                    // own — its recorded refusal is the access denial — but the SENTENCE is
+                    // the one the gate computed for what actually failed, so nothing states a
+                    // cause that did not occur (`CreatePaymentManager` words the same two
+                    // halves the same way).
+                    return Err(UpdatePaymentManagerErrorModeled::AccessDeniedException(
+                        AccessDeniedException {
+                            message: Some(refusal.message().to_string()),
+                        },
+                    )
+                    .into());
+                }
+                if let Some(refusal) = crate::state::key_refusal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    &crate::state::KeyRequest::new(
+                        crate::state::KMS_KEY_ARN_MEMBER,
+                        kms_key_arn,
+                        &payment_manager_arn,
+                    )
+                    .with_context(crate::state::PAYMENTS_MANAGER_ARN_CONTEXT_KEY)
+                    .for_operations(&[
+                        crate::state::GENERATE_DATA_KEY_OPERATION,
+                        crate::state::DECRYPT_OPERATION,
+                    ])
+                    .as_role_alone(&role_arn),
+                )
+                .await
+                {
+                    return Err(UpdatePaymentManagerErrorModeled::ValidationException(
+                        crate::state::key_validation(
+                            crate::state::KMS_KEY_ARN_MEMBER,
+                            refusal.message(),
+                        ),
+                    )
+                    .into());
+                }
+            }
+        }
+
         let mut store = state.lock();
 
         // A manager whose accepted deletion the clock has already made due is gone

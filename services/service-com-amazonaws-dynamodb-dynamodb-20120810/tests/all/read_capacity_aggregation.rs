@@ -5,19 +5,26 @@
 //!
 //! The rule pinned here:
 //!
-//! > what a read consumes is ONE rounding over the page it read — a read capacity unit per
-//! > started 4 KB of the SUMMED size of what the source held for the rows it evaluated,
-//! > never fewer than one unit, halved where the read is eventually consistent ("one read
-//! > capacity unit represents one strongly consistent read per second, or two eventually
-//! > consistent reads per second, for an item up to 4 KB" — the Developer Guide's
-//! > "Read/write capacity mode", over the aggregate size a `Query` or `Scan` is calculated
-//! > on). The figure is billed on the arm of the source that served the read: the secondary
-//! > index where the read named one, the table otherwise — and what the source HELD for a
-//! > row is what that row cost, which is the item itself on a table read and the entry an
-//! > index holds on an index read. On top of it, each item a local-index read had to go on
-//! > to the parent table for ("If any of the requested attributes are not projected into the
-//! > local secondary index, DynamoDB fetches each of these attributes from the parent table"
-//! > — `Query$Select`) is a read of that item in its own right, charged on the table's arm.
+//! > what a read consumes is ONE rounding over the rows it read IN ONE PARTITION of its
+//! > source — a read capacity unit per started 4 KB of their summed size, never fewer than
+//! > one unit, halved where the read is eventually consistent ("one read capacity unit
+//! > represents one strongly consistent read per second, or two eventually consistent reads
+//! > per second, for an item up to 4 KB" — the Developer Guide's "Read/write capacity
+//! > mode", over the aggregate size a `Query` or `Scan` is calculated on). A read that NAMES
+//! > a partition reads that one; a read that names none sweeps EVERY partition of the
+//! > source, and each of those reads is rounded on its own, so a partition the sweep found
+//! > nothing in still carries the unit a read takes at least. The figure is billed on the
+//! > arm of the source that served the read: the secondary index where the read named one,
+//! > the table otherwise — and what the source HELD for a row is what that row cost, which
+//! > is the item itself on a table read and the entry an index holds on an index read. On
+//! > top of it, each item a local-index read had to go on to the parent table for ("If any
+//! > of the requested attributes are not projected into the local secondary index, DynamoDB
+//! > fetches each of these attributes from the parent table" — `Query$Select`) is a read of
+//! > that item in its own right, charged on the table's arm. A page that PICKS UP where a
+//! > previous one stopped names the place it reads from ("the primary key of the first item
+//! > that this operation will evaluate" — `Scan$ExclusiveStartKey`), so it is one read of
+//! > that place: one rounding over everything it evaluated, like every other read that names
+//! > where it reads.
 //!
 //! The rows span what the rule generalises over: the reader (`Scan`, `Query`, the PartiQL
 //! `SELECT`), the source (the table, an all-projected local index, a keys-only global index,
@@ -51,6 +58,15 @@ const INCLUDE_LSI: &str = "by-rank-inc";
 /// item up to 4 KB" (the Developer Guide's "Read/write capacity mode").
 const READ_UNIT_BYTES: usize = 4 * 1024;
 
+/// How many partitions a source of this table is spread over: "tables with on-demand
+/// capacity are pre-warmed to serve up to 4,000 write request units and 12,000 read request
+/// units" (the Developer Guide's "On-demand capacity mode"), and one partition serves at
+/// most 3,000 read and 1,000 write units (its "Partitions and data distribution") — so that
+/// pre-warmed throughput is spread over four of them. Every item this suite seeds shares one
+/// partition key, so a sweep finds every row in ONE of those partitions and nothing in the
+/// others, whichever one the key lands in.
+const PARTITIONS: usize = 4;
+
 /// How many items the table holds, all in one partition so that one `Query` reads them all.
 const ITEMS: usize = 4;
 
@@ -68,9 +84,22 @@ fn units(bytes: usize) -> f64 {
     bytes.div_ceil(READ_UNIT_BYTES).max(1) as f64
 }
 
-/// The units a read of `rows` whole items costs at `consistent`, as one rounding over them.
+/// The units a read that NAMED the partition the rows sit in costs: one rounding over the
+/// `rows` whole items it read there, halved where it is eventually consistent.
 fn charge(rows: usize, consistent: bool) -> f64 {
     let whole = units(rows * PAD_BYTES);
+    if consistent {
+        whole
+    } else {
+        whole / 2.0
+    }
+}
+
+/// The units a SWEEP of the source costs when it found `rows` whole items: the partition
+/// holding them rounded over their summed size, and the one unit each of the other
+/// partitions of the source takes, halved where the read is eventually consistent.
+fn swept(rows: usize, consistent: bool) -> f64 {
+    let whole = units(rows * PAD_BYTES) + (PARTITIONS - 1) as f64;
     if consistent {
         whole
     } else {
@@ -86,6 +115,12 @@ fn minimum(consistent: bool) -> f64 {
     } else {
         0.5
     }
+}
+
+/// The same for a SWEEP of such a source: every partition of it was read, and each of those
+/// reads takes that one unit at least.
+fn swept_minimum(consistent: bool) -> f64 {
+    minimum(consistent) * PARTITIONS as f64
 }
 
 /// Create the table with one index of each shape and seed [`ITEMS`] items into one
@@ -205,7 +240,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             body: json!({"TableName": AGGREGATED, "ConsistentRead": true}),
             index: None,
             global: false,
-            source_units: charge(ITEMS, true),
+            source_units: swept(ITEMS, true),
             fetched_units: 0.0,
         },
         Charged {
@@ -214,7 +249,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             body: json!({"TableName": AGGREGATED}),
             index: None,
             global: false,
-            source_units: charge(ITEMS, false),
+            source_units: swept(ITEMS, false),
             fetched_units: 0.0,
         },
         Charged {
@@ -230,7 +265,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             }),
             index: None,
             global: false,
-            source_units: charge(ITEMS, true),
+            source_units: swept(ITEMS, true),
             fetched_units: 0.0,
         },
         Charged {
@@ -245,7 +280,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             }),
             index: Some(ALL_LSI),
             global: false,
-            source_units: charge(ITEMS, true),
+            source_units: swept(ITEMS, true),
             fetched_units: 0.0,
         },
         Charged {
@@ -254,19 +289,21 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             body: json!({"TableName": AGGREGATED, "IndexName": ALL_LSI}),
             index: Some(ALL_LSI),
             global: false,
-            source_units: charge(ITEMS, false),
+            source_units: swept(ITEMS, false),
             fetched_units: 0.0,
         },
         Charged {
-            // A keys-only index holds a few bytes per row, so the whole walk of it fits
-            // inside the one unit a read takes at least — a global index serves no strongly
-            // consistent read, so it takes the eventually consistent rate.
+            // A keys-only index holds a few bytes per row, so the partition holding them
+            // fits inside the one read unit a read takes at least — and the other
+            // partitions of the index are swept for the same minimum each. A global index
+            // serves no strongly consistent read, so it takes the eventually consistent
+            // rate.
             case: "a Scan of a keys-only global index",
             operation: "Scan",
             body: json!({"TableName": AGGREGATED, "IndexName": KEYS_ONLY_GSI}),
             index: Some(KEYS_ONLY_GSI),
             global: true,
-            source_units: minimum(false),
+            source_units: swept_minimum(false),
             fetched_units: 0.0,
         },
         Charged {
@@ -279,7 +316,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             }),
             index: Some(INCLUDE_LSI),
             global: false,
-            source_units: minimum(true),
+            source_units: swept_minimum(true),
             fetched_units: 0.0,
         },
         Charged {
@@ -324,7 +361,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             }),
             index: None,
             global: false,
-            source_units: charge(ITEMS, true),
+            source_units: swept(ITEMS, true),
             fetched_units: 0.0,
         },
         Charged {
@@ -348,7 +385,7 @@ async fn a_read_is_charged_one_rounding_over_the_page_it_read() {
             }),
             index: Some(ALL_LSI),
             global: false,
-            source_units: charge(ITEMS, true),
+            source_units: swept(ITEMS, true),
             fetched_units: 0.0,
         },
     ];
@@ -401,8 +438,10 @@ async fn each_page_of_a_paged_scan_is_charged_over_its_own_rows() {
     let router = emulator();
     seed(&router).await;
 
-    // Two pages of two rows each: a page is charged over the rows IT read, so a resumed
-    // page costs what its own rows round up to and not what the whole scan would.
+    // Two pages of two rows each: the first page NAMES no place in the key space, so it
+    // sweeps every partition of the source — the one holding its rows rounded over their own
+    // size — while the page that picks up where it stopped names where it reads and is
+    // charged one rounding over the rows IT read, and not what the whole scan would cost.
     let page_rows = 2;
     let first = ok(
         &router,
@@ -417,9 +456,9 @@ async fn each_page_of_a_paged_scan_is_charged_over_its_own_rows() {
     .await;
     assert_eq!(
         first["ConsumedCapacity"]["CapacityUnits"].as_f64(),
-        Some(charge(page_rows, true)),
+        Some(swept(page_rows, true)),
         "case the first page: expected {} unit(s) over {page_rows} row(s), got {first}",
-        charge(page_rows, true)
+        swept(page_rows, true)
     );
     let start_key = first["LastEvaluatedKey"].clone();
     assert!(

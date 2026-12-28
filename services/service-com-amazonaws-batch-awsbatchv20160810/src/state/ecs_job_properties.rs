@@ -33,6 +33,21 @@
 //! Instances (`MANAGED_INSTANCES` platform capability) and always returns `host`" — so the
 //! member is reported for a job with that capability and absent for every other job, whose
 //! task has no network mode to report.
+//!
+//! # What the task RUNS
+//!
+//! A job runs the work the body of its definition declares, whichever body the registration
+//! stored — so a job whose body is an Amazon ECS task runs the program that task's containers
+//! declare exactly as a `containerProperties` job runs its container's
+//! ([`super::container_run`]), and a job that ran reports what ran. WHICH container's program
+//! decides the job is the task's own rule: `TaskContainerProperties$essential` is "if the
+//! essential parameter of a container is marked as `true`, and that container fails or stops
+//! for any reason, all other containers that are part of the task are stopped … All jobs must
+//! have at least one essential container", so the essential container's stop IS the task's end
+//! and its exit is the job's ([`task_run_container`]). The members the detail holds for a
+//! container that has run — `TaskContainerDetails$exitCode`, "the exit code returned upon
+//! completion", its `reason` and its `logStreamName` — are then read off the attempt that ran
+//! it, and stay absent for a container no attempt of the job ran.
 
 use super::*;
 
@@ -55,28 +70,59 @@ pub const MANAGED_INSTANCES_NETWORK_MODE: &str = "host";
 pub fn described_ecs_properties(
     properties: &EcsProperties,
     capabilities: Option<&[String]>,
+    attempt: Option<&JobAttempt>,
 ) -> EcsPropertiesDetail {
     let on_managed_instances = declared_platform_capabilities(capabilities)
         .contains(&PLATFORM_CAPABILITY_MANAGED_INSTANCES);
+    let ran = task_run_container_position(properties);
     EcsPropertiesDetail {
         task_properties: Some(
             properties
                 .task_properties
                 .iter()
-                .map(|task| described_ecs_task(task, on_managed_instances))
+                .enumerate()
+                .map(|(index, task)| {
+                    described_ecs_task(
+                        task,
+                        on_managed_instances,
+                        attempt,
+                        ran.filter(|(ran_task, _)| *ran_task == index)
+                            .map(|(_, container)| container),
+                    )
+                })
                 .collect(),
         ),
     }
 }
 
-/// One task of that detail: the registered task properties, member for member.
-fn described_ecs_task(task: &EcsTaskProperties, on_managed_instances: bool) -> EcsTaskDetails {
+/// One task of that detail: the registered task properties, member for member, with what the
+/// attempt that ran this task reported where the task's own members hold it.
+///
+/// `ran` is the container of THIS task whose program that attempt performed
+/// ([`task_run_container_position`]), and `None` for a task holding none of it.
+fn described_ecs_task(
+    task: &EcsTaskProperties,
+    on_managed_instances: bool,
+    attempt: Option<&JobAttempt>,
+    ran: Option<usize>,
+) -> EcsTaskDetails {
+    let attempt = attempt.filter(|_| ran.is_some());
     EcsTaskDetails {
-        containers: Some(task.containers.iter().map(described_task_container).collect()),
+        containers: Some(
+            task.containers
+                .iter()
+                .enumerate()
+                .map(|(index, container)| {
+                    described_task_container(container, attempt.filter(|_| ran == Some(index)))
+                })
+                .collect(),
+        ),
         // The task a placement RAN: a job nothing has placed has neither, so the members stay
-        // absent rather than naming a task or a host that does not exist.
+        // absent rather than naming a task or a host that does not exist. An attempt carries the
+        // task its placement made ([`JobAttempt::task_arn`]), which is the task this detail is
+        // of.
         container_instance_arn: None,
-        task_arn: None,
+        task_arn: attempt.map(|attempt| attempt.task_arn.clone()),
         ephemeral_storage: task.ephemeral_storage.clone(),
         execution_role_arn: task.execution_role_arn.clone(),
         platform_version: task.platform_version.clone(),
@@ -101,7 +147,16 @@ fn described_ecs_task(task: &EcsTaskProperties, on_managed_instances: bool) -> E
 /// One container of that task: "the details for the container in this task attempt", with the
 /// collections a read materialises present and empty, the way every other document this
 /// service describes reports its lists ([`super::described_container`]).
-fn described_task_container(container: &TaskContainerProperties) -> TaskContainerDetails {
+///
+/// `ran` is the attempt whose container this one WAS, and `None` for a container no attempt of
+/// the job ran: `TaskContainerDetails$exitCode` is "the exit code returned upon completion" and
+/// its `reason` "a short (255 max characters) human-readable string to provide additional
+/// details for a running or stopped container", so a container that ran reports what it
+/// answered with and one that did not reports nothing at all.
+fn described_task_container(
+    container: &TaskContainerProperties,
+    ran: Option<&JobAttempt>,
+) -> TaskContainerDetails {
     let mut described = TaskContainerDetails {
         command: container.command.clone(),
         depends_on: container.depends_on.clone(),
@@ -122,12 +177,12 @@ fn described_task_container(container: &TaskContainerProperties) -> TaskContaine
         user: container.user.clone(),
         start_timeout: container.start_timeout,
         stop_timeout: container.stop_timeout,
-        // What a container that has RUN answered with; a described job reports none until its
-        // task has run one.
-        exit_code: None,
-        reason: None,
-        log_stream_name: None,
-        network_interfaces: None,
+        // What a container that has RUN answered with, read off the attempt that ran it; a
+        // container no attempt ran reports none of it.
+        exit_code: ran.and_then(|attempt| attempt.exit_code),
+        reason: ran.and_then(|attempt| attempt.status_reason.clone()),
+        log_stream_name: ran.and_then(|attempt| attempt.log_stream_name.clone()),
+        network_interfaces: ran.map(|attempt| attempt.network_interfaces.clone()),
     };
     materialize_list(&mut described.command);
     materialize_list(&mut described.depends_on);
@@ -142,6 +197,56 @@ fn described_task_container(container: &TaskContainerProperties) -> TaskContaine
         described.linux_parameters.as_mut(),
     );
     described
+}
+
+/// The container of an Amazon ECS task body whose RUN is the job's, as a [`ContainerDetail`] —
+/// and `None` for a body that declares no essential container at all.
+///
+/// A job runs the work the body of its definition declares, whichever body the registration
+/// stored, so a job whose body is an Amazon ECS task runs the program that task's containers
+/// declare exactly as a `containerProperties` job runs its container's. WHICH container's
+/// program decides the job is the task's own rule (see this module's header): the essential
+/// container's stop ends the task, a container that states nothing is essential ("if this
+/// parameter is omitted, a container is assumed to be essential" — the same reading
+/// [`task_has_essential_container`] makes), and the FIRST such container is the one whose stop
+/// the task ends on.
+///
+/// Only the members the RUN reads are carried over, because this is the container the program
+/// is performed from and not a document anybody reads back: the task's own detail is what
+/// `DescribeJobs` reports ([`described_ecs_properties`]).
+pub(super) fn task_run_container(properties: &EcsProperties) -> Option<ContainerDetail> {
+    let (task, container) = task_run_container_position(properties)?;
+    let container = properties
+        .task_properties
+        .get(task)?
+        .containers
+        .get(container)?;
+    Some(ContainerDetail {
+        command: container.command.clone(),
+        environment: container.environment.clone(),
+        image: Some(container.image.clone()),
+        resource_requirements: container.resource_requirements.clone(),
+        ..ContainerDetail::default()
+    })
+}
+
+/// WHERE in this body the container above is: the index of its task and of the container inside
+/// that task, or `None` for a body declaring no essential container at all.
+///
+/// The ONE reading of "which container's run is the task's", so the program that is performed
+/// ([`task_run_container`]) and the container the detail reports it on
+/// ([`described_ecs_properties`]) cannot disagree.
+pub(super) fn task_run_container_position(properties: &EcsProperties) -> Option<(usize, usize)> {
+    properties
+        .task_properties
+        .iter()
+        .enumerate()
+        .find_map(|(task_index, task)| {
+            task.containers
+                .iter()
+                .position(|container| container.essential.unwrap_or(true))
+                .map(|container_index| (task_index, container_index))
+        })
 }
 
 /// Every `resourceRequirements` entry the containers of these Amazon ECS tasks declare.
@@ -231,7 +336,7 @@ mod tests {
                 task_properties: vec![task("1")],
             };
             properties.task_properties[0].network_mode = row.stated.map(str::to_string);
-            let described = described_ecs_properties(&properties, row.capabilities);
+            let described = described_ecs_properties(&properties, row.capabilities, None);
             let reported = described
                 .task_properties
                 .as_ref()
@@ -254,7 +359,7 @@ mod tests {
         let properties = EcsProperties {
             task_properties: vec![task("2")],
         };
-        let described = described_ecs_properties(&properties, None);
+        let described = described_ecs_properties(&properties, None, None);
         let tasks = described.task_properties.unwrap_or_default();
         assert_eq!(
             tasks.len(),

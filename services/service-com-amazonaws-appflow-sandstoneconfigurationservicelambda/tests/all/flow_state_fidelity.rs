@@ -74,7 +74,7 @@ fn s3_destination_with_prefix_config(bucket: &str) -> Value {
                     "prefixConfig": {
                         "prefixType": "PATH",
                         "prefixFormat": "DAY",
-                        "pathPrefixHierarchy": ["EXECUTION_ID"]
+                        "pathPrefixHierarchy": ["SCHEMA_VERSION", "EXECUTION_ID"]
                     }
                 }
             }

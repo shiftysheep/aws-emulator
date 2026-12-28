@@ -51,12 +51,13 @@
 /// reads it.
 pub mod management_events;
 
-/// The idempotency token every call of this service that takes one MAY carry: the reading of
-/// whether a request states it lives in [`stated_client_token`]; what a stated value decides lives
-/// in `crate::state::idempotency_token` ([`idempotency_token`] carries the member's whole story).
+/// The idempotency token every call of this service that takes one MAY carry: what a request
+/// stating none of it does and does not cost lives in [`stated_client_token`]; what a stated value
+/// decides lives in `crate::state::idempotency_token` ([`idempotency_token`] carries the member's
+/// whole story).
 pub mod idempotency_token;
-/// Whether a request STATES the idempotency token a call of this service is idempotent on, and
-/// what its absence does and does not decide ([`stated_client_token`]).
+/// What a request that STATES no idempotency token does, and does not, cost the call it is
+/// ([`stated_client_token`]).
 pub mod stated_client_token;
 mod request_input;
 mod unapplied_patterns;

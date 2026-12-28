@@ -26,6 +26,10 @@
 //! A cache the store does not serve is simply no cache: the build runs with what it has
 //! rather than failing — nothing a cache does is part of what a build is asked to produce —
 //! and the paths it then saves become the cache the next build restores.
+//!
+//! What a request CONFIGURING such a cache has to carry is the other half of the same reading:
+//! the object is addressed by the bucket the `location` names, so a cache held in the store
+//! that names none is refused rather than stored ([`cache_location_violation`]).
 
 use ::smithy_server_runtime::EmbeddedEmulator;
 
@@ -57,18 +61,8 @@ pub fn cache_object(
     project_name: &str,
     declared: &[String],
 ) -> Option<(String, String)> {
-    if cache.r#type != CACHE_TYPE_S3 {
-        return None;
-    }
     let version = cache_version(declared)?;
-    let location = cache.location.as_deref()?.trim();
-    let (bucket, prefix) = match location.split_once('/') {
-        Some((bucket, prefix)) => (bucket.trim(), prefix.trim()),
-        None => (location, ""),
-    };
-    if bucket.is_empty() {
-        return None;
-    }
+    let (bucket, prefix) = cache_bucket_and_prefix(cache)?;
     let scope = cache
         .cache_namespace
         .as_deref()
@@ -82,6 +76,55 @@ pub fn cache_object(
         .collect::<Vec<&str>>()
         .join("/");
     (!key.is_empty()).then(|| (bucket.to_string(), key))
+}
+
+/// The bucket a cache held in the account's object store is held in, and the key prefix under
+/// it — `None` for a cache of another type, and for one whose `location` names no bucket at
+/// all.
+///
+/// `location` is "the S3 bucket name/prefix", so the bucket name is what stands before the
+/// first `/` and everything past it is the prefix; a location of nothing but whitespace, and
+/// one that opens with the separator, name no bucket, the way
+/// [`super::artifacts_bucket_of`] reads an all-whitespace location as absent.
+fn cache_bucket_and_prefix(cache: &ProjectCache) -> Option<(&str, &str)> {
+    if cache.r#type != CACHE_TYPE_S3 {
+        return None;
+    }
+    let location = cache.location.as_deref()?.trim();
+    let (bucket, prefix) = match location.split_once('/') {
+        Some((bucket, prefix)) => (bucket.trim(), prefix.trim()),
+        None => (location, ""),
+    };
+    (!bucket.is_empty()).then_some((bucket, prefix))
+}
+
+/// What CodeBuild states as the reason a cache held in the object store names no bucket to
+/// hold it, carried by the modelled `InvalidInputException`.
+///
+/// Wholly fixed text — recorded behaviour, as the model states no message for the error: it
+/// names the block at fault and the form the location has to take, and quotes neither the
+/// value nor the member path, so every such refusal reads the same and a client can key on
+/// it (the way [`super::ARTIFACTS_LOCATION_REQUIRED_MESSAGE`] does for a destination that
+/// names no bucket).
+pub const CACHE_LOCATION_REQUIRED_MESSAGE: &str =
+    "Invalid cache: location must be a valid S3 bucket, followed by slash and the prefix";
+
+/// Why `cache` cannot be the cache a build project carries from one of its builds into the
+/// next, as the message the modelled `InvalidInputException` carries — or `None` when it can.
+///
+/// One rule: a cache HELD in the account's object store has to name the bucket it is held in,
+/// because `location` is "the S3 bucket name/prefix" for that type and there is no default —
+/// a cache naming none could resolve no object to read or write
+/// ([`cache_bucket_and_prefix`]), so nothing it was configured for could ever happen. For the
+/// other two cache types the member is documented as ignored ("`NO_CACHE` or `LOCAL`: This
+/// value is ignored"), so its absence constrains nothing there.
+///
+/// Stated once here for every operation that SETS a cache: the cache a project is created or
+/// updated with, and the one a start or a batch start overrides it with.
+#[must_use]
+pub fn cache_location_violation(cache: &ProjectCache) -> Option<&'static str> {
+    (cache.r#type == CACHE_TYPE_S3 && cache_bucket_and_prefix(cache).is_none())
+        .then_some(CACHE_LOCATION_REQUIRED_MESSAGE)
 }
 
 /// The VERSION the cached paths `declared` come to — `None` when they name no path at all,
@@ -355,6 +398,44 @@ mod tests {
                  {first:?} and {second:?}",
                 if same { "be" } else { "not be" }
             );
+        }
+    }
+
+    /// RULE: a cache held in the account's object store has to name the bucket it is held in,
+    /// so a location that names none is refused with CodeBuild's one cache-location sentence,
+    /// while for the cache types whose location the model documents as ignored the member
+    /// constrains nothing.
+    ///
+    /// The rows differ along what the rule generalises over: the cache TYPE the location
+    /// belongs to (every value `CacheType` declares,
+    /// `smithy_query(query="shape",shape="CacheType")`) and the FORM the location takes — a
+    /// bucket with a prefix, a bare bucket, a member left out, the empty string, whitespace
+    /// alone, and a value that opens with the separator and so names no bucket before it.
+    #[test]
+    fn a_cache_held_in_the_object_store_has_to_name_its_bucket() {
+        // (case, the location the cache carries, whether it names a bucket)
+        let locations: [(&str, Option<&str>, bool); 7] = [
+            ("a bucket and a prefix", Some("cache-bucket/caches"), true),
+            ("the bucket alone", Some("cache-bucket"), true),
+            ("a bucket with a trailing separator", Some("cache-bucket/"), true),
+            ("no location member at all", None, false),
+            ("the empty string", Some(""), false),
+            ("whitespace alone", Some("   "), false),
+            ("a prefix with no bucket before it", Some("/caches"), false),
+        ];
+        for (case, location, names_a_bucket) in locations {
+            for kind in crate::ops::types::CACHE_TYPE_VALUES {
+                let case = format!("{case} on a {kind} cache");
+                // The location is ignored for every type but the one held in the store, so
+                // only that one is refused for naming no bucket.
+                let expected = (*kind == CACHE_TYPE_S3 && !names_a_bucket)
+                    .then_some(CACHE_LOCATION_REQUIRED_MESSAGE);
+                let stated = cache_location_violation(&cache(kind, location, None));
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
         }
     }
 }

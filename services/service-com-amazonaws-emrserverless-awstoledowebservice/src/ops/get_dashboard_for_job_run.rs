@@ -157,18 +157,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The id the route names is read BEFORE anything is resolved: a value of no width an
-        // id of this service is written to names no job run of any application, so nothing
-        // exists for a grant to be minted for and the fault is in the REQUEST — this path
-        // refuses it as input validation (`crate::state::job_run_id_invalid`), carrying the
-        // identifier class's fixed sentence rather than an echo of the value.
-        if !crate::state::is_resource_id_form(&input.job_run_id) {
-            return Err(GetDashboardForJobRunErrorModeled::ValidationException(
-                crate::state::job_run_id_invalid(),
-            )
-            .into());
-        }
-
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The operation "Creates and returns a URL": it MINTS a grant rather than
@@ -177,21 +165,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The grant is minted FOR the run the route's two labels name, and those labels name
         // ONE run together (`settled_job_run_mut`), so the run reference is resolved as a
-        // whole: whether the application holds no such run, the run belongs to another
-        // application or the application does not exist at all, the run asked for is simply
-        // not there — and minting a grant for a run still addresses that run by an id this
-        // service could have issued, so this read answers the condition with the run's own
-        // not-found refusal (`crate::state::job_run_not_found`), the one every route that
-        // addresses a run by this pair states.
+        // whole: whether the `jobRunId` is of no width an id of this service is written to,
+        // the application holds no such run, the run belongs to another application or the
+        // application does not exist at all, the request named no run for a grant to be
+        // minted for — which leaves the fault in the REQUEST rather than in a resource that
+        // went missing, so this read refuses it as input validation
+        // (`crate::state::job_run_grant_target_missing`), carrying the run class's fixed
+        // sentence with no part of the request in it. The reads that REPORT a run or act on
+        // it answer the same condition as the run that is not there, which is their own
+        // refusal and not this one's.
         let Some(job_run) =
             store.settled_job_run_mut(&input.application_id, &input.job_run_id, now)
         else {
-            return Err(
-                GetDashboardForJobRunErrorModeled::ResourceNotFoundException(
-                    crate::state::job_run_not_found(),
-                )
-                .into(),
-            );
+            return Err(GetDashboardForJobRunErrorModeled::ValidationException(
+                crate::state::job_run_grant_target_missing(),
+            )
+            .into());
         };
 
         // `attempt` is "an optimal parameter that indicates the amount of attempts for

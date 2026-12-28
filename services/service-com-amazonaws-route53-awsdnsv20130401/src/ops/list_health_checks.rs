@@ -204,8 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .health_checks
                 .values()
                 .map(|check| (check.id.clone(), check));
-            let served = marked_page(matching, &marker, page_size as usize)
-                .map_err(ListHealthChecksErrorModeled::InvalidInput)?;
+            let served = marked_page(matching, &marker, page_size as usize);
             MarkedPage {
                 items: served.items.into_iter().cloned().collect::<Vec<_>>(),
                 next_marker: served.next_marker,

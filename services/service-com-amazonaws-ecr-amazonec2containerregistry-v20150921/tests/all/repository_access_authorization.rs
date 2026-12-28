@@ -75,7 +75,8 @@ const WELL_FORMED_UPLOAD_ID: &str = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 /// may reach a repository's images, not which blobs one needs.
 const MANIFEST: &str = concat!(
     r#"{"schemaVersion":2,"#,
-    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json"}"#
+    r#""mediaType":"application/vnd.docker.distribution.manifest.v2+json","#,
+    r#""layers":[{"size":7}]}"#
 );
 
 /// The tag the seeded image carries.
@@ -777,7 +778,7 @@ async fn a_refused_push_stores_nothing() {
         "PutImage",
         &json!({
             "repositoryName": REPOSITORY,
-            "imageManifest": r#"{"schemaVersion":2,"refused":"push"}"#,
+            "imageManifest": r#"{"schemaVersion":2,"layers":[{"size":1}],"refused":"push"}"#,
             "imageTag": "refused",
         }),
         &no_policy_allows(

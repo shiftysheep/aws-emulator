@@ -187,20 +187,34 @@ async fn paging_yields_every_stored_cluster_exactly_once() {
         );
     }
 
-    // The cursor resumes AFTER the items already returned: the first page's NextToken
-    // is the ARN of the next item, and the rest of the list follows it.
+    // The cursor resumes AFTER the items already returned: the first page's NextToken is
+    // opaque — it is not the next item's ARN, which a caller could have assembled itself —
+    // and resuming with it yields exactly the items that follow the page.
     let (status, next, first) = list_page(&router, Some(2), None).await;
     assert_eq!(status, 200, "case first page of two: expected 200, got {status}");
-    assert_eq!(
-        next.as_deref(),
-        Some(expected[2].as_str()),
-        "case first page of two: NextToken must name the next item, got {next:?}"
+    let token = next
+        .clone()
+        .unwrap_or_else(|| panic!("case first page of two: expected a NextToken, got {next:?}"));
+    assert_ne!(
+        token, expected[2],
+        "case first page of two: the token must not be the next item's ARN"
     );
     assert_eq!(
         first.len(),
         2,
         "case first page of two: expected two items, got {}",
         first.len()
+    );
+    let (status, _, rest) = list_page(&router, None, Some(&token)).await;
+    let resumed: Vec<String> = rest
+        .iter()
+        .map(|c| c["ClusterArn"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        (status, resumed.as_slice()),
+        (200, &expected[2..]),
+        "case resuming the first page of two: expected the items after it, got {status} \
+         {resumed:?}"
     );
 }
 

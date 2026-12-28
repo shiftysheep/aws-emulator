@@ -28,7 +28,9 @@ use service_com_amazonaws_dsql_dsql::state::{
     RecordedCall, TokenScope, MAX_CLUSTERS, MAX_CREATE_TOKENS, MAX_RETIRED_CLUSTERS,
     STATUS_DELETED,
 };
-use service_common::data_plane_addressing::{AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE};
+use service_common::data_plane_addressing::{
+    announced_zone_of_authority, AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE,
+};
 
 use crate::harness::{
     absent_identifier, expected_arn, is_cluster_id, wait_for_the_clock, Dsql,
@@ -321,9 +323,10 @@ fn is_endpoint(value: &str) -> bool {
 /// plane — `CreateCluster`'s own answer, the retry a repeated `clientToken` replays,
 /// `GetCluster`'s read of the stored cluster and the `clusterVpcEndpoint`
 /// `GetVpcEndpointServiceName` reports — names a host THIS emulator answers, so a client that
-/// dials the value reaches this process: every one of them is the host this emulator is served
-/// at. Never a host in a zone Amazon Web Services publishes its own endpoints in, whatever
-/// Region the request is signed for.
+/// dials the value reaches this process: the cluster's own `endpoint` is the host this emulator
+/// is served at, and its VPC connection endpoint is that cluster's own name in the zone that
+/// host stands in. Never a host in a zone Amazon Web Services publishes its own endpoints in,
+/// whatever Region the request is signed for.
 #[tokio::test]
 async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
     for (base, announced) in ENDPOINT_BASES {
@@ -386,20 +389,16 @@ async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
                 }
             }
 
-            // The VPC access path is the same address: the host this emulator answers on, with
-            // no label of the cluster's own in front of it, because nothing in this process
-            // answers for a sub-name of the host it is reached at.
+            // The VPC access path is the same deployment's: that cluster's OWN name, in the
+            // zone the announced host stands in, so a client in the VPC resolves it back here
+            // and can still tell one cluster from another.
             // `cluster_vpc_endpoint_host` spans that rule on its own.
             let vpc_host = fronted.str("clusterVpcEndpoint");
-            assert_eq!(
-                vpc_host, announced,
-                "case {case:?}: clusterVpcEndpoint must be the host this emulator answers on, \
-                 got {vpc_host:?}"
-            );
+            let zone = announced_zone_of_authority(announced);
             assert!(
-                !vpc_host.contains(&identifier),
-                "case {case:?}: clusterVpcEndpoint must carry no cluster label \
-                 ({identifier:?}), got {vpc_host:?}"
+                vpc_host.starts_with(&format!("{identifier}.")) && vpc_host.ends_with(&zone),
+                "case {case:?}: clusterVpcEndpoint must be this cluster's own name in the zone \
+                 this emulator answers in ({identifier}.\u{2026}.{zone}), got {vpc_host:?}"
             );
             assert!(
                 is_endpoint(&vpc_host),

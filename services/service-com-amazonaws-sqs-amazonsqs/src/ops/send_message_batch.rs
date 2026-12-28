@@ -543,7 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message_attributes: prepared.attributes,
                 message_system_attributes: prepared.system_attributes,
                 message_group_id: prepared.group_id,
-                message_deduplication_id: prepared.provided_deduplication_id,
+                message_deduplication_id: prepared.deduplication_id.clone(),
                 sequence_number: sequence_number.clone(),
                 sent_at: now,
                 // The queue this send enqueues the entry in is the one it was sent to, so
@@ -757,13 +757,10 @@ struct Prepared {
     md5_of_attributes: Option<String>,
     md5_of_system_attributes: Option<String>,
     group_id: Option<String>,
+    /// The token this entry is HELD under, which is what a receive of its message reports
+    /// under `MessageDeduplicationId`: the value the entry supplied, or the one the queue
+    /// derived from the body where it supplied none.
     deduplication_id: Option<String>,
-    /// The `MessageDeduplicationId` the entry itself SUPPLIED, which is the only value a
-    /// receive of the message reports: "[r]eturns the value provided by the producer that
-    /// calls the SendMessage action"
-    /// (`ReceiveMessageRequest$MessageSystemAttributeNames`), so a token derived from the
-    /// body deduplicates the entry and is reported to nobody.
-    provided_deduplication_id: Option<String>,
     delay: i64,
     bytes: usize,
     /// What this entry's message weighs as Amazon SQS measures a message — its body and its
@@ -875,9 +872,11 @@ fn prepare(
     // "When you set FifoQueue, you can't set DelaySeconds per message. You can set this
     // parameter only on a queue level." What a FIFO queue cannot honour is a message held
     // back from its group, so a POSITIVE per-message delay is a parameter that queue type
-    // does not take; a delay of zero asks for nothing the queue does not already do. The
-    // queue's own value applies when the entry names none; either way the value must be
-    // inside the range the model documents for the attribute.
+    // does not take; a delay of zero asks for nothing, so it is accepted and then counts for
+    // exactly as much as leaving the member out — the QUEUE's own delay still holds the
+    // message back, since a FIFO queue takes no per-message delay at all. A standard queue
+    // does take one, so there a zero is the delay the message gets. Either way the value must
+    // be inside the range the model documents for the attribute.
     let (min_delay, max_delay) = sqs::integer_bounds(sqs::DELAY_SECONDS);
     if let Some(requested) = entry.delay_seconds.filter(|delay| fifo && *delay > 0) {
         return Err(refused_parameter_verbatim(
@@ -887,7 +886,7 @@ fn prepare(
             sqs::QUEUE_TYPE_PARAMETER_REASON,
         ));
     }
-    let delay = match entry.delay_seconds {
+    let delay = match entry.delay_seconds.filter(|_| !fifo) {
         Some(requested) => i64::from(requested),
         None => queue.integer(sqs::DELAY_SECONDS),
     };
@@ -969,7 +968,6 @@ fn prepare(
         system_attributes,
         group_id,
         deduplication_id,
-        provided_deduplication_id: entry.message_deduplication_id.clone(),
         delay,
         bytes: retained,
         size: bytes,

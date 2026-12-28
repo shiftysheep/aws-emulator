@@ -39,10 +39,11 @@ const REGIONS: [&str; 3] = ["us-east-1", "us-west-2", "eu-west-1"];
 /// which Region holds it.
 const AMI: &str = "ami-0123456789abcdef0";
 
-/// A PREVIOUS-generation instance type, which every Availability Zone of a Region offers —
-/// AWS's "Previous generation instances" page is what classifies it
+/// A CURRENT-generation instance type, which every Availability Zone of a Region offers —
+/// AWS's "Previous generation instances" page is what classifies a family, and a family it
+/// does not list is installed wherever a Region has capacity
 /// (`ec2::state::offered_instance_types`).
-const EVERYWHERE_TYPE: &str = "m1.small";
+const EVERYWHERE_TYPE: &str = "m5.large";
 
 /// One call that must succeed, as its body.
 async fn ok(
@@ -441,7 +442,7 @@ async fn a_region_the_account_has_not_enabled_refuses_every_request() {
 // ---------------------------------------------------------------------------
 
 /// `DescribeInstanceTypeOfferings(LocationType='availability-zone')` reports a STRICT SUBSET
-/// of a Region's zones for a current-generation instance type, and every zone for a previous
+/// of a Region's zones for a previous-generation instance type, and every zone for a current
 /// generation one — so the offerings boundary a capacity-aware client falls back over
 /// exists.
 ///
@@ -453,13 +454,14 @@ async fn an_instance_type_is_offered_in_some_zones_of_a_region_and_not_others() 
 
     // (the instance type, whether every zone of a Region offers it)
     let rows: [(&str, bool); 5] = [
-        // Current generation, so the Region's last zone does not offer it.
-        ("t3.micro", false),
-        ("m5.large", false),
-        ("c6g.medium", false),
-        // Previous generation, offered in every zone.
+        // Previous generation, so the Region's newest zone — built after AWS retired the
+        // family — does not offer it.
+        ("m1.small", false),
+        ("c3.large", false),
+        ("m2.4xlarge", false),
+        // Current generation, offered in every zone.
         (EVERYWHERE_TYPE, true),
-        ("c3.large", true),
+        ("c6g.medium", true),
     ];
 
     for region in REGIONS {
@@ -479,7 +481,7 @@ async fn an_instance_type_is_offered_in_some_zones_of_a_region_and_not_others() 
             if everywhere {
                 assert_eq!(
                     offered, zones,
-                    "case {case:?}: a previous-generation type is offered in every zone, got \
+                    "case {case:?}: a current-generation type is offered in every zone, got \
                      {offered:?}"
                 );
             } else {
@@ -504,7 +506,7 @@ async fn a_launch_into_a_zone_that_does_not_offer_the_type_is_refused() {
     let (router, _engine) = super::ec2_query::emulator();
 
     for region in REGIONS {
-        for instance_type in ["t3.micro", "m5.large", EVERYWHERE_TYPE] {
+        for instance_type in ["t3.micro", "m1.small", EVERYWHERE_TYPE] {
             let offering: BTreeSet<String> =
                 ec2::state::zones_offering_instance_type(region, instance_type)
                     .into_iter()

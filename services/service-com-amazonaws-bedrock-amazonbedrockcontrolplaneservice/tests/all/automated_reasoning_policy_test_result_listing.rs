@@ -199,22 +199,24 @@ fn text_at(case: &str, result: &Value, path: &[&str]) -> String {
 }
 
 /// The members a result REACHES, which are reported once a run has completed and not before
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestResult")`, where all three
-/// are optional).
-const REACHED_MEMBERS: &[&str] = &[
-    "testFindings",
-    "testRunResult",
-    "aggregatedTestFindingsResult",
-];
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestResult")`, where both are
+/// optional).
+const REACHED_MEMBERS: &[&str] = &["testRunResult", "aggregatedTestFindingsResult"];
 
-/// That `result` reports a test nothing has run yet: the status of a run that has not started
-/// and none of the members a run REACHES.
+/// That `result` reports a test nothing has run yet: the status of a run that has not started,
+/// the EMPTY findings list every projected result carries one of, and neither of the members a
+/// run REACHES.
 fn assert_not_started(case: &str, result: &Value) {
     let status = text_at(case, result, &["testRunStatus"]);
     assert_eq!(
         status, NOT_STARTED,
         "case {case:?}: a test no run of this build workflow has run carries {NOT_STARTED}, got \
          {status:?} in {result:?}"
+    );
+    assert_eq!(
+        result.get("testFindings").and_then(Value::as_array),
+        Some(&Vec::new()),
+        "case {case:?}: nothing has run, so the result reports an empty testFindings: {result:?}"
     );
     for member in REACHED_MEMBERS {
         assert_eq!(
@@ -454,9 +456,9 @@ async fn a_listing_reports_every_test_as_the_read_of_that_result_reports_it() {
         );
 
         // A test this build workflow RAN is the SAME object a read of that one result
-        // reports, member for member; a test it did not run is still listed, as the run it
-        // has not had, while a READ of that result is a 404 — the two surfaces answer a
-        // result nothing has run differently.
+        // reports, member for member save the finding DETAIL the read alone serves; a test it
+        // did not run is still listed, as the run it has not had, while a READ of that result
+        // is a 404 — the two surfaces answer a result nothing has run differently.
         let results = listed(case, &listing);
         for id in &ids {
             let read = get_test_result(&emu, &policy_arn, &build_workflow_id, id).await;
@@ -475,9 +477,32 @@ async fn a_listing_reports_every_test_as_the_read_of_that_result_reports_it() {
                     "case {case:?}: the read of {id:?} must answer 200, got {} {:?}",
                     read.status, read.body
                 );
+                let mut read_result = read.get("testResult");
+                // The listing reports the verdict with the findings list EMPTY, so the two are
+                // compared with the detail the read alone carries set aside.
+                let read_findings = read_result
+                    .get("testFindings")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: the read of {id:?} reports no testFindings")
+                    });
+                assert!(
+                    !read_findings.is_empty(),
+                    "case {case:?}: the read of {id:?} serves the finding the run reached, got \
+                     {read_findings:?}"
+                );
                 assert_eq!(
-                    *listed_result,
-                    read.get("testResult"),
+                    listed_result.get("testFindings").and_then(Value::as_array),
+                    Some(&Vec::new()),
+                    "case {case:?}: the listed result {id:?} withholds the finding detail, got \
+                     {listed_result:?}"
+                );
+                if let Value::Object(members) = &mut read_result {
+                    members.insert("testFindings".to_string(), Value::Array(Vec::new()));
+                }
+                assert_eq!(
+                    *listed_result, read_result,
                     "case {case:?}: the listed result {id:?} must match the read, got \
                      {listed_result:?}"
                 );

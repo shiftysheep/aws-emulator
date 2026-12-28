@@ -10,18 +10,17 @@
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
 //! a cursor this listing minted is served the REMAINDER of the listing from that position on,
 //! while the ABSENT (or empty) member asks for the beginning. A listing of this service that
-//! SERVES such a token rather than refusing the modelled `InvalidNextToken` IGNORES a value
-//! carrying no cursor of its own — it names no position of the enumeration, so the member is read
-//! as an absent one and the FIRST page is served — while a cursor it did mint whose key sorts past
-//! every item names the END of the enumeration: the item list present and EMPTY with no token, "If
-//! this field is absent, there are no more results to retrieve."
-//! (`ListAlarmMuteRulesOutput$NextToken`).
+//! SERVES such a token rather than refusing the modelled `InvalidNextToken` answers a value
+//! carrying no cursor of its own the END of its enumeration — it names no position inside the
+//! selection, so the item list is present and EMPTY and no token is owed — exactly as it answers a
+//! cursor it did mint whose key sorts past every item, "If this field is absent, there are no more
+//! results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! What a client gets from it: an SDK paginator walking with the cursors this listing minted
 //! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
 //! one that resumes with a token this process did not mint (one kept from another run, one a proxy
-//! rewrote, a tampered value) is served the first page of its selection rather than an answer
-//! saying the account holds nothing.
+//! rewrote, a tampered value) is told its walk is over rather than being handed the first page
+//! again, which it would then walk a second time.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
@@ -130,8 +129,8 @@ fn next_token(answered: &Value) -> Option<String> {
 }
 
 /// Each FORM a continuation this process did not mint takes — what a replayed or proxied walk
-/// carries back in: none of them is a cursor of this service's own, so no position of the
-/// enumeration can be read out of any of them and each is read as an absent member.
+/// carries back in: none of them is a cursor of this service's own, so no position inside the
+/// enumeration can be read out of any of them and each asks for the end of it.
 fn continuations_this_process_did_not_mint() -> Vec<(&'static str, String)> {
     vec![
         ("a word", "not-a-cursor".to_string()),
@@ -214,9 +213,8 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 );
             }
 
-            // A continuation this process did not mint names no position of this enumeration, so
-            // it is read as an absent member and the first page is served — the whole selection
-            // here, which fits in one page.
+            // A continuation this process did not mint names no position inside this enumeration,
+            // so it asks for the END of it: the empty page that ends a walk.
             let mut carried = continuations_this_process_did_not_mint();
             carried.push((
                 "a hand-written value in this service's cursor encoding",
@@ -231,17 +229,17 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 )
                 .await;
                 assert_eq!(
-                    listing.delivered(&answered),
-                    whole,
-                    "case {case:?}: expected the first page {whole:?}, got {answered}"
+                    (listing.delivered(&answered), next_token(&answered)),
+                    (Vec::<String>::new(), None),
+                    "case {case:?}: expected the empty page that ends the walk, got {answered}"
                 );
                 // The answer is a page, not a refusal: the item list is present, as on any page.
-                assert!(
+                assert_eq!(
                     answered
                         .get(listing.item_member())
-                        .and_then(Value::as_array)
-                        .is_some(),
-                    "case {case:?}: expected {} present, got {answered}",
+                        .and_then(Value::as_array),
+                    Some(&vec![]),
+                    "case {case:?}: expected {} present and empty, got {answered}",
                     listing.item_member()
                 );
             }

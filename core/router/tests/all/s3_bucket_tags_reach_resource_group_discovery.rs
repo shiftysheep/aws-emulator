@@ -568,28 +568,40 @@ fn life_cycle(
 /// Look again until `ready` holds, or until [`POLL_DEADLINE`] passes — a transition the
 /// CLOCK owes is waited for by looking for the condition, never by sleeping a fixed time.
 fn poll_until(case: &str, what: &str, mut ready: impl FnMut() -> bool) {
-    let since = Instant::now();
-    loop {
-        if ready() {
-            return;
+    // The reader is handed to a non-generic inner loop as a trait object, so the loop is
+    // compiled ONCE for this test target rather than once per caller.
+    fn looking(case: &str, what: &str, ready: &mut dyn FnMut() -> bool) {
+        let since = Instant::now();
+        loop {
+            if ready() {
+                return;
+            }
+            assert!(
+                since.elapsed() < POLL_DEADLINE,
+                "case {case:?}: {what} did not hold while polling"
+            );
+            std::thread::sleep(LOOK_AGAIN);
         }
-        assert!(
-            since.elapsed() < POLL_DEADLINE,
-            "case {case:?}: {what} did not hold while polling"
-        );
-        std::thread::sleep(LOOK_AGAIN);
     }
+    looking(case, what, &mut ready);
 }
 
 /// Run `body` on a thread with the stack the whole router's assembly needs.
+///
+/// The body is handed to a non-generic inner driver as a trait object, so the thread and the
+/// wait are compiled ONCE for this test target rather than once per caller: this target links
+/// every service crate and its compiled code has to stay inside the link budget.
 fn on_a_sized_thread(name: &str, body: impl FnOnce() + Send + 'static) {
-    std::thread::Builder::new()
-        .name(name.to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(body)
-        .expect("spawn the sized thread")
-        .join()
-        .expect("the suite thread must not panic");
+    fn driven(name: &str, body: Box<dyn FnOnce() + Send + 'static>) {
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(BOOT_STACK_SIZE)
+            .spawn(body)
+            .expect("spawn the sized thread")
+            .join()
+            .expect("the suite thread must not panic");
+    }
+    driven(name, Box::new(body));
 }
 
 /// The CloudFormation-style type a bucket is reported under, from the AWS CloudFormation

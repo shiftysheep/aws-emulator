@@ -5,8 +5,10 @@
 //! Sets the default storage class of a general purpose bucket from the
 //! `DefaultStorageClassConfiguration` the request carries: a REPLACEMENT of the whole
 //! subresource, so what the bucket writes new objects into afterwards is the class the
-//! request named. A bucket this emulator does not hold is `NoSuchBucket` (404), and a
-//! configuration naming a class outside the published set is `MalformedXML` (400).
+//! request named. A bucket this emulator does not hold is `NoSuchBucket` (404); a
+//! configuration naming one of this service's storage classes that this subresource does not
+//! accept is `InvalidArgument` (400), naming the member and echoing the class; and one naming
+//! no storage class at all is `MalformedXML` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -206,16 +208,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DefaultStorageClassConfiguration$DefaultStorageClass` is a REQUIRED
         // `BucketDefaultStorageClass`, whose values are `STANDARD` and `INTELLIGENT_TIERING`
         // (the generated [`BUCKET_DEFAULT_STORAGE_CLASS_VALUES`], and the member's own
-        // documentation states the same pair). A payload whose class is outside them does not
-        // validate against the schema the API publishes, which AWS refuses with `MalformedXML`
-        // (HTTP 400) — a code this service's model declares no shape for, so it goes out
-        // through the unmodelled channel carrying that code's own published message, exactly
-        // as `PutBucketRequestPayment` refuses a `Payer` outside its own set.
+        // documentation states the same pair) — a NARROWER set than the storage classes an
+        // object write may name. A payload whose class is outside them names no class this
+        // configuration can carry, and WHICH refusal that earns depends on the class
+        // ([`crate::state::default_storage_class_is_unaccepted`] states the rule): one of this
+        // service's own storage classes that this configuration does not accept is the ARGUMENT
+        // the caller has to change — the code S3 publishes for a value it cannot accept, that
+        // refusal's own fixed sentence, and the `<ArgumentName>` / `<ArgumentValue>` pair naming
+        // the member and echoing the class as sent — and text naming no storage class at all is
+        // a document whose element carries text outside the published vocabulary, which is the
+        // schema refusal. The member targets an enum shape, so the boundary refuses such a value
+        // before this handler runs, in exactly these two envelopes
+        // (`crate::service::published_refusal`); this is what keeps the two from parting if the
+        // generated set and the enum ever do.
         let class = input
             .default_storage_class_configuration
             .default_storage_class
             .as_str();
         if !BUCKET_DEFAULT_STORAGE_CLASS_VALUES.contains(&class) {
+            if crate::state::default_storage_class_is_unaccepted(class) {
+                return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                    crate::state::DEFAULT_STORAGE_CLASS_ARGUMENT,
+                    Some(class),
+                    crate::state::INVALID_DEFAULT_STORAGE_CLASS_MESSAGE,
+                ));
+            }
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::MALFORMED_XML_CODE,
                 crate::state::MALFORMED_XML_STATUS,

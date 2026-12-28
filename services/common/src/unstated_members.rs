@@ -301,7 +301,7 @@ fn one_reading(
 /// one that names every container the member sits inside, the variant of a union among them.
 #[must_use]
 pub fn stating_every_absence(violations: Vec<Violation>, omitted: &[String]) -> Vec<Violation> {
-    if omitted.is_empty() || !states_one_absence(&violations) {
+    if omitted.is_empty() || !worth_walking_absences(&violations) {
         return violations;
     }
     omitted.iter().map(|path| absence(path.clone())).collect()
@@ -334,7 +334,7 @@ pub fn stating_every_violation<O: Operation>(
     violations: Vec<Violation>,
     omitted: &[String],
 ) -> Vec<Violation> {
-    if omitted.is_empty() || !states_one_absence(&violations) {
+    if omitted.is_empty() || !worth_walking_absences(&violations) {
         return violations;
     }
     // Only the READ is per operation, and it is the one `crate::validation` already
@@ -402,14 +402,28 @@ fn values_outside_constraints(
 /// member schema carries its member's NAME rather than its target shape. A request with two
 /// violations, or with one that is not an absence, is already stated in full and is answered
 /// without the walk.
+///
+/// The question for a gate whose whole answer is a list of [`Violation`]s is
+/// [`worth_walking_absences`]: the empty set is worth walking only for a gate that also
+/// answers what no violation can carry.
 #[must_use]
 pub fn worth_walking(violations: &[Violation]) -> bool {
-    violations.is_empty() || states_one_absence(violations)
+    violations.is_empty() || worth_walking_absences(violations)
 }
 
-/// Whether `violations` is the single absence a read that stopped at the first missing
-/// member produces.
-fn states_one_absence(violations: &[Violation]) -> bool {
+/// Whether a walk over the request could add anything to `violations` for a gate that states
+/// VIOLATIONS alone: exactly ONE absence, which is where a read that stopped at the first
+/// missing member hides the rest, and so the only set [`stating_every_absence`] and
+/// [`stating_every_violation`] extend.
+///
+/// The guard such a gate asks, so that none of them restates it: a request with two
+/// violations, or with one that is not an absence, is already stated in full, and a request
+/// that breaks no rule hides nothing behind any absence and is never read a second time at
+/// all — the only thing the walk can find for a request with no violation is the arity of a
+/// union member, which no violation carries and which only a gate with an answer of its own
+/// for it ([`FurtherRefusal`]) asks about ([`worth_walking`]).
+#[must_use]
+pub fn worth_walking_absences(violations: &[Violation]) -> bool {
     match violations {
         [only] => only.kind == ViolationKind::MissingRequiredMember,
         _ => false,
@@ -934,18 +948,20 @@ impl<Op: Operation> StatingEveryAbsence<Op> {
     /// sequence already states in full — including every one the service serves.
     ///
     /// The re-reading walk is asked ONLY where something can be hidden from the collecting
-    /// walk ([`worth_walking`]): exactly ONE absence, which is where a read that stopped at
-    /// the first missing member hides the rest, and NO violation at all, where a union's
-    /// arity is what is left — and that second case is also the request the service SERVES, so
-    /// it is read again only for an operation whose own answer to that arity is attached
-    /// ([`FurtherRefusal`]).
+    /// walk: exactly ONE absence, which is where a read that stopped at the first missing
+    /// member hides the rest ([`worth_walking_absences`]), and NO violation at all, where a
+    /// union's arity is what is left — and that second case is also the request the service
+    /// SERVES, so it is read again only for an operation whose own answer to that arity is
+    /// attached ([`FurtherRefusal`]).
     async fn unserved(
         protocol: &dyn ServerHttpProtocol,
         req: &RtRequest,
         further: Option<FurtherRefusal>,
     ) -> Option<Unserved> {
         let violations = crate::validation::refusing_violations::<Op>(protocol, req);
-        if !worth_walking(&violations) || (violations.is_empty() && further.is_none()) {
+        let walking = worth_walking_absences(&violations)
+            || (violations.is_empty() && further.is_some());
+        if !walking {
             return None;
         }
         let unstated = unstated_members::<Op>(protocol, req).await;
@@ -1138,6 +1154,51 @@ mod tests {
             assert_eq!(
                 walked, expected,
                 "case {case:?}: expected worth_walking {expected}, got {walked}"
+            );
+        }
+    }
+
+    /// RULE: a gate whose whole answer is a list of violations walks the request again for
+    /// the single absence a stopped read produces and for NOTHING else — a request that
+    /// breaks no rule hides nothing behind any absence, so it is handed on unread. The rows
+    /// span the count and the kind of the violations reported.
+    #[test]
+    fn a_request_that_breaks_no_rule_is_not_worth_a_second_read() {
+        let rows: Vec<(&str, Vec<Violation>, bool)> = vec![
+            (
+                "no violation at all, which is the request a service SERVES",
+                Vec::new(),
+                false,
+            ),
+            (
+                "one absence, where the read stopped",
+                vec![absence("name".to_string())],
+                true,
+            ),
+            (
+                "one violation that is not an absence",
+                vec![pattern_violation("name")],
+                false,
+            ),
+            (
+                "two absences, already stated in full",
+                vec![
+                    absence("name".to_string()),
+                    absence("eventBusArn".to_string()),
+                ],
+                false,
+            ),
+            (
+                "an absence beside a broken constraint",
+                vec![absence("name".to_string()), pattern_violation("other")],
+                false,
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let walked = super::worth_walking_absences(&violations);
+            assert_eq!(
+                walked, expected,
+                "case {case:?}: expected worth_walking_absences {expected}, got {walked}"
             );
         }
     }

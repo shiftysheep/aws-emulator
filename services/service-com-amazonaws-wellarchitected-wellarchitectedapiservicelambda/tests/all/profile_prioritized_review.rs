@@ -148,16 +148,16 @@ async fn a_profiles_selections_decide_which_questions_the_review_prioritizes() {
             selections: &[("profile-business-priorities", &["value-experiment-test"])],
             pillars: &["costOptimization", "sustainability"],
         },
-        // A selection of a question that says WHO is reviewing rather than what the review is
-        // for prioritizes nothing of its own, so the pillars stay the ones the business value
-        // names.
+        // A selection of a question that states an intention or describes the organization,
+        // rather than what the review has to protect, prioritizes nothing of its own, so the
+        // pillars stay the ones the business value names.
         PriorityCase {
-            case: "industries-prioritize-nothing-of-their-own",
+            case: "improvement-priorities-prioritize-nothing-of-their-own",
             selections: &[
                 ("profile-business-priorities", &["value-general-use"]),
                 (
                     "profile-industry",
-                    &["financial-services", "healthcare-and-life-sciences"],
+                    &["priority-cloud-strategy", "priority-ops-readiness"],
                 ),
             ],
             pillars: &["costOptimization"],

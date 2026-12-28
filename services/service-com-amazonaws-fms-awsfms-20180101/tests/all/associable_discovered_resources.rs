@@ -5,7 +5,7 @@
 //!
 //! RULE under test: an item is associable when every field its ARN CARRIES
 //! agrees with the resource set — the partition is this emulator's, the Region is
-//! the one the request addresses, the account is one of the organization's — and
+//! the one the SET belongs to, the account is one of the organization's — and
 //! its type, read off the ARN the way the service that owns the resource writes
 //! it, is one the set's `ResourceTypeList` names; a field the owning service
 //! leaves EMPTY (a global service's ARN carries no Region, an account-less

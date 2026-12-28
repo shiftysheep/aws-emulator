@@ -256,7 +256,11 @@ impl Route {
 
 /// `input` as the request body a CBOR client sends: written through the protocol's own codec
 /// against the operation's input schema, so nothing here encodes CBOR by hand.
-fn cbor_body<I: SerializableStruct>(input_schema: &Schema, input: &I) -> bytes::Bytes {
+///
+/// `pub(crate)` for the sibling suite that drives the event-topic answers on this same route
+/// (`crate::reported_read_envelope`), so one copy writes every CBOR request this crate's
+/// tests send.
+pub(crate) fn cbor_body<I: SerializableStruct>(input_schema: &Schema, input: &I) -> bytes::Bytes {
     let codec = CborCodec::default();
     let mut serializer = codec.create_serializer();
     serializer
@@ -265,8 +269,9 @@ fn cbor_body<I: SerializableStruct>(input_schema: &Schema, input: &I) -> bytes::
     bytes::Bytes::from(serializer.finish())
 }
 
-/// One call on the CBOR route, returning the WHOLE response — headers included.
-async fn cbor_call_raw(
+/// One call on the CBOR route, returning the WHOLE response — headers included. `pub(crate)`
+/// for the same sibling suite as [`cbor_body`].
+pub(crate) async fn cbor_call_raw(
     router: &MultiServiceRouter,
     operation: &str,
     body: bytes::Bytes,

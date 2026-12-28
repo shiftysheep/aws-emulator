@@ -287,22 +287,26 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// same constraint class, stated differently because they are two members. A channel's name, a
 /// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner, a
 /// destination's table bucket ARN, a queue's ARN,
-/// a delivery destination's error output prefix, a channel's LOGGING CONFIGURATION at every
-/// depth it nests and the PAGINATION TOKEN a listing continues at
+/// a delivery destination's error output prefix and a channel's LOGGING CONFIGURATION at every
+/// depth it nests
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
 /// its expression — or past its length — of a `QueueARN` outside its expression or past its
 /// length, of a
 /// `StreamFilter` outside its length, and of an
-/// `ExpectedBucketOwner`, a `TableBucketARN`, an `ErrorOutputPrefix`, a `LogGroupName`, a
-/// `LogStreamName` or a `NextToken` outside its length or
+/// `ExpectedBucketOwner`, a `TableBucketARN`, an `ErrorOutputPrefix`, a `LogGroupName` or a
+/// `LogStreamName` outside its length or
 /// its expression names the member and the
-/// requirement alone. A token is withheld at EVERY operation that takes one: it is the opaque
-/// state a listing hands back for the next page ("the token that was returned... to indicate
-/// where the output should continue from"), so no caller's cursor comes back inside error text
-/// however long it is. So is the page size and the tag map a CHANNEL takes
+/// requirement alone. So is the page size and the tag map a CHANNEL takes
 /// (`ListChannelsInput$MaxResults`, `CreateChannelInput$Tags`), where the page size and the tag
 /// map another operation's input declares are other members, which state their value — a
 /// stream create's own tag map and a tagging call's are echoed as submitted.
+///
+/// The PAGINATION TOKEN a listing continues at follows that same per-input rule rather than a
+/// rule of its own: the CHANNEL listing's `NextToken` states no value, while the token the
+/// classic data-stream listings declare is echoed as submitted — the same shape and the same
+/// bound, stated differently because they are different members of different input shapes, and
+/// the queue listing's is covered by its whole input shape ([`WITHHELD_VALUE_INPUTS`]) rather
+/// than by a row here.
 ///
 /// The question is asked about the clause ONE MEMBER earns. A GROUPED clause — the one clause a
 /// constraint broken by a collection's elements or a map's values earns, stated at the
@@ -338,12 +342,12 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "errorOutputPrefix"),
     (None, "expectedBucketOwner"),
     (None, "loggingConfiguration"),
-    (None, "nextToken"),
     (None, "queueARN"),
     (None, "streamFilter"),
     (None, "tableBucketARN"),
     (Some("CreateChannelInput"), "tags"),
     (Some("ListChannelsInput"), "maxResults"),
+    (Some("ListChannelsInput"), "nextToken"),
 ];
 
 /// The INPUT SHAPES whose clause states no value for EVERY member they declare, whatever the

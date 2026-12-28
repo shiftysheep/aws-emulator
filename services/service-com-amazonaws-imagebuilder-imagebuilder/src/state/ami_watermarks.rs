@@ -33,7 +33,7 @@ pub fn duplicate_ami_watermark(names: &[String]) -> Option<(usize, &str)> {
 
 /// Why a recipe naming one watermark twice is refused.
 ///
-/// Stated in the ONE sentence every refused parameter value of this service is stated in
+/// Stated in the SENTENCE rendering a requirement of the REQUEST is stated in
 /// (`service_common::validation_message::parameter_value_mismatch`): the member the value
 /// arrived in, at the position of the entry that repeated the name, and then the requirement
 /// that value had to satisfy, which quotes the name the request repeated.

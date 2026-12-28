@@ -48,6 +48,7 @@ const REQUEST_PAYMENT_DOCUMENT: DocumentSchema = DocumentSchema {
     required: REQUEST_PAYMENT_DOCUMENT_REQUIRED_ELEMENTS,
     repeatable: &[],
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the request-payment `document` for its SHAPE: an element the
@@ -83,6 +84,7 @@ const ACCELERATE_DOCUMENT: DocumentSchema = DocumentSchema {
     required: &[],
     repeatable: &[],
     numeric: &[],
+    repeats_that_agree: false,
 };
 
 /// Whether S3 would refuse the accelerate `document` for its SHAPE — the question

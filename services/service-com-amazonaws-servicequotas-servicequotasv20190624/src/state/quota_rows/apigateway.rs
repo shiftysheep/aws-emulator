@@ -80,6 +80,20 @@ use super::*;
 /// `L-8E6A5A87` (at the default and with the sentence it states for the plane, a phrase of
 /// the quota's own naming the loop construct it counts in).
 ///
+/// It states four more bindings of its own: the account's EDGE-OPTIMIZED APIs are the quota
+/// published under `L-B97207D0` (a count, at the default it states for the plane), the URL
+/// LENGTH of a REGIONAL API the quota published under `L-A7033131` (counted in the `None` it
+/// publishes the length in, at the limit it states), and the COMBINED header size of one
+/// request is published as a PAIR, in BYTES and per API type: the HTTP-API half under
+/// `L-20D165D9` and the REST-API half under `L-ED2CA6A0`, each at the limit it states for
+/// that half. The tags of one API STAGE the first binding displaced are the plane that
+/// listing publishes under `L-FB4F0270`, so this catalog publishes no second row for them and
+/// the code the edge-optimized plane vacated (`L-E8693075`) carries the Region's WebSocket
+/// APIs instead, a plane this catalog had left with no code; the WebSocket idle connection
+/// timeout the
+/// second displaced names no code that listing states, so this catalog publishes no row for
+/// it.
+///
 /// API Gateway publishes the sentence of a COUNTED plane in the `The maximum number of …`
 /// form around that plane's own phrase (the planes it minted later, the account's API keys
 /// and client certificates, its request rate, and the Regional and private APIs of a
@@ -104,14 +118,14 @@ use super::*;
 /// header states. The codes the sourced bindings above vacated carry the planes
 /// those bindings displaced, at their own code's adjustability: `L-8C2F9A1D`, the code the
 /// burst-rate binding vacated, carries the documentation versions of ONE API that the
-/// V2-VPC-link binding displaced, and `L-E8693075`, the code the mapping-template iteration
-/// binding vacated, carries the account's edge-optimized APIs that binding displaced. The
+/// V2-VPC-link binding displaced, and `L-E8693075`, the code the edge-optimized-API binding
+/// vacated, carries the Region's WebSocket APIs. The
 /// planes left with no code of
 /// their own
 /// — the per-API request validators and tag planes the sourced bindings above displaced,
 /// the Region's private-API count the `L-A966AB5C` binding shows is the same plane as its
-/// own, the per-API integration count, the WebSocket frame size and the Region's WebSocket
-/// API count the two bindings above displaced, the per-Region API-key count the
+/// own, the per-API integration count and the WebSocket frame size the two bindings above
+/// displaced, the per-Region API-key count the
 /// recorded listing shows is the same plane as `L-1D180A63`'s, the request-payload size the
 /// ProductPage-body binding displaced (the same plane as `L-46624B39`'s), the per-Region
 /// client-certificate count (the same plane as `L-824C9E42`'s), the stage-variable NAME
@@ -119,7 +133,8 @@ use super::*;
 /// of ONE API and the base path mappings of ONE domain name the PortalProducts and
 /// RoutingRules bindings displaced, and the HTTP-API authorizer count, the WebSocket-API
 /// authorizer count, the per-HTTP-API integration count and the account's API-management
-/// request rate the five bindings of the paragraph above displaced — are published
+/// request rate the five bindings of the paragraph above displaced, and the WebSocket idle
+/// connection timeout the Regional-API-URL binding displaced — are published
 /// under no row,
 /// since minting a code for them would assert an identity AWS never assigned.
 pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
@@ -137,8 +152,8 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
         // listing publishes under THIS code, with the sentence it states for the plane and
         // at the limit this catalog publishes for the sibling page plane of the same parent
         // ([`L-154598D1`]), whose own figure this code's is not stated apart from. The
-        // account's edge-optimized APIs this code had carried name no code that listing
-        // states, so this catalog publishes no row for them (see the module header).
+        // account's edge-optimized APIs this code had carried are published under
+        // `L-B97207D0`, the code the recorded listing states for that plane.
         quota("ProductRestEndpointPages per PortalProduct", 40.0)
             .code("L-05295E0B")
             .describe(&maximum_number_phrase(
@@ -163,14 +178,24 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             )),
         // The result an AWS Lambda AUTHORIZER may return, which the recorded listing
         // publishes under THIS code, in kilobytes, at its published default and as NOT
-        // adjustable. The Region's WebSocket APIs this code had carried name no code that
-        // listing states, so this catalog publishes no row for them (see the module
-        // header).
+        // adjustable. The Region's WebSocket APIs this code had carried are carried by
+        // `L-E8693075` below, a code whose own quota that listing states none for.
         quota("AWS Lambda authorizer result size", 8.0)
             .code("L-20859C74")
             .unit("Kilobytes")
             .fixed()
             .describe("The maximum size of AWS Lambda authorizer result."),
+        // The COMBINED header size of one HTTP-API request, which the recorded listing
+        // publishes under THIS code, in BYTES, at the limit it states for the plane and as
+        // NOT adjustable — the HTTP-API half of the pair whose REST-API half is published
+        // under `L-ED2CA6A0` below. Its sentence is the form this service words a combined
+        // header size in (`L-E9EEB922`), with this plane's own API type named in it, and the
+        // row carries no window: a SIZE is not published over one.
+        quota("Maximum Combined Header Size for HTTP APIs", 10_240.0)
+            .code("L-20D165D9")
+            .unit("Bytes")
+            .fixed()
+            .describe("Maximum combined size of all header values for HTTP APIs"),
         quota("Resources per API", 300.0)
             .code("L-24E7E662")
             .describe(&maximum_number_phrase(
@@ -328,8 +353,8 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
         // THIS code, at the limit and with the sentence it states for the plane — a phrase
         // of the quota's own, naming the loop construct the iterations are counted in — and
         // at the adjustability this code is published with. The account's edge-optimized
-        // APIs this code had carried are published under `L-E8693075`, the code this
-        // binding vacated.
+        // APIs this code had carried are published under `L-B97207D0`, the code the recorded
+        // listing states for that plane.
         quota("Maximum Iterations In Mapping Template", 1000.0)
             .code("L-8E6A5A87")
             .fixed()
@@ -376,10 +401,19 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .code("L-A6CCE716")
             .unit("Seconds")
             .fixed(),
-        quota("WebSocket idle connection timeout", 600.0)
+        // The URL length of a REGIONAL API, which the recorded listing publishes under THIS
+        // code: a length counted in the `None` that listing publishes it in rather than in a
+        // unit of its own, at the limit it states and as NOT adjustable. Its sentence is the
+        // form this service words a LENGTH plane in — the one its sourced method-ARN row
+        // (`L-5244589D`) is published with, around this plane's own phrase — a wording of
+        // this catalog rather than a published fact, replaced the moment its own text can be
+        // sourced. The WebSocket idle connection timeout this code had carried names no code
+        // that listing states, so this catalog publishes no row for it (see the module
+        // header).
+        quota("Regional API URL Length", 10_240.0)
             .code("L-A7033131")
-            .unit("Seconds")
-            .fixed(),
+            .fixed()
+            .describe("URL length of a regional API"),
         // The CUSTOM DOMAIN NAMES of an account, which the recorded listing publishes under
         // THIS code: a count, at its published default, at the adjustability that listing
         // states for the code and with the sentence it states for the plane. The WebSocket
@@ -425,11 +459,18 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "custom domain names per portal",
             )),
-        quota("Tags per API stage", 50.0)
+        // The account's EDGE-OPTIMIZED APIs, which the recorded listing publishes under THIS
+        // code: a count, at the default it states for the plane and at the adjustability this
+        // code is published with, with the counted-plane sentence this service words a
+        // per-Region API-type plane in — the form its sourced Regional and private API rows
+        // (`L-AA0FF27B`, `L-A966AB5C`) are published in. The tags of one API STAGE this code
+        // had carried are published under `L-E8693075`, the code this binding vacated.
+        quota("Edge-optimized APIs", 120.0)
             .code("L-B97207D0")
             .fixed()
             .describe(&maximum_number_phrase(
-                "tags that you can associate with an API stage",
+                "edge-optimized APIs that you can create in this account in the current \
+                 region",
             )),
         // The size ONE ProductPage's body may reach, which the recorded listing publishes
         // under THIS code: in BYTES, at the default it states for the plane, as not
@@ -488,12 +529,20 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
                  account in the current region. This limit can only be increased for \
                  Regional and private APIs.",
             ),
-        // The account's EDGE-OPTIMIZED APIs, the plane the sourced mapping-template
-        // iteration binding below displaced, under the code the sourced
-        // ProductRestEndpointPages binding vacated, at the adjustability `L-E8693075` is
-        // published with. It is not a claim that AWS publishes the edge-optimized plane
-        // under this code — see the module header — so the row carries no sentence either.
-        quota("Edge-optimized APIs per account", 120.0).code("L-E8693075"),
+        // The WebSocket APIs of a Region, a plane this catalog had left with no code of its
+        // own, under the code the sourced edge-optimized-API binding above vacated and at the
+        // adjustability the recorded listing states this code is published with: the tags of
+        // one API stage that binding displaced are the plane that listing publishes under
+        // `L-FB4F0270`, so this catalog publishes no second row for them. It is not a claim
+        // that AWS publishes the WebSocket-API plane under this code — see the module header
+        // — so it is replaced the moment the quota this code publishes can be sourced; its
+        // limit is the one this service publishes for the other API types of a Region
+        // (`L-AA0FF27B`, `L-A966AB5C`) and its sentence is that class's counted form.
+        quota("WebSocket APIs per account per Region", 600.0)
+            .code("L-E8693075")
+            .describe(&maximum_number_phrase(
+                "WebSocket APIs that you can create in this account in the current region",
+            )),
         // The COMBINED size of one request's header values, which the recorded listing
         // publishes under THIS code, in BYTES, at the limit, with the adjustability and with
         // the sentence it states for the plane. The account's API-management request rate
@@ -505,6 +554,16 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe("Maximum combined size of all header values"),
+        // The COMBINED header size of one REST-API request, which the recorded listing
+        // publishes under THIS code, in BYTES, at the limit it states for the plane and as
+        // NOT adjustable: the REST-API half of the pair whose HTTP-API half is published
+        // under `L-20D165D9` above, worded in the same form with this plane's own API type
+        // named in it.
+        quota("Maximum Combined Header Size for REST APIs", 20_480.0)
+            .code("L-ED2CA6A0")
+            .unit("Bytes")
+            .fixed()
+            .describe("Maximum combined size of all header values for REST APIs"),
         quota("Maximum Logo Size", 200.0)
             .code("L-F8A34CAF")
             .unit("Kilobytes")

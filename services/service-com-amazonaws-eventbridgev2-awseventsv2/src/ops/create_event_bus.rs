@@ -203,6 +203,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A create of the BUS ITSELF stating NO `ClientToken` is SERVED, which is what parts it
+        // from the creates of the resources that hang off a bus: recorded behaviour mints the bus
+        // for a request stating none of the member, and what the absence costs that caller is
+        // replay alone — a bus minted under no token is the resource of no retry, so its repeat
+        // is the name collision the model declares (`crate::state::idempotency_token`).
+        //
         // The token this call is idempotent ON, which decides replay. A request stating the
         // member with a value the member can carry is served, idempotent on that token
         // (`crate::state::idempotency_token_of`).

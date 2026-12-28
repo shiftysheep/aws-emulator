@@ -12,11 +12,14 @@
 //! [`sharing_policy`]. [`tagging`] owns the rule the ARN-addressed tagging operations
 //! share: which resource an ARN names, and how a tag set is reported. The account's
 //! discovery configuration — the singleton the discovery operations read and write —
-//! lives in [`discovery`]. The portal — the resource that publishes the documentation of
+//! lives in [`discovery`]; the APIs discovery finds for the sources it names — read from
+//! the front-door plane that owns each resource serving one — live in [`api_inventory`].
+//! The portal — the resource that publishes the documentation of
 //! the products it includes — lives in [`portals`], which also owns the forms of its
 //! identifiers, the domains the service assigns it and the resolution an included-product
 //! reference goes through.
 
+mod api_inventory;
 mod discovery;
 mod pages;
 mod portals;
@@ -24,6 +27,7 @@ mod products;
 mod sharing_policy;
 mod tagging;
 
+pub use api_inventory::*;
 pub use discovery::*;
 pub use pages::*;
 pub use portals::*;
@@ -99,30 +103,6 @@ pub fn merge_tags(
     }
     *tags = merged;
     Ok(())
-}
-
-/// The `ResourceNotFoundException` message for an API Portal resource ARN this store
-/// holds no record of, naming the kind of resource the ARN designates.
-///
-/// A tagging request names its resource by ARN rather than by id, so the refusal names
-/// the resource the ARN designates; every one of those sentences is fixed text.
-pub fn resource_not_found_message(arn: &str) -> String {
-    if parse_portal_arn(arn).is_some() {
-        return PORTAL_NOT_FOUND_MESSAGE.to_string();
-    }
-    if parse_product_page_arn(arn).is_some() {
-        return PRODUCT_PAGE_NOT_FOUND_MESSAGE.to_string();
-    }
-    if parse_product_api_page_arn(arn).is_some() {
-        return PRODUCT_API_PAGE_NOT_FOUND_MESSAGE.to_string();
-    }
-    if parse_sharing_policy_arn(arn).is_some() {
-        return SHARING_POLICY_NOT_FOUND_MESSAGE.to_string();
-    }
-    match parse_product_arn(arn) {
-        Some(_) => PRODUCT_NOT_FOUND_MESSAGE.to_string(),
-        None => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-    }
 }
 
 /// A `nextToken` resuming after the resource id `id`.

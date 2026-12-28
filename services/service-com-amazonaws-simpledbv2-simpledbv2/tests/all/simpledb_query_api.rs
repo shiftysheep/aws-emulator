@@ -45,7 +45,10 @@ const BUCKET: &str = "sdb-query-api-bucket";
 /// `application/x-www-form-urlencoded` body — and the body is encoded by the
 /// `form_urlencoded` crate rather than by hand, so a value carrying a space, an `&` or
 /// non-ASCII text reaches the service exactly as a client would send it.
-async fn query(router: &MultiServiceRouter, parameters: &[(&str, &str)]) -> (u16, String) {
+pub(crate) async fn query(
+    router: &MultiServiceRouter,
+    parameters: &[(&str, &str)],
+) -> (u16, String) {
     let mut form = ::form_urlencoded::Serializer::new(String::new());
     for (name, value) in parameters {
         form.append_pair(name, value);
@@ -100,7 +103,7 @@ pub(crate) async fn served(
 }
 
 /// One call that must be refused, returning `(http status, error code, error message)`.
-async fn refused(
+pub(crate) async fn refused(
     router: &MultiServiceRouter,
     parameters: &[(&str, &str)],
 ) -> (u16, String, String) {
@@ -190,7 +193,7 @@ async fn seed_item(router: &MultiServiceRouter, domain: &str, item: &str) {
 }
 
 /// The pairs `GetAttributes` reports for `item` of `domain`.
-async fn get_attributes(
+pub(crate) async fn get_attributes(
     router: &MultiServiceRouter,
     domain: &str,
     item: &str,

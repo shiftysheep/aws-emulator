@@ -125,6 +125,30 @@ pub const KEY_IN_INVALID_STATE: &str = "The specified KMS key is in an invalid s
 /// resource it carries, as the entries its data plane's jobs carry are.
 pub const MEMORY_ARN_CONTEXT_KEY: &str = "aws:bedrock-agentcore:memoryArn";
 
+/// What ONE resource's grant on a customer managed key is taken FOR: the name it is minted
+/// under, the resource it is confined to, the encryption-context entry the operations under it
+/// carry that resource in, and the principal it is issued to.
+///
+/// The four travel together because they are what differs between two resources of this control
+/// plane holding a grant on a key of their own — a memory and a policy engine — while the call
+/// that takes it, the constraints it is taken under and the reading of what KMS answered are
+/// the same for both ([`take`]).
+#[derive(Debug, Clone, Copy)]
+pub struct GrantFor<'a> {
+    /// The `Name` the grant is minted under, so a retried create of the same resource asks for
+    /// the grant it already holds rather than a second one.
+    pub name: &'a str,
+    /// The ARN of the resource the grant is confined to (`GrantConstraints$SourceArn`), which
+    /// is also the value its encryption-context constraint carries.
+    pub resource_arn: &'a str,
+    /// The encryption-context entry the cryptographic operations for that resource carry it in.
+    pub context_key: &'a str,
+    /// The principal the grant is ISSUED to and which retires it, and `None` for a grant issued
+    /// to this service's own regional endpoint name at the key's Region ([`via_service`]) —
+    /// which a caller that cannot know that Region in advance leaves to the call.
+    pub grantee_service_principal: Option<&'a str>,
+}
+
 /// One grant a memory holds on the customer managed key its data is encrypted under.
 ///
 /// Both members are what KMS answered: the key's own ARN as `kms:DescribeKey` reports it
@@ -266,8 +290,7 @@ pub async fn take<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     encryption_key_arn: Option<&str>,
-    memory_id: &str,
-    memory_arn: &str,
+    grant_for: GrantFor<'_>,
 ) -> Result<Vec<MemoryKeyGrant>, KeyGrantRefusal> {
     let Some(requested) = encryption_key_arn.filter(|value| !value.is_empty()) else {
         return Ok(Vec::new());
@@ -297,32 +320,35 @@ pub async fn take<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     else {
         return Ok(Vec::new());
     };
+    let grantee = grant_for
+        .grantee_service_principal
+        .map_or_else(|| via_service(key_region), str::to_string);
     let mut request = client
         .create_grant()
         .key_id(&key_arn)
-        // A grant NAMED after the memory is the same grant on a retried create: "you can retry a
-        // CreateGrant request with identical parameters; if the grant already exists, the
+        // A grant NAMED after the resource is the same grant on a retried create: "you can retry
+        // a CreateGrant request with identical parameters; if the grant already exists, the
         // original GrantId is returned without creating a new grant"
-        // (`smithy_query(query="doc",shape="CreateGrantRequest",member="Name")`). `CreateMemory`
-        // is `@idempotent`, so its authorization is idempotent too rather than one grant per
-        // attempt.
-        .name(memory_id)
-        .grantee_service_principal(via_service(key_region))
+        // (`smithy_query(query="doc",shape="CreateGrantRequest",member="Name")`). The creates
+        // that take one are `@idempotent`, so their authorization is idempotent too rather than
+        // one grant per attempt.
+        .name(grant_for.name)
+        .grantee_service_principal(&grantee)
         // "When you specify a GranteeServicePrincipal, you must also specify a SourceArn grant
         // constraint. In addition, you must specify either a RetiringPrincipal or a
         // RetiringServicePrincipal" — and the principal that retires this grant is the one that
-        // took it, since deleting the memory is what retires it.
-        .retiring_service_principal(via_service(key_region))
+        // took it, since deleting the resource is what retires it.
+        .retiring_service_principal(&grantee)
         .constraints(
             ::aws_sdk_kms::types::GrantConstraints::builder()
                 // The resource the grant was taken for: the key may be used on behalf of that
-                // one memory and of nothing else. It is not the caller's to choose — it is the
-                // ARN this service minted for the memory being created.
-                .source_arn(memory_arn)
+                // one resource and of nothing else. It is not the caller's to choose — it is the
+                // ARN this service minted for the resource being created.
+                .source_arn(grant_for.resource_arn)
                 // And the encryption context those operations carry, which names the same
-                // memory: a key policy or a grant conditioned on the context confines the key
-                // to the memory it names.
-                .encryption_context_subset(MEMORY_ARN_CONTEXT_KEY, memory_arn)
+                // resource: a key policy or a grant conditioned on the context confines the key
+                // to the resource it names.
+                .encryption_context_subset(grant_for.context_key, grant_for.resource_arn)
                 .build(),
         );
     for operation in GRANT_OPERATIONS {
@@ -344,7 +370,8 @@ pub async fn take<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         _ => {
             ::tracing::warn!(
                 key_arn = ?key_arn,
-                "KMS reported no GrantId for the grant this memory needs on its key"
+                grant_name = ?grant_for.name,
+                "KMS reported no GrantId for the grant this resource needs on its key"
             );
             Ok(Vec::new())
         }

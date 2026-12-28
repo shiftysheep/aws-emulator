@@ -1045,8 +1045,8 @@ impl<Eng: Send + Sync + 'static> InvokeCodeInterpreter<Eng> {
         )
     }
 
-    /// `stopTask`: cancel the task the call names, so the command it carries is never
-    /// performed, and report the status it is in afterwards.
+    /// `stopTask`: END the task the call names — its command chain is killed, so the command
+    /// never reaches its own end — and report the status it is in afterwards.
     fn stop_task(
         &self,
         state: &::engine::ServiceState<
@@ -1329,23 +1329,25 @@ struct TaskReport {
 }
 
 /// How a task is reported, whichever tool reports it: its status always, and
-/// the two streams, the exit status and the duration once its work is over \u2014 not before,
+/// the two streams, the exit status and the duration once its work is over — not before,
 /// because a task that is still working has produced no status to report.
 ///
-/// A task a stop CANCELLED has a run of its own to report and no status anything exited with:
-/// nothing was ever performed for it, so both streams are empty and neither the exit code nor
-/// the execution time a command that RAN leaves behind is projected at all.
+/// A task a stop KILLED reports the run a killed command leaves: both streams empty, because
+/// the command never reached its own end and what it would have written never arrived, and
+/// the status a process ended by that signal exits with
+/// ([`crate::state::KILLED_TASK_EXIT_CODE`]) — with no execution time, which is what a command
+/// that RAN to its own end leaves behind.
 fn task_report(task: &crate::state::CommandTaskRecord, now: SystemTime) -> TaskReport {
     let status = task.status_as_of(now);
     let finished = matches!(
         status,
         crate::state::TASK_STATUS_COMPLETED | crate::state::TASK_STATUS_FAILED
     );
-    let run = if status == crate::state::TASK_STATUS_CANCELED {
+    let run = if task.stopped_at.is_some() {
         Some(TaskRun {
             stdout: String::new(),
             stderr: String::new(),
-            exit_code: None,
+            exit_code: Some(crate::state::KILLED_TASK_EXIT_CODE),
             elapsed: None,
         })
     } else {
@@ -1424,6 +1426,11 @@ fn task_cannot_be_canceled(status: &str) -> String {
 /// cancelled command execution, which carries no variable part at all, beside the task's own
 /// report ([`task_report`]), so the stop and a later read of the same task agree about the
 /// status it stands in, the streams it wrote and the status it ended with.
+///
+/// The stop itself is not an error result: the caller asked for the task to be ended, so the
+/// status a killed command leaves is what it asked for rather than a failure of this call. A
+/// later READ of the same task reads as the task's own run does, which for a killed one is a
+/// run that ended non-zero.
 fn stopped_outcome(task: &crate::state::CommandTaskRecord, now: SystemTime) -> ToolOutcome {
     let TaskReport {
         task_status, run, ..
@@ -1595,8 +1602,9 @@ impl ToolOutcome {
             },
             // A task report: its id and its status always, and the run's own report once
             // the command has been performed. A task whose command FAILED is an error
-            // result, on the same rule a synchronous run follows; one that was cancelled
-            // is not — the caller asked for that.
+            // result, on the same rule a synchronous run follows — a task a stop KILLED
+            // among them, because the kill left it a non-zero status; the STOP call itself is
+            // not, because the caller asked for the task to end ([`stopped_outcome`]).
             Self::Task {
                 content,
                 task_id,

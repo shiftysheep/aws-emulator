@@ -892,8 +892,10 @@ async fn a_reused_client_token_replays_the_task_it_started() {
     );
     assert_eq!(
         message,
-        format!("The clientToken {token} was already used for a different StartTask request."),
-        "case {case:?}: expected the sentence naming the token, got {message:?}"
+        "Invalid value for `clientToken`: the clientToken was already used with a different \
+         request. Reuse a token only to retry an identical request; send a new token to start a \
+         different task.",
+        "case {case:?}: expected the sentence stating the rule, got {message:?}"
     );
 
     let case = "another token carrying the same parameters";

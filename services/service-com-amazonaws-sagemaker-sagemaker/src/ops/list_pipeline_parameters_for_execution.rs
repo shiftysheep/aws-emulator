@@ -185,7 +185,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .position(|parameter| parameter.name == name)
                     })
                     .ok_or_else(|| {
-                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                        // The PIPELINE surface's wording for a token it cannot resolve,
+                        // which is not the template the job and catalog listings state
+                        // ([`crate::state::PIPELINE_STALE_PAGE_TOKEN`]).
+                        crate::scaffolded::Scaffolded::validation(
+                            crate::state::PIPELINE_STALE_PAGE_TOKEN,
+                        )
                     })?;
                 resumed_after + 1
             }

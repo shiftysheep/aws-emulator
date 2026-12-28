@@ -20,7 +20,15 @@
 //!    `ConflictException` (HTTP 409) naming it, and it leaves the connector that is there
 //!    exactly as it was;
 //! 4. a name this account holds no connector under is the modelled
-//!    `ResourceNotFoundException` (HTTP 404) naming it.
+//!    `ResourceNotFoundException` (HTTP 404) naming it;
+//! 5. an update changes the members the request states and leaves the ones it does not,
+//!    and the connector reports the instant it was changed from then on;
+//! 6. a delete takes the connector away: it reports `DELETING` while it is being taken
+//!    away, and from then on this account holds none under that name — every read of the
+//!    name, and of the ARN the create minted, is the modelled 404, and the name can be
+//!    created again;
+//! 7. every one of those refusals is worded as AWS words it: the resource class, the name
+//!    the request carried, quoted, and the state it reports.
 //!
 //! The rows differ along what the rules generalise over: the form of the name (one
 //! character, hyphens, underscores, and the longest `NetworkConnectorName` allows), how
@@ -29,9 +37,10 @@
 //!
 //! Sources for the values written by hand here:
 //!
-//! * `smithy_query(query="operation",operation="CreateNetworkConnector,GetNetworkConnector",model_path="services/service-com-amazonaws-amplifygen3-omega/smithy-model/com-amazonaws-amplifygen3-omega.json")`
-//!   — the `POST /network-connectors` and `GET /network-connectors/{NetworkConnectorName}`
-//!   routes, their members and their modelled errors.
+//! * `smithy_query(query="operation",operation="CreateNetworkConnector,GetNetworkConnector,UpdateNetworkConnector,DeleteNetworkConnector",model_path="services/service-com-amazonaws-amplifygen3-omega/smithy-model/com-amazonaws-amplifygen3-omega.json")`
+//!   — the `POST /network-connectors`, `GET`, `PATCH` and `DELETE
+//!   /network-connectors/{NetworkConnectorName}` routes, their members and their modelled
+//!   errors.
 //! * `smithy_query(query="shape",shape="NetworkConnectorStatus,NetworkConnectorArn,SubnetIdList,SecurityGroupIdList")`
 //!   — the status value set, the ARN pattern and the two list bounds quoted below.
 
@@ -49,6 +58,8 @@ const ACCOUNT: &str = "000000000000";
 /// rather than followed.
 const STATUS_CREATING: &str = "CREATING";
 const STATUS_ACTIVE: &str = "ACTIVE";
+const STATUS_UPDATING: &str = "UPDATING";
+const STATUS_DELETING: &str = "DELETING";
 
 /// The most entries `SubnetIdList` and `SecurityGroupIdList` hold
 /// (`@length(min: 1, max: 16)` and `@length(min: 1, max: 5)`).
@@ -112,6 +123,20 @@ async fn list_tags(emulator: &Emulator, resource_arn: &str) -> Reply {
         .await
 }
 
+/// One `UpdateNetworkConnector` call: `PATCH /network-connectors/{NetworkConnectorName}`.
+async fn update_connector(emulator: &Emulator, name: &str, request: &Value) -> Reply {
+    emulator
+        .send_with("PATCH", &format!("/network-connectors/{name}"), Some(request))
+        .await
+}
+
+/// One `DeleteNetworkConnector` call: `DELETE /network-connectors/{NetworkConnectorName}`.
+async fn delete_connector(emulator: &Emulator, name: &str) -> Reply {
+    emulator
+        .send("DELETE", &format!("/network-connectors/{name}"))
+        .await
+}
+
 /// Read the connector until it reports `status`, or fail once the deadline has passed: the
 /// transition the clock owes is waited for by LOOKING AGAIN, never by sleeping out the span.
 async fn read_until_status(emulator: &Emulator, case: &str, name: &str, status: &str) -> Value {
@@ -125,6 +150,25 @@ async fn read_until_status(emulator: &Emulator, case: &str, name: &str, status: 
         assert!(
             Instant::now() < deadline,
             "case {case:?}: the connector never reached {status}, last read {body:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Read the connector until this account no longer holds it, or fail once the deadline has
+/// passed; hands back the refusal's `message`. The transition the clock owes a deleted
+/// connector is waited for by LOOKING AGAIN, never by sleeping out the span.
+async fn read_until_gone(emulator: &Emulator, case: &str, name: &str) -> String {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let reply = get_connector(emulator, name).await;
+        if reply.status != 200 {
+            return reply.refused(case, 404, "ResourceNotFoundException");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the connector was still held after the delete, last read {:?}",
+            reply.body
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -249,10 +293,10 @@ async fn a_created_network_connector_is_what_the_read_reports() {
             body["CreatedAt"].is_number(),
             "case {case:?}: expected the instant the connector was created, got {body:?}"
         );
-        assert!(
-            body["UpdatedAt"].is_null(),
-            "case {case:?}: nothing has changed the connector, so it reports no update \
-             instant, got {body:?}"
+        assert_eq!(
+            body["UpdatedAt"], body["CreatedAt"],
+            "case {case:?}: nothing has changed the connector, so the create is the last \
+             write it reports, got {body:?}"
         );
         assert!(
             body["StatusReason"].is_null(),
@@ -400,5 +444,324 @@ async fn a_name_holding_no_connector_is_the_modelled_404() {
         Some(connector_arn("present").as_str()),
         "case the connector that is there: expected its own ARN, got {:?}",
         reply.body
+    );
+}
+
+/// Create one plain connector named `name`: two subnets, one security group, no tags.
+async fn create_named(emulator: &Emulator, case: &str, name: &str) {
+    let request = json!({
+        "NetworkConnectorName": name,
+        "SubnetIds": subnet_ids(2),
+        "SecurityGroupIds": security_group_ids(1),
+        "NetworkConnectorRoleArn": role_arn("connector"),
+    });
+    create_connector(emulator, &request).await.ok(case);
+}
+
+/// Rule 5: an update changes the members the request states, leaves the ones it does not,
+/// and the connector reports the instant it was changed from then on.
+///
+/// The rows differ along which of the three optional members the request states, which is
+/// what the rule generalises over.
+#[tokio::test]
+async fn an_update_changes_only_the_members_it_states() {
+    let emulator = Emulator::new();
+    let other_subnets = subnet_ids(MAX_SUBNETS);
+    let other_groups = security_group_ids(MAX_SECURITY_GROUPS);
+    let other_role = role_arn("other");
+    let rows = [
+        ("an update stating nothing at all", json!({})),
+        (
+            "an update stating only the subnets",
+            json!({ "SubnetIds": other_subnets }),
+        ),
+        (
+            "an update stating only the security groups",
+            json!({ "SecurityGroupIds": other_groups }),
+        ),
+        (
+            "an update stating only the role",
+            json!({ "NetworkConnectorRoleArn": other_role }),
+        ),
+        (
+            "an update stating every member at once",
+            json!({
+                "SubnetIds": other_subnets,
+                "SecurityGroupIds": other_groups,
+                "NetworkConnectorRoleArn": other_role,
+            }),
+        ),
+    ];
+
+    for (index, (case, patch)) in rows.iter().enumerate() {
+        let name = format!("connector-{index}");
+        create_named(&emulator, case, &name).await;
+        let created = get_connector(&emulator, &name).await.ok(case).clone();
+
+        // What the connector carries afterwards: the member the patch states, or the one the
+        // create stored where it states none.
+        let expected_subnets = patch
+            .get("SubnetIds")
+            .cloned()
+            .unwrap_or_else(|| created["SubnetIds"].clone());
+        let expected_groups = patch
+            .get("SecurityGroupIds")
+            .cloned()
+            .unwrap_or_else(|| created["SecurityGroupIds"].clone());
+        let expected_role = patch
+            .get("NetworkConnectorRoleArn")
+            .cloned()
+            .unwrap_or_else(|| created["NetworkConnectorRoleArn"].clone());
+
+        let reply = update_connector(&emulator, &name, patch).await;
+        assert_eq!(
+            reply.ok(case)["Status"].as_str(),
+            Some(STATUS_UPDATING),
+            "case {case:?}: expected the update to report {STATUS_UPDATING}, got {:?}",
+            reply.body
+        );
+
+        let body = get_connector(&emulator, &name).await.ok(case).clone();
+        assert_eq!(
+            body["SubnetIds"], expected_subnets,
+            "case {case:?}: expected {expected_subnets:?}, got {body:?}"
+        );
+        assert_eq!(
+            body["SecurityGroupIds"], expected_groups,
+            "case {case:?}: expected {expected_groups:?}, got {body:?}"
+        );
+        assert_eq!(
+            body["NetworkConnectorRoleArn"], expected_role,
+            "case {case:?}: expected {expected_role:?}, got {body:?}"
+        );
+        assert_eq!(
+            body["CreatedAt"], created["CreatedAt"],
+            "case {case:?}: an update changes the one connector, so it keeps the instant it \
+             was created at, got {body:?}"
+        );
+        assert_eq!(
+            body["Status"].as_str(),
+            Some(STATUS_UPDATING),
+            "case {case:?}: expected {STATUS_UPDATING} while the change is being applied, got \
+             {body:?}"
+        );
+
+        // The connector reports when it was last written, and an update never moves that
+        // instant backwards.
+        let updated_at = body["UpdatedAt"].as_f64();
+        let created_at = body["CreatedAt"].as_f64();
+        assert!(
+            updated_at.is_some(),
+            "case {case:?}: a connector reports the instant it was last written, got {body:?}"
+        );
+        assert!(
+            updated_at >= created_at && updated_at >= created["UpdatedAt"].as_f64(),
+            "case {case:?}: the instant of the last write cannot precede the one before it, \
+             got {body:?} after {created:?}"
+        );
+
+        // Once the change has settled the connector is in place again, and still reports
+        // when it was last changed.
+        let settled = read_until_status(&emulator, case, &name, STATUS_ACTIVE).await;
+        assert_eq!(
+            settled["UpdatedAt"], body["UpdatedAt"],
+            "case {case:?}: a settled connector still reports when it was changed, got \
+             {settled:?}"
+        );
+        assert_eq!(
+            settled["SubnetIds"], expected_subnets,
+            "case {case:?}: a settled connector still reports what the update stated, got \
+             {settled:?}"
+        );
+    }
+}
+
+/// Rule 6: a delete takes the connector away — it reports `DELETING` while it is being
+/// taken away, and from then on this account holds none under that name: the name, and the
+/// ARN the create minted, both resolve to nothing, and the name can be created again.
+///
+/// The rows differ along what the rule generalises over: the state the connector is in when
+/// the delete reaches it, and whether it carries tags.
+#[tokio::test]
+async fn a_delete_takes_the_connector_away() {
+    let emulator = Emulator::new();
+    // Rows: the name, whether the case waits for the connector to be in place first, and
+    // the tags its create carried.
+    let rows: [(&str, &str, bool, Option<Value>); 3] = [
+        (
+            "a delete while the connector is still being put in place",
+            "fresh",
+            false,
+            None,
+        ),
+        (
+            "a delete of a connector that is in place",
+            "settled",
+            true,
+            Some(json!({"team": "web"})),
+        ),
+        (
+            "a delete of a connector at the list bounds",
+            "at_bounds",
+            false,
+            Some(json!({"edition": "pro"})),
+        ),
+    ];
+
+    for (case, name, wait_for_active, tags) in rows {
+        let row = ConnectorRow {
+            case,
+            name: name.to_string(),
+            subnets: MAX_SUBNETS,
+            groups: MAX_SECURITY_GROUPS,
+            tags: tags.clone(),
+        };
+        create_connector(&emulator, &create_request(&row)).await.ok(case);
+        if wait_for_active {
+            read_until_status(&emulator, case, name, STATUS_ACTIVE).await;
+        }
+
+        let reply = delete_connector(&emulator, name).await;
+        assert_eq!(
+            reply.ok(case)["Status"].as_str(),
+            Some(STATUS_DELETING),
+            "case {case:?}: expected the delete to report {STATUS_DELETING}, got {:?}",
+            reply.body
+        );
+
+        // While it is being taken away the connector is still held, and says so.
+        let body = get_connector(&emulator, name).await.ok(case).clone();
+        assert_eq!(
+            body["Status"].as_str(),
+            Some(STATUS_DELETING),
+            "case {case:?}: expected {STATUS_DELETING} while the connector is being taken \
+             away, got {body:?}"
+        );
+
+        // `@idempotent`: a repeat of the delete is a retry of the one request, so it answers
+        // the deletion already under way rather than refusing or restarting it.
+        let repeat = delete_connector(&emulator, name).await;
+        assert_eq!(
+            repeat.ok(case)["Status"].as_str(),
+            Some(STATUS_DELETING),
+            "case {case:?}: expected a repeated delete to report {STATUS_DELETING}, got {:?}",
+            repeat.body
+        );
+
+        // The transition the clock owes: the connector stops being held, and every read of
+        // its name is the modelled 404 worded as AWS words it.
+        let message = read_until_gone(&emulator, case, name).await;
+        let expected = format!("Network connector '{name}' not found");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+
+        // The ARN the create minted resolves to nothing too: a deleted connector carries no
+        // tags for the tagging surface to report.
+        let tags_reply = list_tags(&emulator, &connector_arn(name)).await;
+        tags_reply.refused(case, 404, "ResourceNotFoundException");
+
+        // The name is free again: a create under it is accepted and reports a connector
+        // being put in place, not the conflict of the one that was deleted.
+        let again = create_connector(&emulator, &create_request(&row)).await;
+        assert_eq!(
+            again.ok(case)["Status"].as_str(),
+            Some(STATUS_CREATING),
+            "case {case:?}: expected the name to be free again, got {:?}",
+            again.body
+        );
+    }
+}
+
+/// Rules 4 and 7: a write addressing a name this account holds no connector under is the
+/// modelled 404 naming it, worded exactly as AWS words it; and a create for a name it does
+/// hold one under is the modelled 409, worded the same way.
+///
+/// The rows differ along the form of the name and along which call reaches it, which is
+/// what the rule generalises over.
+#[tokio::test]
+async fn a_refusal_is_worded_as_aws_words_it() {
+    let emulator = Emulator::new();
+    // Rows differ along the form of the name: one character, hyphens, underscores and the
+    // longest `NetworkConnectorName` allows (`@length(min: 1, max: 64)`).
+    let names = [
+        "a".to_string(),
+        "vpc-access-west".to_string(),
+        "vpc_access_2".to_string(),
+        "n".repeat(MAX_NAME_LENGTH),
+    ];
+
+    for name in &names {
+        let case = format!("the name {name:?}");
+        let case = case.as_str();
+        let expected_not_found = format!("Network connector '{name}' not found");
+
+        // Every call addressing a name nothing is held under reports it was not found.
+        let reads = [
+            ("a read", get_connector(&emulator, name).await),
+            (
+                "an update",
+                update_connector(&emulator, name, &json!({ "SubnetIds": subnet_ids(1) })).await,
+            ),
+            ("a delete", delete_connector(&emulator, name).await),
+        ];
+        for (call, reply) in reads {
+            let message = reply.refused(case, 404, "ResourceNotFoundException");
+            assert_eq!(
+                message, expected_not_found,
+                "case {case:?} on {call}: expected {expected_not_found:?}, got {message:?}"
+            );
+        }
+
+        // The same name, now held: a second create for it reports the conflict, worded the
+        // same way.
+        create_named(&emulator, case, name).await;
+        let reply = create_connector(
+            &emulator,
+            &create_request(&ConnectorRow {
+                case: "the second create",
+                name: name.clone(),
+                subnets: 1,
+                groups: 1,
+                tags: None,
+            }),
+        )
+        .await;
+        let message = reply.refused(case, 409, "ConflictException");
+        let expected_conflict = format!("Network connector '{name}' already exists");
+        assert_eq!(
+            message, expected_conflict,
+            "case {case:?}: expected {expected_conflict:?}, got {message:?}"
+        );
+    }
+}
+
+/// Rule 6, at the write that reaches a connector on its way out: a change to a connector a
+/// delete is already taking away conflicts with the state it is in, and does not resurrect
+/// it.
+#[tokio::test]
+async fn an_update_of_a_connector_being_deleted_is_refused() {
+    let emulator = Emulator::new();
+    let case = "an update of a connector being deleted";
+    let name = "leaving";
+    create_named(&emulator, case, name).await;
+    delete_connector(&emulator, name).await.ok(case);
+
+    let reply = update_connector(&emulator, name, &json!({ "SubnetIds": subnet_ids(1) })).await;
+    let message = reply.refused(case, 409, "ConflictException");
+    let expected = format!("Network connector '{name}' is being deleted");
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
+    );
+
+    // The refused update left the deletion exactly where it was: the connector still goes
+    // away.
+    let message = read_until_gone(&emulator, case, name).await;
+    let expected = format!("Network connector '{name}' not found");
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
     );
 }

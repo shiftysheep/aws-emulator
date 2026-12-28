@@ -92,7 +92,7 @@ async fn batch_get_one(
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with, and along the subject the statement is written about — the
 /// workload, its components, its accounts or its architecture document.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 24] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 25] = [
     (
         "srp-am-nist-csf",
         "continuous-workload-cybersecurity-risk-management",
@@ -402,6 +402,20 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 24] = [
          stays current with evolving threats without requiring manual threat feed \
          management or constant manual updates.",
     ),
+    (
+        "srp-am-nist-csf",
+        "least-privilege-and-separation-of-duties-for-workload-access",
+        "Workload access permissions, entitlements, and authorizations should be designed \
+         and enforced according to the principles of least privilege and separation of \
+         duties. Each user, service identity, and component should be granted only the \
+         minimum permissions necessary to perform its authorized function — no more. \
+         Sensitive or high-impact operations (such as data deletion, privilege escalation, \
+         or production deployments) should require involvement from more than one role or \
+         identity, preventing any single actor from completing a critical action \
+         unilaterally. Access permissions should also be reviewed periodically to ensure \
+         they remain appropriate as the workload evolves, roles change, and team members \
+         transition.",
+    ),
 ];
 
 /// RULE: a managed requirement's `description` is the statement its pack publishes, word
@@ -609,7 +623,7 @@ async fn every_managed_statement_carries_its_packs_published_form() {
 /// These rows are what a paraphrase loses even when it keeps the statement's opening and
 /// its voice, so they are asserted separately from the whole statements above, and they span
 /// the three framework packs.
-const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 7] = [
+const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 9] = [
     (
         "srp-am-nist-csf",
         "forensic-readiness-and-evidence-integrity-for-workloads",
@@ -669,6 +683,29 @@ const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 7] = [
         &[
             "The design must specify the validation approach used to confirm security \
              controls are correctly implemented and functioning as intended.",
+        ],
+    ),
+    (
+        "srp-am-pci-dss",
+        "cde-scope-documentation-and-data-flow-validation",
+        &[
+            "Workloads that store, process, or transmit cardholder data should maintain \
+             comprehensive documentation of their Cardholder Data Environment (CDE) \
+             scope.",
+            "This includes an up-to-date inventory of all in-scope system components",
+            "reviewed and confirmed at least annually (or every six months for service \
+             providers) and upon any significant change to the in-scope environment.",
+        ],
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-vulnerability-management-architecture",
+        &[
+            "Architecture documents must define how vulnerabilities in the workload will \
+             be identified and addressed throughout its lifecycle.",
+            "The design must specify the approach for detecting vulnerabilities in \
+             workload components including code, dependencies, operating systems, and \
+             infrastructure.",
         ],
     ),
 ];

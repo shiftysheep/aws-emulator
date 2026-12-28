@@ -5,15 +5,16 @@
 //! with `X-Amz-Target: AWSEvents.<Operation>`) through the real `MultiServiceRouter`.
 //!
 //! The RULE asserted here: a statement this service ASSEMBLES from a grant's own members
-//! names the ACCOUNT the request supplied as its principal, in the spelling a policy store
-//! holds a whole account in — that account's root ARN, `arn:aws:iam::<account id>:root`.
+//! names the ACCOUNT the request supplied as its principal, in the spelling the REQUEST
+//! supplied — the bare 12-digit account id — and never canonicalised to that account's root
+//! ARN.
 //! `PutPermission$Principal` is
 //! "The 12-digit Amazon Web Services account ID that you are permitting to put events to
 //! your default event bus. Specify \"*\" to permit any account", with
 //! `@length(min: 1, max: 12)` and `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape",shape="Principal")`), so the member can only ever carry a
 //! bare 12-digit account id or the wildcard — an id is written under the `AWS` principal
-//! type as that account's root, and the wildcard stays the bare string the policy
+//! type as the id itself, and the wildcard stays the bare string the policy
 //! language writes "every principal" as.
 //!
 //! The rows span what the rule generalises over — which account id the grant names (digits
@@ -36,9 +37,9 @@ const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 /// pattern `^(\d{12}|\*)$`.
 const WILDCARD: &str = "*";
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling that
-/// stands for a whole account in a policy's `Principal` element; composed here rather than
-/// read from the implementation, so a rendering that states another spelling fails.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the OTHER spelling
+/// that stands for a whole account in a policy's `Principal` element; composed here so the
+/// rows can assert the reported policy states the id the grant named rather than this.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -54,11 +55,11 @@ struct Row {
 }
 
 fn rows() -> Vec<Row> {
-    // A named account: the statement names the root of the account the request named.
+    // A named account: the statement names the account the request named, as it named it.
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": account_root_arn(&principal) }),
+        expected: json!({ "AWS": principal.clone() }),
         principal,
         condition: None,
     };
@@ -206,18 +207,18 @@ async fn a_grants_statement_names_the_account_the_request_named() {
             "case {:?}: expected Principal {}, got {statement}",
             row.case, row.expected
         );
-        // Every account the grants named is stated as that account's root — the row's own and
-        // every earlier row's — so no statement carries a bare account id.
+        // Every account the grants named is stated as the id that grant carried — the row's
+        // own and every earlier row's — so no statement carries a root ARN instead.
         if row.principal != WILDCARD {
             assert!(
-                document.contains(&format!("\"AWS\":\"{}\"", account_root_arn(&row.principal))),
-                "case {:?}: expected the granted account's root ARN in the reported \
+                document.contains(&format!("\"AWS\":\"{}\"", row.principal)),
+                "case {:?}: expected the granted account id in the reported \
                  policy, got {document}",
                 row.case
             );
             assert!(
-                !document.contains(&format!("\"AWS\":\"{}\"", row.principal)),
-                "case {:?}: expected no bare account id in the reported policy, got {document}",
+                !document.contains(&format!("\"AWS\":\"{}\"", account_root_arn(&row.principal))),
+                "case {:?}: expected no root ARN in the reported policy, got {document}",
                 row.case
             );
         }
@@ -244,7 +245,7 @@ async fn a_grants_statement_names_the_account_the_request_named() {
     }
 }
 
-/// RULE, as a fixed point: a reconciler that reads the policy back finds the root of the
+/// RULE, as a fixed point: a reconciler that reads the policy back finds the id of the
 /// account it granted, and submitting the document it read back whole
 /// installs the same bytes.
 #[tokio::test]
@@ -269,8 +270,8 @@ async fn the_granted_account_is_what_a_reader_finds_and_can_put_back() {
             .collect();
         assert_eq!(
             granted,
-            vec![json!(account_root_arn(principal))],
-            "case {case:?}: expected the granted account's root ARN among the \
+            vec![json!(principal)],
+            "case {case:?}: expected the granted account id among the \
              policy's principals, got {granted:?}"
         );
 

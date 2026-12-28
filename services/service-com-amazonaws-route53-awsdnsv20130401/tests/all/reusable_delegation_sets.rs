@@ -174,7 +174,7 @@ pub(crate) fn bare_set_id(id: &str) -> &str {
     id.trim_start_matches(DELEGATION_SET_PREFIX)
 }
 
-/// Whether `id` has the `/delegationset/` + `N` + 14 uppercase-alphanumerics
+/// Whether `id` has the `/delegationset/` + `N` + 13 uppercase-alphanumerics
 /// form Route 53 reports a delegation set id in (`/delegationset/N1PA6795SAMPLE`),
 /// which also fits the 32 characters `ResourceId` allows.
 fn is_delegation_set_id(id: &str) -> bool {
@@ -182,7 +182,7 @@ fn is_delegation_set_id(id: &str) -> bool {
         return false;
     };
     bare.starts_with('N')
-        && bare.len() == 15
+        && bare.len() == 14
         && bare
             .bytes()
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())

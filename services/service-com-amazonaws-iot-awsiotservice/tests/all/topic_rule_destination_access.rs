@@ -58,10 +58,13 @@ const ACCOUNT_ID: &str = "000000000000";
 /// not been confirmed".
 const IN_PROGRESS: &str = "IN_PROGRESS";
 
-// What an unconfirmed destination says about the status it is in: the ONE sentence that
-// status has, whatever this service's own challenge dispatch has done by the time of the read,
-// is the sibling suite's rule, so its assertion is reached rather than written a second time.
-use crate::topic_rule_destination_status_reason::assert_awaits_confirmation;
+// What an unconfirmed destination says about the status it is in — how far its own
+// confirmation has got, which is what a reader of a destination this service has challenged
+// reads — is the sibling suite's rule, so its assertion is reached rather than written a
+// second time.
+use crate::topic_rule_destination_status_reason::{
+    assert_awaits_confirmation, without_status_reason,
+};
 
 /// One HTTP answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -710,9 +713,13 @@ async fn a_created_destination_is_persisted_and_read_back_member_for_member() {
             "case {case:?}: GetTopicRuleDestination answered {} {:?}",
             read.status, read.body
         );
+        // Every member of the destination is the created one's. The one member that is not is
+        // the DETAIL of the unconfirmed status — the create answers while its confirmation
+        // message is still owed, and by the time a reader asks, that message has gone out —
+        // which the assertion below holds both answers to.
         assert_eq!(
-            read.destination(),
-            Some(&destination),
+            read.destination().map(without_status_reason),
+            Some(without_status_reason(&destination)),
             "case {case:?}: expected the reader to report the created destination member for \
              member, got {:?}",
             read.body

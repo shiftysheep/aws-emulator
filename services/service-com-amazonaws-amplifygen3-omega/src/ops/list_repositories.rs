@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRepositories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRepositories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: lists the repositories the Git provider account the request names exposes,
+//! out of [`crate::state::git_connections`] — the same store the reads of a repository's
+//! branches and files answer from, so a repository this reports is one those can read.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRepositories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A pure read: it takes the store's guard, copies the page it reports and releases it, so
+//! a listing leaves the next caller seeing exactly what it saw.
+//!
+//! The order is the PROVIDER's, as the operation documents: GitLab's projects come "with
+//! the most recently active first" and GitHub's walk the one total order the store holds
+//! their paths in ([`crate::state::repository_order_key`]). A page carries at most what
+//! `MaxResults` asked for, and a `NextToken` only while a repository is left past it; the
+//! token names the position the page stopped at, so the walk resumes there however the
+//! connected account changed in between.
+//!
+//! A provider and owner pair this account has no connection to is the modelled
+//! `GitConnectionDisconnectedException` (HTTP 409) — the state an account that has
+//! authorized no Git provider is in — and never a report that the operation is not
+//! implemented.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +170,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRepositories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRepositoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRepositories"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: nothing below writes, so the repositories one caller lists are the ones
+        // the next caller lists.
+        let store = state.lock();
+        let Some(connection) = store.git_connection(&input.provider, &input.owner) else {
+            return Err(disconnected(
+                crate::state::git_connection_disconnected_message(&input.provider),
+            ));
+        };
+
+        let sequence = crate::state::repositories_sequence(&input.provider, &input.owner);
+        let key = store.page_token_key();
+
+        // A token this listing did not issue names no position in it, so it is refused
+        // rather than silently restarting the walk from the first repository.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(&key, &sequence, token).ok_or_else(|| {
+                    invalid(crate::state::invalid_next_token_message(Self::NAME))
+                })?,
+            ),
+        };
+
+        // The cursor is the ORDER KEY the previous page stopped at, and the repositories are
+        // reported in that key's order, so the next page is every repository whose key comes
+        // later — which stays a position in the listing even when the connected account
+        // gained or lost a repository between the two pages.
+        let mut remaining = connection
+            .repositories_in_listing_order()
+            .into_iter()
+            .filter(|repository| match resume_after.as_deref() {
+                None => true,
+                Some(cursor) => {
+                    crate::state::repository_order_key(&connection.provider, repository).as_str()
+                        > cursor
+                }
+            });
+
+        let page_size = crate::state::page_size(input.max_results);
+        let page: Vec<&crate::state::GitRepository> = remaining.by_ref().take(page_size).collect();
+        // A `NextToken` only when a repository is left past this page; the last page carries
+        // none.
+        let next_token = remaining.next().and_then(|_| {
+            page.last().map(|last| {
+                crate::state::encode_next_token(
+                    &key,
+                    &sequence,
+                    &crate::state::repository_order_key(&connection.provider, last),
+                )
+            })
+        });
+        let repositories: Vec<RepositorySummary> = page
+            .into_iter()
+            .map(|repository| summarise(connection, repository))
+            .collect();
+
+        Ok(ListRepositoriesOutput {
+            repositories,
+            next_token,
+        })
     }
+}
+
+/// One stored repository of a connected account, as this listing reports it.
+///
+/// `Provider` and `Owner` are the connection's own — "the account that the Git connection is
+/// for" — `Name` is the last segment of the path the provider addresses the repository by,
+/// and `CloneUrl` is that provider's HTTPS clone URL for it. `UpdatedAt` is reported only
+/// for a repository the store holds a last change for, because the member is optional and an
+/// unknown instant is absent rather than invented.
+fn summarise(
+    connection: &crate::state::GitConnection,
+    repository: &crate::state::GitRepository,
+) -> RepositorySummary {
+    RepositorySummary {
+        provider: connection.provider.clone(),
+        owner: connection.owner.clone(),
+        name: repository.name().to_string(),
+        default_branch: repository.reported_default_branch().to_string(),
+        repository_path: repository.repository_path.clone(),
+        updated_at: repository.updated_at.map(crate::state::wire_timestamp),
+        clone_url: crate::state::repository_clone_url(
+            &connection.provider,
+            &repository.repository_path,
+        ),
+    }
+}
+
+/// The 409 for a provider account this account holds no Git connection to.
+fn disconnected(message: String) -> ListRepositoriesError {
+    ListRepositoriesErrorModeled::GitConnectionDisconnectedException(
+        GitConnectionDisconnectedException { message },
+    )
+    .into()
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> ListRepositoriesError {
+    ListRepositoriesErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListRepositoriesError {
+    ListRepositoriesErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

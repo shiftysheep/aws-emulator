@@ -273,19 +273,15 @@ fn record_stop(
         .map_err(StopApplicationErrorModeled::ValidationException)?;
     }
 
-    let Some(mut application) = state
+    // The application this call acts on, registered in THIS Region — an id that names none
+    // being the `ResourceNotFoundException` this operation models, decided and worded in
+    // the one place this service answers that condition from. Cloned, since the call goes
+    // on to change it.
+    let mut application = state
         .region(region)
-        .applications
-        .get(&input.application_id)
+        .existing_application(&input.application_id)
         .cloned()
-    else {
-        return Err(StopApplicationErrorModeled::ResourceNotFoundException(
-            crate::state::not_found(crate::state::application_not_found_message(
-                &input.application_id,
-            )),
-        )
-        .into());
-    };
+        .map_err(StopApplicationErrorModeled::ResourceNotFoundException)?;
 
     // A registration that FAILED leaves nothing to stop: the application was never
     // discovered, so there is no SAP system behind it, and the `FAILED` status that

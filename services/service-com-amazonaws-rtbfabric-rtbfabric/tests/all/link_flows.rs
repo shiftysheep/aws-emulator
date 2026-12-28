@@ -83,14 +83,21 @@ fn attachable_module_version(at: usize) -> (String, Vec<String>) {
 }
 
 /// One module of a flow's pipeline.
+///
+/// A version exposing NO capability is attached while choosing none: "If it
+/// exposes none, omit this field" (`smithy_query(query="shape",
+/// shape="FlowModule")`, member `selectedActions`).
 fn flow_module(name: &str, at: usize) -> Value {
     let (module_version_arn, selected_actions) = attachable_module_version(at);
-    json!({
+    let mut module = json!({
         "name": name,
         "moduleVersionArn": module_version_arn,
-        "selectedActions": selected_actions,
         "failureMode": "OPEN",
-    })
+    });
+    if !selected_actions.is_empty() {
+        module["selectedActions"] = json!(selected_actions);
+    }
+    module
 }
 
 /// A flow whose modules run in list order.

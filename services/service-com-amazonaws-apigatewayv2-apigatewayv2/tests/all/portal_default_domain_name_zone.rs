@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH host `endpointConfiguration.portalDefaultDomainName` publishes — the NAME this
-//! service generates for the portal, in a zone that resolves to the interface this process is
+//! WHICH host `endpointConfiguration.portalDefaultDomainName` publishes — the address this
+//! emulator serves the portal's site at, on the interface this process is
 //! reached on — and what the value does NOT depend on.
 //!
 //! The rule, one level above the recorded `CreatePortal` cases that filed the issue:
@@ -12,19 +12,18 @@
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). The service both
 //! > MINTS the value and MANAGES what answers there, and it is the ONE domain a consumer of
 //! > the portal is handed — so a member that publishes the DOMAIN a resource's own plane is
-//! > reached at carries a portless, multi-label name naming THAT resource, which this emulator
-//! > answers that plane for, and never the `host:port` of the listener the core opened for it.
-//! > One portal is one name, so one portal publishes one and two portals publish two, and the
-//! > value
+//! > reached at carries the `host:port` of the listener the core opened for THAT resource,
+//! > which is where this emulator answers that plane.
+//! > One portal is one listener, so one portal publishes one address and two portals publish
+//! > two, and the value
 //! > is settled ONCE by the create: no later reader's endpoint, Region or patch moves it.
 //!
-//! What this suite spans, and what the siblings span: the name the member PUBLISHES is
+//! What this suite spans, and what the siblings span: the address the member PUBLISHES is
 //! asserted here — that it names the portal itself, that this emulator answers the
 //! portal's site there, and that it is independent of the endpoint a call reached this emulator
 //! at. The form of the member is `portal_default_domain_name_shape`'s, that every reader
 //! reports the record's value is `portal_default_domain_name_is_generated`'s, the stages of a
-//! portal's life are `portal_domain_name_across_the_lifecycle`'s, and dialling the address that
-//! name stands for over
+//! portal's life are `portal_domain_name_across_the_lifecycle`'s, and dialling that address over
 //! a real socket is `portal_default_domain_is_dialable`'s.
 //!
 //! The rows span what the rule generalises over: the endpoint the CREATE reaches this emulator
@@ -135,11 +134,11 @@ async fn portal_of_row(
     (as_str(&created, "portalId"), created)
 }
 
-/// RULE: the default domain a portal publishes is the NAME this service generated for that
-/// portal — one name per portal — and a reader addressed at another endpoint of
+/// RULE: the default domain a portal publishes is the address this emulator serves that
+/// portal's site at — one address per portal — and a reader addressed at another endpoint of
 /// this emulator reports that one value rather than one built from the endpoint it reached.
 #[tokio::test]
-async fn the_published_default_domain_is_the_name_generated_for_the_portal() {
+async fn the_published_default_domain_is_the_address_served_for_the_portal() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -163,7 +162,7 @@ async fn the_published_default_domain_is_the_name_generated_for_the_portal() {
             published.push((portal_id, address));
         }
 
-        // One generated name per portal, so no two portals publish one domain.
+        // One listener per portal, so no two portals publish one address.
         for (portal_id, address) in &published {
             assert_eq!(
                 published.iter().filter(|(_, held)| held == address).count(),

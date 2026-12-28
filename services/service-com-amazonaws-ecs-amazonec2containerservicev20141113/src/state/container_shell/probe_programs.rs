@@ -16,7 +16,9 @@
 //! This is the one place those forms are pinned together, because they are what one program
 //! uses at once: the guards (`if`, `[`, `case` over a quoted pattern built from a variable),
 //! the status each guard leaves (`exit <n>`), the reports (`echo`, `printf`, the length form
-//! `${#NAME}`) and the shell options a script sets up front (`set -e`).
+//! `${#NAME}`), the ARITHMETIC a probe checks a number it read with (`let`), the
+//! fields it splits a line into with the shell alone (`set --`) and the shell options a script
+//! sets up front (`set -e`).
 
 #[cfg(test)]
 mod tests {
@@ -38,6 +40,15 @@ mod tests {
     /// value of one key of that document.
     const WHOLE: &str = r#"{"USERNAME":"probe-user","PASSWORD":"pa55w0rd-with-length"}"#;
     const JUST_KEY: &str = "pa55w0rd-with-length";
+
+    /// The NUMBERS the arithmetic rows read out of their environment: a capability mask holding
+    /// the bit those rows test (`0x80000`) and one that does not, each written the way a kernel
+    /// writes such a mask ([`super::super::container_procfs::process_status`]), and the LINE a
+    /// probe splits into fields to reach one of them — a field name and its value, as a procfs
+    /// file writes a row.
+    const MASK: &str = "00000000a80c25fb";
+    const PLAIN_MASK: &str = "00000000a80425fb";
+    const LINE: &str = "CapEff: 00000000a80c25fb";
 
     /// One row: how the shell is invoked, the program text, the lines the session must deliver
     /// and the status the container's run must report.
@@ -63,11 +74,13 @@ mod tests {
     ///
     /// The rows span what the rule generalises over: which guard form the program is written
     /// with (`if`/`then`/`fi`, an and-or list over `[`, a `case` whose pattern is literal text,
-    /// one whose pattern is built from a variable, one whose pattern begins with a brace), what
-    /// it reports (a variable's value, its LENGTH, a composed line), which status it ends with —
-    /// the success of a program whose checks all held and the code of each check that did not —
-    /// and HOW the shell is invoked over it: the program option on its own, bundled with the
-    /// other short options of the same word, and written as separate words.
+    /// one whose pattern is built from a variable, one whose pattern begins with a brace, the
+    /// `let` command over a number it read), what
+    /// it reports (a variable's value, its LENGTH, a composed line, a field it split a line
+    /// into with the shell's own positional parameters), which status it ends with — the success
+    /// of a program whose checks all held and the code of each check that did not — and HOW the
+    /// shell is invoked over it: the program option on its own, bundled with the other short
+    /// options of the same word, and written as separate words.
     #[tokio::test]
     async fn a_session_performs_every_form_a_probe_program_is_written_in() {
         let cases: Vec<ProbeCase> = vec![
@@ -188,12 +201,82 @@ mod tests {
                 lines: Vec::new(),
                 status: 4,
             },
+            // The ARITHMETIC rows: a probe that reads a NUMBER out of its environment — a
+            // bitmask, a count, a size — checks it with the shell's own arithmetic, as a
+            // command of its own (`let`) rather than inside a word, and splits the line it read
+            // into fields with the shell alone (`set --`).
+            ProbeCase {
+                case: "a bit test written as the let command, which holds",
+                invocation: SHELL,
+                program: "if let \"0x$MASK & 0x80000\"; then echo held; else exit 7; fi\n"
+                    .to_string(),
+                lines: vec!["held".to_string()],
+                status: 0,
+            },
+            ProbeCase {
+                case: "the same bit test over a mask that does not hold the bit",
+                invocation: SHELL,
+                program: "if let \"0x$PLAIN_MASK & 0x80000\"; then exit 6; else exit 7; fi\n"
+                    .to_string(),
+                lines: Vec::new(),
+                status: 7,
+            },
+            ProbeCase {
+                case: "the status that command leaves on its own",
+                invocation: SHELL,
+                program: "let \"0x$PLAIN_MASK & 0x80000\"\necho \"status=$?\"\n".to_string(),
+                lines: vec!["status=1".to_string()],
+                status: 0,
+            },
+            ProbeCase {
+                case: "an expression that ASSIGNS, read back as a word",
+                invocation: SHELL,
+                program: "let \"bits = 0x$MASK & 0x80000\"\necho \"bits=$bits\"\n".to_string(),
+                lines: vec!["bits=524288".to_string()],
+                status: 0,
+            },
+            ProbeCase {
+                case: "two expressions, whose status is the LAST one's",
+                invocation: SHELL,
+                program: "let \"bits = 0x$MASK & 0x80000\" \"held = bits != 0\"\n\
+                          echo \"held=$held\"\n"
+                    .to_string(),
+                lines: vec!["held=1".to_string()],
+                status: 0,
+            },
+            ProbeCase {
+                case: "its own status for a last expression that comes to zero",
+                invocation: SHELL,
+                program: "let \"0x$PLAIN_MASK & 0x80000\" || exit 7\necho reached\n".to_string(),
+                lines: Vec::new(),
+                status: 7,
+            },
+            ProbeCase {
+                case: "the field a line is split into with the shell's positional parameters",
+                invocation: SHELL,
+                program: "set -- $LINE\nif [ \"$#\" != \"2\" ]; then exit 5; fi\n\
+                          echo \"field=$2\"\n"
+                    .to_string(),
+                lines: vec![format!("field={MASK}")],
+                status: 0,
+            },
+            ProbeCase {
+                case: "those fields carried into the arithmetic",
+                invocation: SHELL,
+                program: "set -- $LINE\nif let \"0x$2 & 0x80000\"; then echo held; else exit 7; fi\n"
+                    .to_string(),
+                lines: vec!["held".to_string()],
+                status: 0,
+            },
         ];
         for row in cases {
             let collected = Arc::new(CollectedOutput::default());
             let mut environment = BTreeMap::new();
             environment.insert("WHOLE".to_string(), WHOLE.to_string());
             environment.insert("JUST_KEY".to_string(), JUST_KEY.to_string());
+            environment.insert("MASK".to_string(), MASK.to_string());
+            environment.insert("PLAIN_MASK".to_string(), PLAIN_MASK.to_string());
+            environment.insert("LINE".to_string(), LINE.to_string());
             let mut shell = ContainerShell::new(
                 environment,
                 Arc::new(ContainerOutput::collecting(Arc::clone(&collected))),

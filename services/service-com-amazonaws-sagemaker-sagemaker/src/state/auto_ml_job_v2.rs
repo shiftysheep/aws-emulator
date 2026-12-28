@@ -208,6 +208,12 @@ pub struct AutoMLJobV2 {
     /// that started it and revealed by the clock ([`Self::settle_status`]). `None` while the
     /// run has not reported.
     pub run: Option<super::AutoMLRunOutcome>,
+    /// The objects the job's run built for its output location, waiting for the stage of the
+    /// work that writes them ([`Self::claim_due_output`]).
+    ///
+    /// Empty for a job whose run has not reported, for one whose output has already been
+    /// written, and for a job whose run the caller abandoned ([`Self::request_stop`]).
+    pub pending_output: Vec<super::PendingArtifact>,
     /// The `AutoMLJobSecondaryStatus` stages this job's work passes through, in order and each
     /// with the instant the job enters it: `Starting` from the create, then the stages the run
     /// reported, laid out over the span the clock gives the work. Stored, never slept on.
@@ -324,6 +330,12 @@ impl AutoMLJobV2 {
     /// long that work took. The status the clock then materialises is always the one the run
     /// produced.
     pub fn record_run(&mut self, outcome: super::AutoMLRunOutcome, at: SystemTime) {
+        let mut outcome = outcome;
+        // What the run built for the job's output location never stays on the outcome the job
+        // keeps: it is HELD for the stage that writes it while the job is still running, and
+        // dropped for a job the caller has already asked to stop, because that stop abandons
+        // the run — so nothing no caller can reach is retained.
+        let produced = outcome.take_output();
         if self.status == AUTO_ML_STATUS_IN_PROGRESS {
             let reached = outcome.phases().to_vec();
             for (index, status) in reached.iter().enumerate() {
@@ -333,8 +345,58 @@ impl AutoMLJobV2 {
                 });
             }
             self.terminal_at = super::stage_due_after(at, AUTO_ML_JOB_PHASE_SPAN, reached.len());
+            self.pending_output = produced;
         }
         self.run = Some(outcome);
+    }
+
+    /// When the clock owes this job's output its appearance in Amazon S3: the instant the
+    /// job's own work ENDS, for a job whose run produced output at all.
+    ///
+    /// The objects a client learns of are the ones `AutoMLJobArtifacts` and the best
+    /// candidate's `ModelDataUrl` name, and this reader reports those only for a job whose work
+    /// is over ([`Self::result`]) — so the object and the report that names it appear together,
+    /// and a client that polls `AutoMLJobSecondaryStatus` to decide when the job's output
+    /// exists never finds it before the job says the stages that produce it are over.
+    #[must_use]
+    pub fn output_due_at(&self) -> Option<SystemTime> {
+        (!self.pending_output.is_empty()).then_some(self.terminal_at)
+    }
+
+    /// Take the objects the run built once the stage that publishes them is due, so the caller
+    /// can write them ([`super::publish_due_auto_ml_output`]).
+    ///
+    /// Taking them is what makes the publication happen exactly once, whichever of the armed
+    /// instant and a read gets here first. Nothing is taken before the stage is due, and
+    /// nothing at all for a job whose run the caller abandoned.
+    pub fn claim_due_output(&mut self, now: SystemTime) -> Vec<super::PendingArtifact> {
+        if self.output_due_at().is_none_or(|due| now < due) {
+            return Vec::new();
+        }
+        ::std::mem::take(&mut self.pending_output)
+    }
+
+    /// Record that the leg of this job's work that writes its output failed, which is the
+    /// JOB's own `FailureReason`: the run got as far as the stage that writes the object and
+    /// Amazon S3 would not take it, so the job fails there with the stages it did reach.
+    ///
+    /// Applied only while the job is still running: a job that already reached a terminal
+    /// status reached it with what the clock had already materialised, and a job the caller
+    /// asked to stop is not failed by work it abandoned.
+    pub fn record_output_failure(&mut self, reason: String) {
+        if self.status != AUTO_ML_STATUS_IN_PROGRESS {
+            return;
+        }
+        // The stages of the work the run went through, which is every stage the job entered
+        // after the `Starting` it was accepted in.
+        let reached: Vec<String> = self
+            .phases
+            .iter()
+            .skip(1)
+            .map(|phase| phase.status.clone())
+            .collect();
+        self.pending_output = Vec::new();
+        self.run = Some(super::AutoMLRunOutcome::failed_in(reached, reason));
     }
 
     /// What this job's run FINISHED with, once the clock has materialised its terminal status
@@ -370,8 +432,13 @@ impl AutoMLJobV2 {
     ///
     /// The walk through the stages of the work ENDS here: a job that was shut down never
     /// reaches the stages it had not entered yet, so none of them is materialised later, and
-    /// the status it settles into is the stop's rather than the one its run reported.
+    /// the status it settles into is the stop's rather than the one its run reported. The
+    /// output the run built but the stage that writes it had not published yet is DROPPED
+    /// rather than written, because that stage never happens: a job a caller shut down leaves
+    /// nothing of its own behind in the output location, so a client that has deleted what it
+    /// put there is left with a bucket it can empty.
     pub fn request_stop(&mut self, now: SystemTime) {
+        self.pending_output = Vec::new();
         self.status = AUTO_ML_STATUS_STOPPING.to_string();
         self.secondary_status = AUTO_ML_SECONDARY_STATUS_STOPPING.to_string();
         self.entered = self.phases.len();

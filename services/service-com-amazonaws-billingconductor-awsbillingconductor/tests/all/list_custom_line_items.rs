@@ -195,6 +195,19 @@ fn members(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
+/// The product the charges of an item created with `created` are presented under, as its
+/// `ProductCode` reports it: the `PresentationDetails.Service` the create named, and the
+/// name this service's own model gives it
+/// (`smithy_query(query="service_info")`: `AWSBillingConductor`) where it named none,
+/// since the service raising the charge is the one it is presented under then.
+fn presented_under(created: &Map<String, Value>) -> Value {
+    created
+        .get("PresentationDetails")
+        .and_then(|details| details.get("Service"))
+        .cloned()
+        .unwrap_or_else(|| json!("AWSBillingConductor"))
+}
+
 /// The `Arn` a create answered with.
 fn arn_of(body: &Value, label: &str) -> String {
     body.get("Arn")
@@ -448,8 +461,8 @@ async fn every_filter_reports_the_custom_line_items_whose_attribute_it_names() {
 }
 
 /// Each reported element is the stored item: the members the create set, the charge
-/// details of the kind it was created with, and the derived `AssociationSize` and
-/// `CurrencyCode`.
+/// details of the kind it was created with, and the derived `AssociationSize`,
+/// `CurrencyCode` and `ProductCode`.
 #[tokio::test]
 async fn a_listed_element_reports_what_the_create_persisted() {
     // (case, the create's members beyond Name/Description/BillingGroupArn, how many
@@ -598,10 +611,13 @@ async fn a_listed_element_reports_what_the_create_persisted() {
             json!("USD"),
             "case {case:?}: expected the currency of this partition, got {element}"
         );
-        // Nothing in this service's surface sets a product code, so none is reported.
-        assert!(
-            element.get("ProductCode").is_none_or(Value::is_null),
-            "case {case:?}: expected no ProductCode, got {element}"
+        // `ProductCode` is "the product code that's associated with the custom line
+        // item": the product the item's charges are presented under — the service the
+        // create named, and the one raising the charge where it named none.
+        assert_eq!(
+            element.get("ProductCode").cloned().unwrap_or(Value::Null),
+            presented_under(&created),
+            "case {case:?}: expected the product the charges are presented under, got {element}"
         );
         let creation_time = element["CreationTime"].as_i64().unwrap_or_default();
         let modified_time = element["LastModifiedTime"].as_i64().unwrap_or_default();

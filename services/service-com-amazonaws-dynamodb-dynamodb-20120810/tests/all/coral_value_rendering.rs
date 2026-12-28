@@ -109,6 +109,48 @@ pub(crate) fn value_map(map: &Value) -> String {
     format!("{{{}}}", entries.join(", "))
 }
 
+/// One `WriteRequest` of a batched write as a clause about its request map quotes it: both
+/// members the model declares (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#WriteRequest")` gives `PutRequest DeleteRequest`), in that
+/// order, the one the request carried rendered and the other unset, each request structure
+/// carrying the workload-profile field the service's own request objects have.
+pub(crate) fn write_request(request: &Value) -> String {
+    let put = match request.get("PutRequest") {
+        Some(carried) => format!(
+            "PutRequest(item={}, workloadProfileName=null)",
+            value_map(&carried["Item"])
+        ),
+        None => NULL.to_string(),
+    };
+    let delete = match request.get("DeleteRequest") {
+        Some(carried) => format!(
+            "DeleteRequest(key={}, workloadProfileName=null)",
+            value_map(&carried["Key"])
+        ),
+        None => NULL.to_string(),
+    };
+    format!("WriteRequest(putRequest={put}, deleteRequest={delete})")
+}
+
+/// A batched write's whole `RequestItems` map as a clause about that member quotes it: the
+/// entries in NAME order, because the map a request sent does not keep the order it wrote them
+/// in, and each entry's write requests in the order the request listed them.
+pub(crate) fn write_request_items(request_items: &Value) -> String {
+    let rendered: Vec<String> = ordered(request_items)
+        .into_iter()
+        .map(|(table, requests)| {
+            let written: Vec<String> = requests
+                .as_array()
+                .unwrap_or_else(|| panic!("an entry of a batched write carries a list, got {requests}"))
+                .iter()
+                .map(write_request)
+                .collect();
+            format!("{table}=[{}]", written.join(", "))
+        })
+        .collect();
+    format!("{{{}}}", rendered.join(", "))
+}
+
 /// One map's entries in name order.
 fn ordered(map: &Value) -> Vec<(&String, &Value)> {
     let mut entries: Vec<(&String, &Value)> = map

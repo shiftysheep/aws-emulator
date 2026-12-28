@@ -69,6 +69,19 @@ pub const EVALUATOR_PROVIDER_CUSTOM: &str = "Custom";
 /// other member, `ALL_DATA`, is the default and returns the whole configuration.
 pub const INCLUDED_DATA_METADATA_ONLY: &str = "METADATA_ONLY";
 
+/// Whether the projection `included_data` asks for reports a member the evaluator's
+/// customer managed key WRAPS, so serving it decrypts that material.
+///
+/// `ALL_DATA` — the default, which is also what a request naming no projection gets —
+/// "returns the full evaluator including decrypted instructions and rating scale"; those two
+/// members are the ones an evaluator's key wraps, and `METADATA_ONLY` is the projection that
+/// "does not require access to the customer's KMS key" because it reports neither
+/// (`smithy_query doc shape=GetEvaluatorRequest member=includedData`).
+#[must_use]
+pub fn evaluator_read_decrypts(included_data: Option<&str>) -> bool {
+    included_data != Some(INCLUDED_DATA_METADATA_ONLY)
+}
+
 /// How long an evaluator whose deletion was accepted stays readable in `DELETING` before the
 /// clock owes its removal.
 ///
@@ -200,23 +213,40 @@ pub const EVALUATOR_MODIFICATION_DELETION: &str = "delete";
 /// `evaluatorConfig` member of the request.
 const EVALUATOR_LAMBDA_ARN_MEMBER: &str = "evaluatorConfig.codeBased.lambdaConfig.lambdaArn";
 
+/// The sentence the EVALUATOR surface words a code-based configuration naming a function
+/// that does not exist with, around the function the request named.
+///
+/// Fixed text: the opening quotes the function the configuration carries, and the closing
+/// states the one remedy the caller has. Nothing of one account's own — the account id, the
+/// Region or the function name inside the ARN — is part of it; the only variable part is the
+/// ARN the request supplied, single-quoted, verbatim.
+const EVALUATOR_LAMBDA_ABSENT_OPENING: &str = "Lambda function '";
+/// See [`EVALUATOR_LAMBDA_ABSENT_OPENING`].
+const EVALUATOR_LAMBDA_ABSENT_CLOSING: &str = "' does not exist. Verify the ARN and try again.";
+
 /// The modelled validation error for a code-based evaluator whose configuration names a
 /// function Lambda does not hold.
 ///
-/// The sentence is this tree's one wording for a reference to a function of another service
-/// that resolves to nothing ([`super::lambda_function_not_found`]), which is the RECORDED
-/// wording of this service's own check of the same class: it identifies the missing resource,
-/// quotes the identifier the request supplied verbatim, and states the one remedy the caller
-/// has. What differs is the member it is reported over, which is where THIS request carries
-/// the function — and the member path belongs in the `fieldList`, where the shape declares a
-/// member complaint belongs, rather than in the sentence.
+/// The sentence is the EVALUATOR surface's own and not this service's shared wording for any
+/// unresolvable function reference ([`super::lambda_function_not_found`], which words the
+/// gateway target's check of the same class): each surface of a service words the refusal it
+/// raises itself, so a client matching the sentence this one publishes — or reading the
+/// quoted ARN out of it — reads what this operation refused. Both halves around the ARN are
+/// fixed text, and the ARN is the request's own value, quoted verbatim.
+///
+/// The member path stays where the shape declares a member complaint belongs — the
+/// `fieldList` — rather than in the sentence, which is where the gateway target's refusal
+/// carries its own.
 pub fn evaluator_lambda_not_found(lambda_arn: &str) -> ValidationException {
     ValidationException {
+        message: format!(
+            "{EVALUATOR_LAMBDA_ABSENT_OPENING}{lambda_arn}{EVALUATOR_LAMBDA_ABSENT_CLOSING}"
+        ),
+        reason: super::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: EVALUATOR_LAMBDA_ARN_MEMBER.to_string(),
             message: super::LAMBDA_FUNCTION_ABSENT.to_string(),
         }]),
-        ..super::lambda_function_not_found(lambda_arn)
     }
 }
 

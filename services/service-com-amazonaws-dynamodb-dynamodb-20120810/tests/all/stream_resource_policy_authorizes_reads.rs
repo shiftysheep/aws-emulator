@@ -203,17 +203,13 @@ async fn a_stream_resource_policy_decides_the_streams_data_plane() {
     );
 
     // ... and removing the document takes the access away again.
-    let (status, removed) = dynamodb(
+    policy_write_served(
         &router,
-        ACCOUNT_CREDENTIAL,
+        case,
         "DeleteResourcePolicy",
         json!({"ResourceArn": stream_arn}),
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: DeleteResourcePolicy must answer 200, got {status} with {removed}"
-    );
     let (status, answered) = streams(
         &router,
         &session,
@@ -267,18 +263,50 @@ async fn attach(
         }],
     })
     .to_string();
-    let (status, answered) = dynamodb(
+    policy_write_served(
         router,
-        ACCOUNT_CREDENTIAL,
+        case,
         "PutResourcePolicy",
         json!({"ResourceArn": stream_arn, "Policy": document}),
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: PutResourcePolicy on the stream must answer 200, got {status} with \
-         {answered}"
-    );
+}
+
+/// Make the policy write `operation` and insist it is SERVED, resending it while the resource
+/// is still applying the write before it.
+///
+/// A resource whose previous policy write has not come into force yet is refused
+/// `ResourceInUseException` ("wait for the ongoing update to complete and attempt the request
+/// again" — the `ResourceInUseException` doc), which is the retry AWS asks a client to run
+/// around a policy write: this suite is about what the attached document DECIDES, so it runs
+/// that retry rather than pinning the hold, which
+/// `tests/all/resource_policy_update_hold` pins. Polled for the CONDITION under a generous
+/// deadline, never slept out.
+async fn policy_write_served(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
+    let started = std::time::Instant::now();
+    loop {
+        let (status, answered) = dynamodb(router, ACCOUNT_CREDENTIAL, operation, body.clone()).await;
+        if status == 200 {
+            return answered;
+        }
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: {operation} on the stream must answer 200, got {status} with \
+             {answered}"
+        );
+        assert!(
+            started.elapsed() < ACTIVE_DEADLINE,
+            "case {case:?}: expected {operation} to be served once the previous policy write \
+             has come into force, last {status} with {answered}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Poll `DescribeStream` as the account's own credential until the stream SERVES a shard,

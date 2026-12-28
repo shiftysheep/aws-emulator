@@ -328,14 +328,6 @@ struct Row {
     permissions: Option<String>,
     /// Whether the filter put must configure the filter.
     filter_configured: bool,
-    /// For a row whose filter put is REFUSED, whether the refusal carries the AUTHORIZATION
-    /// ANSWER of the destination's own service — which it does wherever the write was attempted
-    /// under the role and withheld, the default deny over the role's identity-based policies
-    /// included, whether it holds none of them or ones that cover the write nowhere — rather than
-    /// the stream-state sentence, the answer where NO write was attempted: the assume could not be
-    /// made at all. Unread
-    /// for a row whose filter put is served.
-    filter_refused_by_the_write: bool,
     /// Whether the destination put must configure the destination.
     destination_configured: bool,
 }
@@ -350,7 +342,6 @@ fn rows() -> Vec<Row> {
             trust: None,
             permissions: None,
             filter_configured: false,
-            filter_refused_by_the_write: false,
             destination_configured: false,
         },
         Row {
@@ -359,7 +350,6 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
-            filter_refused_by_the_write: false,
             destination_configured: true,
         },
         // A role carrying no permissions document at all has no identity-based policy allowing the
@@ -371,7 +361,6 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: None,
             filter_configured: false,
-            filter_refused_by_the_write: true,
             destination_configured: false,
         },
         // The recorded case for the mis-scoped permissions: the write is allowed somewhere else,
@@ -382,7 +371,6 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy(&stream_arn(OTHER_STREAM))),
             filter_configured: false,
-            filter_refused_by_the_write: true,
             destination_configured: false,
         },
         Row {
@@ -391,7 +379,6 @@ fn rows() -> Vec<Row> {
             trust: Some(trust("")),
             permissions: Some(delivery_policy("*")),
             filter_configured: true,
-            filter_refused_by_the_write: false,
             destination_configured: true,
         },
         // The resource the assume is made FOR differs between the two puts, so a trust narrowed to
@@ -405,7 +392,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
-            filter_refused_by_the_write: false,
             destination_configured: false,
         },
         Row {
@@ -417,7 +403,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
-            filter_refused_by_the_write: false,
             destination_configured: false,
         },
         // The recorded case for the narrowed trust: the role is trusted for another log group, so
@@ -431,7 +416,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
-            filter_refused_by_the_write: false,
             destination_configured: false,
         },
         Row {
@@ -443,7 +427,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
-            filter_refused_by_the_write: false,
             destination_configured: true,
         },
         Row {
@@ -455,7 +438,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: true,
-            filter_refused_by_the_write: false,
             destination_configured: true,
         },
         Row {
@@ -466,7 +448,6 @@ fn rows() -> Vec<Row> {
             ))),
             permissions: Some(delivery_policy(&stream_arn(TARGET))),
             filter_configured: false,
-            filter_refused_by_the_write: false,
             destination_configured: false,
         },
     ]
@@ -482,32 +463,14 @@ fn destination_of(row: &Row) -> String {
     format!("dst-{}", row.name)
 }
 
-/// The sentence `PutSubscriptionFilter` refuses a delivery NO WRITE WAS ATTEMPTED FOR with — the
-/// role is one it could not assume, so no destination service answered anything about the write:
-/// fixed text whose one variable part is the KIND of stream the filter names.
+/// The sentence `PutSubscriptionFilter` refuses a delivery it COULD NOT MAKE with, whichever
+/// condition stopped it — a role it could not assume, or a write the documents in force withheld:
+/// fixed text whose one variable part is the KIND of stream the filter names, so nothing of the
+/// request and nothing of state reaches it.
 fn stream_refusal() -> String {
     "Could not deliver test message to specified Kinesis stream. Check if the given Kinesis \
      stream is in ACTIVE state."
         .to_string()
-}
-
-/// The name of the session a write to a subscription destination is made as: a role is acted as
-/// through a session, which is the identity an authorization refusal of the write is about.
-const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
-
-/// The sentence `PutSubscriptionFilter` refuses a delivery the role may be assumed for but is NOT
-/// ALLOWED with: the delivery it could not make, then the authorization answer — the session the
-/// write is made as for the role NAMED `role`, the action the stream's own service authorizes the
-/// write under, the stream the record was to be put on, and IAM's default deny, nothing readable
-/// granting the write.
-fn withheld_write_refusal(role: &str) -> String {
-    format!(
-        "Could not deliver test message to specified Kinesis stream. User: arn:aws:sts::{}:\
-         assumed-role/{role}/{DELIVERY_SESSION} is not authorized to perform: kinesis:PutRecord \
-         on resource: {} because no identity-based policy allows the kinesis:PutRecord action",
-        engine::emulator_account_id(),
-        stream_arn(TARGET)
-    )
 }
 
 /// The sentence `PutDestination` refuses a destination it could not validate with: fixed text for
@@ -635,11 +598,9 @@ async fn a_delivery_is_configured_only_under_a_role_iam_holds_admits_and_allows(
                 "case {case:?}: expected {INVALID_PARAMETER} from the filter put, got {code} \
                  {answered}"
             );
-            let expected = if row.filter_refused_by_the_write {
-                withheld_write_refusal(row.name)
-            } else {
-                stream_refusal()
-            };
+            // Every refusal of a delivery this service could not make carries that one sentence,
+            // whether the write was withheld from the role or no write was attempted at all.
+            let expected = stream_refusal();
             assert_eq!(
                 answered["message"].as_str(),
                 Some(expected.as_str()),

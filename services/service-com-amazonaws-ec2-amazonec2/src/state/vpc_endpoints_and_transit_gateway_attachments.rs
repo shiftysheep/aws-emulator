@@ -2091,11 +2091,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// move the clock still owed the domain is superseded — one on its way out is not going to
     /// land in the state its create was moving it to.
     ///
-    /// The record itself is NOT dropped: `deleted` is a state the
-    /// `TransitGatewayMulticastDomainState` catalog publishes for a domain to be REPORTED in, so
-    /// `DescribeTransitGatewayMulticastDomains` keeps answering with it, exactly as a `deleted`
-    /// transit gateway stays readable ([`Self::finish_transit_gateway_deletion`]), where an id
-    /// the account never held stays a not-found.
+    /// Once that move falls due the record is REMOVED
+    /// ([`Self::remove_transit_gateway_multicast_domain`]) rather than parked in the terminal
+    /// state: a domain whose deletion has finished is one the account no longer holds, which is
+    /// what this family's own refusal says of it — `… was deleted or does not exist.` — so every
+    /// request naming it, `DescribeTransitGatewayMulticastDomains` included, is refused with that
+    /// sentence from then on.
     pub fn begin_transit_gateway_multicast_domain_deletion(
         &mut self,
         domain_id: &str,
@@ -2106,6 +2107,45 @@ impl ComAmazonawsEc2Amazonec2State {
             TRANSIT_GATEWAY_MULTICAST_DOMAIN_STATE_DELETED,
         ));
         Some(domain.clone())
+    }
+
+    /// Remove the transit gateway multicast domain `domain_id` names, with everything stored as
+    /// a PART of it, and answer it as the store held it — `None` when the account holds no such
+    /// domain.
+    ///
+    /// Called when the deletion the clock owed a `deleting` domain falls due, on the contract of
+    /// [`Self::remove_transit_gateway_policy_table`]: the subnet associations live inside the
+    /// record and the group registrations are reached THROUGH them
+    /// ([`Self::drop_multicast_group_registrations_of_subnet`]), so both go with the domain
+    /// rather than being left under an id nothing resolves. Every removal gives back exactly the
+    /// bytes its own writer charged — [`tag_list_bytes`] over the domain's tags and
+    /// `MulticastDomainAssociationRecord::stored_bytes` over each association, on top of the
+    /// fixed [`STORED_RECORD_OVERHEAD_BYTES`] every stored record costs — so the charge and the
+    /// release cannot drift apart.
+    pub fn remove_transit_gateway_multicast_domain(
+        &mut self,
+        domain_id: &str,
+    ) -> Option<TransitGatewayMulticastDomainRecord> {
+        let domain = self.transit_gateway_multicast_domains.remove(domain_id)?;
+        let association_bytes: usize = domain
+            .associations
+            .iter()
+            .map(MulticastDomainAssociationRecord::stored_bytes)
+            .sum();
+        self.release_stored_bytes(
+            STORED_RECORD_OVERHEAD_BYTES
+                + tag_list_bytes(domain.tags.as_deref().unwrap_or_default())
+                + association_bytes,
+        );
+        let registration_bytes: usize = self
+            .transit_gateway_multicast_group_registrations
+            .remove(domain_id)
+            .iter()
+            .flat_map(|held| held.values())
+            .map(TransitGatewayMulticastGroupRecord::stored_bytes)
+            .sum();
+        self.release_stored_bytes(registration_bytes);
+        Some(domain)
     }
 }
 

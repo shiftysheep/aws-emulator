@@ -18,7 +18,9 @@
 //! * Every domain the request names has to be served, so one unservable domain beside a
 //!   served one is refused.
 //! * Such a domain is refused with `InvalidArgument` (HTTP 400), under the sentence stating
-//!   that the request's domain name is not one, and NOTHING is
+//!   what the call brought for the name — that the request's domain name is not one where it
+//!   named a certificate nothing can serve the name with, and the REQUIREMENT where it brought
+//!   no certificate at all — and NOTHING is
 //!   persisted: no tenant under the name, and no claim on any domain the request named —
 //!   so a read of the domain is still `EntityNotFound` (HTTP 404) afterwards, and the
 //!   identical request that asks CloudFront to validate the domain is then accepted.
@@ -61,6 +63,13 @@ use crate::response_headers_policy_lifecycle::text;
 /// domain submitted nor any certificate. Spelled out here as a literal rather than read back
 /// off the crate's constant, so the WORDING is what these rows are held to.
 const INVALID_DOMAIN_NAME_SENTENCE: &str = "The request contains an invalid domain name.";
+
+/// The sentence a tenant create that brings NO certificate at all for the domain it claims is
+/// refused with: nothing was brought for the name, so the refusal states the requirement the
+/// caller has to satisfy. A literal here for the same reason.
+const MISSING_CERTIFICATE_SENTENCE: &str =
+    "There must be at least one certificate in the distribution tenant or distribution, or \
+     there must be a managed certificate request";
 
 // ---------------------------------------------------------------------------
 // Calling the reads that say what the create persisted
@@ -392,9 +401,10 @@ async fn a_tenant_is_bound_only_to_a_domain_something_can_serve() {
         }
 
         // The refusal: the modelled 400 under the sentence this condition carries — the one
-        // about the DOMAIN, because nothing the request brought can serve it, whether that is a
-        // certificate ARN naming no certificate CloudFront could present or no certificate at
-        // all. It interpolates nothing from the request.
+        // naming what the call brought for the name. A certificate ARN naming no certificate
+        // CloudFront could present is something brought that cannot serve the name, which is
+        // the sentence about the DOMAIN; a request that names no certificate at all is told the
+        // requirement it has not met. Neither interpolates anything from the request.
         assert_eq!(
             answer.status, 400,
             "case {case}: expected HTTP 400, got {} with {}",
@@ -406,7 +416,11 @@ async fn a_tenant_is_bound_only_to_a_domain_something_can_serve() {
             "case {case}: expected InvalidArgument, got {}",
             answer.raw
         );
-        let expected = INVALID_DOMAIN_NAME_SENTENCE;
+        let expected = if row.certificate_arn.is_some() {
+            INVALID_DOMAIN_NAME_SENTENCE
+        } else {
+            MISSING_CERTIFICATE_SENTENCE
+        };
         let message = answer.root().find_text("Message").unwrap_or_default();
         assert_eq!(
             message, expected,

@@ -57,14 +57,27 @@ pub const THREAT_MODEL_JOB_ID_PREFIX: &str = "tj-";
 /// so this bounds what repeated starts can accumulate.
 pub const MAX_THREAT_MODEL_JOBS_PER_THREAT_MODEL: usize = 100;
 
-/// The sentence a refusal of a threat model job the named agent space does not hold states.
+/// The sentence a refusal of a threat model job the named agent space does not hold states,
+/// where the request addresses the job through its `threatModelJobId` member.
 ///
-/// CHOSEN, not recorded: the corpus carries no such refusal for a threat model job, so the
-/// sentence takes the form the threat model class's own recorded one takes
+/// CHOSEN, not recorded: the corpus carries no such refusal for a threat model job addressed
+/// that way, so the sentence takes the form the threat model class's own recorded one takes
 /// ([`super::THREAT_MODEL_NOT_FOUND`]) — it names the resource class and carries nothing the
-/// caller sent. Stated here once, so every operation that fails to resolve a threat model job
-/// answers the same sentence.
+/// caller sent. Stated here once, so every operation that fails to resolve a
+/// `threatModelJobId` answers the same sentence.
 pub const THREAT_MODEL_JOB_NOT_FOUND: &str = "Threat model job not found";
+
+/// The sentence a refusal of a THREAT JOB the named agent space does not hold states: the
+/// job as the threat operations address it, through their `threatJobId` member.
+///
+/// RECORDED, not modelled: `CreateThreat` declares no error at all
+/// (`smithy_query(query="operation",operation="CreateThreat")` gives `errors: []`), and the
+/// recorded 404 for a `threatJobId` that resolves to nothing states THIS sentence — the
+/// whole of it is fixed text, carrying nothing the caller sent. It names the resource as the
+/// request addresses it, which is why it is not the sentence an operation addressing the same
+/// job through `threatModelJobId` states ([`THREAT_MODEL_JOB_NOT_FOUND`]). Stated here once,
+/// so every operation that fails to resolve a `threatJobId` answers the same sentence.
+pub const THREAT_JOB_NOT_FOUND: &str = "Threat job not found";
 
 /// One stored threat model job: an execution instance of a threat model, carrying the
 /// configuration SNAPSHOT it runs under.
@@ -166,12 +179,23 @@ impl ThreatModelJobRecord {
         }
     }
 
-    /// Whether this job is RUNNING, i.e. whether a stop may be asked for: "Stops a running
-    /// threat model job" (source: the `StopThreatModelJob` operation doc). A job that is
-    /// already stopping has a stop in flight, and `STOPPED`, `COMPLETED` and `FAILED` are
-    /// terminal, so for those a stop conflicts with the job's current state.
+    /// Whether this job is RUNNING, i.e. whether a stop still has work to do: "Stops a
+    /// running threat model job" (source: the `StopThreatModelJob` operation doc). A job in
+    /// any other status is not moved by a stop — either because the stop it asks for has
+    /// already taken effect ([`Self::stop_already_applied`]) or because the status is one no
+    /// stop produced.
     pub fn is_stoppable(&self) -> bool {
         self.status == JOB_STATUS_IN_PROGRESS
+    }
+
+    /// Whether a stop of this job has ALREADY taken effect: the job is being torn down
+    /// (`STOPPING`) or has settled in the status a user stop ends it in (`STOPPED`).
+    ///
+    /// A stop asks for exactly that outcome, so a job already in it has nothing left for
+    /// another stop to do: the repeat is the success the first stop was, not a conflict with
+    /// the state that stop itself produced.
+    pub fn stop_already_applied(&self) -> bool {
+        self.status == JOB_STATUS_STOPPING || self.status == JOB_STATUS_STOPPED
     }
 
     /// Ask for this job to stop at `at`: it moves to the transient status now and is owed

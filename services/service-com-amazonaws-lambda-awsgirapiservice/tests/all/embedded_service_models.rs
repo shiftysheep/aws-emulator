@@ -8,9 +8,11 @@
 //! those facts — each shape the model declares, with its type, its members and its traits —
 //! and carries none of the entries nothing reads: the documentation written for a human
 //! reader of the API, its examples, the endpoint and smoke test cases a code generator is
-//! given, the programs a generated client runs around a call, and the service's IAM policy
-//! surface. So the copy that goes into the emulator's binary MEANS the service's own model
-//! minus those entries, and is smaller than the file by the bytes they take.
+//! given, the programs a generated client runs around a call, the service's IAM policy
+//! surface, and — because this seam BINDS A CALL to another service rather than serving one —
+//! the constraints that service holds the call's own values to. So the copy that goes into the
+//! emulator's binary MEANS the service's own model minus those entries, and is smaller than the
+//! file by the bytes they take.
 //!
 //! The copies themselves are the input, so every service the seam can call is a case of its
 //! own — whichever protocol its model declares and whatever its size — rather than the few a
@@ -27,7 +29,7 @@ const EMBEDDED: &str = env!("OUT_DIR");
 
 /// The entries the build drops, named by the crate that drops them.
 fn dropped() -> Vec<&'static str> {
-    smithy_model_embed::dropped_for_wire_facts()
+    smithy_model_embed::dropped_for_bound_calls()
 }
 
 /// `value` with every entry whose key is one of `keys` removed — the independent reading each

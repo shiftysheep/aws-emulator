@@ -53,6 +53,11 @@
 //! against an ARN a response reported matches the one a decision is taken on, and an alias
 //! travels exactly as the request spelled it.
 //!
+//! The CONDITION KEYS such a call publishes are the ones IoT SiteWise documents for it: the
+//! property id or the alias the request named, and — for a call addressing an asset property —
+//! the path from the root asset down to that asset ([`hierarchy_context`]), which is what a
+//! policy scoping a grant to one branch of the hierarchy is written against.
+//!
 //! ## The callers this gate does not bound
 //!
 //! * **The account's own published credential.** A request whose access key id neither STS
@@ -102,17 +107,31 @@ const PROPERTY_ALIAS_KEY: &str = "iotsitewise:propertyAlias";
 /// by the asset property with.
 const PROPERTY_ID_KEY: &str = "iotsitewise:propertyId";
 
+/// The `iotsitewise:assetHierarchyPath` condition key, which a policy scopes a grant to a
+/// BRANCH of the asset hierarchy with: its value is the path from the root asset down to the
+/// asset the call addresses
+/// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::asset_hierarchy_path`]), so a statement
+/// naming `/<root>` and `/<root>/*` covers that asset and everything under it.
+///
+/// A call that addresses a data STREAM by its alias names no asset, so it carries no value for
+/// this key — a grant scoped to a hierarchy path covers no such call, which is IAM's own
+/// reading of a condition over a key a request does not carry.
+const ASSET_HIERARCHY_PATH_KEY: &str = "iotsitewise:assetHierarchyPath";
+
 /// The condition keys a data-plane call of this service MODELS: the two above, which are
 /// the keys IoT SiteWise publishes for a request that addresses one asset property or one
 /// data stream. Declaring them is what makes a clause over either of them decidable
 /// instead of leaving its statement undecided.
-const PUBLISHED_CONTEXT_KEYS: &[&str] = &[PROPERTY_ALIAS_KEY, PROPERTY_ID_KEY];
+const PUBLISHED_CONTEXT_KEYS: &[&str] =
+    &[PROPERTY_ALIAS_KEY, PROPERTY_ID_KEY, ASSET_HIERARCHY_PATH_KEY];
 
 /// The condition-key values the call addressing `reference` publishes: the alias it named,
 /// or the property id it named, each exactly as the request spelled it.
 ///
 /// Taken from the request alone, like the resource, so a `Condition` is decided over what
-/// the caller ASKED for.
+/// the caller ASKED for. The ASSET HIERARCHY PATH of a pair-addressed call is read off the
+/// store instead ([`hierarchy_context`]), because where an asset sits in the hierarchy is
+/// the account's own record rather than anything the request carries.
 #[must_use]
 pub fn request_context(reference: &PropertyReference<'_>) -> Vec<(String, String)> {
     match reference {
@@ -122,6 +141,35 @@ pub fn request_context(reference: &PropertyReference<'_>) -> Vec<(String, String
         PropertyReference::Alias(alias) => {
             vec![(PROPERTY_ALIAS_KEY.to_string(), (*alias).to_string())]
         }
+    }
+}
+
+/// The ASSET HIERARCHY PATH the call addressing `reference` publishes
+/// ([`ASSET_HIERARCHY_PATH_KEY`]), and nothing for a call that addresses a data stream by its
+/// alias — such a call names no asset, so it carries no value for that key.
+///
+/// The path is where the ASSET sits in the account's hierarchy, which is the store's own record
+/// rather than anything the request carries, so it is read through the store's one walk of that
+/// tree. An asset the store does not hold is its own root there, exactly as an asset nobody is
+/// the parent of is: a grant scoped to a branch covers no call naming an asset outside it either
+/// way, and the refusal still tells an unauthorized caller nothing about whether what it named
+/// exists.
+#[must_use]
+pub fn hierarchy_context(
+    store: &SiteWiseState,
+    reference: &PropertyReference<'_>,
+) -> Vec<(String, String)> {
+    match reference {
+        PropertyReference::Pair { asset, .. } => {
+            let asset_id = store
+                .resolve_asset_id(asset)
+                .unwrap_or_else(|| (*asset).to_string());
+            vec![(
+                ASSET_HIERARCHY_PATH_KEY.to_string(),
+                store.asset_hierarchy_path(&asset_id),
+            )]
+        }
+        PropertyReference::Alias(_) => Vec::new(),
     }
 }
 
@@ -244,15 +292,18 @@ impl Authorizer {
     /// with otherwise.
     ///
     /// A statement's `Condition` is decided over the keys IoT SiteWise publishes for a
-    /// data-plane call ([`request_context`]), so a grant scoped by the alias a request
-    /// names is decidable rather than withheld.
+    /// data-plane call ([`request_context`] and [`hierarchy_context`]), so a grant scoped by
+    /// the alias a request names, or by the branch of the asset hierarchy the asset it names
+    /// sits in, is decidable rather than withheld.
     pub fn decide_reference(
         &self,
         store: &SiteWiseState,
         reference: &PropertyReference<'_>,
     ) -> Result<(), String> {
         let addressed = addressed_resource(store, &self.region, reference);
-        self.decide(&addressed, &request_context(reference))
+        let mut context = request_context(reference);
+        context.extend(hierarchy_context(store, reference));
+        self.decide(&addressed, &context)
     }
 
     /// Whether this request may perform its action on `addressed`: `Ok(())` for one the
@@ -497,6 +548,56 @@ mod tests {
                 request_context(&reference),
                 vec![(PROPERTY_ALIAS_KEY.to_string(), alias.to_string())],
                 "case {alias:?}: expected the alias to be published"
+            );
+            assert!(
+                hierarchy_context(&store, &reference).is_empty(),
+                "case {alias:?}: a call addressing a data stream names no asset, so it \
+                 publishes no hierarchy path"
+            );
+        }
+    }
+
+    /// RULE: a call addressing an asset property publishes the path from the ROOT asset down to
+    /// the asset it names, one id per level, which is what a policy scoping a grant to a branch
+    /// of the hierarchy is decided over.
+    ///
+    /// The rows differ along where in the tree the addressed asset sits: the root, a child of
+    /// it, a grandchild, and an asset the hierarchy does not hold at all — which is its own root
+    /// exactly as an unassociated asset is.
+    #[test]
+    fn a_pair_publishes_the_path_from_the_root_to_the_asset_it_names() {
+        let root = "aaaaaaaa-0000-4000-8000-000000000001";
+        let child = "aaaaaaaa-0000-4000-8000-000000000002";
+        let grandchild = "aaaaaaaa-0000-4000-8000-000000000003";
+        let unassociated = "aaaaaaaa-0000-4000-8000-000000000004";
+        let hierarchy = "bbbbbbbb-0000-4000-8000-000000000001";
+        let property = "11111111-2222-4333-8444-555555555555";
+
+        let mut store = SiteWiseState::default();
+        store.associate_child(root, hierarchy, child);
+        store.associate_child(child, hierarchy, grandchild);
+
+        let rows: &[(&str, &str, String)] = &[
+            ("the root asset", root, format!("/{root}")),
+            ("a child of the root", child, format!("/{root}/{child}")),
+            (
+                "a grandchild of the root",
+                grandchild,
+                format!("/{root}/{child}/{grandchild}"),
+            ),
+            (
+                "an asset the hierarchy does not hold",
+                unassociated,
+                format!("/{unassociated}"),
+            ),
+        ];
+        for (case, asset, expected) in rows {
+            let reference = PropertyReference::Pair { asset, property };
+            let actual = hierarchy_context(&store, &reference);
+            assert_eq!(
+                actual,
+                vec![(ASSET_HIERARCHY_PATH_KEY.to_string(), expected.clone())],
+                "case {case:?}: expected the path {expected:?}, got {actual:?}"
             );
         }
     }

@@ -259,9 +259,16 @@ impl RecordCondition {
     /// service cannot read, or whose tokens the record left undefined, is a record that cannot
     /// be VALIDATED rather than one whose condition failed, and the caller of this decides
     /// which of the two the record is counted as.
+    ///
+    /// It is read under [`STAGED_RECORD_CONDITION_MEMBER`] because a record inside an input
+    /// object is no member of the request that started the operation: what the refusal reaches
+    /// is a per-record report row ([`super::bulk_operation_objects`]) rather than a caller, so
+    /// it carries the bare service sentence — the `<N> validation error(s) detected: ` envelope
+    /// and the `Invalid <member>: ` opening state where in a REQUEST the mistake is, and a
+    /// report row borrowing them could not be told apart from a request's own refusal.
     pub fn satisfied(&self, holds: Option<&Item>) -> Result<bool, RequestError> {
         ParsedCondition::parse(
-            RECORD_CONDITION_EXPRESSION,
+            STAGED_RECORD_CONDITION_MEMBER,
             &self.expression,
             Substitutions::new(self.names.as_ref(), self.values.as_ref()),
         )?
@@ -293,11 +300,6 @@ impl RecordCondition {
             .saturating_add(values)
     }
 }
-
-/// The member a staged record states its condition under, which is also the member every
-/// refusal of that condition's own text is stated through — the one name this service reads
-/// the condition language under.
-const RECORD_CONDITION_EXPRESSION: &str = "ConditionExpression";
 
 /// Count one record the task could not write, and keep WHY where the task still has room
 /// for a reason ([`MAX_LOGGED_IMPORT_ERRORS`]).

@@ -191,28 +191,32 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             https_policy,
             message_threading,
         });
-        // The set's delivery options are a sub-resource the account's set either carries or
-        // does not: a set the account holds none for carries none here either, whatever this
-        // surface's own members of the structure held, since the structure itself is gone.
-        // The dedicated IP pool, the delivery window and the shared-pool delivery mode are
-        // this surface's own members of the block, so an account block that exists is written
-        // onto the one the set already carries rather than replacing it.
+        // The set's delivery options are a sub-resource EVERY set recorded on this surface
+        // carries: the dedicated IP pool, the delivery window and the shared-pool delivery mode
+        // are this surface's own members of the block, and the TLS policy is the one member both
+        // surfaces carry — so the account's record decides that member alone and the structure
+        // itself stays, which is what every read of such a set reports
+        // ([`ConfigurationSetRecord::reported_delivery_options`]). An account record that
+        // carries no block at all therefore leaves the set configuring no TLS policy rather
+        // than carrying no sub-resource.
         let held_delivery_options = self.delivery_options.take();
-        self.delivery_options = published.delivery_options.map(|options| {
-            // The policy is spelled with THIS model's own value set
-            // (`crate::ops::types::TLS_POLICY_VALUES`), which the classic surface spells in
-            // mixed case: a client of this API reads a value its own model declares.
-            let tls_policy = options.tls_policy.map(|policy| {
+        // The policy is spelled with THIS model's own value set
+        // (`crate::ops::types::TLS_POLICY_VALUES`), which the classic surface spells in
+        // mixed case: a client of this API reads a value its own model declares.
+        let tls_policy = published
+            .delivery_options
+            .as_ref()
+            .and_then(|options| options.tls_policy)
+            .map(|policy| {
                 match policy {
                     ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "REQUIRE",
                     ::service_common::ses_configuration_sets::SesTlsPolicy::Optional => "OPTIONAL",
                 }
                 .to_string()
             });
-            crate::ops::types::DeliveryOptions {
-                tls_policy,
-                ..held_delivery_options.unwrap_or_default()
-            }
+        self.delivery_options = Some(crate::ops::types::DeliveryOptions {
+            tls_policy,
+            ..held_delivery_options.unwrap_or_default()
         });
         self.reputation_metrics_enabled = published.reputation_metrics_enabled;
         self.sending_enabled = published.sending_enabled;
@@ -232,10 +236,10 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 .as_ref()
                 .and_then(|options| options.custom_redirect_domain.clone()),
             // The delivery block both surfaces report, carried exactly while the set
-            // CONFIGURES one ([`Self::reported_delivery_options`]): a set that carries the
+            // CONFIGURES one ([`Self::configured_delivery_options`]): a set that carries the
             // structure while configuring nothing in it overrides no delivery behaviour, so
             // neither surface reports a block for it.
-            delivery_options: self.reported_delivery_options().map(|options| {
+            delivery_options: self.configured_delivery_options().map(|options| {
                 ::service_common::ses_configuration_sets::SesDeliveryOptions {
                     tls_policy: options
                         .tls_policy
@@ -438,9 +442,9 @@ impl ConfigurationSetRecord {
             // This surface records a set's delivery options WITH the set — `DeliveryOptions`
             // is a member of its own `CreateConfigurationSet` request — so a set created here
             // carries the sub-resource from the moment it exists, configuring nothing in it
-            // until a write states a member. A set that configures nothing overrides no
-            // delivery behaviour, so a read of it reports no member at all
-            // ([`Self::reported_delivery_options`]).
+            // until a write states a member. A read of such a set reports the structure with
+            // the shared-pool delivery mode the member's own doc gives it and no other
+            // member ([`Self::reported_delivery_options`]).
             delivery_options: Some(crate::ops::types::DeliveryOptions::default()),
             // Publishing a configuration set's reputation metrics is something a caller
             // turns OFF (`PutConfigurationSetReputationOptions` "enable or disable
@@ -514,29 +518,47 @@ impl ConfigurationSetRecord {
     }
 
     /// The modelled `DeliveryOptions` view of this record: the members a write CONFIGURED on
-    /// this set, and `None` for a set that configures none of them.
+    /// this set beside the shared-pool delivery mode every read of a set that carries the
+    /// sub-resource states, and `None` for a set that carries no such sub-resource at all.
     ///
-    /// A set's delivery options are a SUB-RESOURCE it either configures or does not. It may
-    /// carry the structure while configuring nothing in it — this surface records one with the
-    /// set, and a write (of either surface) that states no member at all leaves it configuring
-    /// nothing — and such a set overrides no delivery behaviour, so a read of it reports NO
-    /// member: recorded, a set no write configured delivery for is read back with no
-    /// `DeliveryOptions` at all.
+    /// A set's delivery options are a SUB-RESOURCE it either carries or does not. Every set
+    /// this surface records carries one from the moment it exists, configuring nothing in it
+    /// until a write states a member — and a read of such a set still reports the structure:
+    /// RECORDED, a set created naming no delivery object at all is read back with
+    /// `DeliveryOptions` carrying the shared-pool delivery mode and no other member.
     ///
-    /// Inside a structure the set does configure, a member is reported where a write stated it
-    /// and absent otherwise, rather than reported as the behaviour a send falls back to: the
-    /// shared-pool delivery mode a set states none of is the account's
-    /// (`SharedPoolDeliveryMode` documents that "if you don't specify a value, the
-    /// configuration set uses the shared pool delivery mode of your account"), which is a
-    /// property of the ACCOUNT and reported there, and the TLS policy, the dedicated pool and
-    /// the delivery window are likewise absent where no write stated them. A write that states
-    /// only one member leaves the rest absent rather than retaining what an earlier write
-    /// stored.
+    /// Inside the structure, a member is reported where a write stated it and absent otherwise,
+    /// rather than reported as the behaviour a send falls back to: the TLS policy, the
+    /// dedicated pool and the delivery window are absent where no write stated them, and a
+    /// write that states only one member leaves the rest absent rather than retaining what an
+    /// earlier write stored. `SharedPoolDeliveryMode` is the one member with a value for a set
+    /// that states none, because the member's own doc gives it one — "if you don't specify a
+    /// value, the configuration set uses the shared pool delivery mode of your account", which
+    /// is the `ACCOUNT` value of that member's own enum
+    /// ([`crate::state::SHARED_POOL_DELIVERY_MODE_ACCOUNT`]) — so a read reports the mode the
+    /// set is delivered under rather than leaving the caller to infer it.
     ///
     /// One projection shared by every operation that reports a set's delivery options, so a
     /// write and the read after it cannot disagree: it reports the stored configuration as
-    /// stored ([`configuration_set_delivery_options`]) and synthesises no member of its own.
+    /// stored ([`configuration_set_delivery_options`]) and resolves that one documented default.
     pub fn reported_delivery_options(&self) -> Option<crate::ops::types::DeliveryOptions> {
+        let options = self.delivery_options.clone()?;
+        Some(crate::ops::types::DeliveryOptions {
+            shared_pool_delivery_mode: Some(options.shared_pool_delivery_mode.unwrap_or_else(
+                || crate::state::SHARED_POOL_DELIVERY_MODE_ACCOUNT.to_string(),
+            )),
+            ..options
+        })
+    }
+
+    /// The delivery configuration this set OVERRIDES the account's behaviour with: the stored
+    /// structure while it configures at least one member
+    /// ([`delivery_options_configure_a_member`]), and `None` for a set that configures none.
+    ///
+    /// What the ACCOUNT's shared registry carries for the set ([`Self::published`]), where a
+    /// structure configuring nothing is no block at all: it is the override that is published,
+    /// not the view a read of this surface reports ([`Self::reported_delivery_options`]).
+    pub fn configured_delivery_options(&self) -> Option<crate::ops::types::DeliveryOptions> {
         let options = self.delivery_options.clone()?;
         delivery_options_configure_a_member(&options).then_some(options)
     }
@@ -836,8 +858,8 @@ pub fn event_destination_does_not_exist(
 /// delivered under where a set configured none is the service's own, and no value of the
 /// set's. A request that states NO member at all stores a block that configures nothing,
 /// which is what RESETS the members an earlier write stored, leaving the set following the
-/// account's delivery behaviour, which a read of it reports by carrying no `DeliveryOptions`
-/// member at all ([`ConfigurationSetRecord::reported_delivery_options`]). Each
+/// account's delivery behaviour — which a read of it reports as the shared-pool delivery mode
+/// alone ([`ConfigurationSetRecord::reported_delivery_options`]). Each
 /// enum-valued member —
 /// `TlsPolicy` and `SharedPoolDeliveryMode` — carries its value as a plain string, so its
 /// value set is enforced here with the service's shared wording
@@ -878,10 +900,10 @@ pub fn configuration_set_delivery_options(
 /// Whether `options` configures ANY member of a set's delivery behaviour.
 ///
 /// A structure that configures none overrides nothing — the set is delivered under the
-/// account's own behaviour — which is what a read of such a set reports by carrying no
-/// `DeliveryOptions` member at all ([`ConfigurationSetRecord::reported_delivery_options`]).
-/// The ONE reading of that question, so the write that stores a structure and the read that
-/// reports it cannot disagree about which set configures delivery of its own.
+/// account's own behaviour — which is what the account's shared registry carries no block for
+/// ([`ConfigurationSetRecord::configured_delivery_options`]).
+/// The ONE reading of that question, so the write that stores a structure and the registry
+/// that publishes it cannot disagree about which set configures delivery of its own.
 pub fn delivery_options_configure_a_member(options: &crate::ops::types::DeliveryOptions) -> bool {
     options.tls_policy.is_some()
         || options.sending_pool_name.is_some()
@@ -1058,6 +1080,35 @@ pub fn configuration_set_vdm_options(
     })
 }
 
+/// How this service words the refusal of an `EventDestinationDefinition` naming more than
+/// one destination object: entirely fixed text, carrying no value of the request.
+pub const ONE_DESTINATION_PER_DEFINITION: &str =
+    "Please provide only one destination with each request. Either a Firehose Destination or a \
+     Cloudwatch Destination or an SNS Destination or an EventBridge Destination.";
+
+/// How this service words the refusal of an `EventDestinationDefinition` naming no
+/// destination object at all: entirely fixed text, carrying no value of the request.
+pub const NO_DESTINATION_PROVIDED: &str = "Event destination is not provided.";
+
+/// How many destination objects `definition` names.
+///
+/// `EventDestinationDefinition` carries one optional member per destination KIND
+/// (`smithy_query(query="shape",shape="EventDestinationDefinition")`), and the definition
+/// describes ONE place the configuration set's events are delivered to, so the destination
+/// it names is the one member it states.
+fn named_destination_count(definition: &crate::ops::types::EventDestinationDefinition) -> usize {
+    [
+        definition.cloud_watch_destination.is_some(),
+        definition.kinesis_firehose_destination.is_some(),
+        definition.sns_destination.is_some(),
+        definition.event_bridge_destination.is_some(),
+        definition.pinpoint_destination.is_some(),
+    ]
+    .into_iter()
+    .filter(|named| *named)
+    .count()
+}
+
 /// `definition` once every enum-valued member in it carries one of the model's own
 /// values for that member, every destination object it carries names a resource this
 /// service can publish to at all, and the dimensions a CloudWatch destination declares are
@@ -1071,6 +1122,16 @@ pub fn configuration_set_vdm_options(
 pub fn checked_event_destination_definition(
     definition: crate::ops::types::EventDestinationDefinition,
 ) -> Result<crate::ops::types::EventDestinationDefinition, String> {
+    // What the definition DELIVERS to is read first, because the number of destinations it
+    // names is a fault of the definition as a whole rather than of any one member's value: an
+    // event destination is ONE place the set's events are delivered to, so a definition naming
+    // none names nothing to deliver to and one naming several names no single destination,
+    // and either way the request is refused before anything is stored.
+    match named_destination_count(&definition) {
+        1 => {}
+        0 => return Err(NO_DESTINATION_PROVIDED.to_string()),
+        _ => return Err(ONE_DESTINATION_PER_DEFINITION.to_string()),
+    }
     // An EventBridge destination names the bus the set's events are published onto, and
     // this service publishes them onto the account's DEFAULT bus alone, so a destination
     // naming any other bus is one no event could ever arrive on and the request is refused

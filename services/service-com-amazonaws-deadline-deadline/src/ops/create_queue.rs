@@ -197,22 +197,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one. What this token
-        // identifies is that queue, so every later call under it is answered with the queue
-        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
-        let token = input
-            .client_token
-            .as_deref()
-            .map(|token| crate::state::idempotency_key(Self::NAME, &input.farm_id, token));
-        if let Some(key) = token.as_deref() {
-            if let Some(queue_id) = store.remembered_resource(key).map(str::to_string) {
-                if store.queue(&input.farm_id, &queue_id).is_some() {
-                    return Ok(CreateQueueOutput {
-                        arn: crate::state::queue_arn(&region, &input.farm_id, &queue_id),
-                        queue_id,
-                    });
-                }
+        // `clientToken` is `@idempotencyToken`: "the unique token which the server uses to
+        // recognize retries of the same request", so it identifies ONE request. A call
+        // presenting it with exactly these parameters is that retry and is answered with the
+        // queue the first call made; the same token carrying any other parameter is a retry of
+        // nothing and is refused (`crate::state::CreateToken`).
+        let token = crate::state::CreateToken::read(
+            &store,
+            Self::NAME,
+            &input.farm_id,
+            input.client_token.as_deref(),
+            &(
+                CreateQueueInput {
+                    client_token: None,
+                    tags: None,
+                    ..input.clone()
+                },
+                crate::state::ordered_entries(input.tags.as_ref()),
+            ),
+        );
+        if token.spent_on_another_request() {
+            return Err(CreateQueueErrorModeled::ValidationException(
+                crate::state::client_token_reused(
+                    Self::NAME,
+                    input.client_token.as_deref().unwrap_or_default(),
+                ),
+            )
+            .into());
+        }
+        if let Some(queue_id) = token.retried_resource().map(str::to_string) {
+            if store.queue(&input.farm_id, &queue_id).is_some() {
+                return Ok(CreateQueueOutput {
+                    arn: crate::state::queue_arn(&region, &input.farm_id, &queue_id),
+                    queue_id,
+                });
             }
         }
 
@@ -294,9 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         farm.queues.insert(queue_id.clone(), queue);
-        if let Some(key) = token {
-            store.remember_resource(key, &queue_id);
-        }
+        token.remember(&mut store, &queue_id);
 
         // The queue's sessions write their logs to a log group of this service's naming,
         // which it reports as a job's `logGroupName` and as a session's

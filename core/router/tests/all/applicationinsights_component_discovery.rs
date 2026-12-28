@@ -193,17 +193,22 @@ fn life_cycle(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime, na
 /// onboarding a create starts is owed by the clock, so a reader waits for the
 /// CONDITION rather than for a duration.
 fn poll_until(case: &str, what: &str, mut ready: impl FnMut() -> bool) {
-    let since = Instant::now();
-    loop {
-        if ready() {
-            return;
+    // The reader is handed to a non-generic inner loop as a trait object, so the loop is
+    // compiled ONCE for this test target rather than once per caller.
+    fn looking(case: &str, what: &str, ready: &mut dyn FnMut() -> bool) {
+        let since = Instant::now();
+        loop {
+            if ready() {
+                return;
+            }
+            assert!(
+                since.elapsed() < POLL_DEADLINE,
+                "case {case:?}: {what} did not hold while polling"
+            );
+            std::thread::sleep(LOOK_AGAIN);
         }
-        assert!(
-            since.elapsed() < POLL_DEADLINE,
-            "case {case:?}: {what} did not hold while polling"
-        );
-        std::thread::sleep(LOOK_AGAIN);
     }
+    looking(case, what, &mut ready);
 }
 
 /// An EC2 instance ARN of [`REGION`], the one resource a custom component may

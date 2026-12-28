@@ -511,7 +511,9 @@ pub(crate) fn record_for<'a>(case: &str, records: &'a [Value], path: &str) -> &'
 
 /// The value one header of the record's `httpRequest` shows, or `None` when the record carries no
 /// entry for it.
-fn header_shown(record: &Value, name: &str) -> Option<String> {
+///
+/// `pub(crate)` so every suite that reads a record's headers reads them one way.
+pub(crate) fn header_shown(record: &Value, name: &str) -> Option<String> {
     record["httpRequest"]["headers"]
         .as_array()?
         .iter()

@@ -262,7 +262,13 @@ const NOT_AUTHORIZED: &str = "Unauthorized";
 /// Nothing authenticated the caller, which is a 401 and not a 403: a 401 tells a client to
 /// present a credential and retry, where a 403 tells it the credential it presented is not
 /// allowed to make the call.
-fn unauthenticated() -> RtResponse {
+///
+/// `pub(super)` because the gateway's authorizer is not the only layer that reaches this
+/// verdict about such a request: the emulator's authentication layer turns a request
+/// presenting nothing away before this surface runs, and the seam that restates that verdict
+/// for this address space answers it with THIS refusal
+/// ([`super::gateway_refusal`]), so one request cannot be refused two ways.
+pub(super) fn unauthenticated() -> RtResponse {
     aws_error(401, UNAUTHORIZED, NOT_AUTHORIZED)
 }
 
@@ -510,7 +516,8 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                     )
                     .await;
                 }
-                interceptors::Intercepted::Failed { detail } => {
+                interceptors::Intercepted::Failed { detail }
+                | interceptors::Intercepted::InvalidOutput { detail } => {
                     return interception_failure(&message_id, &detail)
                 }
             }
@@ -718,7 +725,8 @@ async fn response_point(
             interceptors::Intercepted::TransformedResponse(transformed) => {
                 answer.apply(transformed);
             }
-            interceptors::Intercepted::Failed { detail } => {
+            interceptors::Intercepted::Failed { detail }
+            | interceptors::Intercepted::InvalidOutput { detail } => {
                 return interception_failure(message_id, &detail)
             }
         }
@@ -777,9 +785,52 @@ fn interception_failed(detail: &str) -> RtResponse {
 const INTERCEPTION_FAILED_STATUS: u16 = 500;
 
 /// What a caller is told when an interceptor's output could not be applied. It carries
-/// nothing of the interceptor's own answer: a caller branches on the exception it names.
+/// nothing of the interceptor's own answer: a caller branches on the exception it names. The
+/// sentence after the exception name is [`INVALID_INTERCEPTOR_RESPONSE`], the one the
+/// forwarded call's own refusal states.
 const INTERCEPTION_FAILED: &str =
     "InterceptorException - Received invalid response from interceptor";
+
+/// What a caller is told when the OUTPUT an interceptor answered with is not one the gateway
+/// can apply to a call it FORWARDS ([`passthrough`]): the call is refused, the target is never
+/// reached, and the gateway states the refusal in a document of its own.
+///
+/// The failure is the interceptor's OUTPUT and not the gateway's: the configured function
+/// answered, and what it answered the contract does not define — a method on a request whose
+/// method is the caller's own, a body stated outside the encoding this flavour carries, a
+/// status that is no HTTP status, an output declaring another revision — so no retry of the
+/// same call can succeed. That makes it a client-side refusal, at
+/// [`INVALID_INTERCEPTOR_RESPONSE_STATUS`], rather than the server fault
+/// [`interception_failed`] states for a function the gateway could not reach or that failed
+/// while running.
+///
+/// The document is the gateway's own two members rather than this service's error envelope,
+/// and it carries nothing of the interceptor's answer: the detail is logged, not handed to a
+/// caller who configured neither the gateway nor its interceptor.
+fn invalid_interceptor_response(detail: &str) -> RtResponse {
+    ::tracing::warn!(detail, "a gateway interceptor answered an invalid output");
+    json_response(
+        INVALID_INTERCEPTOR_RESPONSE_STATUS,
+        &json!({
+            INVALID_INTERCEPTOR_RESPONSE_OUTCOME_MEMBER: false,
+            INVALID_INTERCEPTOR_RESPONSE_MEMBER: INVALID_INTERCEPTOR_RESPONSE,
+        }),
+    )
+}
+
+/// The status an invalid interceptor output is refused under: the output the gateway was
+/// handed is invalid, so the call never succeeds as configured — a client error and not a
+/// fault the caller may retry.
+const INVALID_INTERCEPTOR_RESPONSE_STATUS: u16 = 400;
+
+/// The members that refusal's document states the outcome and the reason under.
+const INVALID_INTERCEPTOR_RESPONSE_OUTCOME_MEMBER: &str = "success";
+/// See [`INVALID_INTERCEPTOR_RESPONSE_OUTCOME_MEMBER`].
+const INVALID_INTERCEPTOR_RESPONSE_MEMBER: &str = "error";
+
+/// The one fixed sentence that refusal states, with no variable part: it names neither the
+/// interceptor, the target nor anything the output carried.
+const INVALID_INTERCEPTOR_RESPONSE: &str = "Received invalid response from interceptor";
 
 /// The caller's own request headers, as an interceptor's input carries them: one member
 /// per header, lowercased as HTTP carries it, with the values of a repeated header joined

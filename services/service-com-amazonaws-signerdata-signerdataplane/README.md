@@ -90,8 +90,9 @@ async fn handle(
     input: Self::Input,
     ctx: &smithy_server_runtime::OperationContext<'_>,
 ) -> Result<Self::Output, Self::Error> {
-    let Some(state) = signer_revocations::service_state(&*self.engine) else {
-        return Err(/* mounted on an engine that holds no records: a modelled server error */);
+    let Some(state) = signer_revocations::mounted_service_state(&*self.engine) else {
+        return Err(/* the writer of those records is not mounted on this engine: a
+                      modelled server error */);
     };
     // A LOCKABLE handle, not the value — read through the guard:
     let answer = state.lock().revoked_entities(/* ... */);
@@ -105,7 +106,11 @@ async fn handle(
 > through `self.engine`, never a fresh engine.
 
 State lives in the SINGLE shared engine, keyed by type, which is what lets this endpoint
-read the records the control plane wrote through that service's own `service_state`.
+read the records the control plane wrote through that service's own
+`mounted_service_state`. WHY that is the one accessor this read may be decided by — and
+what the answer would be if it were decided by any other — is stated where the read
+lives, in `src/ops/get_revocation_status.rs` and `src/state.rs`; this README names the
+accessor and leaves the rule to them, so the two cannot come to say different things.
 
 Do not add a second engine crate — the router and every service must share
 one `InMemoryEngine` type or the engine the router injects cannot be handed to this

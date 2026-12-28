@@ -88,6 +88,9 @@ sha2 = { workspace = true }
 # Decodes one `application/vnd.amazon.eventstream` frame, so the enhanced fan-out suite reads
 # the frames `SubscribeToShard` answers with the way an SDK's decoder does.
 aws-smithy-eventstream = "0.60"
+# `proptest`: the generator behind the drawn batches of the per-entry receipt-handle fault
+# invariant in `tests/all/queue_entry_fault_invariance.rs`.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

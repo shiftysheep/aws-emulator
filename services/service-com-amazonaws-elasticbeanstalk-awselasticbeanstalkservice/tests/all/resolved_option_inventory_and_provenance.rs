@@ -42,10 +42,11 @@
 //!
 //! The rows span what the rule generalises over: a binding decided by the
 //! namespace, one decided by the option against its namespace, and no binding at
-//! all; an option with a published default, one without, and one without that
-//! the service resolves anyway; and both kinds of configuration set — a saved
-//! template and a running environment's configuration — because the inventory
-//! and the attribution belong to the OPTION, not to the set that was read.
+//! all; an option with a published default, one without, one without that the
+//! service resolves anyway, and one without that names a resource the ACCOUNT
+//! supplies; and both kinds of configuration set — a saved template and a running
+//! environment's configuration — because the inventory and the attribution belong
+//! to the OPTION, not to the set that was read.
 //!
 //! The HTTP harness (`Emulator`, `Answer`) is `all/lifecycle.rs`'s, the option
 //! encoders and the settings reader are `all/configuration_templates.rs`'s, the
@@ -74,6 +75,18 @@ const VPC: &str = "aws:ec2:vpc";
 const LAUNCH: &str = "aws:autoscaling:launchconfiguration";
 /// The classic load balancer's own namespace.
 const BALANCER_OPTIONS: &str = "aws:elb:loadbalancer";
+/// The namespace of the instance types and purchasing the Auto Scaling group
+/// launches with, which holds options the reference defines and this emulator
+/// grounds no behaviour for.
+const INSTANCES: &str = "aws:ec2:instances";
+/// The environment's own namespace, which holds the role the SERVICE assumes for
+/// it — one the account supplies.
+const ENVIRONMENT_OPTIONS: &str = "aws:elasticbeanstalk:environment";
+/// The namespace of the options about the APPLICATION an environment runs.
+const APPLICATION_OPTIONS: &str = "aws:elasticbeanstalk:application";
+/// The namespace of the health system an environment runs and how the agent on
+/// its instances reports.
+const HEALTH_REPORTING: &str = "aws:elasticbeanstalk:healthreporting:system";
 
 /// The logical ids Elastic Beanstalk's environment stack gives the resources the
 /// rows name: the two an environment's instances are launched from (a saved
@@ -185,6 +198,45 @@ const INVENTORY: &[InventoryRow] = &[
         environment_resource: BALANCER,
         defaulted: true,
         resolved_by_the_service: false,
+    },
+    // Bound to no resource of the stack at all, and the three ways an option
+    // the reference publishes NO default for is attributed: the purchasing
+    // strategy and the role the ACCOUNT supplies are owed to no layer, while
+    // the check the service's own balancer makes on an instance and the
+    // authorization of the health agent it runs on them are the service's — it
+    // creates the balancer and runs the agent, so it is the layer behind them
+    // whatever value stands there.
+    InventoryRow {
+        namespace: INSTANCES,
+        option_name: "SpotAllocationStrategy",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: false,
+    },
+    InventoryRow {
+        namespace: ENVIRONMENT_OPTIONS,
+        option_name: "ServiceRole",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: false,
+    },
+    InventoryRow {
+        namespace: APPLICATION_OPTIONS,
+        option_name: "Application Healthcheck URL",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: true,
+    },
+    InventoryRow {
+        namespace: HEALTH_REPORTING,
+        option_name: "EnhancedHealthAuthEnabled",
+        saved_configuration_resource: "",
+        environment_resource: "",
+        defaulted: false,
+        resolved_by_the_service: true,
     },
 ];
 
@@ -370,6 +422,9 @@ async fn an_option_the_inventory_carries_is_accepted_and_read_back() {
             BALANCER,
         ),
         (VPC, "AssociatePublicIpAddress", "true", LAUNCH_CONFIGURATION),
+        // And one bound to no resource at all, in a namespace whose other
+        // options this emulator does ground behaviour for.
+        (INSTANCES, "SpotAllocationStrategy", "capacity-optimized", ""),
     ];
 
     // Written WITHOUT a `ResourceName` of their own, so the resource the read
